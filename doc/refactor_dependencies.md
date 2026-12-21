@@ -1,10 +1,18 @@
-# USD Vulkan Engine - Dependencies Restructure Plan
+# [COMPLETED / ARCHIVED] USD Vulkan Engine - Dependencies Restructure Plan
 
-**Document Version:** 1.1
-**Date:** 2026-01-09
-**Status:** AWAITING APPROVAL
+> **Historical Archive Notice:** This January 2026 planning document describes the initial migration from `external/` to `CPM.cmake` (completed in commit `6ac6d6e`) and has since been **superseded** by the December 2026 GCC 15.2.1 / C++23 / OpenUSD `v26.11.1` / MaterialX `v1.39.6` / Vulkan `v1.4.370` build architecture.
+>
+> For current, authoritative build and dependency instructions, see:
+> - [`doc/building.md`](building.md) — Active GCC 15 + Ninja + `CMakePresets.json` + `./scripts/setup_usd.sh` build guide
+> - [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) — Current verified 2026 dependency versions and licenses
+> - [`doc/FORENSIC_AUDIT.md`](FORENSIC_AUDIT.md) — Full reconciliation of historical build drift
+
+**Document Version:** 1.1 (Archived)
+**Original Date:** 2026-01-09
+**Status:** COMPLETED / ARCHIVED (Superseded by `doc/building.md`)
 **Changelog:**
-- v1.1: Added GLFW and Vulkan to CPM.cmake management (fully self-contained build)
+- 2026-12-21: Marked as `[COMPLETED / ARCHIVED]`; superseded by `doc/building.md`
+- v1.1 (2026-01-09): Added GLFW and Vulkan to CPM.cmake management (fully self-contained build)
 
 ---
 
@@ -37,7 +45,7 @@ This document outlines the comprehensive restructure of the USD Vulkan Engine's 
 - Shared cache across projects
 - Reproducible builds across all machines
 - Cleaner project structure
-- Edependency updates
+- Easy dependency updates
 - **No "works on my machine" issues**
 
 **Target Platforms:**

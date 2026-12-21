@@ -1,18 +1,22 @@
-# USD Vulkan Engine - Comprehensive Research Document
+# Graphics Engineering Research Reference Notes
 
-This document compiles comprehensive research on OpenUSD, Vulkan, and their implementations in Unreal Engine for reference during development.
+> **Study Reference Notice:** This document compiles **general industry graphics-engineering study notes** (OpenUSD, Vulkan, ray tracing, and UE5 concepts) and does **not** document `usd_vulkan_engine`'s concrete implementation. For authoritative project documentation, see [`doc/architecture.md`](../architecture.md), [`doc/usd_and_materials.md`](../usd_and_materials.md), [`doc/building.md`](../building.md), [`doc/testing.md`](../testing.md), and [`doc/FORENSIC_AUDIT.md`](../FORENSIC_AUDIT.md).
+
+This document compiles general research notes on OpenUSD, Vulkan, advanced rendering techniques, and Unreal Engine architectures for background study.
 
 ---
 
 ## Table of Contents
 
-1. [Senior Principal Graphics Engineer - Required Expertise](#principal-engineer-expertise)
+1. [Senior Principal Graphics Engineer - Required Expertise](#senior-principal-graphics-engineer---required-expertise)
 2. [Architecture Visualizations](#architecture-visualizations)
-3. [OpenUSD (Universal Scene Description)](#openusd-research)
-4. [Vulkan Graphics API](#vulkan-research)
-5. [Unreal Engine Implementations](#unreal-engine-research)
-6. [Best Practices and Patterns](#best-practices)
-7. [References](#references)
+3. [OpenUSD Research](#openusd-research)
+4. [Vulkan Research](#vulkan-research)
+5. [Advanced Rendering Techniques](#advanced-rendering-techniques)
+6. [Unreal Engine Research](#unreal-engine-research)
+7. [Best Practices Summary](#best-practices-summary)
+8. [References](#references)
+9. [Beginner's Glossary for Graphics Programming](#-beginners-glossary-for-graphics-programming)
 
 ---
 
@@ -34,8 +38,6 @@ Based on analysis of Principal Graphics Engineer positions at industry-leading c
 | **Performance** | Profiling, optimization, GPU/CPU parallelism, memory management |
 | **Build Systems** | CMake, Bazel, shader compilation pipelines |
 | **Leadership** | Technical direction, mentoring, architecture decisions |
-
----
 
 ---
 
@@ -2303,34 +2305,37 @@ void main() {
 
 ---
 
-## 11. Vulkan 1.4 (Latest - December 2024)
+## 11. Vulkan 1.3 & 1.4 Core Milestones
 
-### Vulkan 1.4 Overview
+### Vulkan 1.3 vs. Vulkan 1.4 Specification Status
 
-Vulkan 1.4 was released in December 2024 and promotes several previously optional extensions to core:
+Vulkan 1.3 (January 2022) and Vulkan 1.4 (December 2024) promoted different sets of extensions to core, while several ray tracing and pipeline-alternative features remain optional `KHR`/`EXT` extensions:
 
-| Previously Optional Extension | Vulkan 1.4 Status |
-|------------------------------|-------------------|
-| `VK_KHR_dynamic_rendering` | **Core** - Replaces traditional render passes |
-| `VK_KHR_synchronization2` | **Core** - Enhanced synchronization |
-| `VK_EXT_shader_object` | **Promoted** - Shader-based pipeline alternative |
-| `VK_KHR_ray_tracing_position_fetch` | **Promoted** - Optimized ray tracing hit attributes |
-| `VK_KHR_ray_tracing_maintenance1` | **Promoted** - RT maintenance features |
-| `VK_EXT_shader_tile_image` | **Promoted** - Tile-based shading |
-| `VK_KHR_dynamic_rendering_local_read` | **Promoted** - Local reads in dynamic rendering |
+| Extension | Actual Specification Status |
+|-----------|-----------------------------|
+| `VK_KHR_dynamic_rendering` | **Core since Vulkan 1.3** — Eliminates mandatory `VkRenderPass`/`VkFramebuffer` boilerplate |
+| `VK_KHR_synchronization2` | **Core since Vulkan 1.3** — 64-bit pipeline stage/access masks (`vkCmdPipelineBarrier2`) |
+| `VK_KHR_dynamic_rendering_local_read` | **Core since Vulkan 1.4** — Local input-attachment reads inside dynamic rendering |
+| `VK_KHR_push_descriptor` | **Core since Vulkan 1.4** — Push descriptors directly into command buffers |
+| `VK_KHR_maintenance5` / `VK_KHR_maintenance6` | **Core since Vulkan 1.4** — Pipeline creation, binding, and resource maintenance improvements |
+| `VK_KHR_host_image_copy` | **Core since Vulkan 1.4** — Direct CPU-to-image uploads/copies without staging buffers |
+| `VK_EXT_shader_object` | **Optional `EXT` Extension (NOT core in Vulkan 1.4)** — Pipeline-free shader objects |
+| `VK_KHR_ray_tracing_position_fetch` | **Optional `KHR` Extension (NOT core in Vulkan 1.4)** — Fetch hit triangle positions in RT/ray-query |
+| `VK_KHR_ray_tracing_maintenance1` | **Optional `KHR` Extension (NOT core in Vulkan 1.4)** — RT maintenance & indirect trace |
+| `VK_EXT_shader_tile_image` | **Optional `EXT` Extension (NOT core in Vulkan 1.4)** — Tile-based local memory access |
 
 ### Dynamic Rendering (VK_KHR_dynamic_rendering)
 
-**Core in Vulkan 1.4** - Eliminates the need to pre-specify render pass structure:
+**Core since Vulkan 1.3** — Eliminates the need to pre-specify render pass structure:
 
 ```c++
-// Old way (Vulkan 1.0-1.3) - Render Pass must be declared upfront
+// Legacy way (Vulkan 1.0-1.2) - Render Pass must be declared upfront
 RenderPassCreateInfo renderPassInfo;
 renderPassInfo.attachmentCount = 1;
 renderPassInfo.pAttachments = &colorAttachment;
 RenderPass renderPass = device.createRenderPass(renderPassInfo);
 
-// New way (Vulkan 1.4) - Dynamic Rendering
+// Modern way (Vulkan 1.3+) - Dynamic Rendering
 VkRenderingInfo renderingInfo{
     .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
     .renderArea = {{0, 0}, {width, height}},
@@ -2352,10 +2357,10 @@ vkCmdEndRendering(cmdBuffer);
 
 ### Synchronization 2 (VK_KHR_synchronization2)
 
-**Core in Vulkan 1.4** - Enhanced synchronization with improved specificity:
+**Core since Vulkan 1.3** — Enhanced synchronization with improved specificity:
 
 ```c++
-// Old way (Vulkan 1.0-1.3)
+// Legacy way (Vulkan 1.0-1.2)
 ImageMemoryBarrier barrier{
     .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
     .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
@@ -2364,7 +2369,7 @@ ImageMemoryBarrier barrier{
     // ...
 };
 
-// New way (Vulkan 1.4) - More precise control
+// Modern way (Vulkan 1.3+) - More precise control
 VkMemoryBarrier2 barrier{
     .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
     .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -2384,7 +2389,7 @@ vkCmdPipelineBarrier2(cmdBuffer, &dependencyInfo);
 
 ### Shader Objects (VK_EXT_shader_object)
 
-**Promoted in Vulkan 1.4** - Alternative to traditional pipeline compilation:
+**Optional `EXT` Extension (not core in Vulkan 1.4)** — Alternative to traditional pipeline compilation:
 
 ```c++
 // Create individual shader objects
@@ -2428,7 +2433,7 @@ vkCmdSetDepthTestEnableEXT(cmdBuffer, VK_TRUE);
 
 ### Dynamic Rendering Local Reads (VK_KHR_dynamic_rendering_local_read)
 
-**Promoted in Vulkan 1.4** - Enables reading from input attachments during dynamic rendering:
+**Core since Vulkan 1.4** — Enables reading from input attachments during dynamic rendering:
 
 ```c++
 // Enables techniques like:
@@ -2452,7 +2457,7 @@ VkRenderingAttachmentInfo inputAttachment{
 
 VkRenderingInfo renderingInfo{
     .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-    .flags = VK_RENDERING_INPUT_ATTACHMENT_BIT_BIT_KHR, // Enable input attachment reads
+    .flags = VK_RENDERING_CONTENTS_INLINE_BIT_KHR /* local reads use vkCmdSetRenderingAttachmentLocations */, // Enable input attachment reads
     .colorAttachmentCount = 1,
     .pColorAttachments = &colorAttachment,
 };
@@ -3684,7 +3689,7 @@ if (lostAllocationCount > 0) {
 
 ### Overview
 
-**VK_EXT_shader_object** (promoted to Vulkan 1.4) is a revolutionary extension that allows using Vulkan without traditional pipeline objects. Shader objects provide a simpler, more flexible interface for shader management, enabling dynamism-heavy applications to avoid pipeline permutation explosion.
+**VK_EXT_shader_object** (an optional Vulkan extension — not core in Vulkan 1.4) allows that allows using Vulkan without traditional pipeline objects. Shader objects provide a simpler, more flexible interface for shader management, enabling dynamism-heavy applications to avoid pipeline permutation explosion.
 
 **Key Benefits:**
 - No pipeline compilation for every shader combination
@@ -3698,7 +3703,7 @@ if (lostAllocationCount > 0) {
 ```c++
 // Enable shader objects feature
 VkPhysicalDeviceShaderObjectFeaturesEXT shaderObjectFeatures{
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_OBJECT_FEATURES_EXT,
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT,
     .shaderObject = VK_TRUE,
 };
 
@@ -5405,221 +5410,6 @@ float SampleVSM(vec3 worldPos, mat4 lightViewProj) {
 
 ---
 
-## Mesh Shaders: Deep Dive
-
-### Mesh Shader Pipeline
-
-The mesh shader pipeline replaces the traditional vertex-geometry-fragment pipeline:
-
-```mermaid
-graph TD
-    subgraph Traditional Pipeline
-        A1[Vertex Shader] --> A2[Optional: Geometry Shader]
-        A2 --> A3[Fragment Shader]
-    end
-
-    subgraph Mesh Shader Pipeline
-        B1[Task Shader<br/>Optional Amplification] --> B2[Mesh Shader<br/>Geometry Generation]
-        B2 --> B3[Fragment Shader]
-    end
-
-    style B1 fill:#e67e22,stroke:#af601a,color:#fff
-    style B2 fill:#4a90d9,stroke:#1a5276,color:#fff
-```
-
-### Task Shader (Amplification Shader)
-
-The task shader allows for culling and LOD selection at the draw call level:
-
-```glsl
-#version 460
-#extension GL_EXT_mesh_shader : require
-
-layout(local_size_x = 32) in;
-
-// Task shader output - work group count for mesh shaders
-layout(max_vertices = 256) out;
-layout(max_primitives = 512) out;
-taskPayloadSharedEXT TaskData {
-    uint visibleMeshletCount;
-    uint visibleMeshletIndices[256];
-};
-
-struct Meshlet {
-    vec3 center;
-    float radius;
-    uint8_t vertexCount;
-    uint8_t triangleCount;
-};
-
-layout(std430, binding = 0) readonly buffer MeshletBuffer {
-    Meshlet meshlets[];
-};
-
-uniform mat4 viewProjMatrix;
-uniform vec3 frustumPlanes[6];
-
-void main() {
-    uint meshletID = gl_LocalInvocationID.x;
-    uint totalMeshlets = meshlets.length();
-
-    uint visibleCount = 0;
-    uint visibleIndices[32];
-
-    // Process 32 meshlets per work group
-    for (uint i = 0; i < 32; i++) {
-        uint idx = gl_WorkGroupID.x * 32 + i;
-        if (idx >= totalMeshlets) break;
-
-        Meshlet m = meshlets[idx];
-
-        // Frustum culling
-        vec3 center = m.center;
-        float radius = m.radius;
-        bool visible = true;
-
-        for (int p = 0; p < 6; p++) {
-            float distance = dot(frustumPlanes[p], vec4(center, 1.0));
-            if (distance < -radius) {
-                visible = false;
-                break;
-            }
-        }
-
-        if (visible) {
-            visibleIndices[visibleCount++] = idx;
-        }
-    }
-
-    // Store visible meshlets in shared payload
-    uint offset = atomicAdd(taskData.visibleMeshletCount, visibleCount);
-    for (uint i = 0; i < visibleCount; i++) {
-        taskData.visibleMeshletIndices[offset + i] = visibleIndices[i];
-    }
-
-    // Emit one mesh shader work group per visible meshlet
-    if (gl_LocalInvocationID.x == 0) {
-        EmitMeshTasksEXT(visibleCount, 1, 1);
-    }
-}
-```
-
-### Mesh Shader Implementation
-
-```glsl
-#version 460
-#extension GL_EXT_mesh_shader : require
-
-layout(local_size_x = 32) in;
-layout(triangles) out;
-layout(max_vertices = 64) out;
-layout(max_primitives = 126) out;
-
-// Access task shader payload
-taskPayloadSharedEXT TaskData {
-    uint visibleMeshletCount;
-    uint visibleMeshletIndices[256];
-};
-
-// Mesh shader outputs
-layout(location = 0) out vec3 outPosition[];
-layout(location = 1) out vec3 outNormal[];
-layout(location = 2) out vec2 outUV[];
-
-struct Vertex {
-    vec3 position;
-    vec3 normal;
-    vec2 uv;
-};
-
-struct Triangle {
-    uint indices[3];
-};
-
-layout(std430, binding = 1) readonly buffer VertexBuffer {
-    Vertex vertices[];
-};
-
-layout(std430, binding = 2) readonly buffer TriangleBuffer {
-    Triangle triangles[];
-};
-
-void main() {
-    uint meshletIndex = taskData.visibleMeshletIndices[gl_WorkGroupID.x];
-
-    // Load meshlet data
-    // For simplicity, assume fixed 64 vertices and 126 triangles
-    uint vertexOffset = meshletIndex * 64;
-    uint triangleOffset = meshletIndex * 126;
-
-    // Set mesh shader primitive count
-    gl_PrimitiveCountNV = 126;
-
-    // Emit vertices
-    for (uint i = 0; i < 64; i++) {
-        uint localIdx = gl_LocalInvocationID.x;
-        if (localIdx < 64) {
-            Vertex v = vertices[vertexOffset + localIdx];
-
-            gl_MeshVerticesNV[localIdx].gl_Position = viewProjMatrix * vec4(v.position, 1.0);
-            outPosition[localIdx] = v.position;
-            outNormal[localIdx] = v.normal;
-            outUV[localIdx] = v.uv;
-        }
-    }
-
-    // Emit triangles
-    for (uint i = 0; i < 126; i++) {
-        uint localIdx = gl_LocalInvocationID.x;
-        if (localIdx < 126) {
-            Triangle tri = triangles[triangleOffset + localIdx];
-            gl_PrimitiveIndicesNV[localIdx * 3 + 0] = tri.indices[0];
-            gl_PrimitiveIndicesNV[localIdx * 3 + 1] = tri.indices[1];
-            gl_PrimitiveIndicesNV[localIdx * 3 + 2] = tri.indices[2];
-        }
-    }
-}
-```
-
-### Mesh Shader Culling Strategies
-
-```mermaid
-graph TD
-    A[Input Meshlets] --> B{Frustum Test}
-    B -->|Outside| C[Discard]
-    B -->|Inside| D{Back-face Test}
-    D -->|Back-facing| C
-    D -->|Front-facing| E{Occlusion Test}
-    E -->|Occluded| C
-    E -->|Visible| F{LOD Selection}
-    F --> G[Emit to Mesh Shader]
-
-    style C fill:#c0392b,stroke:#922b21,color:#fff
-    style G fill:#27ae60,stroke:#1e8449,color:#fff
-```
-
-**Cone Culling for Back-face Rejection**
-
-```glsl
-// Cone-based back-face culling
-struct Cone {
-    vec3 center;     // Cone tip (meshlet center)
-    vec3 axis;       // Cone direction (normal cone axis)
-    float cutoff;    // Angle from axis to cone edge
-};
-
-bool IsConeVisible(Cone cone, vec3 viewDir) {
-    // Calculate angle between view direction and cone axis
-    float cosViewAngle = dot(viewDir, cone.axis);
-
-    // If view direction is outside the cone's spread
-    // The meshlet is entirely back-facing
-    return cosViewAngle > cone.cutoff;
-}
-```
-
----
-
 ## Vulkan Compute Shaders and GPU Particle Systems
 
 ### Compute Shader Fundamentals
@@ -5835,337 +5625,6 @@ void FindNeighbors(vec3 pos, inout uint neighbors[16]) {
     }
 }
 ```
-
----
-
-## Temporal Techniques: TAA, TSR, and Beyond
-
-### Temporal Anti-Aliasing (TAA)
-
-TAA combines spatial anti-aliasing with temporal accumulation across frames:
-
-```mermaid
-sequenceDiagram
-    participant Current as Current Frame
-    participant History as History Buffer
-    participant Motion as Motion Vectors
-    participant Output as Output
-
-    Current->>Motion: Generate Motion Vectors
-    Current->>History: Reproject History Samples
-    History->>History: AABB Clipping
-    History->>Output: Blend with Current
-    Current->>Output: Accumulate Temporally
-    Output->>History: Store for Next Frame
-```
-
-**TAA Shader Implementation**
-
-```glsl
-#version 460
-
-layout(location = 0) in vec2 inUV;
-layout(location = 0) out vec4 outColor;
-
-layout(binding = 0) uniform sampler2D currentColor;
-layout(binding = 1) uniform sampler2D historyColor;
-layout(binding = 2) uniform sampler2D motionVectors;
-layout(binding = 3) uniform sampler2D depthBuffer;
-
-uniform vec2 resolution;
-uniform vec2 invResolution;
-uniform mat4 currentViewProj;
-uniform mat4 prevViewProj;
-
-// Neighborhood clamping to prevent ghosting
-vec3 ClipToAABB(vec3 color, vec3 minColor, vec3 maxColor) {
-    vec3 center = 0.5 * (maxColor + minColor);
-    vec3 extents = 0.5 * (maxColor - minColor);
-
-    vec3 offset = color - center;
-    vec3 absOffset = abs(offset);
-
-    float maxOffset = max(max(absOffset.x, absOffset.y), absOffset.z);
-
-    if (maxOffset > extents.x) {
-        float scale = extents.x / maxOffset;
-        return center + offset * scale;
-    }
-
-    return color;
-}
-
-// Sample neighborhood for AABB
-vec3 GetNeighborhoodBounds(vec2 uv, vec2 invResolution, out vec3 minColor, out vec3 maxColor) {
-    minColor = vec3(1e6);
-    maxColor = vec3(-1e6);
-
-    // 3x3 neighborhood
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-            vec2 offset = vec2(x, y) * invResolution;
-            vec3 sampleColor = texture(currentColor, uv + offset).rgb;
-
-            minColor = min(minColor, sampleColor);
-            maxColor = max(maxColor, sampleColor);
-        }
-    }
-}
-
-// Resolve disocclusion
-bool IsDisoccluded(vec2 currentUV, vec2 prevUV, sampler2D depth) {
-    float currentDepth = texture(depth, currentUV).r;
-    float prevDepth = texture(depth, prevUV).r;
-
-    // Convert to linear depth for comparison
-    float currentLinear = LinearizeDepth(currentDepth);
-    float prevLinear = LinearizeDepth(prevDepth);
-
-    return abs(currentLinear - prevLinear) > 0.1;  // Threshold
-}
-
-void main() {
-    vec2 uv = inUV;
-
-    // Get motion vector for this pixel
-    vec2 motion = texture(motionVectors, uv).rg;
-
-    // Reproject to previous frame
-    vec2 prevUV = uv + motion;
-
-    // Check bounds and disocclusion
-    bool validHistory = true;
-    if (prevUV.x < 0.0 || prevUV.x > 1.0 ||
-        prevUV.y < 0.0 || prevUV.y > 1.0) {
-        validHistory = false;
-    }
-
-    if (validHistory && IsDisoccluded(uv, prevUV, depthBuffer)) {
-        validHistory = false;
-    }
-
-    // Get neighborhood bounds
-    vec3 minColor, maxColor;
-    GetNeighborhoodBounds(uv, invResolution, minColor, maxColor);
-
-    // Sample current and history
-    vec3 current = texture(currentColor, uv).rgb;
-    vec3 history = vec3(0.0);
-
-    if (validHistory) {
-        history = texture(historyColor, prevUV).rgb;
-        // Clip history to neighborhood AABB
-        history = ClipToAABB(history, minColor, maxColor);
-    }
-
-    // Blend factor based on validity and motion
-    float blendFactor = validHistory ? 0.9 : 0.2;
-
-    // Increase blend for fast-moving objects
-    float motionLength = length(motion * resolution);
-    blendFactor = mix(blendFactor, 0.5, smoothstep(0.0, 10.0, motionLength));
-
-    // Accumulate
-    vec3 result = mix(current, history, blendFactor);
-
-    outColor = vec4(result, 1.0);
-}
-```
-
-### Temporal Super Resolution (TSR)
-
-TSR extends TAA with upscaling capabilities:
-
-```c++
-// TSR configuration
-struct TSRConfig {
-    // Resolution scaling
-    float renderScale;           // 0.5 = 50% resolution
-    uint32_t sharpness;          // sharpening amount
-
-    // Temporal settings
-    float accumulationFactor;    // How much history to keep
-    float rejectionFactor;       // Disocclusion rejection
-
-    // Quality settings
-    bool useAntiLag;            // Reduce ghosting
-    bool useMotionBlur;         // Motion blur integration
-};
-```
-
-**TSR Upsampling**
-
-```glsl
-// TSR upsampling with sharpening
-vec3 TSRUpsample(vec2 uv, sampler2D color, sampler2D history, sampler2D motion) {
-    // Render at lower resolution
-    vec2 renderUV = uv * renderScale;
-
-    // 5-tap sharpening filter
-    vec3 sum = vec3(0.0);
-    float weights[5] = float[](-0.125, -0.125, 1.5, -0.125, -0.125);
-
-    for (int i = -2; i <= 2; i++) {
-        for (int j = -2; j <= 2; j++) {
-            if (abs(i) <= 1 && abs(j) <= 1) {
-                vec2 offset = vec2(i, j) * invResolution;
-                sum += texture(color, renderUV + offset).rgb * weights[i + 2] * weights[j + 2];
-            }
-        }
-    }
-
-    // Temporal accumulation
-    vec2 motionVector = texture(motion, uv).rg;
-    vec2 historyUV = uv + motionVector;
-
-    vec3 historySample = texture(history, historyUV).rgb;
-
-    // Neighborhood clipping
-    vec3 minColor, maxColor;
-    GetNeighborhoodBounds(renderUV, invResolution, minColor, maxColor);
-    historySample = ClipToAABB(historySample, minColor, maxColor);
-
-    // Final blend
-    return mix(sum, historySample, accumulationFactor);
-}
-```
-
----
-
-## Vulkan Dynamic Rendering
-
-### Overview
-
-Vulkan 1.3's dynamic rendering extension (VK_KHR_dynamic_rendering) eliminates the need for render pass objects, providing a more flexible and modern rendering approach.
-
-```mermaid
-graph TD
-    subgraph Traditional Render Pass
-        A1[Create Render Pass] --> A2[Create Framebuffer]
-        A2 --> A3[Begin Render Pass]
-        A3 --> A4[Render Subpasses]
-        A4 --> A5[End Render Pass]
-    end
-
-    subgraph Dynamic Rendering
-        B1[Create Rendering Info] --> B2[Begin Rendering]
-        B2 --> B3[Draw]
-        B3 --> B4[Next Subpass<br/>Optional]
-        B4 --> B5[End Rendering]
-    end
-
-    style B1 fill:#e67e22,stroke:#af601a,color:#fff
-    style B2 fill:#4a90d9,stroke:#1a5276,color:#fff
-```
-
-**Dynamic Rendering Setup**
-
-```c++
-// Check for dynamic rendering support
-VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicRenderingFeatures = {
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
-    .dynamicRendering = VK_TRUE
-};
-
-VkPhysicalDeviceFeatures2 features2 = {
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-    .pNext = &dynamicRenderingFeatures
-};
-
-vkGetPhysicalDeviceFeatures2(physicalDevice, &features2);
-
-// Enable during device creation
-VkDeviceCreateInfo deviceInfo = {
-    .pNext = &dynamicRenderingFeatures,
-    // ...
-};
-```
-
-**Begin Dynamic Rendering**
-
-```c++
-// Set up rendering info
-VkRenderingInfoKHR renderingInfo = {
-    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO_KHR,
-    .renderArea = {
-        .offset = {0, 0},
-        .extent = {width, height}
-    },
-    .layerCount = 1,
-    .viewMask = 0,  // Multiview mask (0 = single view)
-    .colorAttachmentCount = 1,
-    .pColorAttachments = &(VkRenderingAttachmentInfoKHR) {
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR,
-        .imageView = colorImageView,
-        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-        .clearValue = {.color = {{0.0f, 0.0f, 0.0f, 1.0f}}}
-    },
-    .pDepthAttachment = &(VkRenderingAttachmentInfoKHR) {
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR,
-        .imageView = depthImageView,
-        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-        .clearValue = {.depthStencil = {1.0f, 0}}
-    }
-};
-
-// Begin rendering
-vkCmdBeginRenderingKHR(cmdBuffer, &renderingInfo);
-
-// Draw commands...
-
-// End rendering
-vkCmdEndRenderingKHR(cmdBuffer);
-```
-
-**Shader Fragment Density Map for VRS**
-
-```c++
-// Variable Rate Shading with dynamic rendering
-VkFragmentShadingRateAttachmentInfoKHR shadingRateInfo = {
-    .sType = VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR,
-    .imageView = shadingRateImageView,
-    .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-    .shadingRateAttachmentTexelSize = {8, 8}  // 8x8 texels per rate
-};
-
-renderingInfo.pNext = &shadingRateInfo;
-```
-
-**Multi-view with Dynamic Rendering**
-
-```c++
-// VR/AR stereo rendering
-renderingInfo.layerCount = 2;
-renderingInfo.viewMask = 0x3;  // Bitmask for 2 views
-
-VkRenderingAttachmentInfoKHR stereoColorAttachment = {
-    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR,
-    .imageView = stereoImageView,  // Array texture or texture array
-    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    // ...
-};
-```
-
-### Dynamic Rendering Benefits
-
-1. **Simplified API**
-   - No pre-declared render pass structures
-   - On-the-fly attachment configuration
-   - Easier porting from other APIs
-
-2. **Better for Render Graphs**
-   - Matches frame graph execution model
-   - Easier resource transitions
-   - More flexible barrier insertion
-
-3. **Reduced CPU Overhead**
-   - Less state validation
-   - Fewer objects to manage
-   - Simpler command recording
 
 ---
 
@@ -6599,222 +6058,6 @@ vec3 ComputeSSGI(
 
 ---
 
-## Bindless Rendering and Descriptor Management
-
-### Overview
-
-Bindless rendering eliminates traditional descriptor binding overhead by using descriptor indexing and unbounded arrays:
-
-```mermaid
-graph TD
-    subgraph Traditional Descriptor Model
-        A1[Descriptor Pool] --> A2[Descriptor Sets]
-        A2 --> A3[vkCmdBindDescriptorSet<br/>CPU Overhead]
-        A3 --> A4[Draw Calls]
-    end
-
-    subgraph Bindless Model
-        B1[Single Descriptor Set<br/>All Resources] --> B2[Shader Indexing<br/>No CPU Overhead]
-        B2 --> B4[Draw Calls]
-    end
-
-    style B1 fill:#e67e22,stroke:#af601a,color:#fff
-    style B2 fill:#4a90d9,stroke:#1a5276,color:#fff
-```
-
-### Descriptor Indexing Setup
-
-```c++
-// Enable descriptor indexing feature
-VkPhysicalDeviceDescriptorIndexingFeatures indexingFeatures = {
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
-    .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
-    .shaderUniformBufferArrayNonUniformIndexing = VK_TRUE,
-    .shaderStorageBufferArrayNonUniformIndexing = VK_TRUE,
-    .runtimeDescriptorArray = VK_TRUE,
-};
-
-// Create bindless descriptor set layout
-VkDescriptorSetLayoutBinding bindings[] = {
-    {
-        .binding = 0,
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-        .descriptorCount = 16384,  // Unbounded array
-        .stageFlags = VK_SHADER_STAGE_ALL,
-        .pImmutableSamplers = nullptr
-    },
-    {
-        .binding = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
-        .descriptorCount = 16,
-        .stageFlags = VK_SHADER_STAGE_ALL,
-    }
-};
-
-VkDescriptorSetLayoutCreateInfo layoutInfo = {
-    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
-    .bindingCount = 2,
-    .pBindings = bindings
-};
-
-// Create descriptor pool with UPDATE_AFTER_BIND flag
-VkDescriptorPoolSize poolSizes[] = {
-    { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16384 },
-    { VK_DESCRIPTOR_TYPE_SAMPLER, 16 }
-};
-
-VkDescriptorPoolCreateInfo poolInfo = {
-    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    .flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
-    .maxSets = 1,
-    .poolSizeCount = 2,
-    .pPoolSizes = poolSizes
-};
-```
-
-### Bindless Texture Management
-
-```c++
-// Texture registry
-class BindlessTextureManager {
-public:
-    struct TextureHandle {
-        uint32_t index;
-        VkDescriptorSet set;
-    };
-
-    // Register texture and return handle
-    TextureHandle RegisterTexture(VkImageView view, VkSampler sampler) {
-        uint32_t index = AllocateSlot();
-
-        // Write to bindless descriptor set
-        VkDescriptorImageInfo imageInfo = {
-            .sampler = sampler,
-            .imageView = view,
-            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        };
-
-        VkWriteDescriptorSet write = {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = bindlessSet_,
-            .dstBinding = 0,  // Texture array binding
-            .dstArrayElement = index,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-            .pImageInfo = &imageInfo
-        };
-
-        vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
-
-        return {index, bindlessSet_};
-    }
-
-    // Free slot for reuse
-    void FreeTexture(uint32_t index) {
-        FreeSlot(index);
-    }
-
-private:
-    VkDescriptorSet bindlessSet_;
-    VkDevice device_;
-    std::vector<uint32_t> freeSlots_;
-};
-```
-
-**Bindless Shader**
-
-```glsl
-#version 460
-#extension GL_EXT_nonuniform_qualifier : require
-
-layout(set = 0, binding = 0) uniform texture2D textures[];
-layout(set = 0, binding = 1) uniform sampler samplers[];
-
-// Material pushed as constant
-layout(push_constant) uniform MaterialInfo {
-    uint albedoTextureIdx;
-    uint albedoSamplerIdx;
-    uint normalTextureIdx;
-    uint roughnessTextureIdx;
-} material;
-
-void main() {
-    // Non-uniform indexing
-    texture2D albedoTex = textures[material.albedoTextureIdx];
-    sampler albedoSampler = samplers[material.albedoSamplerIdx];
-
-    vec4 albedo = texture(sampler2D(albedoTex, albedoSampler), inUV);
-
-    // Can also use non-uniform qualifier explicitly
-    uint normalIdx = material.normalTextureIdx;
-    vec3 normal = texture(textures[nonuniformEXT(normalIdx)], inUV).rgb;
-}
-```
-
-### GPU-Driven Bindless Rendering
-
-```c++
-// Draw call structure
-struct DrawCommand {
-    uint32_t vertexOffset;
-    uint32_t indexCount;
-    uint32_t firstIndex;
-    uint32_t instanceCount;
-
-    // Material handles (bindless indices)
-    uint32_t albedoTexture;
-    uint32_t normalTexture;
-    uint32_t roughnessTexture;
-
-    // Object transform
-    mat4 modelMatrix;
-};
-
-// GPU buffer for draw commands
-struct GPUDrawList {
-    VkBuffer drawBuffer;
-    VkBuffer countBuffer;
-    VkDeviceSize bufferSize;
-
-    // Map and add draw command
-    void AddDraw(const DrawCommand& cmd) {
-        uint32_t offset = atomicAdd(&drawCount, 1);
-        memcpy(mappedBuffer + offset * sizeof(DrawCommand), &cmd, sizeof(DrawCommand));
-    }
-};
-
-// Execute all draw calls with single vkCmdDrawIndexedIndirect
-void ExecuteDrawList(VkCommandBuffer cmd, const GPUDrawList& drawList) {
-    vkCmdDrawIndexedIndirect(
-        cmd,
-        drawList.drawBuffer,
-        0,
-        drawList.drawCount,
-        sizeof(DrawCommand)
-    );
-}
-```
-
-### Bindless Best Practices
-
-1. **Descriptor Update Strategy**
-   - Batch updates when possible
-   - Use update-after-bind pools for dynamic content
-   - Pre-populate static descriptors
-
-2. **Shader Considerations**
-   - Use `nonuniformEXT` qualifier for variable indices
-   - Prefer texture2D arrays over sampler2D arrays
-   - Keep frequently used resources in lower indices
-
-3. **Memory Management**
-   - Implement slot reuse/recycling
-   - Track descriptor lifetimes
-   - Use separate pools for different update frequencies
-
----
-
 ## Render Graphs and Frame Graphs
 
 ### Overview
@@ -7120,463 +6363,6 @@ void BuildDeferredRenderGraph(RenderGraph& graph, uint32_t width, uint32_t heigh
    - Remove unused passes
    - Skip redundant work
    - Debugging visualization
-
----
-
-## Vulkan Memory Allocator (VMA) and Memory Management
-
-### Overview
-
-Vulkan requires explicit memory management, which is complex and error-prone. The Vulkan Memory Allocator (VMA) is AMD's open-source library that simplifies this task:
-
-```mermaid
-graph TD
-    A[Memory Allocation Request] --> B{VMA Strategy}
-    B -->|Default| C[Find Existing Block]
-    B -->|Linear| D[Sequential Allocation]
-    B -->|Buddy| E[Power-of-2 Blocks]
-
-    C --> F{Block Found?}
-    F -->|Yes| G[Suballocate]
-    F -->|No| H[Allocate New VkDeviceMemory]
-
-    H --> I[Add to Pool]
-    G --> J[Return VmaAllocation]
-
-    style C fill:#e67e22,stroke:#af601a,color:#fff
-    style G fill:#4a90d9,stroke:#1a5276,color:#fff
-```
-
-### VMA Initialization
-
-```c++
-#include "vk_mem_alloc.h"
-
-VmaAllocator allocator;
-
-// VMA creation
-VmaAllocatorCreateInfo createInfo = {
-    .flags = 0,
-    .physicalDevice = physicalDevice,
-    .device = device,
-    .preferredLargeHeapBlockSize = 0,  // Default 256 MB
-    .pAllocationCallbacks = nullptr,
-    .pDeviceMemoryCallbacks = nullptr,
-    .frameInUseCount = 0,
-    .pHeapSizeLimit = nullptr,
-    .pVulkanFunctions = nullptr,
-    .vulkanApiVersion = VK_API_VERSION_1_3,
-    .instance = instance,
-};
-
-// Enable dedicated allocation for images
-VmaVulkanFunctions vulkanFunctions = {
-    .vkGetPhysicalDeviceProperties = vkGetPhysicalDeviceProperties,
-    .vkGetPhysicalDeviceMemoryProperties = vkGetPhysicalDeviceMemoryProperties,
-    .vkAllocateMemory = vkAllocateMemory,
-    .vkFreeMemory = vkFreeMemory,
-    .vkMapMemory = vkMapMemory,
-    .vkUnmapMemory = vkUnmapMemory,
-    .vkFlushMappedMemoryRanges = vkFlushMappedMemoryRanges,
-    .vkInvalidateMappedMemoryRanges = vkInvalidateMappedMemoryRanges,
-    .vkBindBufferMemory = vkBindBufferMemory,
-    .vkBindImageMemory = vkBindImageMemory,
-    .vkGetBufferMemoryRequirements = vkGetBufferMemoryRequirements,
-    .vkGetImageMemoryRequirements = vkGetImageMemoryRequirements,
-    .vkCreateBuffer = vkCreateBuffer,
-    .vkDestroyBuffer = vkDestroyBuffer,
-    .vkCreateImage = vkCreateImage,
-    .vkDestroyImage = vkDestroyImage,
-    .vkCmdCopyBuffer = vkCmdCopyBuffer,
-    // ... rest of functions
-};
-createInfo.pVulkanFunctions = &vulkanFunctions;
-
-vmaCreateAllocator(&createInfo, &allocator);
-```
-
-### Memory Allocation Strategies
-
-**Default Strategy**
-
-```c++
-// Default allocation - finds best fit in existing blocks
-VmaAllocationCreateInfo allocInfo = {
-    .flags = 0,
-    .usage = VMA_MEMORY_USAGE_AUTO,  // VMA chooses optimal memory type
-    .requiredFlags = 0,
-    .preferredFlags = 0,
-    .memoryTypeBits = 0,
-    .pool = VK_NULL_HANDLE,
-    .pUserData = nullptr,
-    .priority = 0.5f,  // Medium priority (0.0 - 1.0)
-};
-
-VkBufferCreateInfo bufferInfo = {
-    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-    .size = 1024 * 1024,  // 1 MB
-    .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-};
-
-VmaAllocation allocation;
-VmaAllocationInfo allocationInfo;
-
-vmaCreateBuffer(allocator, &bufferInfo, &allocInfo,
-                &buffer, &allocation, &allocationInfo);
-```
-
-**Custom Memory Pools**
-
-```c++
-// Create a dedicated pool for frequently allocated/freed resources
-VmaPoolCreateInfo poolCreateInfo = {
-    .memoryTypeIndex = memoryTypeIndex,  // Find suitable memory type
-    .flags = VMA_POOL_CREATE_LINEAR_ALGORITHM_BIT,  // Faster allocations
-    .blockSize = 64 * 1024 * 1024,  // 64 MB blocks
-    .minBlockCount = 1,
-    .maxBlockCount = 16,
-    .priority = 1.0f,  // High priority
-    .minAllocationAlignment = 0,
-    .pMemoryAllocateNext = nullptr
-};
-
-VmaPool pool;
-vmaCreatePool(allocator, &poolCreateInfo, &pool);
-
-// Allocate from custom pool
-VmaAllocationCreateInfo allocInfo = {
-    .flags = 0,
-    .usage = VMA_MEMORY_USAGE_UNKNOWN,
-    .pool = pool,  // Use this specific pool
-    .priority = 1.0f
-};
-```
-
-**Linear Allocator Pattern**
-
-```c++
-// For temporary, same-lifetime resources (e.g., per-frame)
-VmaPoolCreateInfo transientPoolInfo = {
-    .memoryTypeIndex = transientMemTypeIndex,
-    .flags = VMA_POOL_CREATE_LINEAR_ALGORITHM_BIT,
-    .blockSize = 256 * 1024 * 1024,
-    .minBlockCount = 2,
-    .maxBlockCount = 4,
-};
-
-// Reset entire pool at frame boundary
-void ResetTransientPool(VmaPool pool) {
-    vmaClearPool(allocator, pool);
-    // All allocations from this pool become invalid
-}
-```
-
-### Memory Defragmentation
-
-```c++
-// Defragmentation to reduce memory fragmentation
-std::vector<VmaAllocation> allocationsToDefrag = GetAllocationsToDefrag();
-
-VmaDefragmentationInfo defragInfo = {
-    .flags = VMA_DEFRAGMENTATION_FLAG_ALGORITHM_FAST_BIT,
-    .allocationCount = (uint32_t)allocationsToDefrag.size(),
-    .pAllocations = allocationsToDefrag.data(),
-    .maxCpuBytesToMove = 512 * 1024 * 1024,  // Limit CPU work
-    .maxCpuAllocationsToMove = 256,
-    .maxGpuBytesToMove = VK_WHOLE_SIZE,  // No GPU limit
-    .maxGpuAllocationsToMove = UINT32_MAX
-};
-
-VmaDefragmentationContext defragCtx;
-VkResult result = vmaBeginDefragmentation(allocator, &defragInfo, &defragCtx);
-
-if (result == VK_SUCCESS) {
-    // Execute defragmentation passes
-    while (true) {
-        VkResult res = vmaDefragment(allocator, defragCtx);
-        if (res != VK_NOT_READY) break;
-
-        // Do other work or yield
-    }
-
-    vmaEndDefragmentation(allocator, defragCtx, nullptr);
-}
-```
-
-### VMA Best Practices
-
-1. **Resource Categorization**
-   - Use separate pools for different usage patterns
-   - Default pool: persistent resources
-   - Linear pool: temporary/same-lifetime resources
-   - Dedicated allocations: very large resources
-
-2. **Budget Management**
-   ```cpp
-   VmaBudget budgets[VK_MAX_MEMORY_HEAPS];
-   vmaGetHeapBudgets(allocator, budgets);
-
-   for (uint32_t i = 0; i < memoryHeapCount; i++) {
-       VkDeviceSize used = budgets[i].usage;
-       VkDeviceSize budget = budgets[i].budget;
-       VkDeviceSize blockBytes = budgets[i].blockBytes;
-
-       if (used > budget * 0.9) {
-           // Approaching budget - take action
-       }
-   }
-   ```
-
-3. **Debugging**
-   ```cpp
-   VmaStatistics stats;
-   vmaCalculateStatistics(allocator, &stats);
-
-   // Check for fragmentation
-   float fragmentation = 1.0f - (float)stats.statistics.bytesUsed /
-                                     stats.statistics.bytesFree;
-   ```
-
----
-
-## Asynchronous Compute and Multi-Queue Synchronization
-
-### Overview
-
-Modern GPUs have multiple hardware queues (graphics, compute, transfer) that can execute work concurrently. Proper synchronization is required:
-
-```mermaid
-sequenceDiagram
-    participant GQ as Graphics Queue
-    participant CQ as Compute Queue
-    participant TS as Timeline Semaphore
-
-    GQ->>GQ: Render Scene (Frame N)
-    GQ->>TS: Signal timeline = N
-
-    CQ->>TS: Wait for timeline = N-1
-    CQ->>CQ: Compute Physics/Particles (Frame N-1)
-    CQ->>TS: Signal timeline = N+1
-
-    GQ->>TS: Wait for timeline = N+1
-    GQ->>GQ: Use Results (Frame N+2)
-```
-
-### Queue Discovery and Creation
-
-```c++
-// Discover queue families
-uint32_t queueFamilyCount;
-vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
-std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, queueFamilies.data());
-
-uint32_t graphicsFamily = UINT32_MAX;
-uint32_t computeFamily = UINT32_MAX;
-uint32_t transferFamily = UINT32_MAX;
-
-for (uint32_t i = 0; i < queueFamilyCount; i++) {
-    if (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-        graphicsFamily = i;
-    }
-    if (queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-        if (computeFamily == UINT32_MAX) computeFamily = i;
-        // Prefer separate compute queue
-        if (!(queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
-            computeFamily = i;
-        }
-    }
-    if (queueFamilies[i].queueFlags & VK_QUEUE_TRANSFER_BIT) {
-        if (transferFamily == UINT32_MAX) transferFamily = i;
-        // Prefer dedicated transfer queue
-        if (!(queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
-            !(queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
-            transferFamily = i;
-        }
-    }
-}
-
-// Create device with multiple queues
-float queuePriority = 1.0f;
-std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
-
-// Graphics queue
-VkDeviceQueueCreateInfo graphicsQueueInfo = {
-    .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-    .queueFamilyIndex = graphicsFamily,
-    .queueCount = 1,
-    .pQueuePriorities = &queuePriority
-};
-queueCreateInfos.push_back(graphicsQueueInfo);
-
-// Separate compute queue (if available)
-if (computeFamily != graphicsFamily) {
-    VkDeviceQueueCreateInfo computeQueueInfo = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex = computeFamily,
-        .queueCount = 1,
-        .pQueuePriorities = &queuePriority
-    };
-    queueCreateInfos.push_back(computeQueueInfo);
-}
-```
-
-### Timeline Semaphores
-
-Timeline semaphores provide a more flexible synchronization model than binary semaphores:
-
-```c++
-// Create timeline semaphore
-VkSemaphoreTypeCreateInfo timelineTypeInfo = {
-    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-    .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
-    .initialValue = 0
-};
-
-VkSemaphoreCreateInfo semaphoreInfo = {
-    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-    .pNext = &timelineTypeInfo
-};
-
-VkSemaphore timelineSemaphore;
-vkCreateSemaphore(device, &semaphoreInfo, nullptr, &timelineSemaphore);
-```
-
-**Asynchronous Compute Pattern**
-
-```c++
-// Frame N: Graphics renders scene, compute processes previous frame
-uint64_t currentTimeline = frameIndex * 2;
-
-// Graphics queue: signal completion
-VkTimelineSemaphoreSubmitInfoKHR timelineSubmitInfo = {
-    .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR,
-    .signalSemaphoreValueCount = 1,
-    .pSignalSemaphoreValues = &currentTimeline
-};
-
-VkSubmitInfo submitInfo = {
-    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-    .pNext = &timelineSubmitInfo,
-    .waitSemaphoreCount = 0,
-    .signalSemaphoreCount = 1,
-    .pSignalSemaphores = &timelineSemaphore
-};
-
-vkQueueSubmit(graphicsQueue, 1, &submitInfo, graphicsFence);
-
-// Compute queue: wait for previous frame, signal when done
-uint64_t waitValue = currentTimeline - 1;
-uint64_t signalValue = currentTimeline + 1;
-
-VkTimelineSemaphoreSubmitInfoKHR computeTimelineInfo = {
-    .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR,
-    .waitSemaphoreValueCount = 1,
-    .pWaitSemaphoreValues = &waitValue,
-    .signalSemaphoreValueCount = 1,
-    .pSignalSemaphoreValues = &signalValue
-};
-
-VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-VkSubmitInfo computeSubmit = {
-    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-    .pNext = &computeTimelineInfo,
-    .waitSemaphoreCount = 1,
-    .pWaitSemaphores = &timelineSemaphore,
-    .pWaitDstStageMask = &waitStage,
-    .signalSemaphoreCount = 1,
-    .pSignalSemaphores = &timelineSemaphore
-};
-
-vkQueueSubmit(computeQueue, 1, &computeSubmit, computeFence);
-```
-
-### Workload Partitioning
-
-```mermaid
-graph TD
-    A[Frame Workload] --> B[Dependent on GBuffer]
-    A --> C[Independent Work]
-
-    B --> D[Graphics Queue<br/>Lighting/Post-Process]
-    C --> E[Compute Queue<br/>Physics/Particles/Simulation]
-
-    D --> F[Timeline Sync]
-    E --> F
-
-    style D fill:#e67e22,stroke:#af601a,color:#fff
-    style E fill:#4a90d9,stroke:#1a5276,color:#fff
-```
-
-**Effective Async Compute Use Cases**
-
-1. **Particle Simulation**
-   ```cpp
-   // Compute queue: simulate particles
-   vkQueueSubmit(computeQueue, 1, &computeSubmit, VK_NULL_HANDLE);
-
-   // Graphics queue: render scene while computing
-   vkQueueSubmit(graphicsQueue, 1, &graphicsSubmit, VK_NULL_HANDLE);
-
-   // Later: use particles for rendering
-   vkWaitForFences(device, 1, &particleFence, VK_TRUE, UINT64_MAX);
-   ```
-
-2. **Physics Simulation**
-   ```cpp
-   // Run physics on compute queue while rendering previous frame
-   // This overlaps simulation with rendering work
-   ```
-
-3. **Post-Processing**
-   ```cpp
-   // Some post-process effects can run independently
-   // while other passes prepare data
-   ```
-
-### Multi-Queue Best Practices
-
-1. **Synchronization Overhead**
-   - Minimize waits/signals
-   - Use timeline semaphores for complex dependencies
-   - Batch work to reduce sync points
-
-2. **Resource Sharing**
-   ```cpp
-   // Use concurrent queue families for shared resources
-   VkImageCreateInfo imageInfo = {
-       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-       .imageType = VK_IMAGE_TYPE_2D,
-       .extent = {width, height, 1},
-       .format = VK_FORMAT_R8G8B8A8_UNORM,
-       .tiling = VK_IMAGE_TILING_OPTIMAL,
-       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-       .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
-       .samples = VK_SAMPLE_COUNT_1_BIT,
-       .sharingMode = VK_SHARING_MODE_CONCURRENT,
-       .queueFamilyIndexCount = 2,
-       .pQueueFamilyIndices = queueFamilies
-   };
-   ```
-
-3. **Priority Queues**
-   ```cpp
-   // Some devices support priority queues
-   VkDeviceQueueCreateInfo highPriorityQueue = {
-       .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-       .queueFamilyIndex = graphicsFamily,
-       .queueCount = 1,
-       .pQueuePriorities = &1.0f  // High priority
-   };
-
-   float lowPriority = 0.5f;
-   VkDeviceQueueCreateInfo lowPriorityQueue = {
-       .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-       .queueFamilyIndex = graphicsFamily,
-       .queueCount = 1,
-       .pQueuePriorities = &lowPriority  // Lower priority
-   };
-   ```
 
 ---
 

@@ -1,5 +1,8 @@
 # Graphics Programming for Absolute Beginners
 
+> **Study Reference Notice:** This document is a **general graphics programming introduction for beginners** kept as companion study material alongside the engine's authoritative project documentation. For `usd_vulkan_engine`-specific setup, architecture, USD/MaterialX pipelines, and tests, see [`README.md`](../../README.md), [`doc/building.md`](../building.md), [`doc/architecture.md`](../architecture.md), [`doc/usd_and_materials.md`](../usd_and_materials.md), and [`doc/testing.md`](../testing.md).
+
+
 **A gentle introduction for people who have never written code before**
 
 ---
@@ -790,18 +793,13 @@ Here are the most important terms, explained simply:
 If you're starting from zero, here's the recommended order:
 
 ```mermaid
-timeline
-    title Graphics Programming Learning Roadmap
-    section Foundation (3-5 months)
-        Step 1: Learn Python : Variables, loops, functions<br/>1-3 months
-        Step 2: Basic Math     : Algebra, geometry, basics<br/>1-2 months
-        Step 3: Scratch        : Drag-and-drop coding<br/>2-4 weeks
-    section Core Skills (6-12 months)
-        Step 4: Learn C++      : Pointers, memory management<br/>2-6 months
-        Step 5: OpenGL         : Your first triangle!<br/>2-4 months
-        Step 6: Vulkan         : Advanced graphics<br/>3-6 months
-    section Ongoing
-        Keep Learning          : Build projects, make games<br/>Forever
+flowchart LR
+    S1["Step 1: Python (1-3 mo)"] --> S2["Step 2: Basic Math (1-2 mo)"]
+    S2 --> S3["Step 3: Simple Projects (2-4 wk)"]
+    S3 --> S4["Step 4: C++ Fundamentals (2-6 mo)"]
+    S4 --> S5["Step 5: OpenGL Basics (2-4 mo)"]
+    S5 --> S6["Step 6: Vulkan & OpenUSD (3-6 mo)"]
+    S6 --> S7["Ongoing: Build Engines & Shaders"]
 ```
 
 ### Step 1: Learn Basic Programming (1-3 months)

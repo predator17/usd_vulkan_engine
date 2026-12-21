@@ -1,5 +1,8 @@
 # C++ Techniques, Design Patterns, Algorithms & Mathematics in Graphics Programming
 
+> **Study Reference Notice:** This document is a **general C++ and real-time graphics programming reference textbook** — its code snippets illustrate industry patterns (ECS, render graphs, coroutines, etc.) and are **not** literal documentation of `usd_vulkan_engine`'s source tree. Note also that `usd_vulkan_engine` builds with **GCC 15.2.1 (`-std=c++23`)**. For actual project architecture and APIs, see [`doc/architecture.md`](../architecture.md), [`doc/usd_and_materials.md`](../usd_and_materials.md), and [`doc/building.md`](../building.md).
+
+
 **A Comprehensive Reference for Vulkan, USD, Unreal Engine, and Computer Graphics**
 
 ---
@@ -84,10 +87,18 @@ Because when you're drawing millions of pixels every second, every microsecond c
 2. [Design Patterns](#2-design-patterns)
 3. [Graphics-Specific Patterns](#3-graphics-specific-patterns)
 4. [Algorithms](#4-algorithms)
-5. [Mathematics](#5-mathematics-for-computer-graphics)
+5. [Mathematics for Computer Graphics](#5-mathematics-for-computer-graphics)
 6. [Memory Management](#6-memory-management)
 7. [Multi-threading & Synchronization](#7-multi-threading--synchronization)
 8. [Performance Optimization](#8-performance-optimization)
+9. [Entity Component System (ECS)](#9-entity-component-system-ecs)
+10. [Advanced Vulkan Patterns](#10-advanced-vulkan-patterns)
+11. [Compute Shader Techniques](#11-compute-shader-techniques)
+12. [USD Advanced Techniques](#12-usd-advanced-techniques)
+13. [Real-Time Rendering Techniques](#13-real-time-rendering-techniques)
+14. [Advanced Mathematics Summary](#14-advanced-mathematics-summary)
+15. [Summary](#summary)
+16. [Beginner's Glossary](#-beginners-glossary)
 
 ---
 
