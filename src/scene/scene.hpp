@@ -2,6 +2,7 @@
 
 #include "core/bounds.hpp"
 #include "scene/light.hpp"
+#include "scene/volume.hpp"
 #include "usd/mesh.hpp"
 #include "usd/usd_material_data.hpp"
 
@@ -69,6 +70,7 @@ struct SceneInstance {
     bool isPointInstance = false;
     bool isEmissive = false;
     bool isSkinned = false;
+    bool visible = true;
 };
 
 /**
@@ -82,6 +84,73 @@ struct SkelInfo {
     std::vector<glm::mat4> jointWorldTransforms;
     std::vector<glm::mat4> skinningTransforms;
     bool hasAnimation = false;
+};
+
+/**
+ * @brief Pure-STL scenegraph hierarchy node for UI Outliner and runtime prim visibility control.
+ */
+struct SceneHierarchyNode {
+    std::string primPath;
+    std::string name;
+    std::string typeName;
+    int32_t parentIndex = -1;
+    std::vector<int32_t> childrenIndices;
+    std::vector<uint32_t> meshIndices;
+    bool visible = true;
+    usd_vk::Bounds worldBounds;
+    std::string materialPath;
+};
+
+/**
+ * @brief Pure-STL USD VariantSet descriptor exposed to Application & UI without OpenUSD headers.
+ */
+struct SceneVariantSetInfo {
+    std::string primPath;
+    std::string variantSetName;
+    std::vector<std::string> variants;
+    std::string currentSelection;
+};
+
+/**
+ * @brief Pure-STL skeleton hierarchy and animated world transforms for Skeleton Inspector & debug overlay.
+ */
+struct SkeletonInspectorData {
+    std::string skeletonPath;
+    std::string name;
+    std::vector<std::string> jointNames;
+    std::vector<int32_t> jointParents;              ///< Parent joint index per joint (-1 for root joints)
+    std::vector<glm::mat4> animatedWorldTransforms; ///< Stage-canonical (Y-up, meters) joint world transforms
+    uint32_t jointCount = 0;
+};
+
+/**
+ * @brief GPU compute skinning vertex & joint matrix palette data for a skinned prototype Mesh.
+ *
+ * Rest geometry arrays (`restPositions`, `restNormals`, `restTangents`, `jointIndices`, `jointWeights`)
+ * align 1:1 with `Scene::getPrototypes()[prototypeId]` vertices.
+ *
+ * `skinningMatrices` holds per-frame animated `S_j * geomBindTransform` in the mesh's local joint
+ * order (computed via `UsdSkelSkeletonQuery::ComputeSkinningTransforms` and remapped via any
+ * `skel:joints` mapper), so GPU LBS simply computes:
+ *   mat4 M = w.x * skinningMatrices[i.x] + w.y * skinningMatrices[i.y]
+ *          + w.z * skinningMatrices[i.z] + w.w * skinningMatrices[i.w];
+ *   vec3 pos = (M * vec4(restPos, 1.0)).xyz;
+ */
+struct GpuSkinnedMeshData {
+    int32_t prototypeId = -1;
+    uint32_t meshIndex = 0;
+    uint32_t skeletonIndex = 0;
+    std::string primPath;
+    std::string skeletonPath;
+
+    std::vector<glm::vec3> restPositions;
+    std::vector<glm::vec3> restNormals;
+    std::vector<glm::vec4> restTangents;
+    std::vector<glm::uvec4> jointIndices;
+    std::vector<glm::vec4> jointWeights;
+
+    glm::mat4 geomBindTransform{1.0f};
+    std::vector<glm::mat4> skinningMatrices;
 };
 
 /**
@@ -122,6 +191,7 @@ struct MeshData {
     bool isPointInstance = false;
     bool isEmissive = false;
     bool isSkinned = false;
+    bool visible = true;
 
     // Accessor helpers matching Mesh interface
     const std::vector<glm::vec3>& getVertices() const { return vertices; }
@@ -197,6 +267,22 @@ public:
     const std::vector<SkelInfo>& getSkeletons() const { return m_skeletons; }
     size_t getSkeletonCount() const { return m_skeletons.size(); }
 
+    // Volumetric media (UsdVolVolume + UsdVolOpenVDBAsset)
+    const std::vector<SceneVolume>& getVolumes() const { return m_volumes; }
+    size_t getVolumeCount() const { return m_volumes.size(); }
+
+    // Scene Hierarchy Outliner & VariantSets (pure STL — no <pxr/...> needed by UI/App)
+    const std::vector<SceneHierarchyNode>& getHierarchy() const { return m_hierarchy; }
+    const std::vector<SceneVariantSetInfo>& getVariantSets() const { return m_variantSets; }
+    bool setPrimVisible(const std::string& primPath, bool visible);
+    bool isPrimVisible(const std::string& primPath) const;
+
+    // Skeleton Inspector & GPU Compute Skinning Palette Data
+    const std::vector<SkeletonInspectorData>& getSkeletonInspectors() const { return m_skeletonInspectors; }
+    const std::vector<GpuSkinnedMeshData>& getGpuSkinnedMeshes() const { return m_gpuSkinnedMeshes; }
+    void setGpuSkinningEnabled(bool enabled);
+    bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
+
     /**
      * @brief Look up raw bytes for an embedded USD asset (e.g., textures packaged inside `.usdz`).
      * @return Pointer to raw asset bytes if cached, or nullptr for regular filesystem paths.
@@ -215,6 +301,7 @@ public:
     const UsdMaterialData* findMaterialByPath(const std::string& primPath) const;
     const SceneLight* findLightByPath(const std::string& primPath) const;
     const SceneCamera* findCameraByPath(const std::string& primPath) const;
+    const SceneVolume* findVolumeByPath(const std::string& primPath) const;
 
     // Composition controls (automatically re-extract scene and bump revision counters)
     bool setVariantSelection(const std::string& primPath,
@@ -255,9 +342,13 @@ private:
 
     bool extractSceneAtTimeCode(double timeCode);
     void recomputeSceneBounds();
+    bool refreshHierarchyVisibility();
+    void applyCpuSkinningAtTimeCode(double timeCode);
+    void restoreRestPoseForSkinnedMeshes();
 
     std::string m_filePath;
     bool m_loaded = false;
+    bool m_gpuSkinningEnabled = false;
 
     std::vector<MeshData> m_meshes;
     std::vector<Mesh> m_prototypes;
@@ -266,6 +357,11 @@ private:
     std::vector<SceneLight> m_lights;
     std::vector<SceneCamera> m_cameras;
     std::vector<SkelInfo> m_skeletons;
+    std::vector<SceneVolume> m_volumes;
+    std::vector<SceneHierarchyNode> m_hierarchy;
+    std::vector<SceneVariantSetInfo> m_variantSets;
+    std::vector<SkeletonInspectorData> m_skeletonInspectors;
+    std::vector<GpuSkinnedMeshData> m_gpuSkinnedMeshes;
     std::unordered_map<std::string, std::vector<uint8_t>> m_embeddedAssets;
 
     usd_vk::Bounds m_bounds;

@@ -4,6 +4,7 @@
 #include "usd/material_extractor.hpp"
 #include "usd/mesh_extractor.hpp"
 #include "usd/stage.hpp"
+#include "usd/volume_extractor.hpp"
 
 #include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/matrix4d.h>
@@ -22,10 +23,12 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/timeCode.h>
+#include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
+#include <pxr/usd/usdGeom/points.h>
 #include <pxr/usd/usdGeom/primvar.h>
 #include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/tokens.h>
@@ -45,6 +48,8 @@
 #include <pxr/usd/usdSkel/skeleton.h>
 #include <pxr/usd/usdSkel/skeletonQuery.h>
 #include <pxr/usd/usdSkel/skinningQuery.h>
+#include <pxr/usd/usdSkel/topology.h>
+#include <pxr/usd/usdVol/volume.h>
 
 #include <algorithm>
 #include <cmath>
@@ -334,6 +339,30 @@ MeshData buildMeshDataFromPrototype(const Mesh& proto,
     return md;
 }
 
+std::vector<glm::mat4> computeMeshSkinningMatrices(const pxr::VtMatrix4dArray& skelSkinXforms,
+                                                   const pxr::UsdSkelSkinningQuery& skinningQuery,
+                                                   const glm::mat4& geomBindTransform) {
+    if (skelSkinXforms.empty()) {
+        return {};
+    }
+
+    pxr::VtMatrix4dArray effectiveXforms = skelSkinXforms;
+    const pxr::UsdSkelAnimMapperRefPtr& mapper = skinningQuery.GetJointMapper();
+    if (mapper && !mapper->IsIdentity() && !mapper->IsNull()) {
+        pxr::VtMatrix4dArray remapped;
+        if (mapper->RemapTransforms(skelSkinXforms, &remapped) && !remapped.empty()) {
+            effectiveXforms = std::move(remapped);
+        }
+    }
+
+    std::vector<glm::mat4> result;
+    result.reserve(effectiveXforms.size());
+    for (const pxr::GfMatrix4d& sm : effectiveXforms) {
+        result.push_back(gfMatrixToGlm(sm) * geomBindTransform);
+    }
+    return result;
+}
+
 } // namespace
 
 struct Scene::Impl {
@@ -378,9 +407,15 @@ struct Scene::Impl {
         pxr::SdfPath primPath;
     };
 
+    struct VolumeBinding {
+        uint32_t volumeIndex = 0;
+        pxr::SdfPath primPath;
+    };
+
     struct SkinnedMeshBinding {
         uint32_t meshIndex = 0;
         uint32_t skeletonIndex = 0;
+        uint32_t gpuSkinnedIndex = 0;
         int32_t prototypeId = -1;
         pxr::SdfPath meshPath;
         pxr::UsdSkelSkinningQuery skinningQuery;
@@ -403,8 +438,12 @@ struct Scene::Impl {
     std::vector<PointInstancerBinding> pointInstancers;
     std::vector<LightBinding> lightBindings;
     std::vector<CameraBinding> cameraBindings;
+    std::vector<VolumeBinding> volumeBindings;
     std::vector<SkeletonBinding> skeletonBindings;
     std::vector<SkinnedMeshBinding> skinnedMeshBindings;
+    std::unordered_map<std::string, int32_t> hierarchyPathToIndex;
+    std::vector<bool> hierarchyLocalVisible;
+    std::unordered_map<std::string, bool> primVisibilityOverrides;
 
     void clearBindings() {
         skelCache.Clear();
@@ -412,8 +451,11 @@ struct Scene::Impl {
         pointInstancers.clear();
         lightBindings.clear();
         cameraBindings.clear();
+        volumeBindings.clear();
         skeletonBindings.clear();
         skinnedMeshBindings.clear();
+        hierarchyPathToIndex.clear();
+        hierarchyLocalVisible.clear();
         stageRootTransform = glm::mat4(1.0f);
         metersPerUnit = 1.0;
     }
@@ -436,10 +478,16 @@ void Scene::clear() {
     m_lights.clear();
     m_cameras.clear();
     m_skeletons.clear();
+    m_volumes.clear();
+    m_hierarchy.clear();
+    m_variantSets.clear();
+    m_skeletonInspectors.clear();
+    m_gpuSkinnedMeshes.clear();
     m_embeddedAssets.clear();
 
     if (m_impl) {
         m_impl->clearBindings();
+        m_impl->primVisibilityOverrides.clear();
     }
     if (m_stage) {
         m_stage->unload();
@@ -489,7 +537,7 @@ bool Scene::load(const std::string& filePath, bool loadPayloads) {
     ++m_transformRevision;
     ++m_revision;
 
-    usd_vk::Logger::info("Scene loaded '{}': {} meshes ({} prototypes, {} instances), {} materials, {} lights, {} cameras, {} skeletons",
+    usd_vk::Logger::info("Scene loaded '{}': {} meshes ({} prototypes, {} instances), {} materials, {} lights, {} cameras, {} skeletons, {} volumes",
                          m_filePath,
                          m_meshes.size(),
                          m_prototypes.size(),
@@ -497,7 +545,8 @@ bool Scene::load(const std::string& filePath, bool loadPayloads) {
                          m_materials.size(),
                          m_lights.size(),
                          m_cameras.size(),
-                         m_skeletons.size());
+                         m_skeletons.size(),
+                         m_volumes.size());
     return true;
 }
 
@@ -582,6 +631,212 @@ const SceneCamera* Scene::findCameraByPath(const std::string& primPath) const {
     return nullptr;
 }
 
+const SceneVolume* Scene::findVolumeByPath(const std::string& primPath) const {
+    for (const auto& vol : m_volumes) {
+        if (vol.primPath == primPath) {
+            return &vol;
+        }
+    }
+    return nullptr;
+}
+
+bool Scene::setPrimVisible(const std::string& primPath, bool visible) {
+    if (!m_loaded || !m_impl) {
+        return false;
+    }
+    const auto it = m_impl->hierarchyPathToIndex.find(primPath);
+    if (it == m_impl->hierarchyPathToIndex.end()) {
+        return false;
+    }
+
+    const size_t idx = static_cast<size_t>(it->second);
+    if (idx >= m_impl->hierarchyLocalVisible.size()) {
+        return false;
+    }
+
+    m_impl->hierarchyLocalVisible[idx] = visible;
+    m_impl->primVisibilityOverrides[primPath] = visible;
+
+    if (refreshHierarchyVisibility()) {
+        recomputeSceneBounds();
+        ++m_transformRevision;
+        ++m_revision;
+    }
+    return true;
+}
+
+bool Scene::isPrimVisible(const std::string& primPath) const {
+    if (!m_impl) {
+        return false;
+    }
+    const auto it = m_impl->hierarchyPathToIndex.find(primPath);
+    if (it == m_impl->hierarchyPathToIndex.end()) {
+        return false;
+    }
+    const size_t idx = static_cast<size_t>(it->second);
+    return (idx < m_hierarchy.size()) ? m_hierarchy[idx].visible : false;
+}
+
+bool Scene::refreshHierarchyVisibility() {
+    if (!m_impl) {
+        return false;
+    }
+
+    bool anyChanged = false;
+    for (size_t i = 0; i < m_hierarchy.size() && i < m_impl->hierarchyLocalVisible.size(); ++i) {
+        SceneHierarchyNode& node = m_hierarchy[i];
+        const bool parentVis = (node.parentIndex >= 0 &&
+                                static_cast<size_t>(node.parentIndex) < m_hierarchy.size())
+                                   ? m_hierarchy[static_cast<size_t>(node.parentIndex)].visible
+                                   : true;
+        const bool effectiveVis = parentVis && m_impl->hierarchyLocalVisible[i];
+        if (node.visible != effectiveVis) {
+            node.visible = effectiveVis;
+            anyChanged = true;
+        }
+
+        for (uint32_t mIdx : node.meshIndices) {
+            if (mIdx < m_meshes.size() && m_meshes[mIdx].visible != effectiveVis) {
+                m_meshes[mIdx].visible = effectiveVis;
+                anyChanged = true;
+            }
+            if (mIdx < m_instances.size() && m_instances[mIdx].visible != effectiveVis) {
+                m_instances[mIdx].visible = effectiveVis;
+                anyChanged = true;
+            }
+        }
+    }
+
+    for (auto& vol : m_volumes) {
+        const auto it = m_impl->hierarchyPathToIndex.find(vol.primPath);
+        if (it != m_impl->hierarchyPathToIndex.end()) {
+            const size_t idx = static_cast<size_t>(it->second);
+            if (idx < m_hierarchy.size() && vol.visible != m_hierarchy[idx].visible) {
+                vol.visible = m_hierarchy[idx].visible;
+                anyChanged = true;
+            }
+        }
+    }
+
+    return anyChanged;
+}
+
+void Scene::setGpuSkinningEnabled(bool enabled) {
+    if (m_gpuSkinningEnabled == enabled) {
+        return;
+    }
+    m_gpuSkinningEnabled = enabled;
+
+    if (!m_loaded || m_gpuSkinnedMeshes.empty()) {
+        return;
+    }
+
+    if (m_gpuSkinningEnabled) {
+        restoreRestPoseForSkinnedMeshes();
+    } else {
+        applyCpuSkinningAtTimeCode(m_currentTimeCode);
+    }
+
+    recomputeSceneBounds();
+    ++m_geometryRevision;
+    ++m_transformRevision;
+    ++m_revision;
+}
+
+void Scene::restoreRestPoseForSkinnedMeshes() {
+    for (const auto& gpuData : m_gpuSkinnedMeshes) {
+        if (gpuData.meshIndex >= m_meshes.size() ||
+            gpuData.prototypeId < 0 ||
+            static_cast<size_t>(gpuData.prototypeId) >= m_prototypes.size()) {
+            continue;
+        }
+
+        MeshData& md = m_meshes[gpuData.meshIndex];
+        Mesh& proto = m_prototypes[static_cast<size_t>(gpuData.prototypeId)];
+
+        md.vertices = gpuData.restPositions;
+        md.normals = gpuData.restNormals;
+        md.tangents = gpuData.restTangents;
+
+        proto.setVertices(gpuData.restPositions);
+        proto.setNormals(gpuData.restNormals);
+        proto.setTangents(gpuData.restTangents);
+        proto.computeBounds();
+
+        md.localBounds = proto.getLocalBounds();
+        md.worldBounds = transformBounds(md.localBounds, md.transform);
+        if (gpuData.meshIndex < m_instances.size()) {
+            m_instances[gpuData.meshIndex].worldBounds = md.worldBounds;
+        }
+    }
+}
+
+void Scene::applyCpuSkinningAtTimeCode(double timeCode) {
+    if (!m_impl) {
+        return;
+    }
+
+    const pxr::UsdTimeCode tc(timeCode);
+    for (const auto& smb : m_impl->skinnedMeshBindings) {
+        if (smb.skeletonIndex >= m_impl->skeletonBindings.size() ||
+            smb.meshIndex >= m_meshes.size() ||
+            smb.prototypeId < 0 ||
+            static_cast<size_t>(smb.prototypeId) >= m_prototypes.size()) {
+            continue;
+        }
+        const auto& skelBinding = m_impl->skeletonBindings[smb.skeletonIndex];
+        pxr::VtMatrix4dArray skinXforms;
+        if (!skelBinding.skelQuery.ComputeSkinningTransforms(&skinXforms, tc) || skinXforms.empty()) {
+            continue;
+        }
+
+        pxr::VtVec3fArray skinnedPts = smb.restPoints;
+        if (smb.skinningQuery.ComputeSkinnedPoints(skinXforms, &skinnedPts, tc)) {
+            auto& md = m_meshes[smb.meshIndex];
+            auto& proto = m_prototypes[static_cast<size_t>(smb.prototypeId)];
+            const auto& ptMap = proto.getOriginalPointIndices();
+            for (size_t v = 0; v < md.vertices.size() && v < ptMap.size(); ++v) {
+                const uint32_t origIdx = ptMap[v];
+                if (origIdx < skinnedPts.size()) {
+                    const pxr::GfVec3f& p = skinnedPts[origIdx];
+                    md.vertices[v] = glm::vec3(p[0], p[1], p[2]);
+                }
+            }
+            proto.setVertices(md.vertices);
+
+            bool normalsUpdated = false;
+            if (smb.hasRestNormals) {
+                pxr::VtVec3fArray skinnedNormals = smb.restNormals;
+                if (smb.skinningQuery.ComputeSkinnedNormals(skinXforms, &skinnedNormals, tc)) {
+                    for (size_t v = 0; v < md.normals.size() && v < ptMap.size(); ++v) {
+                        const uint32_t origIdx = ptMap[v];
+                        if (origIdx < skinnedNormals.size()) {
+                            const pxr::GfVec3f& n = skinnedNormals[origIdx];
+                            glm::vec3 nv(n[0], n[1], n[2]);
+                            const float len = glm::length(nv);
+                            md.normals[v] = (len > 1e-6f) ? (nv / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+                        }
+                    }
+                    proto.setNormals(md.normals);
+                    normalsUpdated = true;
+                }
+            }
+            if (!normalsUpdated) {
+                proto.computeNormals();
+                md.normals = proto.getNormals();
+            }
+            proto.computeTangents();
+            md.tangents = proto.getTangents();
+            proto.computeBounds();
+            md.localBounds = proto.getLocalBounds();
+            md.worldBounds = transformBounds(md.localBounds, md.transform);
+            if (smb.meshIndex < m_instances.size()) {
+                m_instances[smb.meshIndex].worldBounds = md.worldBounds;
+            }
+        }
+    }
+}
+
 bool Scene::extractSceneAtTimeCode(double timeCode) {
     if (!m_stage || !m_stage->isValid()) {
         return false;
@@ -599,6 +854,11 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     m_lights.clear();
     m_cameras.clear();
     m_skeletons.clear();
+    m_volumes.clear();
+    m_hierarchy.clear();
+    m_variantSets.clear();
+    m_skeletonInspectors.clear();
+    m_gpuSkinnedMeshes.clear();
     m_embeddedAssets.clear();
     m_impl->clearBindings();
 
@@ -658,6 +918,50 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         protoPathToId.emplace(key, protoId);
         return protoId;
     };
+
+    auto getOrExtractCurvesPrototype = [&](const pxr::UsdGeomBasisCurves& usdCurves,
+                                           const pxr::UsdPrim& bindingPrim) -> int32_t {
+        const std::string key = usdCurves.GetPrim().GetPath().GetString();
+        auto it = protoPathToId.find(key);
+        if (it != protoPathToId.end()) {
+            return it->second;
+        }
+
+        Mesh protoMesh;
+        if (!MeshExtractor::extractBasisCurves(usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim)) {
+            return -1;
+        }
+
+        const int32_t protoId = static_cast<int32_t>(m_prototypes.size());
+        protoMesh.setPrototypeId(protoId);
+        protoMesh.setPrototypePath(key);
+        m_prototypes.push_back(std::move(protoMesh));
+        protoPathToId.emplace(key, protoId);
+        return protoId;
+    };
+
+    auto getOrExtractPointsPrototype = [&](const pxr::UsdGeomPoints& usdPoints,
+                                           const pxr::UsdPrim& bindingPrim) -> int32_t {
+        const std::string key = usdPoints.GetPrim().GetPath().GetString();
+        auto it = protoPathToId.find(key);
+        if (it != protoPathToId.end()) {
+            return it->second;
+        }
+
+        Mesh protoMesh;
+        if (!MeshExtractor::extractPoints(usdPoints, protoMesh, tc, resolveOrAddMaterial, bindingPrim)) {
+            return -1;
+        }
+
+        const int32_t protoId = static_cast<int32_t>(m_prototypes.size());
+        protoMesh.setPrototypeId(protoId);
+        protoMesh.setPrototypePath(key);
+        m_prototypes.push_back(std::move(protoMesh));
+        protoPathToId.emplace(key, protoId);
+        return protoId;
+    };
+
+    std::unordered_map<std::string, std::vector<uint32_t>> primPathToMeshIndices;
 
     // Resolve per-proxy material & subset bindings when an instance reuses an existing prototype
     auto resolveInstanceMaterials = [&](const pxr::UsdPrim& queryPrim,
@@ -841,6 +1145,18 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         m_impl->cameraBindings.push_back(Impl::CameraBinding{camIdx, prim.GetPath()});
     };
 
+    auto extractVolumePrim = [&](const pxr::UsdPrim& prim) {
+        const pxr::UsdVolVolume usdVol(prim);
+        const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
+        SceneVolume vol;
+        if (!VolumeExtractor::extract(usdVol, vol, worldXf, tc)) {
+            return;
+        }
+        const uint32_t volIdx = static_cast<uint32_t>(m_volumes.size());
+        m_volumes.push_back(std::move(vol));
+        m_impl->volumeBindings.push_back(Impl::VolumeBinding{volIdx, prim.GetPath()});
+    };
+
     // Pre-pass: discover UsdSkelRoot prims and index bound skinned mesh paths
     std::unordered_map<std::string, std::pair<uint32_t, pxr::UsdSkelSkinningQuery>> skinnedMeshLookup;
     std::unordered_map<std::string, uint32_t> skeletonPathToIndex;
@@ -903,6 +1219,22 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 }
 
                 m_skeletons.push_back(std::move(info));
+
+                // Populate pure-STL SkeletonInspectorData (with parent indices via UsdSkelTopology)
+                const SkelInfo& storedInfo = m_skeletons.back();
+                SkeletonInspectorData insp;
+                insp.skeletonPath = storedInfo.skeletonPath;
+                insp.name = storedInfo.name;
+                insp.jointNames = storedInfo.jointNames;
+                insp.jointCount = static_cast<uint32_t>(storedInfo.jointNames.size());
+                insp.animatedWorldTransforms = storedInfo.jointWorldTransforms;
+                const pxr::UsdSkelTopology& topo = skelQuery.GetTopology();
+                insp.jointParents.resize(insp.jointCount, -1);
+                for (uint32_t j = 0; j < insp.jointCount; ++j) {
+                    insp.jointParents[j] = (j < topo.size()) ? static_cast<int32_t>(topo.GetParent(j)) : -1;
+                }
+                m_skeletonInspectors.push_back(std::move(insp));
+
                 skeletonPathToIndex.emplace(skelPath, skelIdx);
                 m_impl->skeletonBindings.push_back(Impl::SkeletonBinding{
                     skelIdx, skel.GetPrim().GetPath(), skelQuery
@@ -977,6 +1309,59 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{
                         meshIdx, proxyPrim.GetPath()
                     });
+                    primPathToMeshIndices[proxyPrim.GetPath().GetString()].push_back(meshIdx);
+                } else if (proxyPrim.IsA<pxr::UsdGeomBasisCurves>()) {
+                    const pxr::UsdPrim protoCurvesPrim = proxyPrim.GetPrimInPrototype();
+                    const pxr::UsdGeomBasisCurves protoCurves(protoCurvesPrim.IsValid() ? protoCurvesPrim : proxyPrim);
+                    const int32_t protoId = getOrExtractCurvesPrototype(protoCurves, proxyPrim);
+                    if (protoId < 0) {
+                        continue;
+                    }
+
+                    int32_t matIdx = -1;
+                    std::string matPath;
+                    std::vector<SubMesh> subMeshes;
+                    resolveInstanceMaterials(proxyPrim,
+                                             m_prototypes[static_cast<size_t>(protoId)],
+                                             matIdx, matPath, subMeshes);
+
+                    const glm::mat4 worldXf =
+                        stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(proxyPrim));
+                    const uint32_t meshIdx = emitMeshInstance(
+                        protoId, worldXf,
+                        proxyPrim.GetPath().GetString(), proxyPrim.GetName().GetString(),
+                        matIdx, matPath, subMeshes,
+                        true, false, -1, false
+                    );
+                    m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, proxyPrim.GetPath()});
+                    primPathToMeshIndices[proxyPrim.GetPath().GetString()].push_back(meshIdx);
+                } else if (proxyPrim.IsA<pxr::UsdGeomPoints>()) {
+                    const pxr::UsdPrim protoPtsPrim = proxyPrim.GetPrimInPrototype();
+                    const pxr::UsdGeomPoints protoPts(protoPtsPrim.IsValid() ? protoPtsPrim : proxyPrim);
+                    const int32_t protoId = getOrExtractPointsPrototype(protoPts, proxyPrim);
+                    if (protoId < 0) {
+                        continue;
+                    }
+
+                    int32_t matIdx = -1;
+                    std::string matPath;
+                    std::vector<SubMesh> subMeshes;
+                    resolveInstanceMaterials(proxyPrim,
+                                             m_prototypes[static_cast<size_t>(protoId)],
+                                             matIdx, matPath, subMeshes);
+
+                    const glm::mat4 worldXf =
+                        stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(proxyPrim));
+                    const uint32_t meshIdx = emitMeshInstance(
+                        protoId, worldXf,
+                        proxyPrim.GetPath().GetString(), proxyPrim.GetName().GetString(),
+                        matIdx, matPath, subMeshes,
+                        true, false, -1, false
+                    );
+                    m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, proxyPrim.GetPath()});
+                    primPathToMeshIndices[proxyPrim.GetPath().GetString()].push_back(meshIdx);
+                } else if (proxyPrim.IsA<pxr::UsdVolVolume>()) {
+                    extractVolumePrim(proxyPrim);
                 } else if (isUsdLuxLightPrim(proxyPrim)) {
                     extractLightPrim(proxyPrim);
                 } else if (proxyPrim.IsA<pxr::UsdGeomCamera>()) {
@@ -1023,7 +1408,10 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     pxr::UsdPrimRange protoRange(protoRoot, pxr::UsdTraverseInstanceProxies());
                     for (auto prIt = protoRange.begin(); prIt != protoRange.end(); ++prIt) {
                         const pxr::UsdPrim& pmPrim = *prIt;
-                        if (!pmPrim.IsA<pxr::UsdGeomMesh>()) {
+                        const bool isMesh = pmPrim.IsA<pxr::UsdGeomMesh>();
+                        const bool isCurves = pmPrim.IsA<pxr::UsdGeomBasisCurves>();
+                        const bool isPoints = pmPrim.IsA<pxr::UsdGeomPoints>();
+                        if (!isMesh && !isCurves && !isPoints) {
                             continue;
                         }
 
@@ -1032,7 +1420,14 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                                 ? pmPrim.GetPrimInPrototype()
                                 : pmPrim;
 
-                        const int32_t protoId = getOrExtractPrototype(pxr::UsdGeomMesh(geomSource), pmPrim);
+                        int32_t protoId = -1;
+                        if (isMesh) {
+                            protoId = getOrExtractPrototype(pxr::UsdGeomMesh(geomSource), pmPrim);
+                        } else if (isCurves) {
+                            protoId = getOrExtractCurvesPrototype(pxr::UsdGeomBasisCurves(geomSource), pmPrim);
+                        } else if (isPoints) {
+                            protoId = getOrExtractPointsPrototype(pxr::UsdGeomPoints(geomSource), pmPrim);
+                        }
                         if (protoId < 0) {
                             continue;
                         }
@@ -1108,6 +1503,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         piBinding.slots.push_back(Impl::PointInstancerInstanceSlot{
                             meshIdx, instIdx, static_cast<size_t>(pGroupIdx), eIdx
                         });
+                        primPathToMeshIndices[instancerPathStr].push_back(meshIdx);
                     }
                 }
 
@@ -1156,18 +1552,168 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
             );
 
             m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, xformPrim.GetPath()});
+            primPathToMeshIndices[primPathStr].push_back(meshIdx);
 
             if (isSkinned) {
+                const uint32_t skelIdx = skelMatch->second.first;
+                const pxr::UsdSkelSkinningQuery& sq = skelMatch->second.second;
+
                 Impl::SkinnedMeshBinding smb;
                 smb.meshIndex = meshIdx;
-                smb.skeletonIndex = skelMatch->second.first;
+                smb.skeletonIndex = skelIdx;
                 smb.prototypeId = protoId;
                 smb.meshPath = prim.GetPath();
-                smb.skinningQuery = skelMatch->second.second;
+                smb.skinningQuery = sq;
                 usdMesh.GetPointsAttr().Get(&smb.restPoints, pxr::UsdTimeCode::Default());
                 smb.hasRestNormals = extractRestVertexNormals(usdMesh, smb.restPoints.size(), smb.restNormals);
+
+                // Build GPU Compute Skinning rest geometry & 4-bone influence payload BEFORE CPU skinning mutates proto
+                GpuSkinnedMeshData gpuData;
+                gpuData.prototypeId = protoId;
+                gpuData.meshIndex = meshIdx;
+                gpuData.skeletonIndex = skelIdx;
+                gpuData.primPath = primPathStr;
+                gpuData.skeletonPath = m_skeletons[skelIdx].skeletonPath;
+
+                const Mesh& restProto = m_prototypes[static_cast<size_t>(protoId)];
+                gpuData.restPositions = restProto.getVertices();
+                gpuData.restNormals = restProto.getNormals();
+                gpuData.restTangents = restProto.getTangents();
+                gpuData.geomBindTransform = gfMatrixToGlm(sq.GetGeomBindTransform(tc));
+
+                const size_t restPtCount = smb.restPoints.size();
+                pxr::VtIntArray rawIndices;
+                pxr::VtFloatArray rawWeights;
+                const int numInfPerPt = std::max(sq.GetNumInfluencesPerComponent(), 1);
+                const bool hasInfluences =
+                    restPtCount > 0 &&
+                    sq.ComputeVaryingJointInfluences(restPtCount, &rawIndices, &rawWeights, tc) &&
+                    rawIndices.size() == restPtCount * static_cast<size_t>(numInfPerPt) &&
+                    rawWeights.size() == restPtCount * static_cast<size_t>(numInfPerPt);
+
+                const size_t vertCount = restProto.getVertexCount();
+                const auto& ptMap = restProto.getOriginalPointIndices();
+                gpuData.jointIndices.assign(vertCount, glm::uvec4(0u));
+                gpuData.jointWeights.assign(vertCount, glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
+
+                if (hasInfluences) {
+                    std::vector<std::pair<float, uint32_t>> infs;
+                    for (size_t v = 0; v < vertCount; ++v) {
+                        const size_t ptIdx = (v < ptMap.size()) ? static_cast<size_t>(ptMap[v]) : v;
+                        if (ptIdx >= restPtCount) {
+                            continue;
+                        }
+                        const size_t base = ptIdx * static_cast<size_t>(numInfPerPt);
+                        infs.clear();
+                        for (int k = 0; k < numInfPerPt; ++k) {
+                            const int jIdx = rawIndices[base + static_cast<size_t>(k)];
+                            const float w = rawWeights[base + static_cast<size_t>(k)];
+                            if (jIdx >= 0 && std::isfinite(w) && w > 0.0f) {
+                                infs.emplace_back(w, static_cast<uint32_t>(jIdx));
+                            }
+                        }
+                        if (infs.size() > 4) {
+                            std::sort(infs.begin(), infs.end(),
+                                      [](const auto& a, const auto& b) { return a.first > b.first; });
+                            infs.resize(4);
+                        }
+
+                        glm::uvec4 packedIdx(0u);
+                        glm::vec4 packedW(0.0f);
+                        float wSum = 0.0f;
+                        for (size_t k = 0; k < infs.size(); ++k) {
+                            packedIdx[static_cast<glm::length_t>(k)] = infs[k].second;
+                            packedW[static_cast<glm::length_t>(k)] = infs[k].first;
+                            wSum += infs[k].first;
+                        }
+                        if (wSum > 1e-6f && numInfPerPt > 4) {
+                            packedW /= wSum;
+                        } else if (wSum <= 1e-6f) {
+                            packedIdx = glm::uvec4(0u);
+                            packedW = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                        }
+                        gpuData.jointIndices[v] = packedIdx;
+                        gpuData.jointWeights[v] = packedW;
+                    }
+                }
+
+                // Populate initial animated skinning matrix palette
+                pxr::VtMatrix4dArray initSkinXforms;
+                if (m_impl->skeletonBindings[skelIdx].skelQuery.ComputeSkinningTransforms(&initSkinXforms, tc)) {
+                    gpuData.skinningMatrices = computeMeshSkinningMatrices(
+                        initSkinXforms, sq, gpuData.geomBindTransform);
+                }
+
+                smb.gpuSkinnedIndex = static_cast<uint32_t>(m_gpuSkinnedMeshes.size());
+                m_gpuSkinnedMeshes.push_back(std::move(gpuData));
                 m_impl->skinnedMeshBindings.push_back(std::move(smb));
             }
+            continue;
+        }
+
+        // 3b. UsdGeomBasisCurves (hair/fur/grass tubular tessellation)
+        if (prim.IsA<pxr::UsdGeomBasisCurves>()) {
+            const pxr::UsdGeomBasisCurves usdCurves(prim);
+            const int32_t protoId = getOrExtractCurvesPrototype(usdCurves, prim);
+            if (protoId < 0) {
+                continue;
+            }
+
+            const std::string primPathStr = prim.GetPath().GetString();
+            const Mesh& proto = m_prototypes[static_cast<size_t>(protoId)];
+            const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
+
+            const uint32_t meshIdx = emitMeshInstance(
+                protoId,
+                worldXf,
+                primPathStr,
+                prim.GetName().GetString(),
+                proto.getMaterialIndex(),
+                proto.getMaterialPath(),
+                proto.getSubMeshes(),
+                false,
+                false,
+                -1,
+                false
+            );
+            m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, prim.GetPath()});
+            primPathToMeshIndices[primPathStr].push_back(meshIdx);
+            continue;
+        }
+
+        // 3c. UsdGeomPoints (point cloud icosahedron splat tessellation)
+        if (prim.IsA<pxr::UsdGeomPoints>()) {
+            const pxr::UsdGeomPoints usdPoints(prim);
+            const int32_t protoId = getOrExtractPointsPrototype(usdPoints, prim);
+            if (protoId < 0) {
+                continue;
+            }
+
+            const std::string primPathStr = prim.GetPath().GetString();
+            const Mesh& proto = m_prototypes[static_cast<size_t>(protoId)];
+            const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
+
+            const uint32_t meshIdx = emitMeshInstance(
+                protoId,
+                worldXf,
+                primPathStr,
+                prim.GetName().GetString(),
+                proto.getMaterialIndex(),
+                proto.getMaterialPath(),
+                proto.getSubMeshes(),
+                false,
+                false,
+                -1,
+                false
+            );
+            m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, prim.GetPath()});
+            primPathToMeshIndices[primPathStr].push_back(meshIdx);
+            continue;
+        }
+
+        // 3d. UsdVolVolume (3D volumetric cloud/fog/plume)
+        if (prim.IsA<pxr::UsdVolVolume>()) {
+            extractVolumePrim(prim);
             continue;
         }
 
@@ -1184,61 +1730,117 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         }
     }
 
-    // Apply initial skinning deformation at the extraction timeCode
-    for (const auto& smb : m_impl->skinnedMeshBindings) {
-        if (smb.skeletonIndex >= m_impl->skeletonBindings.size() || smb.meshIndex >= m_meshes.size()) {
+    // Apply initial CPU skinning deformation when GPU skinning is disabled
+    if (!m_gpuSkinningEnabled) {
+        applyCpuSkinningAtTimeCode(timeCode);
+    }
+
+    // Collect pure-STL USD VariantSets across stage
+    for (const pxr::UsdPrim& prim : rawStage->Traverse()) {
+        if (!prim.HasVariantSets()) {
             continue;
         }
-        const auto& skelBinding = m_impl->skeletonBindings[smb.skeletonIndex];
-        pxr::VtMatrix4dArray skinXforms;
-        if (!skelBinding.skelQuery.ComputeSkinningTransforms(&skinXforms, tc) || skinXforms.empty()) {
-            continue;
-        }
-
-        pxr::VtVec3fArray skinnedPts = smb.restPoints;
-        if (smb.skinningQuery.ComputeSkinnedPoints(skinXforms, &skinnedPts, tc)) {
-            auto& md = m_meshes[smb.meshIndex];
-            auto& proto = m_prototypes[static_cast<size_t>(smb.prototypeId)];
-            const auto& ptMap = proto.getOriginalPointIndices();
-            for (size_t v = 0; v < md.vertices.size() && v < ptMap.size(); ++v) {
-                const uint32_t origIdx = ptMap[v];
-                if (origIdx < skinnedPts.size()) {
-                    const pxr::GfVec3f& p = skinnedPts[origIdx];
-                    md.vertices[v] = glm::vec3(p[0], p[1], p[2]);
-                }
+        const std::string primPathStr = prim.GetPath().GetString();
+        for (const std::string& setName : m_stage->getVariantSetNames(primPathStr)) {
+            SceneVariantSetInfo vInfo;
+            vInfo.primPath = primPathStr;
+            vInfo.variantSetName = setName;
+            vInfo.variants = m_stage->getVariantNames(primPathStr, setName);
+            vInfo.currentSelection = m_stage->getVariantSelection(primPathStr, setName);
+            if (!vInfo.variants.empty()) {
+                m_variantSets.push_back(std::move(vInfo));
             }
-            proto.setVertices(md.vertices);
-
-            bool normalsUpdated = false;
-            if (smb.hasRestNormals) {
-                pxr::VtVec3fArray skinnedNormals = smb.restNormals;
-                if (smb.skinningQuery.ComputeSkinnedNormals(skinXforms, &skinnedNormals, tc)) {
-                    for (size_t v = 0; v < md.normals.size() && v < ptMap.size(); ++v) {
-                        const uint32_t origIdx = ptMap[v];
-                        if (origIdx < skinnedNormals.size()) {
-                            const pxr::GfVec3f& n = skinnedNormals[origIdx];
-                            glm::vec3 nv(n[0], n[1], n[2]);
-                            const float len = glm::length(nv);
-                            md.normals[v] = (len > 1e-6f) ? (nv / len) : glm::vec3(0.0f, 1.0f, 0.0f);
-                        }
-                    }
-                    proto.setNormals(md.normals);
-                    normalsUpdated = true;
-                }
-            }
-            if (!normalsUpdated) {
-                proto.computeNormals();
-                md.normals = proto.getNormals();
-            }
-            proto.computeTangents();
-            md.tangents = proto.getTangents();
-            proto.computeBounds();
-            md.localBounds = proto.getLocalBounds();
-            md.worldBounds = transformBounds(md.localBounds, md.transform);
-            m_instances[smb.meshIndex].worldBounds = md.worldBounds;
         }
     }
 
+    // Build pure-STL SceneHierarchyNode tree (with parent/child links, meshIndices, bounds & visibility)
+    std::unordered_map<std::string, uint32_t> volumePathToIndex;
+    for (uint32_t vi = 0; vi < static_cast<uint32_t>(m_volumes.size()); ++vi) {
+        volumePathToIndex.emplace(m_volumes[vi].primPath, vi);
+    }
+
+    pxr::UsdPrimRange hierRange = rawStage->Traverse(pxr::UsdTraverseInstanceProxies());
+    for (auto hIt = hierRange.begin(); hIt != hierRange.end(); ++hIt) {
+        const pxr::UsdPrim& hPrim = *hIt;
+        const std::string hPath = hPrim.GetPath().GetString();
+
+        int32_t parentIdx = -1;
+        const pxr::UsdPrim parentPrim = hPrim.GetParent();
+        if (parentPrim.IsValid() && !parentPrim.IsPseudoRoot()) {
+            const auto pIt = m_impl->hierarchyPathToIndex.find(parentPrim.GetPath().GetString());
+            if (pIt != m_impl->hierarchyPathToIndex.end()) {
+                parentIdx = pIt->second;
+            }
+        }
+
+        const int32_t nodeIdx = static_cast<int32_t>(m_hierarchy.size());
+        SceneHierarchyNode node;
+        node.primPath = hPath;
+        node.name = hPrim.GetName().GetString();
+        node.typeName = hPrim.GetTypeName().GetString();
+        node.parentIndex = parentIdx;
+
+        bool localVis = true;
+        if (hPrim.IsA<pxr::UsdGeomImageable>()) {
+            const pxr::UsdGeomImageable img(hPrim);
+            pxr::TfToken visTok = pxr::UsdGeomTokens->inherited;
+            if (img.GetVisibilityAttr().Get(&visTok, tc) && visTok == pxr::UsdGeomTokens->invisible) {
+                localVis = false;
+            }
+        }
+        const auto ovIt = m_impl->primVisibilityOverrides.find(hPath);
+        if (ovIt != m_impl->primVisibilityOverrides.end()) {
+            localVis = ovIt->second;
+        }
+        node.visible = localVis;
+
+        const auto meshIt = primPathToMeshIndices.find(hPath);
+        if (meshIt != primPathToMeshIndices.end()) {
+            node.meshIndices = meshIt->second;
+            for (uint32_t mIdx : node.meshIndices) {
+                if (mIdx < m_meshes.size()) {
+                    if (m_meshes[mIdx].worldBounds.isValid()) {
+                        node.worldBounds.expand(m_meshes[mIdx].worldBounds);
+                    }
+                    if (node.materialPath.empty() && !m_meshes[mIdx].materialPath.empty()) {
+                        node.materialPath = m_meshes[mIdx].materialPath;
+                    }
+                }
+            }
+        }
+
+        const auto volIt = volumePathToIndex.find(hPath);
+        if (volIt != volumePathToIndex.end()) {
+            const SceneVolume& vol = m_volumes[volIt->second];
+            if (vol.worldBounds.isValid()) {
+                node.worldBounds.expand(vol.worldBounds);
+            }
+        }
+
+        m_impl->hierarchyPathToIndex.emplace(hPath, nodeIdx);
+        m_impl->hierarchyLocalVisible.push_back(localVis);
+        m_hierarchy.push_back(std::move(node));
+
+        if (parentIdx >= 0 && static_cast<size_t>(parentIdx) < m_hierarchy.size()) {
+            m_hierarchy[static_cast<size_t>(parentIdx)].childrenIndices.push_back(nodeIdx);
+        }
+
+        if (hPrim.IsA<pxr::UsdGeomPointInstancer>()) {
+            hIt.PruneChildren();
+        }
+    }
+
+    // Propagate world bounds bottom-up from children to parent nodes (DFS pre-order: parent < child)
+    for (size_t i = m_hierarchy.size(); i > 0; --i) {
+        const SceneHierarchyNode& child = m_hierarchy[i - 1];
+        if (child.parentIndex >= 0 &&
+            static_cast<size_t>(child.parentIndex) < m_hierarchy.size() &&
+            child.worldBounds.isValid()) {
+            m_hierarchy[static_cast<size_t>(child.parentIndex)].worldBounds.expand(child.worldBounds);
+        }
+    }
+
+    refreshHierarchyVisibility();
     recomputeSceneBounds();
     return true;
 }
@@ -1246,8 +1848,13 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 void Scene::recomputeSceneBounds() {
     m_bounds = usd_vk::Bounds{};
     for (const auto& mesh : m_meshes) {
-        if (mesh.worldBounds.isValid()) {
+        if (mesh.visible && mesh.worldBounds.isValid()) {
             m_bounds.expand(mesh.worldBounds);
+        }
+    }
+    for (const auto& vol : m_volumes) {
+        if (vol.visible && vol.worldBounds.isValid()) {
+            m_bounds.expand(vol.worldBounds);
         }
     }
 
@@ -1380,6 +1987,9 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
                     anyTransformChanged = true;
                 }
             }
+            if (skelBinding.skeletonIndex < m_skeletonInspectors.size()) {
+                m_skeletonInspectors[skelBinding.skeletonIndex].animatedWorldTransforms = info.jointWorldTransforms;
+            }
         }
 
         pxr::VtMatrix4dArray skinXforms;
@@ -1389,12 +1999,35 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
                 info.skinningTransforms[j] = gfMatrixToGlm(skinXforms[j]);
             }
 
-            // Deform all meshes bound to this skeleton
+            // Update GPU skinning matrix palettes & optionally deform CPU meshes bound to this skeleton
             for (const auto& smb : m_impl->skinnedMeshBindings) {
                 if (smb.skeletonIndex != skelBinding.skeletonIndex ||
                     smb.meshIndex >= m_meshes.size() ||
                     smb.prototypeId < 0 ||
                     static_cast<size_t>(smb.prototypeId) >= m_prototypes.size()) {
+                    continue;
+                }
+
+                if (smb.gpuSkinnedIndex < m_gpuSkinnedMeshes.size()) {
+                    GpuSkinnedMeshData& gpuData = m_gpuSkinnedMeshes[smb.gpuSkinnedIndex];
+                    std::vector<glm::mat4> newPalette = computeMeshSkinningMatrices(
+                        skinXforms, smb.skinningQuery, gpuData.geomBindTransform);
+                    bool paletteChanged = (newPalette.size() != gpuData.skinningMatrices.size());
+                    if (!paletteChanged) {
+                        for (size_t j = 0; j < newPalette.size(); ++j) {
+                            if (matricesDiffer(gpuData.skinningMatrices[j], newPalette[j])) {
+                                paletteChanged = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (paletteChanged) {
+                        gpuData.skinningMatrices = std::move(newPalette);
+                        anyTransformChanged = true;
+                    }
+                }
+
+                if (m_gpuSkinningEnabled) {
                     continue;
                 }
 
@@ -1483,6 +2116,25 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
         SceneCamera& cam = m_cameras[cb.cameraIndex];
         if (matricesDiffer(cam.transform, newWorldXf)) {
             applyCameraWorldTransform(cam, newWorldXf);
+            anyTransformChanged = true;
+        }
+    }
+
+    // 6. Update animated volumes
+    for (const auto& vb : m_impl->volumeBindings) {
+        if (vb.volumeIndex >= m_volumes.size()) {
+            continue;
+        }
+        const pxr::UsdPrim prim = rawStage->GetPrimAtPath(vb.primPath);
+        if (!prim.IsValid()) {
+            continue;
+        }
+        const glm::mat4 newWorldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
+        SceneVolume& vol = m_volumes[vb.volumeIndex];
+        if (matricesDiffer(vol.transform, newWorldXf)) {
+            vol.transform = newWorldXf;
+            vol.invTransform = glm::inverse(newWorldXf);
+            vol.worldBounds = transformBounds(vol.localBounds, newWorldXf);
             anyTransformChanged = true;
         }
     }

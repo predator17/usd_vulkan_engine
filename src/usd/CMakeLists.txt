@@ -7,6 +7,7 @@ set(USD_SOURCES
     mesh.cpp
     material_extractor.cpp
     mesh_extractor.cpp
+    volume_extractor.cpp
 )
 
 set(USD_HEADERS
@@ -15,16 +16,18 @@ set(USD_HEADERS
     usd_material_data.hpp
     material_extractor.hpp
     mesh_extractor.hpp
+    volume_extractor.hpp
 )
 
 add_library(usd_vk_usd ${USD_SOURCES} ${USD_HEADERS})
 target_include_directories(usd_vk_usd PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(usd_vk_usd PUBLIC usd_vk_core)
-target_compile_options(usd_vk_usd PRIVATE -Wall -Wextra)
+target_compile_options(usd_vk_usd PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall -Wextra>)
 
 set(_REQUIRED_USD_TARGETS
     usd
     usdGeom
+    usdVol
     usdShade
     usdLux
     usdSkel
@@ -48,7 +51,7 @@ endforeach()
 if(_ALL_USD_TARGETS_FOUND)
     target_compile_definitions(usd_vk_usd PUBLIC USD_ENABLED=1)
     # Silence GCC 15 backward_warning.h from OpenUSD's internal <ext/hash_set>/<ext/hash_map>
-    target_compile_options(usd_vk_usd PUBLIC -Wno-deprecated)
+    target_compile_options(usd_vk_usd PUBLIC $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wno-deprecated>)
     if(DEFINED PXR_INCLUDE_DIRS)
         target_include_directories(usd_vk_usd SYSTEM PUBLIC ${PXR_INCLUDE_DIRS})
     endif()

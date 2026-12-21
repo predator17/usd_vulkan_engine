@@ -4,7 +4,9 @@
 
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/timeCode.h>
+#include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/points.h>
 
 #include <cstdint>
 #include <functional>
@@ -14,7 +16,8 @@
 namespace usd_vk {
 
 /**
- * @brief Extracts triangle Mesh geometry from OpenUSD UsdGeomMesh prims.
+ * @brief Extracts triangle Mesh geometry from OpenUSD UsdGeomMesh, UsdGeomBasisCurves,
+ *        and UsdGeomPoints prims.
  *
  * Handles:
  *  - Arbitrary n-gon fan triangulation respecting orientation (leftHanded / rightHanded)
@@ -22,11 +25,13 @@ namespace usd_vk {
  *    both indexed and non-indexed, with exact vertex splitting & deduplication
  *  - Auto-computed smooth normals when missing and tangent+handedness (vec4) generation
  *  - Per-face UsdGeomSubset (familyName = "materialBind") SubMesh range extraction
+ *  - UsdGeomBasisCurves (linear + cubic bezier/bspline/catmullRom) tubular tessellation
+ *  - UsdGeomPoints per-point icosahedron splat tessellation preserving widths, normals, and colors
  */
 class MeshExtractor {
 public:
     /**
-     * @brief Callback resolving a USD prim (mesh or GeomSubset) into (materialIndex, materialPath).
+     * @brief Callback resolving a USD prim (mesh, curves, points, or GeomSubset) into (materialIndex, materialPath).
      */
     using MaterialResolver = std::function<std::pair<int32_t, std::string>(const pxr::UsdPrim&)>;
 
@@ -45,6 +50,44 @@ public:
                         pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
                         const MaterialResolver& materialResolver = nullptr,
                         const pxr::UsdPrim& bindingPrim = pxr::UsdPrim());
+
+    /**
+     * @brief Tessellate a UsdGeomBasisCurves prim (linear or cubic bezier/bspline/catmullRom)
+     *        into a closed 3D tubular triangle Mesh with smooth normals, tangents, UVs, and colors.
+     *
+     * @param usdCurves Source UsdGeomBasisCurves prim.
+     * @param outMesh Output Mesh populated with local-space tubular geometry and bounds.
+     * @param timeCode Evaluation time code.
+     * @param materialResolver Optional callback to resolve bound UsdShade material.
+     * @param bindingPrim Optional prim to query material bindings on.
+     * @param radialSegments Radial segments around each strand cross-section (clamped >= 4).
+     * @param subdivisionsPerSegment Evaluation steps per cubic curve segment (clamped >= 1).
+     * @return true if valid non-empty triangle geometry was produced.
+     */
+    static bool extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
+                                   Mesh& outMesh,
+                                   pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
+                                   const MaterialResolver& materialResolver = nullptr,
+                                   const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(),
+                                   uint32_t radialSegments = 6,
+                                   uint32_t subdivisionsPerSegment = 4);
+
+    /**
+     * @brief Tessellate a UsdGeomPoints point cloud into per-point unit icosahedron splats
+     *        scaled by `width * 0.5f`, preserving per-point colors, normals, ids, and materials.
+     *
+     * @param usdPoints Source UsdGeomPoints prim.
+     * @param outMesh Output Mesh populated with splat triangle geometry and bounds.
+     * @param timeCode Evaluation time code.
+     * @param materialResolver Optional callback to resolve bound UsdShade material.
+     * @param bindingPrim Optional prim to query material bindings on.
+     * @return true if valid non-empty triangle geometry was produced.
+     */
+    static bool extractPoints(const pxr::UsdGeomPoints& usdPoints,
+                              Mesh& outMesh,
+                              pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
+                              const MaterialResolver& materialResolver = nullptr,
+                              const pxr::UsdPrim& bindingPrim = pxr::UsdPrim());
 };
 
 } // namespace usd_vk
