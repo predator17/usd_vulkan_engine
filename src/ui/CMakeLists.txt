@@ -10,7 +10,6 @@ set(UI_HEADERS
     imgui_context.hpp
     imgui_renderer.hpp
     imgui_ui.hpp
-    ui.hpp
 )
 
 add_library(usd_vk_ui ${UI_SOURCES} ${UI_HEADERS})
@@ -30,10 +29,4 @@ target_link_libraries(usd_vk_ui PUBLIC
 )
 
 target_compile_definitions(usd_vk_ui PUBLIC GLFW_INCLUDE_NONE)
-target_compile_options(usd_vk_ui PRIVATE
-    -Wall
-    -Wextra
-    -Wno-unused-parameter
-    -Wno-sign-compare
-    -Wno-missing-field-initializers
-)
+target_compile_options(usd_vk_ui PRIVATE "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>")

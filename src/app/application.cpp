@@ -9,11 +9,7 @@
 #include "ui/imgui_context.hpp"
 #include "ui/imgui_renderer.hpp"
 #include "ui/imgui_ui.hpp"
-#include "usd/stage.hpp"
 
-#include <pxr/usd/usd/prim.h>
-#include <pxr/usd/usd/primRange.h>
-#include <pxr/usd/usd/variantSets.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -145,8 +141,6 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
         return;
     }
 
-    // Strict ImGui mouse isolation: never START a viewport drag over an ImGui panel,
-    // but ALWAYS allow mouse button RELEASE to finish an active viewport drag cleanly.
     if (action == GLFW_PRESS) {
         if (imguiWantsMouse()) {
             return;
@@ -170,7 +164,11 @@ void windowFocusCallback(GLFWwindow* window, int focused) {
 std::atomic<bool> Application::s_globalShutdownRequested{false};
 Application* g_application = nullptr;
 
-Application::Application() = default;
+Application::Application() {
+    m_animPlayer.setTimeCodeRange(0.0, 100.0, 24.0);
+    m_animPlayer.setLooping(true);
+    m_animPlayer.play();
+}
 
 Application::~Application() {
     shutdown();
@@ -256,13 +254,27 @@ bool Application::initialize(const std::string& windowTitle,
 
     m_renderer = std::make_unique<Renderer>();
     m_renderer->setGISettings(m_initialGISettings);
+    m_renderer->setUpscalerConfig(m_upscalerConfig);
+    m_renderer->setGpuSkinningEnabled(m_gpuSkinningEnabled);
+    if (m_gpuCullingOverridden) {
+        m_renderer->setGpuCullingEnabled(m_gpuCullingEnabled);
+    }
+    m_renderer->setMaterialXLiveShadersEnabled(m_mtlxLiveShadersEnabled);
+    m_renderer->setVolumetricsEnabled(m_volumetricsEnabled);
+    m_renderer->setAsyncComputeEnabled(m_asyncComputeEnabled);
+    m_renderer->setMultithreadedRecording(m_mtRecordingEnabled);
+    m_renderer->setShaderHotReloadEnabled(m_shaderHotReloadEnabled);
+
     if (!m_renderer->initialize(*m_context)) {
         SPDLOG_ERROR("Failed to initialize renderer");
         shutdown();
         return false;
     }
+    m_gpuCullingEnabled = m_renderer->isGpuCullingEnabled();
 
     m_scene = std::make_unique<Scene>();
+    m_scene->setGpuSkinningEnabled(m_gpuSkinningEnabled);
+
     m_camera = std::make_unique<Camera>();
     const vk::Extent2D swapExtent = m_context->getSwapchain().getExtent();
     m_camera->setViewportSize(swapExtent.width, swapExtent.height);
@@ -295,6 +307,14 @@ bool Application::initialize(const std::string& windowTitle,
     m_imguiUI = std::make_unique<ImGuiUI>();
     m_imguiUI->setRayTracingSupported(m_context->supportsRayTracing());
     m_imguiUI->setGISettings(m_renderer->getGISettings());
+    m_imguiUI->setUpscalerConfig(m_renderer->getUpscalerConfig());
+    m_imguiUI->setGpuSkinningEnabled(m_gpuSkinningEnabled);
+    m_imguiUI->setGpuCullingEnabled(m_gpuCullingEnabled);
+    m_imguiUI->setMaterialXLiveShadersEnabled(m_mtlxLiveShadersEnabled);
+    m_imguiUI->setVolumetricsEnabled(m_volumetricsEnabled);
+    m_imguiUI->setAsyncComputeEnabled(m_asyncComputeEnabled);
+    m_imguiUI->setMultithreadedRecording(m_mtRecordingEnabled);
+    m_imguiUI->setShaderHotReloadEnabled(m_shaderHotReloadEnabled);
     setupUICallbacks();
 
     m_lastFrameTime = static_cast<float>(glfwGetTime());
@@ -302,11 +322,12 @@ bool Application::initialize(const std::string& windowTitle,
     m_initialized = true;
     m_running.store(true, std::memory_order_relaxed);
 
-    SPDLOG_INFO("Application initialized: {}x{} (validation={}, headless={}, RT={})",
+    SPDLOG_INFO("Application initialized: {}x{} (validation={}, headless={}, RT={}, Upscaler={})",
                 width, height,
                 enableValidationLayers ? "on" : "off",
                 headless ? "on" : "off",
-                m_renderer->isRayTracingActive() ? "active" : "fallback");
+                m_renderer->isRayTracingActive() ? "active" : "fallback",
+                TemporalUpscaler::getBackendName(m_renderer->getActiveUpscalerBackend()));
     return true;
 }
 
@@ -322,32 +343,31 @@ bool Application::loadScene(const std::string& filePath) {
         return false;
     }
 
-    // Synchronize animation frame range & FPS with loaded USD stage
-    const double fps = m_scene->getFps();
-    m_framesPerSecond = (fps > 0.0) ? fps : 24.0;
+    m_scene->setGpuSkinningEnabled(m_gpuSkinningEnabled);
+    m_selectedPrimPath.clear();
 
+    // Synchronize AnimationPlayer range & FPS with loaded USD stage
+    const double fps     = (m_scene->getFps() > 0.0) ? m_scene->getFps() : 24.0;
     const double startTC = m_scene->getStartTimeCode();
-    const double endTC = m_scene->getEndTimeCode();
+    const double endTC   = m_scene->getEndTimeCode();
     if (endTC > startTC) {
-        m_startFrame = static_cast<float>(startTC);
-        m_endFrame = static_cast<float>(endTC);
-        m_currentFrame = std::clamp(m_currentFrame, m_startFrame, m_endFrame);
+        m_animPlayer.setTimeCodeRange(startTC, endTC, fps);
     } else {
-        m_startFrame = 0.0f;
-        m_endFrame = 0.0f;
-        m_currentFrame = 0.0f;
+        m_animPlayer.setTimeCodeRange(0.0, 0.0, fps);
     }
 
     if (m_imguiUI) {
-        m_imguiUI->setFrameRange(m_startFrame, std::max(m_endFrame, m_startFrame + 1.0f));
+        const float uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
+        const float uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
+        m_imguiUI->setFrameRange(uiStart, std::max(uiEnd, uiStart + 1.0f));
         m_imguiUI->setCurrentFile(filePath);
+        m_imguiUI->setSelectedPrimPath({});
     }
 
     if (m_renderer) {
         m_renderer->setScene(m_scene.get());
     }
 
-    // Auto-select authored UsdGeomCamera (or frame scene bounds as fallback)
     if (!m_scene->getCameras().empty()) {
         const int camIdx = (m_requestedCameraIndex >= 0 &&
                             m_requestedCameraIndex < static_cast<int>(m_scene->getCameras().size()))
@@ -375,7 +395,6 @@ bool Application::selectSceneCamera(int index) {
     const int clamped = std::clamp(index, 0, static_cast<int>(cameras.size()) - 1);
     const SceneCamera& cam = cameras[static_cast<size_t>(clamped)];
 
-    // Compute comfortable orbit pivot along camera forward axis
     const glm::vec3 sceneCenter = 0.5f * (m_scene->getMinBounds() + m_scene->getMaxBounds());
     float focusDist = glm::dot(sceneCenter - cam.position, cam.forward);
     if (focusDist < 0.5f) {
@@ -383,19 +402,14 @@ bool Application::selectSceneCamera(int index) {
     }
     focusDist = std::clamp(focusDist, 0.5f, 100.0f);
 
-    // For level-horizon cameras (standard Maya/USD), bind world +Y as up so 360-deg Maya
-    // turntable orbiting stays horizon-level without rolling while preserving exact initial view.
     const bool isLevelHorizon = (std::abs(cam.right.y) < 0.05f) &&
                                 (cam.up.y > 0.0f) &&
                                 (std::abs(cam.forward.y) < 0.995f);
     m_camera->setUp(isLevelHorizon ? glm::vec3(0.0f, 1.0f, 0.0f) : cam.up);
 
-    // Exact order required so Camera::setPosition computes spherical coords around target
     m_camera->setTarget(cam.position + cam.forward * focusDist);
     m_camera->setPosition(cam.position);
 
-    // Authored USD cameras often specify focalLength + horizontalAperture without verticalAperture;
-    // max(fovY, fovX) preserves intended wide framing across 16:9 viewports.
     const float fovY = std::clamp(std::max(cam.fovYDegrees, cam.fovXDegrees), 15.0f, 120.0f);
     if (m_renderer) {
         m_renderer->setCameraLens(fovY, std::max(cam.nearClip, 0.01f), std::max(cam.farClip, 100.0f));
@@ -409,23 +423,35 @@ bool Application::selectSceneCamera(int index) {
     return true;
 }
 
+void Application::frameBounds(const Bounds& bounds) {
+    if (!m_camera) {
+        return;
+    }
+    if (!bounds.isValid()) {
+        frameSceneBounds();
+        return;
+    }
+
+    const glm::vec3 bMin = bounds.getMin();
+    const glm::vec3 bMax = bounds.getMax();
+    const float boundRadius = glm::length(bMax - bMin) * 0.5f;
+    const float fovY = m_renderer ? m_renderer->getCameraFovY() : 45.0f;
+    m_camera->frameBounds(bMin, bMax, fovY);
+    if (m_renderer) {
+        const float nearClip = std::clamp(boundRadius * 0.01f, 0.0001f, 0.05f);
+        const float farClip  = std::max(boundRadius * 100.0f, 500.0f);
+        m_renderer->setCameraLens(fovY, nearClip, farClip);
+        m_renderer->resetTemporalHistory();
+    }
+}
+
 void Application::frameSceneBounds() {
     if (!m_camera) {
         return;
     }
 
     if (m_scene && m_scene->isLoaded()) {
-        const glm::vec3 bMin = m_scene->getMinBounds();
-        const glm::vec3 bMax = m_scene->getMaxBounds();
-        const float boundRadius = glm::length(bMax - bMin) * 0.5f;
-        const float fovY = m_renderer ? m_renderer->getCameraFovY() : 45.0f;
-        m_camera->frameBounds(bMin, bMax, fovY);
-        if (m_renderer) {
-            const float nearClip = std::clamp(boundRadius * 0.01f, 0.0001f, 0.05f);
-            const float farClip  = std::max(boundRadius * 100.0f, 500.0f);
-            m_renderer->setCameraLens(fovY, nearClip, farClip);
-            m_renderer->resetTemporalHistory();
-        }
+        frameBounds(m_scene->getBounds());
     } else {
         m_camera->reset();
         if (m_renderer) {
@@ -455,29 +481,50 @@ void Application::refreshSceneUIState() {
     }
     m_imguiUI->setSceneCameras(camNames, m_activeCameraIndex);
 
-    // Discover USD VariantSets on the loaded stage
-    std::vector<VariantSetUIInfo> variantSets;
-    if (const USDStage* stage = m_scene->getStage(); stage && stage->isValid()) {
-        if (pxr::UsdStageRefPtr raw = stage->getRawStage()) {
-            for (const pxr::UsdPrim& prim : raw->Traverse()) {
-                if (!prim.HasVariantSets()) {
-                    continue;
-                }
-                const std::string primPath = prim.GetPath().GetString();
-                for (const std::string& setName : stage->getVariantSetNames(primPath)) {
-                    VariantSetUIInfo info{};
-                    info.primPath = primPath;
-                    info.variantSetName = setName;
-                    info.variants = stage->getVariantNames(primPath, setName);
-                    info.currentSelection = stage->getVariantSelection(primPath, setName);
-                    if (!info.variants.empty()) {
-                        variantSets.push_back(std::move(info));
-                    }
-                }
-            }
+    // Pure-STL VariantSets from Scene (zero <pxr/...> includes!)
+    const auto& sceneVariantSets = m_scene->getVariantSets();
+    std::vector<VariantSetUIInfo> uiVariants;
+    uiVariants.reserve(sceneVariantSets.size());
+    for (const auto& vs : sceneVariantSets) {
+        if (!vs.variants.empty()) {
+            uiVariants.push_back(VariantSetUIInfo{
+                vs.primPath, vs.variantSetName, vs.variants, vs.currentSelection
+            });
         }
     }
-    m_imguiUI->setVariantSets(variantSets);
+    m_imguiUI->setVariantSets(uiVariants);
+
+    // Pure-STL Scene Outliner Hierarchy & Skeleton Inspector data
+    m_imguiUI->setHierarchy(m_scene->getHierarchy());
+    m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
+}
+
+void Application::pushTelemetryToUI() {
+    if (!m_imguiUI || !m_renderer) {
+        return;
+    }
+
+    GpuTelemetryUIInfo info{};
+    info.passTimings           = m_renderer->getGpuPassTimings();
+    info.totalGpuMs            = m_renderer->getTotalGpuMs();
+    info.profilerSupported     = m_renderer->isGpuProfilerSupported();
+    info.cullStats             = m_renderer->getGpuCullStats();
+    info.textureResidency      = m_renderer->getTextureResidencyStats();
+    info.dedicatedAsyncCompute = m_renderer->isUsingDedicatedComputeQueue();
+    info.recorderWorkerCount   = m_renderer->getRecorderWorkerCount();
+    const vk::Extent2D renderExt = m_renderer->getInternalRenderExtent();
+    info.renderWidth           = renderExt.width;
+    info.renderHeight          = renderExt.height;
+    if (m_context && m_context->isInitialized()) {
+        const vk::Extent2D dispExt = m_context->getSwapchain().getExtent();
+        info.displayWidth  = dispExt.width;
+        info.displayHeight = dispExt.height;
+    }
+    info.volumeCount        = m_renderer->getVolumeCount();
+    info.shaderReloadCount  = m_renderer->getShaderReloadCount();
+    info.shaderReloadStatus = m_renderer->getLastShaderReloadStatus();
+
+    m_imguiUI->setGpuTelemetry(info);
 }
 
 void Application::setRenderMode(RenderMode mode) {
@@ -536,6 +583,92 @@ void Application::setExposure(float exposure) {
     }
 }
 
+void Application::setUpscalerConfig(const UpscalerConfig& config) {
+    m_upscalerConfig = config;
+    m_upscalerConfig.renderScale = std::clamp(m_upscalerConfig.renderScale, 0.5f, 1.0f);
+    m_upscalerConfig.sharpness   = std::clamp(m_upscalerConfig.sharpness, 0.0f, 1.0f);
+    if (m_renderer) {
+        m_renderer->setUpscalerConfig(m_upscalerConfig);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setUpscalerConfig(m_upscalerConfig);
+    }
+}
+
+void Application::setGpuSkinningEnabled(bool enabled) {
+    m_gpuSkinningEnabled = enabled;
+    if (m_scene) {
+        m_scene->setGpuSkinningEnabled(enabled);
+    }
+    if (m_renderer) {
+        m_renderer->setGpuSkinningEnabled(enabled);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setGpuSkinningEnabled(enabled);
+    }
+}
+
+void Application::setGpuCullingEnabled(bool enabled) {
+    m_gpuCullingOverridden = true;
+    m_gpuCullingEnabled    = enabled;
+    if (m_renderer) {
+        m_renderer->setGpuCullingEnabled(enabled);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setGpuCullingEnabled(enabled);
+    }
+}
+
+void Application::setMaterialXLiveShadersEnabled(bool enabled) {
+    m_mtlxLiveShadersEnabled = enabled;
+    if (m_renderer) {
+        m_renderer->setMaterialXLiveShadersEnabled(enabled);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setMaterialXLiveShadersEnabled(enabled);
+    }
+}
+
+void Application::setVolumetricsEnabled(bool enabled) {
+    m_volumetricsEnabled = enabled;
+    if (m_renderer) {
+        m_renderer->setVolumetricsEnabled(enabled);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setVolumetricsEnabled(enabled);
+    }
+}
+
+void Application::setAsyncComputeEnabled(bool enabled) {
+    m_asyncComputeEnabled = enabled;
+    if (m_renderer) {
+        m_renderer->setAsyncComputeEnabled(enabled);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setAsyncComputeEnabled(enabled);
+    }
+}
+
+void Application::setMultithreadedRecording(bool enabled) {
+    m_mtRecordingEnabled = enabled;
+    if (m_renderer) {
+        m_renderer->setMultithreadedRecording(enabled);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setMultithreadedRecording(enabled);
+    }
+}
+
+void Application::setShaderHotReloadEnabled(bool enabled) {
+    m_shaderHotReloadEnabled = enabled;
+    if (m_renderer) {
+        m_renderer->setShaderHotReloadEnabled(enabled);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setShaderHotReloadEnabled(enabled);
+    }
+}
+
 void Application::setRequestedCameraIndex(int index) {
     m_requestedCameraIndex = std::max(0, index);
     if (m_scene && m_scene->isLoaded() && !m_scene->getCameras().empty()) {
@@ -557,27 +690,40 @@ bool Application::stepSingleFrame(float fixedDeltaTime) {
 }
 
 double Application::getCurrentTime() const {
-    return (m_framesPerSecond > 0.0)
-               ? (static_cast<double>(m_currentFrame) / m_framesPerSecond)
-               : 0.0;
+    return m_animPlayer.getCurrentTimeSeconds();
 }
 
 void Application::setPlaybackSpeed(float speed) {
-    m_playbackSpeed = std::clamp(speed, 0.0f, 10.0f);
+    m_animPlayer.setSpeed(static_cast<double>(std::clamp(speed, 0.0f, 10.0f)));
+}
+
+void Application::setPlaying(bool playing) {
+    if (playing) {
+        m_animPlayer.play();
+    } else {
+        m_animPlayer.pause();
+    }
 }
 
 void Application::togglePlayback() {
-    m_playing = !m_playing;
-    SPDLOG_INFO("Animation {}", m_playing ? "playing" : "paused");
+    m_animPlayer.togglePlayback();
+    SPDLOG_INFO("Animation {}", m_animPlayer.isPlaying() ? "playing" : "paused");
 }
 
 void Application::seekFrame(float frame) {
-    m_currentFrame = std::clamp(frame, m_startFrame, std::max(m_startFrame, m_endFrame));
-    m_playing = false;
+    m_animPlayer.seekTimeCode(static_cast<double>(frame));
+    m_animPlayer.pause();
+    if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
+        m_scene->updateAnimationAtTimeCode(m_animPlayer.getCurrentTimeCode());
+    }
 }
 
 void Application::stepFrames(int delta) {
-    seekFrame(m_currentFrame + static_cast<float>(delta));
+    m_animPlayer.stepFrames(delta);
+    m_animPlayer.pause();
+    if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
+        m_scene->updateAnimationAtTimeCode(m_animPlayer.getCurrentTimeCode());
+    }
 }
 
 void Application::previousFrame() {
@@ -619,7 +765,6 @@ void Application::handleFramebufferResize(uint32_t width, uint32_t height) {
 }
 
 void Application::handleWindowRefresh() {
-    // Continuously re-render during live OS window-border resize drags
     if (!m_initialized || m_headless || m_inFrameRender || m_simulatedMinimized ||
         !m_running.load(std::memory_order_relaxed) ||
         s_globalShutdownRequested.load(std::memory_order_relaxed)) {
@@ -657,6 +802,22 @@ void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
                 }
                 break;
             case GLFW_KEY_F:
+                if (action == GLFW_PRESS) {
+                    bool framedSelected = false;
+                    if (!m_selectedPrimPath.empty() && m_scene && m_scene->isLoaded()) {
+                        for (const auto& node : m_scene->getHierarchy()) {
+                            if (node.primPath == m_selectedPrimPath && node.worldBounds.isValid()) {
+                                frameBounds(node.worldBounds);
+                                framedSelected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!framedSelected) {
+                        frameSceneBounds();
+                    }
+                }
+                break;
             case GLFW_KEY_A:
                 if (action == GLFW_PRESS) {
                     frameSceneBounds();
@@ -767,7 +928,6 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
         return true;
     }
 
-    // Auto-recover renderer if OS restored window from 0x0 without firing resize callback
     if (m_renderer && m_renderer->isMinimized()) {
         handleFramebufferResize(static_cast<uint32_t>(fbWidth), static_cast<uint32_t>(fbHeight));
     }
@@ -781,43 +941,35 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
     m_lastFrameTime = now;
     m_elapsedTime += m_deltaTime;
 
-    if (m_playing) {
-        const float frameSpan = std::max(0.0f, m_endFrame - m_startFrame);
-        if (frameSpan > 0.0f) {
-            m_currentFrame += m_deltaTime * static_cast<float>(m_framesPerSecond) * m_playbackSpeed;
-            if (m_currentFrame > m_endFrame) {
-                if (m_loop) {
-                    m_currentFrame = m_startFrame + std::fmod(m_currentFrame - m_startFrame, frameSpan);
-                } else {
-                    m_currentFrame = m_endFrame;
-                    m_playing = false;
-                }
-            } else if (m_currentFrame < m_startFrame) {
-                if (m_loop) {
-                    m_currentFrame = m_endFrame - std::fmod(m_startFrame - m_currentFrame, frameSpan);
-                } else {
-                    m_currentFrame = m_startFrame;
-                    m_playing = false;
-                }
-            }
-        } else {
-            m_currentFrame = m_startFrame;
-        }
+    if (m_animPlayer.hasAnimation()) {
+        m_animPlayer.update(static_cast<double>(m_deltaTime));
     }
 
     const double animTime = getCurrentTime();
-    if (m_scene && m_scene->isLoaded() && m_endFrame > m_startFrame) {
-        m_scene->updateAnimation(animTime);
+    if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
+        m_scene->updateAnimationAtTimeCode(m_animPlayer.getCurrentTimeCode());
+        if (m_imguiUI && !m_scene->getSkeletonInspectors().empty()) {
+            m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
+        }
     }
 
     if (m_imguiUI) {
-        m_imguiUI->setPlaying(m_playing);
-        m_imguiUI->setCurrentFrame(m_currentFrame);
-        m_imguiUI->setPlaybackSpeed(m_playbackSpeed);
-        m_imguiUI->setLoop(m_loop);
+        m_imguiUI->setPlaying(m_animPlayer.isPlaying());
+        m_imguiUI->setCurrentFrame(static_cast<float>(m_animPlayer.getCurrentTimeCode()));
+        m_imguiUI->setPlaybackSpeed(static_cast<float>(m_animPlayer.getSpeed()));
+        m_imguiUI->setLoop(m_animPlayer.isLooping());
         if (m_renderer) {
             m_imguiUI->setGISettings(m_renderer->getGISettings());
             m_imguiUI->setGIStats(m_renderer->getGIStats());
+            m_imguiUI->setUpscalerConfig(m_renderer->getUpscalerConfig());
+            m_imguiUI->setGpuSkinningEnabled(m_renderer->isGpuSkinningEnabled());
+            m_imguiUI->setGpuCullingEnabled(m_renderer->isGpuCullingEnabled());
+            m_imguiUI->setMaterialXLiveShadersEnabled(m_renderer->isMaterialXLiveShadersEnabled());
+            m_imguiUI->setVolumetricsEnabled(m_renderer->isVolumetricsEnabled());
+            m_imguiUI->setAsyncComputeEnabled(m_renderer->isAsyncComputeEnabled());
+            m_imguiUI->setMultithreadedRecording(m_renderer->isMultithreadedRecording());
+            m_imguiUI->setShaderHotReloadEnabled(m_renderer->isShaderHotReloadEnabled());
+            pushTelemetryToUI();
         }
     }
 
@@ -869,7 +1021,6 @@ void Application::mainLoop() {
         m_context->waitIdle();
     }
 
-    // Export headless / CLI screenshots from pre-ImGui HDR buffer
     if (m_renderer && m_context && m_renderedFrames > 0) {
         if (!m_screenshotPath.empty()) {
             if (!m_renderer->saveScreenshotPNG(*m_context, m_screenshotPath)) {
@@ -971,7 +1122,61 @@ void Application::setupUICallbacks() {
         resetCameraToSceneDefault();
     });
 
-    m_imguiUI->setFrameRange(m_startFrame, std::max(m_endFrame, m_startFrame + 1.0f));
+    m_imguiUI->setPrimVisibilityCallback([this](const std::string& primPath, bool visible) {
+        if (m_scene && m_scene->setPrimVisible(primPath, visible)) {
+            refreshSceneUIState();
+        }
+    });
+
+    m_imguiUI->setPrimSelectCallback([this](const std::string& primPath) {
+        m_selectedPrimPath = primPath;
+    });
+
+    m_imguiUI->setFrameBoundsCallback([this](const Bounds& bounds) {
+        frameBounds(bounds);
+    });
+
+    m_imguiUI->setGpuSkinningCallback([this](bool enabled) {
+        setGpuSkinningEnabled(enabled);
+    });
+
+    m_imguiUI->setGpuCullingCallback([this](bool enabled) {
+        setGpuCullingEnabled(enabled);
+    });
+
+    m_imguiUI->setMaterialXLiveShadersCallback([this](bool enabled) {
+        setMaterialXLiveShadersEnabled(enabled);
+    });
+
+    m_imguiUI->setVolumetricsCallback([this](bool enabled) {
+        setVolumetricsEnabled(enabled);
+    });
+
+    m_imguiUI->setUpscalerConfigCallback([this](const UpscalerConfig& cfg) {
+        setUpscalerConfig(cfg);
+    });
+
+    m_imguiUI->setAsyncComputeCallback([this](bool enabled) {
+        setAsyncComputeEnabled(enabled);
+    });
+
+    m_imguiUI->setMultithreadedRecordingCallback([this](bool enabled) {
+        setMultithreadedRecording(enabled);
+    });
+
+    m_imguiUI->setShaderHotReloadCallback([this](bool enabled) {
+        setShaderHotReloadEnabled(enabled);
+    });
+
+    m_imguiUI->setManualShaderReloadCallback([this]() {
+        if (m_renderer && m_context) {
+            m_renderer->pollShaderHotReload(*m_context, /*forceImmediate=*/true);
+        }
+    });
+
+    const float uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
+    const float uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
+    m_imguiUI->setFrameRange(uiStart, std::max(uiEnd, uiStart + 1.0f));
 }
 
 void Application::syncCursorPositionFromWindow() {
@@ -1052,17 +1257,14 @@ void Application::handleMouseMotion(double xpos, double ypos) {
 
     switch (m_activeDragMode) {
         case ViewportDragMode::Tumble:
-            // Maya Alt+LMB / LMB: tumble (dx > 0 -> azimuth -=, dy > 0 -> elevation +=)
             m_camera->tumble(dx, dy);
             break;
         case ViewportDragMode::Track: {
-            // Maya Alt+MMB / MMB: exact 1:1 screen-space track
             const float fovY = m_renderer ? m_renderer->getCameraFovY() : 45.0f;
             m_camera->track(dx, dy, getViewportHeightForTrack(), fovY);
             break;
         }
         case ViewportDragMode::Dolly:
-            // Maya Alt+RMB / RMB: smooth exponential dolly (right/down = in, left/up = out)
             m_camera->dolly(dx, dy);
             break;
         case ViewportDragMode::None:
@@ -1075,13 +1277,11 @@ void Application::handleMouseScroll(double yoffset) {
         return;
     }
 
-    // Scroll up (yoffset > 0) dollies IN; scroll down (yoffset < 0) dollies OUT
     m_camera->zoom(static_cast<float>(yoffset) * Camera::kDefaultScrollSensitivity);
 }
 
 void Application::handleCursorEnter(bool entered) {
     if (!entered && !isMouseDragging()) {
-        // Prevent any position jump when the cursor re-enters the window at a new edge
         m_hasLastMousePos = false;
     }
 }

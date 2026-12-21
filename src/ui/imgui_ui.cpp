@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -94,6 +95,14 @@ void ImGuiUI::setVariantSets(const std::vector<VariantSetUIInfo>& variantSets) {
     m_variantSets = variantSets;
 }
 
+void ImGuiUI::setHierarchy(const std::vector<SceneHierarchyNode>& hierarchy) {
+    m_hierarchy = hierarchy;
+}
+
+void ImGuiUI::setSkeletonInspectors(const std::vector<SkeletonInspectorData>& skeletons) {
+    m_skeletons = skeletons;
+}
+
 void ImGuiUI::setCurrentFile(const std::string& file) {
     m_currentFile = file;
     copyPathToBuffer(file);
@@ -119,6 +128,15 @@ void ImGuiUI::render() {
     renderPlaybackControls();
     if (m_showGIControls) {
         renderGIControls();
+    }
+    if (m_showOutliner) {
+        renderSceneOutliner();
+    }
+    if (m_showSkeletonInspector) {
+        renderSkeletonInspector();
+    }
+    if (m_showGpuProfiler) {
+        renderGpuProfiler();
     }
     if (m_showStats) {
         renderStats();
@@ -148,7 +166,11 @@ void ImGuiUI::renderMainMenuBar() {
 
     if (ImGui::BeginMenu("View")) {
         ImGui::Checkbox("Show Stats", &m_showStats);
-        ImGui::Checkbox("Lumen GI Controls", &m_showGIControls);
+        ImGui::Checkbox("Lumen GI & Render Controls", &m_showGIControls);
+        ImGui::Checkbox("Scene Outliner", &m_showOutliner);
+        ImGui::Checkbox("Skeleton Inspector", &m_showSkeletonInspector);
+        ImGui::Checkbox("GPU Profiler & Telemetry", &m_showGpuProfiler);
+        ImGui::Separator();
         if (ImGui::MenuItem("Reset / Frame Camera", "Home")) {
             if (m_resetCameraCallback) {
                 m_resetCameraCallback();
@@ -280,64 +302,441 @@ void ImGuiUI::renderMainMenuBar() {
 void ImGuiUI::renderGIControls() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(
-        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 320.0f, viewport->WorkPos.y + 32.0f),
+        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 360.0f, viewport->WorkPos.y + 32.0f),
         ImGuiCond_FirstUseEver
     );
-    ImGui::SetNextWindowSize(ImVec2(310.0f, 320.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(350.0f, 540.0f), ImGuiCond_FirstUseEver);
 
     if (ImGui::Begin("Lumen GI Controls", &m_showGIControls)) {
-        bool changed = false;
+        // --- Section 1: Global Illumination ---
+        if (ImGui::CollapsingHeader("Lumen GI & OpenPBR", ImGuiTreeNodeFlags_DefaultOpen)) {
+            bool changed = false;
 
-        if (!m_rayTracingSupported) {
-            ImGui::BeginDisabled();
-        }
-        bool useRT = !m_giSettings.forceDisableRT;
-        if (ImGui::Checkbox("Hardware Ray Tracing", &useRT)) {
-            m_giSettings.forceDisableRT = !useRT;
-            changed = true;
-        }
-        if (!m_rayTracingSupported) {
-            ImGui::EndDisabled();
+            if (!m_rayTracingSupported) {
+                ImGui::BeginDisabled();
+            }
+            bool useRT = !m_giSettings.forceDisableRT;
+            if (ImGui::Checkbox("Hardware Ray Tracing", &useRT)) {
+                m_giSettings.forceDisableRT = !useRT;
+                changed = true;
+            }
+            if (!m_rayTracingSupported) {
+                ImGui::EndDisabled();
+            }
+
+            if (ImGui::Checkbox("Screen-Space GI / SSR", &m_giSettings.enableSSGI)) {
+                changed = true;
+            }
+            if (ImGui::Checkbox("World Surface Cache", &m_giSettings.enableSurfaceCache)) {
+                changed = true;
+            }
+            if (ImGui::Checkbox("Spatiotemporal Denoiser", &m_giSettings.enableDenoise)) {
+                changed = true;
+            }
+
+            ImGui::Separator();
+
+            if (ImGui::SliderFloat("Exposure", &m_giSettings.exposure, 0.1f, 4.0f, "%.2f")) {
+                changed = true;
+            }
+            if (ImGui::SliderFloat("GI Intensity", &m_giSettings.giIntensity, 0.0f, 3.0f, "%.2f")) {
+                changed = true;
+            }
+
+            int bounces = static_cast<int>(m_giSettings.giBounceCount);
+            if (ImGui::SliderInt("GI Bounces", &bounces, 0, 4)) {
+                m_giSettings.giBounceCount = static_cast<uint32_t>(bounces);
+                changed = true;
+            }
+
+            int rpp = static_cast<int>(m_giSettings.raysPerPixel);
+            if (ImGui::SliderInt("Rays / Pixel", &rpp, 1, 4)) {
+                m_giSettings.raysPerPixel = static_cast<uint32_t>(rpp);
+                changed = true;
+            }
+
+            if (ImGui::SliderFloat("Temporal Alpha", &m_giSettings.temporalBlendAlpha, 0.02f, 0.50f, "%.2f")) {
+                changed = true;
+            }
+
+            if (changed && m_giSettingsCallback) {
+                m_giSettingsCallback(m_giSettings);
+            }
         }
 
-        if (ImGui::Checkbox("Screen-Space GI / SSR", &m_giSettings.enableSSGI)) {
-            changed = true;
+        // --- Section 2: Temporal Super-Resolution Upscaling ---
+        if (ImGui::CollapsingHeader("Temporal Upscaling (TAAU + RCAS)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            bool upChanged = false;
+
+            const char* backendNames[] = {"Off (Native)", "Builtin TAAU"};
+            int backendIdx = (m_upscalerConfig.backend == UpscalerBackend::None) ? 0 : 1;
+            if (ImGui::Combo("Upscaler", &backendIdx, backendNames, 2)) {
+                m_upscalerConfig.backend = (backendIdx == 0) ? UpscalerBackend::None
+                                                             : UpscalerBackend::BuiltinTAAU;
+                upChanged = true;
+            }
+
+            // Render scale presets (50% / 67% / 75% / 100%)
+            const float scales[4]       = {0.50f, 0.67f, 0.75f, 1.00f};
+            const char* scaleLabels[4]  = {"50% (Performance)", "67% (Quality)", "75% (Ultra Quality)", "100% (Native TAA)"};
+            int scaleIdx = 3;
+            float bestDiff = 1e9f;
+            for (int i = 0; i < 4; ++i) {
+                const float d = std::abs(m_upscalerConfig.renderScale - scales[i]);
+                if (d < bestDiff) {
+                    bestDiff = d;
+                    scaleIdx = i;
+                }
+            }
+            if (ImGui::Combo("Render Scale", &scaleIdx, scaleLabels, 4)) {
+                m_upscalerConfig.renderScale = scales[scaleIdx];
+                upChanged = true;
+            }
+
+            if (ImGui::Checkbox("RCAS Sharpening", &m_upscalerConfig.enableRCAS)) {
+                upChanged = true;
+            }
+            if (ImGui::SliderFloat("RCAS Sharpness", &m_upscalerConfig.sharpness, 0.0f, 1.0f, "%.2f")) {
+                upChanged = true;
+            }
+
+            if (m_telemetry.displayWidth > 0u && m_telemetry.displayHeight > 0u) {
+                ImGui::TextDisabled("Internal: %ux%u -> Display: %ux%u",
+                                    m_telemetry.renderWidth, m_telemetry.renderHeight,
+                                    m_telemetry.displayWidth, m_telemetry.displayHeight);
+            }
+
+            ImGui::TextDisabled("Optional Hooks: DLSS=%s | FSR=%s | XeSS=%s",
+                                TemporalUpscaler::isBackendAvailable(UpscalerBackend::DLSS) ? "Ready" : "Off",
+                                TemporalUpscaler::isBackendAvailable(UpscalerBackend::FSR) ? "Ready" : "Off",
+                                TemporalUpscaler::isBackendAvailable(UpscalerBackend::XeSS) ? "Ready" : "Off");
+
+            if (upChanged && m_upscalerConfigCallback) {
+                m_upscalerConfigCallback(m_upscalerConfig);
+            }
         }
-        if (ImGui::Checkbox("World Surface Cache", &m_giSettings.enableSurfaceCache)) {
-            changed = true;
+
+        // --- Section 3: GPU Pipeline & Hot-Reload Controls ---
+        if (ImGui::CollapsingHeader("GPU Scalability & Hot-Reload", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::Checkbox("GPU Frustum Culling (IndirectCount)", &m_gpuCullingEnabled)) {
+                if (m_gpuCullingCallback) {
+                    m_gpuCullingCallback(m_gpuCullingEnabled);
+                }
+            }
+
+            if (ImGui::Checkbox("GPU Compute Skinning (+ BLAS Refit)", &m_gpuSkinningEnabled)) {
+                if (m_gpuSkinningCallback) {
+                    m_gpuSkinningCallback(m_gpuSkinningEnabled);
+                }
+            }
+
+            if (ImGui::Checkbox("MaterialX Live G-Buffer Shaders", &m_mtlxLiveShadersEnabled)) {
+                if (m_mtlxLiveShadersCallback) {
+                    m_mtlxLiveShadersCallback(m_mtlxLiveShadersEnabled);
+                }
+            }
+
+            if (ImGui::Checkbox("Volumetric 3D Raymarching", &m_volumetricsEnabled)) {
+                if (m_volumetricsCallback) {
+                    m_volumetricsCallback(m_volumetricsEnabled);
+                }
+            }
+
+            if (ImGui::Checkbox("Async Compute Queue", &m_asyncComputeEnabled)) {
+                if (m_asyncComputeCallback) {
+                    m_asyncComputeCallback(m_asyncComputeEnabled);
+                }
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%s)", m_telemetry.dedicatedAsyncCompute ? "Dedicated" : "Shared");
+
+            if (ImGui::Checkbox("Multi-Threaded Recording", &m_mtRecordingEnabled)) {
+                if (m_mtRecordingCallback) {
+                    m_mtRecordingCallback(m_mtRecordingEnabled);
+                }
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%u workers)", m_telemetry.recorderWorkerCount);
+
+            ImGui::Separator();
+
+            if (ImGui::Checkbox("Live Shader Hot-Reload Watcher", &m_shaderHotReloadEnabled)) {
+                if (m_shaderHotReloadCallback) {
+                    m_shaderHotReloadCallback(m_shaderHotReloadEnabled);
+                }
+            }
+            if (ImGui::Button("Reload Shaders Now")) {
+                if (m_manualShaderReloadCallback) {
+                    m_manualShaderReloadCallback();
+                }
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%u) %s", m_telemetry.shaderReloadCount,
+                                m_telemetry.shaderReloadStatus.c_str());
         }
-        if (ImGui::Checkbox("Spatiotemporal Denoiser", &m_giSettings.enableDenoise)) {
-            changed = true;
+    }
+    ImGui::End();
+}
+
+void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx) {
+    if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= m_hierarchy.size()) {
+        return;
+    }
+
+    const SceneHierarchyNode& node = m_hierarchy[static_cast<size_t>(nodeIdx)];
+    ImGui::PushID(nodeIdx);
+
+    bool vis = node.visible;
+    if (ImGui::Checkbox("##vis", &vis)) {
+        if (m_primVisibilityCallback) {
+            m_primVisibilityCallback(node.primPath, vis);
+        }
+    }
+    ImGui::SameLine();
+
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
+                               ImGuiTreeNodeFlags_OpenOnDoubleClick |
+                               ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (node.childrenIndices.empty()) {
+        flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    }
+    if (node.primPath == m_selectedPrimPath) {
+        flags |= ImGuiTreeNodeFlags_Selected;
+    }
+    if (node.parentIndex < 0) {
+        flags |= ImGuiTreeNodeFlags_DefaultOpen;
+    }
+
+    const std::string label = node.name.empty() ? node.primPath : node.name;
+    const bool opened = ImGui::TreeNodeEx("##node", flags, "%s", label.c_str());
+
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+        m_selectedPrimPath = node.primPath;
+        if (m_primSelectCallback) {
+            m_primSelectCallback(node.primPath);
+        }
+    }
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        m_selectedPrimPath = node.primPath;
+        if (m_primSelectCallback) {
+            m_primSelectCallback(node.primPath);
+        }
+        if (m_frameBoundsCallback && node.worldBounds.isValid()) {
+            m_frameBoundsCallback(node.worldBounds);
+        } else if (m_resetCameraCallback) {
+            m_resetCameraCallback();
+        }
+    }
+
+    if (!node.typeName.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("[%s]", node.typeName.c_str());
+    }
+
+    if (opened && !node.childrenIndices.empty()) {
+        for (int32_t childIdx : node.childrenIndices) {
+            renderHierarchyNodeRecursive(childIdx);
+        }
+        ImGui::TreePop();
+    }
+
+    ImGui::PopID();
+}
+
+void ImGuiUI::renderSceneOutliner() {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 300.0f),
+        ImGuiCond_FirstUseEver
+    );
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 360.0f), ImGuiCond_FirstUseEver);
+
+    if (ImGui::Begin("Scene Outliner", &m_showOutliner)) {
+        ImGui::Text("Prims: %zu", m_hierarchy.size());
+        if (!m_selectedPrimPath.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Frame (F)")) {
+                for (const auto& node : m_hierarchy) {
+                    if (node.primPath == m_selectedPrimPath) {
+                        if (m_frameBoundsCallback && node.worldBounds.isValid()) {
+                            m_frameBoundsCallback(node.worldBounds);
+                        } else if (m_resetCameraCallback) {
+                            m_resetCameraCallback();
+                        }
+                        break;
+                    }
+                }
+            }
+            ImGui::TextDisabled("Selected: %s", m_selectedPrimPath.c_str());
+        }
+        ImGui::Separator();
+
+        if (m_hierarchy.empty()) {
+            ImGui::TextDisabled("No USD hierarchy loaded.");
+        } else {
+            for (size_t i = 0; i < m_hierarchy.size(); ++i) {
+                if (m_hierarchy[i].parentIndex < 0) {
+                    renderHierarchyNodeRecursive(static_cast<int32_t>(i));
+                }
+            }
+        }
+    }
+    ImGui::End();
+}
+
+void ImGuiUI::renderJointNodeRecursive(const SkeletonInspectorData& skel,
+                                       const std::vector<std::vector<uint32_t>>& children,
+                                       uint32_t jointIdx) {
+    if (jointIdx >= skel.jointNames.size()) {
+        return;
+    }
+
+    ImGui::PushID(static_cast<int>(jointIdx));
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (children[jointIdx].empty()) {
+        flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    } else if (jointIdx < 2u) {
+        flags |= ImGuiTreeNodeFlags_DefaultOpen;
+    }
+
+    glm::vec3 worldPos(0.0f);
+    if (jointIdx < skel.animatedWorldTransforms.size()) {
+        worldPos = glm::vec3(skel.animatedWorldTransforms[jointIdx][3]);
+    }
+
+    const bool opened = ImGui::TreeNodeEx(
+        "##joint", flags, "[%u] %s  (%.2f, %.2f, %.2f)",
+        jointIdx,
+        skel.jointNames[jointIdx].c_str(),
+        worldPos.x, worldPos.y, worldPos.z);
+
+    if (opened && !children[jointIdx].empty()) {
+        for (uint32_t child : children[jointIdx]) {
+            renderJointNodeRecursive(skel, children, child);
+        }
+        ImGui::TreePop();
+    }
+    ImGui::PopID();
+}
+
+void ImGuiUI::renderSkeletonInspector() {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport->WorkPos.x + 340.0f, viewport->WorkPos.y + 32.0f),
+        ImGuiCond_FirstUseEver
+    );
+    ImGui::SetNextWindowSize(ImVec2(360.0f, 380.0f), ImGuiCond_FirstUseEver);
+
+    if (ImGui::Begin("Skeleton Inspector", &m_showSkeletonInspector)) {
+        if (ImGui::Checkbox("GPU Compute Skinning (+ In-Place BLAS Refit)", &m_gpuSkinningEnabled)) {
+            if (m_gpuSkinningCallback) {
+                m_gpuSkinningCallback(m_gpuSkinningEnabled);
+            }
+        }
+        ImGui::TextDisabled("Mode: %s", m_gpuSkinningEnabled ? "GPU Compute LBS + BLAS Refit" : "CPU UsdSkel LBS");
+        ImGui::Separator();
+
+        if (m_skeletons.empty()) {
+            ImGui::TextDisabled("No UsdSkel skeletons in current scene.");
+        } else {
+            for (size_t s = 0; s < m_skeletons.size(); ++s) {
+                const auto& skel = m_skeletons[s];
+                ImGui::PushID(static_cast<int>(s));
+                const std::string header = (skel.name.empty() ? skel.skeletonPath : skel.name) +
+                                           " (" + std::to_string(skel.jointCount) + " joints)";
+                if (ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                    ImGui::TextDisabled("Path: %s", skel.skeletonPath.c_str());
+
+                    const size_t n = skel.jointNames.size();
+                    std::vector<std::vector<uint32_t>> children(n);
+                    std::vector<uint32_t> roots;
+                    for (size_t j = 0; j < n; ++j) {
+                        const int32_t parent = (j < skel.jointParents.size()) ? skel.jointParents[j] : -1;
+                        if (parent >= 0 && static_cast<size_t>(parent) < n && static_cast<size_t>(parent) != j) {
+                            children[static_cast<size_t>(parent)].push_back(static_cast<uint32_t>(j));
+                        } else {
+                            roots.push_back(static_cast<uint32_t>(j));
+                        }
+                    }
+
+                    for (uint32_t rootIdx : roots) {
+                        renderJointNodeRecursive(skel, children, rootIdx);
+                    }
+                }
+                ImGui::PopID();
+            }
+        }
+    }
+    ImGui::End();
+}
+
+void ImGuiUI::renderGpuProfiler() {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 380.0f, viewport->WorkPos.y + 32.0f),
+        ImGuiCond_FirstUseEver
+    );
+    ImGui::SetNextWindowSize(ImVec2(370.0f, 420.0f), ImGuiCond_FirstUseEver);
+
+    if (ImGui::Begin("GPU Profiler & Telemetry", &m_showGpuProfiler)) {
+        ImGui::Text("Total GPU Frame: %.3f ms", m_telemetry.totalGpuMs);
+        if (!m_telemetry.profilerSupported) {
+            ImGui::TextDisabled("(GPU timestamp queries unsupported on this queue)");
+        }
+        ImGui::Separator();
+
+        if (ImGui::BeginTable("GpuPassTable", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg)) {
+            ImGui::TableSetupColumn("Pass", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+            ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 72.0f);
+            ImGui::TableSetupColumn("Share", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableHeadersRow();
+
+            const double denom = std::max(m_telemetry.totalGpuMs, 1e-4);
+            for (const auto& timing : m_telemetry.passTimings) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(timing.name.c_str());
+
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Text("%.3f ms", timing.durationMs);
+
+                ImGui::TableSetColumnIndex(2);
+                const float frac = static_cast<float>(std::clamp(timing.durationMs / denom, 0.0, 1.0));
+                ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f));
+            }
+            ImGui::EndTable();
         }
 
         ImGui::Separator();
+        ImGui::Text("GPU Frustum Culling (%s):", m_gpuCullingEnabled ? "ON" : "OFF");
+        ImGui::Text("  Visible: %u / %u (Culled: %u)",
+                    m_telemetry.cullStats.visibleInstances,
+                    m_telemetry.cullStats.totalInstances,
+                    m_telemetry.cullStats.culledInstances);
 
-        if (ImGui::SliderFloat("Exposure", &m_giSettings.exposure, 0.1f, 4.0f, "%.2f")) {
-            changed = true;
-        }
-        if (ImGui::SliderFloat("GI Intensity", &m_giSettings.giIntensity, 0.0f, 3.0f, "%.2f")) {
-            changed = true;
-        }
+        ImGui::Separator();
+        const double vramUsedMiB   = static_cast<double>(m_telemetry.textureResidency.vramUsageBytes) / (1024.0 * 1024.0);
+        const double vramBudgetMiB = static_cast<double>(m_telemetry.textureResidency.vramBudgetBytes) / (1024.0 * 1024.0);
+        ImGui::Text("Texture VRAM Residency:");
+        ImGui::Text("  %.2f / %.0f MiB (%u resident, %u mips dropped)",
+                    vramUsedMiB, vramBudgetMiB,
+                    m_telemetry.textureResidency.residentTextureCount,
+                    m_telemetry.textureResidency.droppedMipLevels);
 
-        int bounces = static_cast<int>(m_giSettings.giBounceCount);
-        if (ImGui::SliderInt("GI Bounces", &bounces, 0, 4)) {
-            m_giSettings.giBounceCount = static_cast<uint32_t>(bounces);
-            changed = true;
-        }
-
-        int rpp = static_cast<int>(m_giSettings.raysPerPixel);
-        if (ImGui::SliderInt("Rays / Pixel", &rpp, 1, 4)) {
-            m_giSettings.raysPerPixel = static_cast<uint32_t>(rpp);
-            changed = true;
-        }
-
-        if (ImGui::SliderFloat("Temporal Alpha", &m_giSettings.temporalBlendAlpha, 0.02f, 0.50f, "%.2f")) {
-            changed = true;
-        }
-
-        if (changed && m_giSettingsCallback) {
-            m_giSettingsCallback(m_giSettings);
-        }
+        ImGui::Separator();
+        ImGui::Text("Hardware RT: %s",
+                    !m_rayTracingSupported ? "Unavailable"
+                                           : (m_giStats.rtActive ? "Active (RTX)" : "Fallback"));
+        ImGui::Text("Async Compute: %s (%s queue)",
+                    m_asyncComputeEnabled ? "ON" : "OFF",
+                    m_telemetry.dedicatedAsyncCompute ? "Dedicated" : "Shared");
+        ImGui::Text("MT Recording: %s (%u workers)",
+                    m_mtRecordingEnabled ? "ON" : "OFF",
+                    m_telemetry.recorderWorkerCount);
+        ImGui::Text("Volumes: %u (%s) | Upscaler: %s",
+                    m_telemetry.volumeCount,
+                    m_volumetricsEnabled ? "ON" : "OFF",
+                    TemporalUpscaler::getBackendName(m_upscalerConfig.backend));
     }
     ImGui::End();
 }
@@ -532,7 +931,7 @@ void ImGuiUI::renderStats() {
         ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 32.0f),
         ImGuiCond_FirstUseEver
     );
-    ImGui::SetNextWindowSize(ImVec2(305.0f, 255.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 285.0f), ImGuiCond_FirstUseEver);
 
     const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoResize |
                                          ImGuiWindowFlags_NoScrollbar |
@@ -541,7 +940,8 @@ void ImGuiUI::renderStats() {
     if (ImGui::Begin("Stats", &m_showStats, windowFlags)) {
         ImGui::Text("USD Vulkan Engine (OpenPBR + Lumen GI)");
         ImGui::Separator();
-        ImGui::Text("FPS: %.1f (GI Frame %u)", ImGui::GetIO().Framerate, m_giStats.frameIndex);
+        ImGui::Text("FPS: %.1f | GPU: %.2f ms (GI #%u)",
+                    ImGui::GetIO().Framerate, m_telemetry.totalGpuMs, m_giStats.frameIndex);
         ImGui::Text("Anim: %.1f / %.1f (%s)",
                     m_currentFrame, m_endFrame,
                     m_playing ? "Playing" : "Paused");
@@ -558,16 +958,18 @@ void ImGuiUI::renderStats() {
         ImGui::Separator();
         ImGui::Text("Scene: %u protos, %u insts, %u lights",
                     m_giStats.prototypeCount, m_giStats.instanceCount, m_giStats.lightCount);
-        ImGui::Text("Materials: %u (%u procedural MtlX)",
-                    m_giStats.materialCount, m_giStats.proceduralMaterialCount);
-        ImGui::Text("BLAS: %u | Cache Cell: %.3fm",
-                    m_giStats.blasCount, m_giStats.surfaceCacheCellSize);
+        ImGui::Text("Materials: %u (%u MtlX) | Cull: %u/%u",
+                    m_giStats.materialCount, m_giStats.proceduralMaterialCount,
+                    m_telemetry.cullStats.visibleInstances, m_telemetry.cullStats.totalInstances);
+        const double vramMiB = static_cast<double>(m_telemetry.textureResidency.vramUsageBytes) / (1024.0 * 1024.0);
+        ImGui::Text("BLAS: %u | VRAM: %.1f MiB (%u tex)",
+                    m_giStats.blasCount, vramMiB, m_telemetry.textureResidency.residentTextureCount);
 
         if (!m_currentFile.empty()) {
             ImGui::Separator();
             std::string shortFile = m_currentFile;
-            if (shortFile.length() > 34) {
-                shortFile = "..." + shortFile.substr(shortFile.length() - 31);
+            if (shortFile.length() > 36) {
+                shortFile = "..." + shortFile.substr(shortFile.length() - 33);
             }
             ImGui::Text("Asset: %s", shortFile.c_str());
         }

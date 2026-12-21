@@ -1,7 +1,11 @@
 #pragma once
 
+#include "render/gi/command_pool_ring.hpp"
 #include "render/gi/gi_types.hpp"
+#include "render/gi/gpu_culling.hpp"
+#include "render/gi/gpu_profiler.hpp"
 #include "render/gi/scene_gpu_bridge.hpp"
+#include "render/gi/temporal_upscaler.hpp"
 #include "render/vulkan_buffer.hpp"
 
 #include <vulkan/vulkan.hpp>
@@ -33,15 +37,20 @@ struct GpuImage {
 };
 
 /**
- * @brief 6-Pass Hybrid Hardware-RT Lumen-Style Global Illumination Pipeline.
+ * @brief Hybrid Hardware-RT Lumen-Style Global Illumination Pipeline with Wave 2 GPU scalability:
  *
  * Passes:
- *  1. Deferred G-Buffer + Motion Vectors (`gbuffer.vert`, `gbuffer.frag`)
- *  2. Hi-Z Min/Max Depth Pyramid (`gi/hiz_build.comp`)
- *  3. World-Space Persistent Surface / Radiance Cache (`gi/surface_cache_update.comp`, RT)
- *  4. Hybrid Direct OpenPBR + SSGI/SSR + Hardware RT Gather (`gi/lumen_gather.comp` / `_fallback.comp`)
- *  5. Spatiotemporal Edge-Stopping Denoiser + Linear HDR Compose (`gi/lumen_denoise.comp`, `gi/lumen_atrous.comp`)
- *  6. ACES / AgX / None Tonemapping to SRGB Swapchain (`tonemap.vert`, `tonemap.frag`)
+ *  0a. GPU Compute Skinning + In-Place BLAS Refit (`GpuSkinner` + `refitPrototypeBLAS`)
+ *  0b. GPU Frustum Culling + Atomic Indirect Compaction (`GpuFrustumCuller`, graphics or async compute)
+ *  1.  Deferred G-Buffer + Motion Vectors (`gbuffer.vert`/`gbuffer.frag`, `vkCmdDrawIndexedIndirectCount`,
+ *      optional live MaterialX procedural G-Buffer pipelines, optional multi-threaded secondary cmd recording)
+ *  2.  Hi-Z Min/Max Depth Pyramid (`gi/hiz_build.comp`)
+ *  3.  World-Space Persistent Surface / Radiance Cache (`gi/surface_cache_update.comp`, RT)
+ *  4.  Hybrid Direct OpenPBR + SSGI/SSR + Hardware RT Gather (`gi/lumen_gather.comp` / `_fallback.comp`)
+ *  5.  Spatiotemporal Edge-Stopping Denoiser + Linear HDR Compose (`gi/lumen_denoise.comp`, `gi/lumen_atrous.comp`)
+ *  5c. Depth-Aware Volumetric 3D Raymarching (`VolumetricPass`)
+ *  5d. Temporal Super-Resolution Upscaling + RCAS (`TemporalUpscaler`)
+ *  6.  ACES / AgX / None Tonemapping to SRGB Swapchain (`tonemap.vert`, `tonemap.frag`)
  */
 class LumenGIPipeline {
 public:
@@ -74,8 +83,54 @@ public:
 
     bool isInitialized() const { return m_initialized; }
 
-    void resetTemporalHistory() { m_resetHistoryRequested = true; }
+    void resetTemporalHistory();
     void requestClearSurfaceCache() { m_pendingClearSurfaceCache = true; }
+
+    // ========================================================================
+    // Wave 2 GPU Feature Controls & Telemetry
+    // ========================================================================
+
+    void setGpuCullingEnabled(bool enabled);
+    bool isGpuCullingEnabled() const { return m_gpuCullingEnabled; }
+    GpuCullStats getGpuCullStats() const { return m_lastCullStats; }
+
+    void setVolumetricsEnabled(bool enabled) { m_volumetricsEnabled = enabled; }
+    bool isVolumetricsEnabled() const { return m_volumetricsEnabled; }
+
+    void setMultithreadedRecording(bool enabled) { m_multithreadedRecording = enabled; }
+    bool isMultithreadedRecording() const { return m_multithreadedRecording; }
+    uint32_t getRecorderWorkerCount() const { return m_threadedRecorder.getWorkerCount(); }
+
+    bool setUpscalerConfig(VulkanContext& context, const UpscalerConfig& config);
+    const UpscalerConfig& getUpscalerConfig() const { return m_upscalerConfig; }
+    bool isUpscalerActive() const {
+        return m_upscalerConfig.backend != UpscalerBackend::None && m_temporalUpscaler.isInitialized();
+    }
+    UpscalerBackend getActiveUpscalerBackend() const {
+        return isUpscalerActive() ? m_temporalUpscaler.getActiveBackend() : UpscalerBackend::None;
+    }
+
+    /**
+     * @brief Upload GPU frustum cull candidate instances whenever scene draws change.
+     */
+    void updateCullInstances(VulkanContext& context, const SceneGpuBridge& bridge);
+
+    /**
+     * @brief Read back completed GPU frustum cull count for `frameSlot` after its fence completed (zero stall).
+     */
+    void collectCompletedCullStats(VulkanContext& context, uint32_t frameSlot);
+
+    /**
+     * @brief Query whether frustum culling can be dispatched on the async compute queue this frame.
+     */
+    bool canDispatchAsyncComputeCull(const VulkanContext& context, const SceneGpuBridge& bridge) const;
+
+    /**
+     * @brief Record GPU frustum culling on an async compute command buffer (with queue ownership release if needed).
+     */
+    void recordAsyncComputeCull(vk::CommandBuffer computeCmd,
+                                const VulkanContext& context,
+                                const glm::mat4& unjitteredViewProj);
 
     /**
      * @brief Update descriptor sets when scene buffers, textures, or TLAS changed.
@@ -83,21 +138,34 @@ public:
     void updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge);
 
     /**
-     * @brief Record Passes 1..5 (G-Buffer, Hi-Z, Surface Cache, Gather, Denoise+Compose) before swapchain pass.
+     * @brief Recompile all GI & tonemap shaders from GLSL source in `shaderDir` and rebuild
+     *        pipelines atomically with error recovery (preserves working pipelines if any GLSL fails).
+     */
+    bool reloadShadersFromSource(VulkanContext& context,
+                                 const std::filesystem::path& shaderDir,
+                                 std::string& outError);
+
+    /**
+     * @brief Record offscreen GI passes before swapchain pass.
      */
     void recordPreSwapchainPasses(vk::CommandBuffer cmd,
                                   VulkanContext& context,
                                   uint32_t frameSlot,
-                                  const SceneGpuBridge& bridge,
+                                  SceneGpuBridge& bridge,
                                   const GpuFrameUniforms& frameUniforms,
-                                  const LumenGISettings& settings);
+                                  const glm::mat4& unjitteredViewProj,
+                                  const LumenGISettings& settings,
+                                  GpuProfiler* profiler = nullptr,
+                                  bool asyncCullExecuted = false);
 
     /**
      * @brief Record Pass 6 (Tonemap fullscreen draw) inside the active swapchain render pass.
      */
     void recordTonemapPass(vk::CommandBuffer cmd,
                            vk::Extent2D swapchainExtent,
-                           const LumenGISettings& settings);
+                           const LumenGISettings& settings,
+                           GpuProfiler* profiler = nullptr,
+                           uint32_t frameSlot = 0u);
 
     /**
      * @brief Read back the latest linear HDR display image (RGBA32F, pre-tonemap, zero ImGui overlay).
@@ -124,12 +192,18 @@ public:
                            const std::filesystem::path& outputPath) const;
 
     uint32_t getAccumulatedFrameIndex() const { return m_frameCounter; }
-    vk::Extent2D getExtent() const { return m_extent; }
+    vk::Extent2D getExtent() const { return m_displayExtent; }
+    vk::Extent2D getRenderExtent() const { return m_renderExtent; }
+    vk::RenderPass getGBufferRenderPass() const { return m_gbufferRenderPass; }
+    vk::PipelineLayout getGBufferPipelineLayout() const { return m_gbufferPipelineLayout; }
 
 private:
+    vk::Extent2D computeEffectiveRenderExtent(vk::Extent2D displayExt) const;
+
     bool createSamplers(VulkanContext& context);
     bool createSurfaceCacheBuffers(VulkanContext& context);
     bool createFrameUniformBuffers(VulkanContext& context);
+    bool createCullReadbackBuffers(VulkanContext& context);
     bool createDescriptorLayoutsAndPool(VulkanContext& context);
     bool createScreenSizedResources(VulkanContext& context, vk::Extent2D extent);
     void destroyScreenSizedResources(vk::Device device, VmaAllocator allocator, bool destroyRenderPass = false);
@@ -147,6 +221,7 @@ private:
                        GpuImage& outImage);
     void destroyImage(vk::Device device, VmaAllocator allocator, GpuImage& img);
 
+    vk::ShaderModule createShaderModuleFromSpirv(vk::Device device, const std::vector<uint32_t>& spirv) const;
     vk::ShaderModule loadComputeOrGraphicsShader(VulkanContext& context,
                                                  const std::string& relGlslPath,
                                                  const std::string& relSpvPath,
@@ -156,45 +231,59 @@ private:
     vk::Device     m_device;
     VmaAllocator   m_allocator = VK_NULL_HANDLE;
     vk::RenderPass m_swapchainRenderPass;
-    vk::Extent2D   m_extent{0, 0};
+    vk::Extent2D   m_displayExtent{0, 0};
+    vk::Extent2D   m_renderExtent{0, 0};
 
     // Samplers
     vk::Sampler m_nearestSampler;
     vk::Sampler m_linearSampler;
 
-    // G-Buffer (5 color + 1 depth)
-    GpuImage m_gWorldPosDepth;
-    GpuImage m_gNormalRough;
-    GpuImage m_gAlbedoMetal;
-    GpuImage m_gEmissiveMatId;
-    GpuImage m_gMotionGeoNorm;
-    GpuImage m_gDepth;
+    // G-Buffer (5 color + 1 depth) at m_renderExtent
+    GpuImage        m_gWorldPosDepth;
+    GpuImage        m_gNormalRough;
+    GpuImage        m_gAlbedoMetal;
+    GpuImage        m_gEmissiveMatId;
+    GpuImage        m_gMotionGeoNorm;
+    GpuImage        m_gDepth;
     vk::RenderPass  m_gbufferRenderPass;
     vk::Framebuffer m_gbufferFramebuffer;
 
-    // Hi-Z Depth Pyramid
+    // Hi-Z Depth Pyramid at m_renderExtent
     GpuImage                   m_hizPyramid;
     std::vector<vk::ImageView> m_hizMipViews;
     uint32_t                   m_hizMipLevels = 1u;
 
-    // Lighting, Temporal History, À-Trous & Final HDR Display Images
-    GpuImage                 m_directEmissive;
-    GpuImage                 m_rawIndirectDiff;
-    GpuImage                 m_rawIndirectSpec;
-    std::array<GpuImage, 2>  m_accumDiff;
-    std::array<GpuImage, 2>  m_accumSpec;
-    std::array<GpuImage, 2>  m_historyGeo;
-    std::array<GpuImage, 2>  m_atrousDiff;
-    std::array<GpuImage, 2>  m_atrousSpec;
-    std::array<GpuImage, 2>  m_hdrDisplay;
+    // Lighting, Temporal History, À-Trous & Linear HDR Render Images at m_renderExtent
+    GpuImage                m_directEmissive;
+    GpuImage                m_rawIndirectDiff;
+    GpuImage                m_rawIndirectSpec;
+    std::array<GpuImage, 2> m_accumDiff;
+    std::array<GpuImage, 2> m_accumSpec;
+    std::array<GpuImage, 2> m_historyGeo;
+    std::array<GpuImage, 2> m_atrousDiff;
+    std::array<GpuImage, 2> m_atrousSpec;
+    std::array<GpuImage, 2> m_hdrDisplay;
 
     // Persistent World-Space Surface / Radiance Cache SSBOs
-    VulkanBuffer                 m_cacheCells;
-    std::array<VulkanBuffer, 2>  m_cacheTotal;
-    std::array<VulkanBuffer, 2>  m_cacheIndirect;
+    VulkanBuffer                m_cacheCells;
+    std::array<VulkanBuffer, 2> m_cacheTotal;
+    std::array<VulkanBuffer, 2> m_cacheIndirect;
 
-    // Per-frame-in-flight Uniform Buffers
+    // Per-frame-in-flight Uniform Buffers & Zero-Stall Cull Stats Readback
     std::array<UniformBuffer, kMaxFramesInFlight> m_frameUBOs;
+    std::array<VulkanBuffer, kMaxFramesInFlight>  m_cullCountReadback;
+    std::array<void*, kMaxFramesInFlight>         m_cullCountMapped{};
+    std::array<uint32_t, kMaxFramesInFlight>      m_cullSlotTotal{};
+    std::array<uint32_t, kMaxFramesInFlight>      m_cullSlotExtraVisible{};
+    std::array<bool, kMaxFramesInFlight>          m_cullSlotRecorded{};
+
+    // Wave 2 GPU Subsystems
+    GpuFrustumCuller        m_frustumCuller;
+    TemporalUpscaler        m_temporalUpscaler;
+    ThreadedCommandRecorder m_threadedRecorder;
+
+    UpscalerConfig m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
+    GpuCullStats   m_lastCullStats{};
 
     // Descriptor Pool & Layouts
     vk::DescriptorPool      m_descriptorPool;
@@ -216,6 +305,7 @@ private:
     std::array<vk::DescriptorSet, 2>                  m_denoiseSets;
     std::array<std::array<vk::DescriptorSet, 3>, 2>   m_atrousSets;
     std::array<vk::DescriptorSet, 2>                  m_tonemapSets;
+    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_tonemapUpscaledSets;
 
     // Pipeline Layouts & Pipelines
     vk::PipelineLayout m_gbufferPipelineLayout;
@@ -245,6 +335,13 @@ private:
     // State
     uint32_t m_frameCounter             = 0u;
     uint32_t m_lastWrittenParity        = 0u;
+    uint32_t m_lastTonemapSlot          = 0u;
+    bool     m_lastFrameUsedUpscaler    = false;
+    bool     m_gpuCullingEnabled        = true;
+    bool     m_gpuCullingUserOverridden = false;
+    bool     m_volumetricsEnabled       = true;
+    bool     m_multithreadedRecording   = false;
+    bool     m_cullDataUploaded         = false;
     bool     m_rtPipelinesCreated       = false;
     bool     m_pendingClearSurfaceCache = true;
     bool     m_resetHistoryRequested    = true;

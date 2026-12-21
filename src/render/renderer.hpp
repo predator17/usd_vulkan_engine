@@ -3,12 +3,21 @@
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
+#include "gi/command_pool_ring.hpp"
 #include "gi/gi_types.hpp"
+#include "gi/gpu_culling.hpp"
+#include "gi/gpu_profiler.hpp"
+#include "gi/temporal_upscaler.hpp"
+#include "texture_manager.hpp"
 #include "vulkan_buffer.hpp"
 #include "vulkan_pipeline.hpp"
 
@@ -25,10 +34,12 @@ class LumenGIPipeline;
 /**
  * @brief Main Vulkan renderer for USD Vulkan Engine.
  *
- * Hosts the Phase 3C 6-pass Hybrid Hardware-RT Lumen-Style GI pipeline
- * (G-Buffer, Hi-Z, World-Space Surface Cache, Hybrid SSGI/SSR + RT Final Gather,
- * Spatiotemporal À-Trous Denoiser, and ACES/AgX Tonemapper) alongside a hardware
- * wireframe overlay fallback, dynamic swapchain recreation, and headless HDR/PNG capture.
+ * Hosts the Hybrid Hardware-RT Lumen-Style GI pipeline plus Wave 2 GPU scalability:
+ * GPU compute skinning + in-place BLAS refit, GPU frustum culling (`vkCmdDrawIndexedIndirectCount`),
+ * live MaterialX procedural G-Buffer shader specialization, 3D volumetric raymarching,
+ * temporal super-resolution upscaling (TAAU + RCAS), multi-threaded secondary command
+ * recording, dedicated async compute timeline synchronization, GPU timestamp profiling,
+ * and live GLSL shader hot-reload watching.
  */
 class Renderer {
 public:
@@ -69,6 +80,50 @@ public:
     void setForceDisableRT(bool disable);
     bool isForceDisableRT() const { return m_giSettings.forceDisableRT; }
     bool isRayTracingActive() const;
+
+    // Wave 2 GPU Subsystem Controls & Telemetry
+    void setGpuSkinningEnabled(bool enabled);
+    bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
+
+    void setGpuCullingEnabled(bool enabled);
+    bool isGpuCullingEnabled() const;
+    GpuCullStats getGpuCullStats() const;
+
+    void setMaterialXLiveShadersEnabled(bool enabled);
+    bool isMaterialXLiveShadersEnabled() const { return m_materialXLiveShadersEnabled; }
+
+    void setVolumetricsEnabled(bool enabled);
+    bool isVolumetricsEnabled() const { return m_volumetricsEnabled; }
+    uint32_t getVolumeCount() const;
+
+    void setUpscalerConfig(const UpscalerConfig& config);
+    const UpscalerConfig& getUpscalerConfig() const { return m_upscalerConfig; }
+    bool isUpscalerActive() const;
+    UpscalerBackend getActiveUpscalerBackend() const;
+    vk::Extent2D getInternalRenderExtent() const;
+
+    void setMultithreadedRecording(bool enabled);
+    bool isMultithreadedRecording() const { return m_multithreadedRecording; }
+    uint32_t getRecorderWorkerCount() const;
+
+    void setAsyncComputeEnabled(bool enabled);
+    bool isAsyncComputeEnabled() const { return m_asyncComputeEnabled; }
+    bool isUsingDedicatedComputeQueue() const;
+
+    // Vulkan GPU Timestamp Profiler Telemetry
+    const std::vector<GpuPassTiming>& getGpuPassTimings() const;
+    double getTotalGpuMs() const;
+    bool isGpuProfilerSupported() const;
+
+    // VRAM Texture Residency Stats
+    TextureResidencyStats getTextureResidencyStats() const;
+
+    // Live Shader Hot-Reload File Watcher
+    void setShaderHotReloadEnabled(bool enabled);
+    bool isShaderHotReloadEnabled() const { return m_shaderHotReloadEnabled; }
+    bool pollShaderHotReload(VulkanContext& context, bool forceImmediate = false);
+    uint32_t getShaderReloadCount() const { return m_shaderReloadCount; }
+    const std::string& getLastShaderReloadStatus() const { return m_lastShaderReloadStatus; }
 
     usd_vk::LumenGIStats getGIStats() const;
     void resetTemporalHistory();
@@ -134,9 +189,13 @@ private:
     bool recreateSwapchain(VulkanContext& context);
 
     void updateFrameUniforms(VulkanContext& context, uint32_t frameIndex, float time);
-    usd_vk::GpuFrameUniforms buildGIFrameUniforms(vk::Extent2D extent, float time);
+    usd_vk::GpuFrameUniforms buildGIFrameUniforms(vk::Extent2D renderExtent,
+                                                  vk::Extent2D displayExtent,
+                                                  float time,
+                                                  glm::mat4& outUnjitteredViewProj);
     bool createMeshBuffers(VulkanContext& context, const Scene* scene);
     void destroyMeshBuffers(VulkanContext& context);
+    std::filesystem::path discoverShaderWatchDir() const;
 
     // Swapchain-borrowed handles
     vk::RenderPass m_renderPass;
@@ -168,13 +227,39 @@ private:
     // Legacy VMA-backed scene geometry buffers (built on demand for Wireframe mode)
     std::vector<MeshBuffers> m_meshBuffers;
 
-    // Phase 3C Hybrid Hardware-RT Lumen GI subsystem
-    std::unique_ptr<usd_vk::SceneGpuBridge> m_sceneBridge;
+    // Hybrid Hardware-RT Lumen GI & Wave 2 Subsystems
+    std::unique_ptr<usd_vk::SceneGpuBridge>  m_sceneBridge;
     std::unique_ptr<usd_vk::LumenGIPipeline> m_giPipeline;
+    std::unique_ptr<usd_vk::GpuProfiler>     m_gpuProfiler;
+    std::unique_ptr<usd_vk::AsyncComputeSync> m_asyncCompute;
+    std::array<bool, MAX_FRAMES_IN_FLIGHT>   m_profilerSlotRecorded{};
+    uint64_t                                 m_lastGraphicsTimelineVal = 0ull;
+
     usd_vk::LumenGISettings m_giSettings{};
     usd_vk::RenderMode m_prevNonWireframeMode = usd_vk::RenderMode::LumenGI;
+    UpscalerConfig m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
 
-    // Temporal camera tracking for motion vectors & disocclusion reset
+    // Wave 2 Feature Toggle State
+    bool m_gpuSkinningEnabled          = false;
+    bool m_gpuCullingEnabled           = true;
+    bool m_gpuCullingOverridden        = false;
+    bool m_materialXLiveShadersEnabled = false;
+    bool m_volumetricsEnabled          = true;
+    bool m_multithreadedRecording      = false;
+    bool m_asyncComputeEnabled         = false;
+    bool m_upscalerConfigDirty         = false;
+    bool m_cullInstancesDirty          = true;
+
+    // Live Shader Hot-Reload File Watcher State
+    bool m_shaderHotReloadEnabled = false;
+    bool m_shaderWatchSeeded      = false;
+    std::filesystem::path m_shaderWatchDir;
+    std::chrono::steady_clock::time_point m_lastHotReloadPoll{};
+    std::unordered_map<std::string, std::filesystem::file_time_type> m_shaderWriteTimes;
+    uint32_t m_shaderReloadCount = 0u;
+    std::string m_lastShaderReloadStatus = "Idle";
+
+    // Temporal camera tracking for motion vectors & disocclusion reset (ALWAYS unjittered)
     glm::mat4 m_prevViewProj{1.0f};
     glm::vec3 m_prevCameraPos{0.0f};
     bool m_hasPrevViewProj = false;

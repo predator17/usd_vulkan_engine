@@ -1,12 +1,6 @@
 #include "render/gi/scene_gpu_bridge.hpp"
 #include "render/vulkan_context.hpp"
 
-#include <MaterialXCore/Document.h>
-#include <MaterialXCore/Material.h>
-#include <MaterialXCore/Node.h>
-#include <MaterialXFormat/File.h>
-#include <MaterialXFormat/XmlIo.h>
-
 #include <glm/gtc/constants.hpp>
 #include <spdlog/spdlog.h>
 
@@ -17,473 +11,9 @@
 #include <filesystem>
 #include <unordered_map>
 
-namespace mx = MaterialX;
-
 namespace usd_vk {
 
 namespace {
-
-// ============================================================================
-// Procedural MaterialX NodeGraph Evaluator (Deterministic 2D/3D Noise + DAG)
-// ============================================================================
-
-inline uint32_t hashU32(uint32_t x) {
-    x ^= x >> 16;
-    x *= 0x7feb352du;
-    x ^= x >> 15;
-    x *= 0x846ca68bu;
-    x ^= x >> 16;
-    return x;
-}
-
-inline uint32_t hashInt3(int x, int y, int z) {
-    uint32_t h = hashU32(static_cast<uint32_t>(x) * 374761393u +
-                         static_cast<uint32_t>(y) * 668265263u +
-                         static_cast<uint32_t>(z) * 2147483647u);
-    return h;
-}
-
-inline float hashFloat01(int x, int y, int z) {
-    return static_cast<float>(hashInt3(x, y, z) & 0x00FFFFFFu) / 16777216.0f;
-}
-
-inline glm::vec3 hashVec3(int x, int y, int z) {
-    const uint32_t h0 = hashInt3(x, y, z);
-    const uint32_t h1 = hashU32(h0 ^ 0x9e3779b9u);
-    const uint32_t h2 = hashU32(h1 ^ 0x85ebca6bu);
-    return glm::vec3(
-        static_cast<float>(h0 & 0x00FFFFFFu) / 16777216.0f,
-        static_cast<float>(h1 & 0x00FFFFFFu) / 16777216.0f,
-        static_cast<float>(h2 & 0x00FFFFFFu) / 16777216.0f);
-}
-
-inline float fadeCurve(float t) {
-    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
-}
-
-// Smooth 2D signed gradient/value noise in [-1, 1]
-float perlinNoise2D(glm::vec2 p) {
-    const int x0 = static_cast<int>(std::floor(p.x));
-    const int y0 = static_cast<int>(std::floor(p.y));
-    const float fx = p.x - static_cast<float>(x0);
-    const float fy = p.y - static_cast<float>(y0);
-    const float u = fadeCurve(fx);
-    const float v = fadeCurve(fy);
-
-    auto grad2 = [](int ix, int iy, float dx, float dy) -> float {
-        const float angle = hashFloat01(ix, iy, 17) * glm::two_pi<float>();
-        return std::cos(angle) * dx + std::sin(angle) * dy;
-    };
-
-    const float n00 = grad2(x0,     y0,     fx,        fy);
-    const float n10 = grad2(x0 + 1, y0,     fx - 1.0f, fy);
-    const float n01 = grad2(x0,     y0 + 1, fx,        fy - 1.0f);
-    const float n11 = grad2(x0 + 1, y0 + 1, fx - 1.0f, fy - 1.0f);
-
-    const float nx0 = glm::mix(n00, n10, u);
-    const float nx1 = glm::mix(n01, n11, u);
-    return glm::mix(nx0, nx1, v) * 1.41421356f;
-}
-
-// Smooth 3D gradient Perlin noise in [-1, 1]
-float perlinNoise3D(glm::vec3 p) {
-    const int x0 = static_cast<int>(std::floor(p.x));
-    const int y0 = static_cast<int>(std::floor(p.y));
-    const int z0 = static_cast<int>(std::floor(p.z));
-    const float fx = p.x - static_cast<float>(x0);
-    const float fy = p.y - static_cast<float>(y0);
-    const float fz = p.z - static_cast<float>(z0);
-
-    const float u = fadeCurve(fx);
-    const float v = fadeCurve(fy);
-    const float w = fadeCurve(fz);
-
-    auto grad3 = [](int ix, int iy, int iz, float dx, float dy, float dz) -> float {
-        glm::vec3 g = hashVec3(ix, iy, iz) * 2.0f - glm::vec3(1.0f);
-        const float len = glm::length(g);
-        if (len > 1e-4f) {
-            g /= len;
-        }
-        return g.x * dx + g.y * dy + g.z * dz;
-    };
-
-    const float c000 = grad3(x0,     y0,     z0,     fx,        fy,        fz);
-    const float c100 = grad3(x0 + 1, y0,     z0,     fx - 1.0f, fy,        fz);
-    const float c010 = grad3(x0,     y0 + 1, z0,     fx,        fy - 1.0f, fz);
-    const float c110 = grad3(x0 + 1, y0 + 1, z0,     fx - 1.0f, fy - 1.0f, fz);
-    const float c001 = grad3(x0,     y0,     z0 + 1, fx,        fy,        fz - 1.0f);
-    const float c101 = grad3(x0 + 1, y0,     z0 + 1, fx - 1.0f, fy,        fz - 1.0f);
-    const float c011 = grad3(x0,     y0 + 1, z0 + 1, fx,        fy - 1.0f, fz - 1.0f);
-    const float c111 = grad3(x0 + 1, y0 + 1, z0 + 1, fx - 1.0f, fy - 1.0f, fz - 1.0f);
-
-    const float x00 = glm::mix(c000, c100, u);
-    const float x10 = glm::mix(c010, c110, u);
-    const float x01 = glm::mix(c001, c101, u);
-    const float x11 = glm::mix(c011, c111, u);
-    const float y0v = glm::mix(x00, x10, v);
-    const float y1v = glm::mix(x01, x11, v);
-    return glm::mix(y0v, y1v, w) * 1.45f;
-}
-
-float fractalNoise3D(glm::vec3 p, float amplitude, int octaves, float lacunarity, float diminish) {
-    float sum  = 0.0f;
-    float amp  = amplitude;
-    glm::vec3 pos = p;
-    const int n = std::clamp(octaves, 1, 8);
-    for (int i = 0; i < n; ++i) {
-        sum += amp * perlinNoise3D(pos);
-        pos *= lacunarity;
-        amp *= diminish;
-    }
-    return sum;
-}
-
-float worleyNoise3D(glm::vec3 p, float jitter) {
-    const int ix = static_cast<int>(std::floor(p.x));
-    const int iy = static_cast<int>(std::floor(p.y));
-    const int iz = static_cast<int>(std::floor(p.z));
-    const float jit = std::clamp(jitter, 0.0f, 1.0f);
-
-    float minDist2 = 10.0f;
-    for (int dz = -1; dz <= 1; ++dz) {
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                const int cx = ix + dx;
-                const int cy = iy + dy;
-                const int cz = iz + dz;
-                const glm::vec3 rnd = hashVec3(cx, cy, cz);
-                const glm::vec3 pt = glm::vec3(static_cast<float>(cx),
-                                               static_cast<float>(cy),
-                                               static_cast<float>(cz)) +
-                                     glm::vec3(0.5f) + (rnd - glm::vec3(0.5f)) * jit;
-                const glm::vec3 d = pt - p;
-                minDist2 = std::min(minDist2, glm::dot(d, d));
-            }
-        }
-    }
-    return std::sqrt(minDist2);
-}
-
-struct MtlxEvalValue {
-    glm::vec4 v{0.0f};
-    int comps = 1; // 1=float, 2=vec2, 3=vec3/color3, 4=vec4/color4
-};
-
-struct MtlxEvalContext {
-    glm::vec2 uv{0.0f};
-    glm::vec3 objPos{0.0f};
-};
-
-MtlxEvalValue parseMtlxInputValue(const mx::InputPtr& inp) {
-    MtlxEvalValue out{};
-    if (!inp) {
-        return out;
-    }
-    mx::ValuePtr val = inp->getValue();
-    if (!val) {
-        return out;
-    }
-    if (val->isA<float>()) {
-        const float f = val->asA<float>();
-        out.v = glm::vec4(f, f, f, f);
-        out.comps = 1;
-    } else if (val->isA<int>()) {
-        const float f = static_cast<float>(val->asA<int>());
-        out.v = glm::vec4(f, f, f, f);
-        out.comps = 1;
-    } else if (val->isA<mx::Vector2>()) {
-        const mx::Vector2 v2 = val->asA<mx::Vector2>();
-        out.v = glm::vec4(v2[0], v2[1], 0.0f, 0.0f);
-        out.comps = 2;
-    } else if (val->isA<mx::Vector3>()) {
-        const mx::Vector3 v3 = val->asA<mx::Vector3>();
-        out.v = glm::vec4(v3[0], v3[1], v3[2], 1.0f);
-        out.comps = 3;
-    } else if (val->isA<mx::Color3>()) {
-        const mx::Color3 c3 = val->asA<mx::Color3>();
-        out.v = glm::vec4(c3[0], c3[1], c3[2], 1.0f);
-        out.comps = 3;
-    } else if (val->isA<mx::Color4>()) {
-        const mx::Color4 c4 = val->asA<mx::Color4>();
-        out.v = glm::vec4(c4[0], c4[1], c4[2], c4[3]);
-        out.comps = 4;
-    }
-    return out;
-}
-
-MtlxEvalValue evalMtlxNode(const mx::NodePtr& node,
-                           const std::string& outputName,
-                           const MtlxEvalContext& ctx,
-                           int depth = 0);
-
-MtlxEvalValue evalMtlxInput(const mx::NodePtr& node,
-                            const char* inputName,
-                            const MtlxEvalValue& fallback,
-                            const MtlxEvalContext& ctx,
-                            int depth) {
-    if (!node || depth > 24) {
-        return fallback;
-    }
-    mx::InputPtr inp = node->getInput(inputName);
-    if (!inp) {
-        return fallback;
-    }
-    if (mx::NodePtr up = inp->getConnectedNode()) {
-        return evalMtlxNode(up, inp->getOutputString(), ctx, depth + 1);
-    }
-    if (inp->hasNodeGraphString()) {
-        if (mx::OutputPtr ngOut = inp->getConnectedOutput()) {
-            if (mx::NodePtr up = ngOut->getConnectedNode()) {
-                return evalMtlxNode(up, ngOut->getOutputString(), ctx, depth + 1);
-            }
-        }
-    }
-    if (inp->getValue()) {
-        return parseMtlxInputValue(inp);
-    }
-    return fallback;
-}
-
-MtlxEvalValue evalMtlxNode(const mx::NodePtr& node,
-                           const std::string& outputName,
-                           const MtlxEvalContext& ctx,
-                           int depth) {
-    MtlxEvalValue res{};
-    if (!node || depth > 24) {
-        return res;
-    }
-
-    const std::string& cat = node->getCategory();
-    const MtlxEvalValue zero{glm::vec4(0.0f), 1};
-    const MtlxEvalValue one{glm::vec4(1.0f), 1};
-
-    if (cat == "texcoord") {
-        res.v = glm::vec4(ctx.uv.x, ctx.uv.y, 0.0f, 0.0f);
-        res.comps = 2;
-        return res;
-    }
-    if (cat == "position") {
-        res.v = glm::vec4(ctx.objPos, 1.0f);
-        res.comps = 3;
-        return res;
-    }
-    if (cat == "constant") {
-        return evalMtlxInput(node, "value", zero, ctx, depth);
-    }
-    if (cat == "multiply") {
-        auto a = evalMtlxInput(node, "in1", one, ctx, depth);
-        auto b = evalMtlxInput(node, "in2", one, ctx, depth);
-        res.comps = std::max(a.comps, b.comps);
-        res.v = (b.comps == 1) ? (a.v * b.v.x)
-              : (a.comps == 1) ? (a.v.x * b.v)
-                               : (a.v * b.v);
-        return res;
-    }
-    if (cat == "add") {
-        auto a = evalMtlxInput(node, "in1", zero, ctx, depth);
-        auto b = evalMtlxInput(node, "in2", zero, ctx, depth);
-        res.comps = std::max(a.comps, b.comps);
-        res.v = (b.comps == 1) ? (a.v + glm::vec4(b.v.x))
-              : (a.comps == 1) ? (glm::vec4(a.v.x) + b.v)
-                               : (a.v + b.v);
-        return res;
-    }
-    if (cat == "subtract") {
-        auto a = evalMtlxInput(node, "in1", zero, ctx, depth);
-        auto b = evalMtlxInput(node, "in2", zero, ctx, depth);
-        res.comps = std::max(a.comps, b.comps);
-        res.v = a.v - b.v;
-        return res;
-    }
-    if (cat == "divide") {
-        auto a = evalMtlxInput(node, "in1", zero, ctx, depth);
-        auto b = evalMtlxInput(node, "in2", one, ctx, depth);
-        res.comps = std::max(a.comps, b.comps);
-        for (int i = 0; i < 4; ++i) {
-            const float denom = (b.comps == 1) ? b.v.x : b.v[i];
-            res.v[i] = (std::abs(denom) > 1e-6f) ? (a.v[i] / denom) : 0.0f;
-        }
-        return res;
-    }
-    if (cat == "floor") {
-        auto a = evalMtlxInput(node, "in", zero, ctx, depth);
-        res.comps = a.comps;
-        res.v = glm::floor(a.v);
-        return res;
-    }
-    if (cat == "ceil") {
-        auto a = evalMtlxInput(node, "in", zero, ctx, depth);
-        res.comps = a.comps;
-        res.v = glm::ceil(a.v);
-        return res;
-    }
-    if (cat == "fract") {
-        auto a = evalMtlxInput(node, "in", zero, ctx, depth);
-        res.comps = a.comps;
-        res.v = glm::fract(a.v);
-        return res;
-    }
-    if (cat == "absval") {
-        auto a = evalMtlxInput(node, "in", zero, ctx, depth);
-        res.comps = a.comps;
-        res.v = glm::abs(a.v);
-        return res;
-    }
-    if (cat == "modulo") {
-        auto a = evalMtlxInput(node, "in1", zero, ctx, depth);
-        auto b = evalMtlxInput(node, "in2", one, ctx, depth);
-        res.comps = a.comps;
-        for (int i = 0; i < 4; ++i) {
-            const float m = std::max((b.comps == 1) ? b.v.x : b.v[i], 1e-6f);
-            float r = std::fmod(a.v[i], m);
-            if (r < 0.0f) {
-                r += m;
-            }
-            res.v[i] = r;
-        }
-        return res;
-    }
-    if (cat == "separate2" || cat == "separate3" || cat == "separate4") {
-        auto a = evalMtlxInput(node, "in", zero, ctx, depth);
-        float c = a.v.x;
-        if (outputName == "outy" || outputName == "outg") {
-            c = a.v.y;
-        } else if (outputName == "outz" || outputName == "outb") {
-            c = a.v.z;
-        } else if (outputName == "outw" || outputName == "outa") {
-            c = a.v.w;
-        }
-        res.v = glm::vec4(c);
-        res.comps = 1;
-        return res;
-    }
-    if (cat == "mix") {
-        auto fg = evalMtlxInput(node, "fg", one, ctx, depth);
-        auto bg = evalMtlxInput(node, "bg", zero, ctx, depth);
-        auto m  = evalMtlxInput(node, "mix", zero, ctx, depth);
-        const float t = std::clamp(m.v.x, 0.0f, 1.0f);
-        res.comps = std::max(fg.comps, bg.comps);
-        res.v = glm::mix(bg.v, fg.v, t);
-        return res;
-    }
-    if (cat == "remap") {
-        auto inV    = evalMtlxInput(node, "in", zero, ctx, depth);
-        auto inLow  = evalMtlxInput(node, "inlow", zero, ctx, depth);
-        auto inHigh = evalMtlxInput(node, "inhigh", one, ctx, depth);
-        auto outLow = evalMtlxInput(node, "outlow", zero, ctx, depth);
-        auto outHi  = evalMtlxInput(node, "outhigh", one, ctx, depth);
-        res.comps = inV.comps;
-        for (int i = 0; i < 4; ++i) {
-            const float denom = std::max(std::abs(inHigh.v[i] - inLow.v[i]), 1e-6f);
-            const float sign = (inHigh.v[i] >= inLow.v[i]) ? 1.0f : -1.0f;
-            const float t = (inV.v[i] - inLow.v[i]) / (sign * denom);
-            res.v[i] = glm::mix(outLow.v[i], outHi.v[i], t);
-        }
-        return res;
-    }
-    if (cat == "smoothstep") {
-        auto inV = evalMtlxInput(node, "in", zero, ctx, depth);
-        auto lo  = evalMtlxInput(node, "low", zero, ctx, depth);
-        auto hi  = evalMtlxInput(node, "high", one, ctx, depth);
-        res.comps = inV.comps;
-        for (int i = 0; i < 4; ++i) {
-            const float denom = std::max(hi.v[i] - lo.v[i], 1e-6f);
-            const float t = std::clamp((inV.v[i] - lo.v[i]) / denom, 0.0f, 1.0f);
-            res.v[i] = t * t * (3.0f - 2.0f * t);
-        }
-        return res;
-    }
-    if (cat == "clamp") {
-        auto inV = evalMtlxInput(node, "in", zero, ctx, depth);
-        auto lo  = evalMtlxInput(node, "low", zero, ctx, depth);
-        auto hi  = evalMtlxInput(node, "high", one, ctx, depth);
-        res.comps = inV.comps;
-        res.v = glm::clamp(inV.v, lo.v, hi.v);
-        return res;
-    }
-    if (cat == "noise2d") {
-        auto amp   = evalMtlxInput(node, "amplitude", one, ctx, depth);
-        auto pivot = evalMtlxInput(node, "pivot", zero, ctx, depth);
-        MtlxEvalValue defUv{glm::vec4(ctx.uv.x, ctx.uv.y, 0.0f, 0.0f), 2};
-        auto tc = evalMtlxInput(node, "texcoord", defUv, ctx, depth);
-        const float n = perlinNoise2D(glm::vec2(tc.v.x, tc.v.y)) * amp.v.x + pivot.v.x;
-        res.v = glm::vec4(n);
-        res.comps = 1;
-        return res;
-    }
-    if (cat == "noise3d") {
-        auto amp   = evalMtlxInput(node, "amplitude", one, ctx, depth);
-        auto pivot = evalMtlxInput(node, "pivot", zero, ctx, depth);
-        MtlxEvalValue defPos{glm::vec4(ctx.objPos, 1.0f), 3};
-        auto pos = evalMtlxInput(node, "position", defPos, ctx, depth);
-        const float n = perlinNoise3D(glm::vec3(pos.v)) * amp.v.x + pivot.v.x;
-        res.v = glm::vec4(n);
-        res.comps = 1;
-        return res;
-    }
-    if (cat == "fractal3d") {
-        auto amp = evalMtlxInput(node, "amplitude", one, ctx, depth);
-        MtlxEvalValue defOct{glm::vec4(3.0f), 1};
-        MtlxEvalValue defLac{glm::vec4(2.0f), 1};
-        MtlxEvalValue defDim{glm::vec4(0.5f), 1};
-        auto oct = evalMtlxInput(node, "octaves", defOct, ctx, depth);
-        auto lac = evalMtlxInput(node, "lacunarity", defLac, ctx, depth);
-        auto dim = evalMtlxInput(node, "diminish", defDim, ctx, depth);
-        MtlxEvalValue defPos{glm::vec4(ctx.objPos, 1.0f), 3};
-        auto pos = evalMtlxInput(node, "position", defPos, ctx, depth);
-        const float f = fractalNoise3D(glm::vec3(pos.v),
-                                       amp.v.x,
-                                       static_cast<int>(std::round(oct.v.x)),
-                                       lac.v.x,
-                                       dim.v.x);
-        res.v = glm::vec4(f);
-        res.comps = 1;
-        return res;
-    }
-    if (cat == "worleynoise3d") {
-        MtlxEvalValue defJit{glm::vec4(1.0f), 1};
-        auto jit = evalMtlxInput(node, "jitter", defJit, ctx, depth);
-        MtlxEvalValue defPos{glm::vec4(ctx.objPos, 1.0f), 3};
-        auto pos = evalMtlxInput(node, "position", defPos, ctx, depth);
-        const float w = worleyNoise3D(glm::vec3(pos.v), jit.v.x);
-        res.v = glm::vec4(w);
-        res.comps = 1;
-        return res;
-    }
-    if (cat == "heighttonormal") {
-        auto scaleVal = evalMtlxInput(node, "scale", one, ctx, depth);
-        const float eps = 1.0f / 256.0f;
-        MtlxEvalContext cxP = ctx; cxP.uv.x += eps;
-        MtlxEvalContext cxM = ctx; cxM.uv.x -= eps;
-        MtlxEvalContext cyP = ctx; cyP.uv.y += eps;
-        MtlxEvalContext cyM = ctx; cyM.uv.y -= eps;
-        const float hXP = evalMtlxInput(node, "in", zero, cxP, depth).v.x;
-        const float hXM = evalMtlxInput(node, "in", zero, cxM, depth).v.x;
-        const float hYP = evalMtlxInput(node, "in", zero, cyP, depth).v.x;
-        const float hYM = evalMtlxInput(node, "in", zero, cyM, depth).v.x;
-        const float dhdx = (hXP - hXM) * 0.5f * scaleVal.v.x * 18.0f;
-        const float dhdy = (hYP - hYM) * 0.5f * scaleVal.v.x * 18.0f;
-        const glm::vec3 n = glm::normalize(glm::vec3(-dhdx, -dhdy, 1.0f));
-        // Encode tangent-space normal into [0, 1] as MaterialX heighttonormal outputs
-        res.v = glm::vec4(n * 0.5f + glm::vec3(0.5f), 1.0f);
-        res.comps = 3;
-        return res;
-    }
-    if (cat == "normalmap") {
-        // Return tangent-space [0,1] normal directly for our tangent-space normal map texture slot
-        auto tsNorm = evalMtlxInput(node, "in", MtlxEvalValue{glm::vec4(0.5f, 0.5f, 1.0f, 1.0f), 3}, ctx, depth);
-        auto scaleVal = evalMtlxInput(node, "scale", one, ctx, depth);
-        glm::vec3 n = glm::vec3(tsNorm.v) * 2.0f - glm::vec3(1.0f);
-        n.x *= scaleVal.v.x;
-        n.y *= scaleVal.v.x;
-        n = glm::normalize(glm::vec3(n.x, n.y, std::max(n.z, 0.05f)));
-        res.v = glm::vec4(n * 0.5f + glm::vec3(0.5f), 1.0f);
-        res.comps = 3;
-        return res;
-    }
-
-    return res;
-}
 
 OpenPBRParams convertUsdMaterialToOpenPBR(const UsdMaterialData& src) {
     OpenPBRParams p{};
@@ -590,6 +120,20 @@ bool uploadStorageBuffer(VulkanContext& context, VulkanBuffer& buf, const std::v
     return buf.uploadViaStaging(context, items.data(), sizeof(T) * items.size(), 0);
 }
 
+VolumetricSettings makeVolumetricSettings(const SceneVolume& vol) {
+    VolumetricSettings vs{};
+    vs.scatteringAlbedo = glm::max(vol.scatteringAlbedo, glm::vec3(0.0f));
+    vs.emissionTint     = glm::max(vol.emissionColor, glm::vec3(0.0f));
+    vs.densityScale     = std::max(vol.densityScale, 0.0f);
+    vs.emissionScale    = std::max(vol.emissionIntensity, 0.0f);
+    vs.absorptionScale  = std::max(vol.absorptionScale, 0.0f);
+    vs.extinctionScale  = 1.0f;
+    vs.anisotropyG      = std::clamp(vol.anisotropy, -0.95f, 0.95f);
+    vs.jitterStrength   = 1.0f;
+    vs.stepCount        = 48u;
+    return vs;
+}
+
 } // namespace
 
 SceneGpuBridge::~SceneGpuBridge() = default;
@@ -620,6 +164,10 @@ bool SceneGpuBridge::initialize(VulkanContext& context, bool enableRT) {
         return false;
     }
 
+    if (!m_gpuSkinner.initialize(context, 128u)) {
+        SPDLOG_WARN("SceneGpuBridge: Failed to initialize GpuSkinner; GPU skinning unavailable");
+    }
+
     if (!uploadDummyBuffers(context)) {
         SPDLOG_ERROR("SceneGpuBridge: Failed to create initial GPU scene buffers");
         cleanup(context);
@@ -639,6 +187,8 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
         context.waitIdle();
     }
 
+    destroyVolumes(context);
+    m_gpuSkinner.cleanup(context);
     m_accelStructures.cleanup(context);
     destroyPrototypes(context);
 
@@ -651,13 +201,16 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_textureManager.cleanup(context);
 
     m_drawCommands.clear();
-    m_lastScenePtr          = nullptr;
-    m_lastGeometryRevision  = UINT64_MAX;
-    m_lastTransformRevision = UINT64_MAX;
-    m_materialCount         = 0;
-    m_lightCount            = 0;
-    m_instanceCount         = 0;
-    m_initialized           = false;
+    m_materialGBufferShaders.clear();
+    m_lastScenePtr             = nullptr;
+    m_lastGeometryRevision     = UINT64_MAX;
+    m_lastTransformRevision    = UINT64_MAX;
+    m_materialCount            = 0;
+    m_lightCount               = 0;
+    m_instanceCount            = 0;
+    m_pendingGpuSkinning       = false;
+    m_lastEffectiveGpuSkinning = false;
+    m_initialized              = false;
 }
 
 bool SceneGpuBridge::setRayTracingEnabled(VulkanContext& context, bool enableRT) {
@@ -677,6 +230,161 @@ bool SceneGpuBridge::setRayTracingEnabled(VulkanContext& context, bool enableRT)
     return true;
 }
 
+void SceneGpuBridge::setGpuSkinningEnabled(bool enabled) {
+    if (m_gpuSkinningEnabled != enabled) {
+        m_gpuSkinningEnabled = enabled;
+        m_forceFullRebuild   = true;
+    }
+}
+
+void SceneGpuBridge::setMaterialXLiveShadersEnabled(bool enabled) {
+    if (m_materialXLiveShadersEnabled != enabled) {
+        m_materialXLiveShadersEnabled = enabled;
+        m_materialXLiveShadersDirty   = true;
+    }
+}
+
+bool SceneGpuBridge::hasLiveMaterialXShader(uint32_t materialIndex) const {
+    if (!m_materialXLiveShadersEnabled || materialIndex >= m_materialGBufferShaders.size()) {
+        return false;
+    }
+    return m_materialGBufferShaders[materialIndex].hasValidSpirv();
+}
+
+vk::Pipeline SceneGpuBridge::getMaterialGBufferPipeline(VulkanContext& context,
+                                                        uint32_t materialIndex,
+                                                        vk::RenderPass renderPass,
+                                                        vk::PipelineLayout pipelineLayout) {
+    if (!m_materialXLiveShadersEnabled || materialIndex >= m_materialGBufferShaders.size()) {
+        return vk::Pipeline();
+    }
+    const auto& entry = m_materialGBufferShaders[materialIndex];
+    if (!entry.hasValidSpirv()) {
+        return vk::Pipeline();
+    }
+    return m_materialCache.getOrCreateGBufferPipeline(
+        context, renderPass, pipelineLayout, entry.contentHash, entry.vertSpirv, entry.fragSpirv);
+}
+
+void SceneGpuBridge::clearMaterialGBufferPipelines(VulkanContext& context) {
+    m_materialCache.clearPipelines(context);
+}
+
+bool SceneGpuBridge::hasActiveVolumes() const {
+    for (const auto& v : m_volumes) {
+        if (v.visible && v.pass && v.pass->hasVolumeData()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void SceneGpuBridge::recordGpuSkinningAndRefit(vk::CommandBuffer cmd) {
+    if (!m_initialized || !cmd || !m_gpuSkinner.isInitialized() || m_gpuSkinner.getRegisteredMeshCount() == 0u) {
+        return;
+    }
+
+    m_gpuSkinner.recordSkinning(cmd);
+
+    const std::vector<uint32_t> skinnedIds = m_gpuSkinner.getRegisteredPrototypeIds();
+
+    if (m_accelStructures.isRayTracingActive()) {
+        for (uint32_t protoId : skinnedIds) {
+            if (m_accelStructures.isPrototypeDynamic(protoId)) {
+                m_accelStructures.refitPrototypeBLAS(cmd, protoId);
+            }
+        }
+    }
+
+    // Mirror freshly skinned prototype vertices into the unified vertex buffer for GPU indirect multi-draw
+    if (hasMergedGeometry()) {
+        bool copiedAny = false;
+        for (uint32_t protoId : skinnedIds) {
+            if (protoId >= m_prototypes.size() || !m_prototypes[protoId].valid) {
+                continue;
+            }
+            const auto& proto = m_prototypes[protoId];
+            if (proto.vertexCount == 0u) {
+                continue;
+            }
+            vk::BufferCopy region{};
+            region.setSrcOffset(0u);
+            region.setDstOffset(static_cast<vk::DeviceSize>(proto.mergedVertexOffset) * sizeof(GpuVertex));
+            region.setSize(static_cast<vk::DeviceSize>(proto.vertexCount) * sizeof(GpuVertex));
+            cmd.copyBuffer(proto.vertexBuffer.getBuffer(), m_mergedVertexBuffer.getBuffer(), 1u, &region);
+            copiedAny = true;
+        }
+        if (copiedAny) {
+            vk::MemoryBarrier barrier{};
+            barrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
+            barrier.setDstAccessMask(vk::AccessFlagBits::eVertexAttributeRead);
+            cmd.pipelineBarrier(
+                vk::PipelineStageFlagBits::eTransfer,
+                vk::PipelineStageFlagBits::eVertexInput,
+                {}, 1u, &barrier, 0u, nullptr, 0u, nullptr);
+        }
+    }
+
+    m_pendingGpuSkinning = false;
+}
+
+void SceneGpuBridge::recordVolumetrics(vk::CommandBuffer cmd,
+                                       vk::ImageView hdrStorageView,
+                                       vk::ImageView depthView,
+                                       const glm::mat4& invViewProj,
+                                       const glm::vec3& cameraPos,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       uint32_t frameIndex) {
+    if (!m_initialized || !cmd || m_volumes.empty()) {
+        return;
+    }
+
+    for (auto& entry : m_volumes) {
+        if (!entry.visible || !entry.pass || !entry.pass->hasVolumeData()) {
+            continue;
+        }
+        entry.pass->recordRaymarch(
+            cmd,
+            hdrStorageView,
+            depthView,
+            invViewProj,
+            cameraPos,
+            m_primaryLightToDir,
+            m_primaryLightColor,
+            width,
+            height,
+            frameIndex);
+    }
+}
+
+std::vector<GpuCullInstance> SceneGpuBridge::buildStandardCullInstances(bool excludeLiveMaterialX) const {
+    std::vector<GpuCullInstance> out;
+    out.reserve(m_drawCommands.size());
+
+    for (const auto& dc : m_drawCommands) {
+        if (dc.prototypeId >= m_prototypes.size() || !m_prototypes[dc.prototypeId].valid) {
+            continue;
+        }
+        if (excludeLiveMaterialX && hasLiveMaterialXShader(dc.materialIndex)) {
+            continue;
+        }
+        const auto& proto = m_prototypes[dc.prototypeId];
+
+        GpuCullInstance ci{};
+        ci.aabbMin       = dc.worldBoundsMin;
+        ci.aabbMax       = dc.worldBoundsMax;
+        ci.indexCount    = dc.indexCount;
+        ci.firstIndex    = proto.mergedIndexOffset + dc.indexOffset;
+        ci.vertexOffset  = static_cast<int32_t>(proto.mergedVertexOffset);
+        ci.instanceIndex = dc.subMeshRefIndex;
+        ci.instanceCount = 1u;
+        ci.flags         = (!dc.hasValidBounds || dc.isSkinned) ? kCullFlagAlwaysVisible : 0u;
+        out.push_back(ci);
+    }
+    return out;
+}
+
 bool SceneGpuBridge::uploadDummyBuffers(VulkanContext& context) {
     OpenPBRParams defMat{};
     std::vector<GpuOpenPBRMaterial> mats = {packGpuOpenPBRMaterial(defMat)};
@@ -694,11 +402,27 @@ void SceneGpuBridge::destroyPrototypes(VulkanContext& context) {
     for (auto& proto : m_prototypes) {
         proto.vertexBuffer.cleanup(context);
         proto.indexBuffer.cleanup(context);
-        proto.vertexBDA = 0;
-        proto.indexBDA  = 0;
-        proto.valid     = false;
+        proto.vertexBDA          = 0;
+        proto.indexBDA           = 0;
+        proto.mergedVertexOffset = 0;
+        proto.mergedIndexOffset  = 0;
+        proto.valid              = false;
     }
     m_prototypes.clear();
+
+    m_mergedVertexBuffer.cleanup(context);
+    m_mergedIndexBuffer.cleanup(context);
+    m_mergedVertexCount = 0;
+    m_mergedIndexCount  = 0;
+}
+
+void SceneGpuBridge::destroyVolumes(VulkanContext& context) {
+    for (auto& entry : m_volumes) {
+        if (entry.pass) {
+            entry.pass->cleanup(context);
+        }
+    }
+    m_volumes.clear();
 }
 
 void SceneGpuBridge::updateSceneBoundsMetrics(const Scene& scene) {
@@ -721,6 +445,31 @@ void SceneGpuBridge::updateSceneBoundsMetrics(const Scene& scene) {
     }
 }
 
+void SceneGpuBridge::ensureMaterialXLiveShadersCompiled() {
+    if (!m_materialXLiveShadersEnabled || !m_mtlxCompiler.isInitialized()) {
+        return;
+    }
+
+    for (auto& entry : m_materialGBufferShaders) {
+        if (!entry.hasProceduralGraph || entry.attemptedCompile || entry.mtlxPath.empty()) {
+            continue;
+        }
+        entry.attemptedCompile = true;
+        MaterialCompiledArtifact artifact =
+            m_mtlxCompiler.compileGBufferShader(entry.mtlxPath, entry.mtlxMatName);
+        if (artifact.hasValidSpirv()) {
+            entry.contentHash = artifact.contentHash;
+            entry.vertSpirv   = std::move(artifact.vertexSpirv);
+            entry.fragSpirv   = std::move(artifact.fragmentSpirv);
+            SPDLOG_INFO("SceneGpuBridge: Compiled live MaterialX G-Buffer shader '{}' (hash={})",
+                        entry.mtlxMatName, artifact.contentHashHex);
+        } else {
+            SPDLOG_WARN("SceneGpuBridge: Live MaterialX G-Buffer compile failed for '{}': {} (falling back to baked maps)",
+                        entry.mtlxMatName, artifact.errorMessage);
+        }
+    }
+}
+
 SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* scene) {
     SceneSyncFlags flags{};
     if (!m_initialized) {
@@ -728,32 +477,43 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
     }
 
     if (!scene || !scene->isLoaded()) {
-        if (m_lastScenePtr != nullptr || !m_prototypes.empty()) {
+        if (m_lastScenePtr != nullptr || !m_prototypes.empty() || !m_volumes.empty()) {
             context.waitIdle();
+            destroyVolumes(context);
+            m_gpuSkinner.clearMeshes(context);
             m_accelStructures.destroyTLAS(context);
             m_accelStructures.destroyAllBLAS(context);
             destroyPrototypes(context);
             m_drawCommands.clear();
-            m_instanceCount        = 0;
-            m_lightCount           = 0;
-            m_lastScenePtr         = nullptr;
-            m_lastGeometryRevision = UINT64_MAX;
-            m_lastTransformRevision = UINT64_MAX;
-            flags.geometryRebuilt  = true;
-            flags.descriptorsDirty = true;
-            flags.clearSurfaceCache = true;
-            flags.resetHistory     = true;
+            m_materialGBufferShaders.clear();
+            m_instanceCount            = 0;
+            m_lightCount               = 0;
+            m_pendingGpuSkinning       = false;
+            m_lastScenePtr             = nullptr;
+            m_lastGeometryRevision     = UINT64_MAX;
+            m_lastTransformRevision    = UINT64_MAX;
+            flags.geometryRebuilt      = true;
+            flags.descriptorsDirty     = true;
+            flags.cullInstancesDirty   = true;
+            flags.clearSurfaceCache    = true;
+            flags.resetHistory         = true;
         }
         return flags;
     }
 
-    const uint64_t geomRev = scene->getGeometryRevision();
-    const uint64_t xfRev   = scene->getTransformRevision();
-    const bool sceneChanged = (scene != m_lastScenePtr) || m_forceFullRebuild;
-    const bool geomDirty    = sceneChanged || (geomRev != m_lastGeometryRevision);
-    const bool xfDirty      = geomDirty || (xfRev != m_lastTransformRevision);
+    const bool effectiveGpuSkinning = m_gpuSkinningEnabled || scene->isGpuSkinningEnabled();
+    if (effectiveGpuSkinning != m_lastEffectiveGpuSkinning) {
+        m_forceFullRebuild = true;
+    }
 
-    if (!geomDirty && !xfDirty) {
+    const uint64_t geomRev   = scene->getGeometryRevision();
+    const uint64_t xfRev     = scene->getTransformRevision();
+    const bool sceneChanged  = (scene != m_lastScenePtr) || m_forceFullRebuild;
+    const bool geomDirty     = sceneChanged || (geomRev != m_lastGeometryRevision);
+    const bool xfDirty       = geomDirty || (xfRev != m_lastTransformRevision);
+    const bool mtlxModeDirty = m_materialXLiveShadersDirty;
+
+    if (!geomDirty && !xfDirty && !mtlxModeDirty) {
         return flags;
     }
 
@@ -767,10 +527,23 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
         if (!rebuildPrototypesAndBLAS(context, *scene)) {
             SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU prototypes/BLAS");
         }
-        flags.geometryRebuilt   = true;
-        flags.descriptorsDirty  = true;
-        flags.clearSurfaceCache = true;
-        flags.resetHistory      = true;
+        if (!rebuildVolumes(context, *scene)) {
+            SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU volumes");
+        }
+        flags.geometryRebuilt    = true;
+        flags.descriptorsDirty   = true;
+        flags.cullInstancesDirty = true;
+        flags.clearSurfaceCache  = true;
+        flags.resetHistory       = true;
+    }
+
+    if (m_materialXLiveShadersEnabled && (geomDirty || mtlxModeDirty)) {
+        ensureMaterialXLiveShadersCompiled();
+    }
+    if (mtlxModeDirty) {
+        m_materialXLiveShadersDirty = false;
+        flags.cullInstancesDirty    = true;
+        flags.resetHistory          = true;
     }
 
     if (xfDirty) {
@@ -780,14 +553,39 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
         if (!rebuildInstancesAndTLAS(context, *scene)) {
             SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU instances/TLAS");
         }
-        flags.transformsUpdated = true;
-        flags.descriptorsDirty  = true;
+        if (!geomDirty) {
+            updateVolumeTransforms(*scene);
+        }
+
+        // Upload animated skinning palettes when GPU compute skinning is active
+        if (effectiveGpuSkinning && m_gpuSkinner.isInitialized() && m_gpuSkinner.getRegisteredMeshCount() > 0u) {
+            bool anyUploaded = false;
+            for (const auto& sm : scene->getGpuSkinnedMeshes()) {
+                if (sm.prototypeId < 0) {
+                    continue;
+                }
+                const uint32_t pid = static_cast<uint32_t>(sm.prototypeId);
+                if (m_gpuSkinner.hasSkinnedMesh(pid) && !sm.skinningMatrices.empty()) {
+                    if (m_gpuSkinner.uploadJointMatrices(context, pid, sm.skinningMatrices)) {
+                        anyUploaded = true;
+                    }
+                }
+            }
+            if (anyUploaded) {
+                m_pendingGpuSkinning = true;
+            }
+        }
+
+        flags.transformsUpdated  = true;
+        flags.descriptorsDirty   = true;
+        flags.cullInstancesDirty = true;
     }
 
-    m_lastScenePtr          = scene;
-    m_lastGeometryRevision  = geomRev;
-    m_lastTransformRevision = xfRev;
-    m_forceFullRebuild      = false;
+    m_lastScenePtr             = scene;
+    m_lastGeometryRevision     = geomRev;
+    m_lastTransformRevision    = xfRev;
+    m_lastEffectiveGpuSkinning = effectiveGpuSkinning;
+    m_forceFullRebuild         = false;
     return flags;
 }
 
@@ -796,196 +594,76 @@ bool SceneGpuBridge::bakeProceduralMaterialX(VulkanContext& context,
                                              const std::string& mtlxMatName,
                                              OpenPBRParams& inOutParams,
                                              OpenPBRTextureSlots& inOutSlots) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (mtlxPath.empty() || !fs::exists(mtlxPath, ec) || ec) {
+    if (mtlxPath.empty() || !m_mtlxCompiler.isInitialized()) {
         return false;
     }
 
-    try {
-        mx::DocumentPtr doc = mx::createDocument();
-        mx::FileSearchPath searchPath;
-        fs::path p(mtlxPath);
-        if (p.has_parent_path()) {
-            searchPath.append(mx::FilePath(p.parent_path().string()));
+    constexpr uint32_t kBakeRes = 256u;
+    const BakedProceduralMaps baked = m_mtlxCompiler.bakeProceduralMaps(mtlxPath, mtlxMatName, kBakeRes);
+    if (!baked.valid || baked.resolution == 0u) {
+        if (!baked.errorMessage.empty()) {
+            SPDLOG_WARN("SceneGpuBridge: Failed to bake MaterialX graph '{}' from '{}': {}",
+                        mtlxMatName, mtlxPath, baked.errorMessage);
         }
-        if (m_mtlxCompiler.isInitialized()) {
-            searchPath.append(mx::FilePath(m_mtlxCompiler.getSearchRootPath().string()));
-        }
-        mx::readFromXmlFile(doc, mx::FilePath(mtlxPath), searchPath);
-
-        // Locate target material & its open_pbr_surface node
-        mx::NodePtr matNode = !mtlxMatName.empty() ? doc->getNode(mtlxMatName) : nullptr;
-        mx::NodePtr surfaceNode;
-        if (matNode && matNode->getType() == mx::MATERIAL_TYPE_STRING) {
-            if (mx::InputPtr ssInp = matNode->getInput("surfaceshader")) {
-                surfaceNode = ssInp->getConnectedNode();
-            }
-        }
-        if (!surfaceNode) {
-            for (const mx::NodePtr& n : doc->getNodes()) {
-                if (n->getCategory() == "open_pbr_surface") {
-                    if (mtlxMatName.empty() || n->getName().find(mtlxMatName) != std::string::npos) {
-                        surfaceNode = n;
-                        break;
-                    }
-                }
-            }
-        }
-        if (!surfaceNode) {
-            return false;
-        }
-
-        auto hasGraphInput = [&](const char* inputName) -> bool {
-            mx::InputPtr inp = surfaceNode->getInput(inputName);
-            return inp && (inp->hasNodeName() || inp->hasNodeGraphString());
-        };
-
-        const bool bakeBaseColor = hasGraphInput("base_color");
-        const bool bakeMetal     = hasGraphInput("base_metalness");
-        const bool bakeRough     = hasGraphInput("specular_roughness");
-        const bool bakeNormal    = hasGraphInput("geometry_normal");
-        const bool bakeFuzz      = hasGraphInput("fuzz_weight");
-
-        if (!bakeBaseColor && !bakeMetal && !bakeRough && !bakeNormal && !bakeFuzz) {
-            return false;
-        }
-
-        constexpr uint32_t kBakeRes = 256u;
-        const size_t texelCount = static_cast<size_t>(kBakeRes) * kBakeRes;
-
-        std::vector<float>   baseColorPixels(bakeBaseColor ? texelCount * 4u : 0u);
-        std::vector<uint8_t> metalPixels(bakeMetal ? texelCount * 4u : 0u);
-        std::vector<uint8_t> roughPixels(bakeRough ? texelCount * 4u : 0u);
-        std::vector<uint8_t> normalPixels(bakeNormal ? texelCount * 4u : 0u);
-
-        double fuzzAccum = 0.0;
-
-        for (uint32_t y = 0; y < kBakeRes; ++y) {
-            const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(kBakeRes);
-            for (uint32_t x = 0; x < kBakeRes; ++x) {
-                const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(kBakeRes);
-                const size_t idx = (static_cast<size_t>(y) * kBakeRes + x) * 4u;
-
-                // Map UV cleanly to seamless 3D object coordinates on a sphere/box surface
-                const float theta = u * glm::two_pi<float>();
-                const float phi   = v * glm::pi<float>();
-                MtlxEvalContext evalCtx{};
-                evalCtx.uv = glm::vec2(u, v);
-                evalCtx.objPos = glm::vec3(
-                    std::sin(phi) * std::cos(theta),
-                    std::cos(phi),
-                    std::sin(phi) * std::sin(theta)) * 0.45f;
-
-                if (bakeBaseColor) {
-                    auto c = evalMtlxInput(surfaceNode, "base_color",
-                                           MtlxEvalValue{glm::vec4(inOutParams.baseColor, 1.0f), 3},
-                                           evalCtx, 0);
-                    baseColorPixels[idx + 0] = std::max(c.v.r, 0.0f);
-                    baseColorPixels[idx + 1] = std::max(c.v.g, 0.0f);
-                    baseColorPixels[idx + 2] = std::max(c.v.b, 0.0f);
-                    baseColorPixels[idx + 3] = 1.0f;
-                }
-                if (bakeMetal) {
-                    auto m = evalMtlxInput(surfaceNode, "base_metalness",
-                                           MtlxEvalValue{glm::vec4(inOutParams.baseMetalness), 1},
-                                           evalCtx, 0);
-                    const uint8_t b = static_cast<uint8_t>(std::clamp(m.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    metalPixels[idx + 0] = b;
-                    metalPixels[idx + 1] = b;
-                    metalPixels[idx + 2] = b;
-                    metalPixels[idx + 3] = 255u;
-                }
-                if (bakeRough) {
-                    auto r = evalMtlxInput(surfaceNode, "specular_roughness",
-                                           MtlxEvalValue{glm::vec4(inOutParams.specularRoughness), 1},
-                                           evalCtx, 0);
-                    const uint8_t b = static_cast<uint8_t>(std::clamp(r.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    roughPixels[idx + 0] = b;
-                    roughPixels[idx + 1] = b;
-                    roughPixels[idx + 2] = b;
-                    roughPixels[idx + 3] = 255u;
-                }
-                if (bakeNormal) {
-                    auto n = evalMtlxInput(surfaceNode, "geometry_normal",
-                                           MtlxEvalValue{glm::vec4(0.5f, 0.5f, 1.0f, 1.0f), 3},
-                                           evalCtx, 0);
-                    normalPixels[idx + 0] = static_cast<uint8_t>(std::clamp(n.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    normalPixels[idx + 1] = static_cast<uint8_t>(std::clamp(n.v.y, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    normalPixels[idx + 2] = static_cast<uint8_t>(std::clamp(n.v.z, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    normalPixels[idx + 3] = 255u;
-                }
-                if (bakeFuzz) {
-                    auto fz = evalMtlxInput(surfaceNode, "fuzz_weight",
-                                            MtlxEvalValue{glm::vec4(inOutParams.fuzzWeight), 1},
-                                            evalCtx, 0);
-                    fuzzAccum += std::clamp(fz.v.x, 0.0f, 1.0f);
-                }
-            }
-        }
-
-        if (bakeBaseColor) {
-            TextureCreateParams tp{};
-            tp.colorSpace      = TextureColorSpace::Linear;
-            tp.generateMipmaps = true;
-            tp.debugName       = "mtlx_bake_albedo_" + mtlxMatName;
-            const uint32_t slot = m_textureManager.createTextureRGBAFloat(
-                context, kBakeRes, kBakeRes, baseColorPixels.data(), tp);
-            if (slot != TextureManager::kInvalidSlot && slot < kMaxBindlessTextures) {
-                inOutSlots.baseColorTex = static_cast<int32_t>(slot);
-                // Set baseColor multiplier to white so baked linear albedo is used directly
-                inOutParams.baseColor = glm::vec3(1.0f);
-            }
-        }
-        if (bakeMetal) {
-            TextureCreateParams tp{};
-            tp.colorSpace      = TextureColorSpace::Linear;
-            tp.generateMipmaps = true;
-            tp.debugName       = "mtlx_bake_metal_" + mtlxMatName;
-            const uint32_t slot = m_textureManager.createTextureRGBA8(
-                context, kBakeRes, kBakeRes, metalPixels.data(), tp);
-            if (slot != TextureManager::kInvalidSlot && slot < kMaxBindlessTextures) {
-                inOutSlots.metallicTex = static_cast<int32_t>(slot);
-                inOutParams.baseMetalness = 1.0f;
-            }
-        }
-        if (bakeRough) {
-            TextureCreateParams tp{};
-            tp.colorSpace      = TextureColorSpace::Linear;
-            tp.generateMipmaps = true;
-            tp.debugName       = "mtlx_bake_rough_" + mtlxMatName;
-            const uint32_t slot = m_textureManager.createTextureRGBA8(
-                context, kBakeRes, kBakeRes, roughPixels.data(), tp);
-            if (slot != TextureManager::kInvalidSlot && slot < kMaxBindlessTextures) {
-                inOutSlots.roughnessTex = static_cast<int32_t>(slot);
-                inOutParams.specularRoughness = 1.0f;
-            }
-        }
-        if (bakeNormal) {
-            TextureCreateParams tp{};
-            tp.colorSpace      = TextureColorSpace::Linear;
-            tp.generateMipmaps = true;
-            tp.debugName       = "mtlx_bake_normal_" + mtlxMatName;
-            const uint32_t slot = m_textureManager.createTextureRGBA8(
-                context, kBakeRes, kBakeRes, normalPixels.data(), tp);
-            if (slot != TextureManager::kInvalidSlot && slot < kMaxBindlessTextures) {
-                inOutSlots.normalTex = static_cast<int32_t>(slot);
-            }
-        }
-        if (bakeFuzz && texelCount > 0) {
-            inOutParams.fuzzWeight = static_cast<float>(fuzzAccum / static_cast<double>(texelCount));
-        }
-
-        SPDLOG_INFO("SceneGpuBridge: Baked MaterialX procedural graph '{}' ({}x{}, albedo={}, metal={}, rough={}, normal={})",
-                    mtlxMatName, kBakeRes, kBakeRes,
-                    inOutSlots.baseColorTex, inOutSlots.metallicTex,
-                    inOutSlots.roughnessTex, inOutSlots.normalTex);
-        return true;
-    } catch (const std::exception& e) {
-        SPDLOG_WARN("SceneGpuBridge: Failed to bake MaterialX graph '{}' from '{}': {}",
-                    mtlxMatName, mtlxPath, e.what());
         return false;
     }
+
+    if (baked.hasBaseColor && !baked.baseColorRgbaFloat.empty()) {
+        TextureCreateParams tp{};
+        tp.colorSpace      = TextureColorSpace::Linear;
+        tp.generateMipmaps = true;
+        tp.debugName       = "mtlx_bake_albedo_" + mtlxMatName;
+        const uint32_t slot = m_textureManager.createTextureRGBAFloat(
+            context, baked.resolution, baked.resolution, baked.baseColorRgbaFloat.data(), tp);
+        if (slot != TextureManager::kInvalidSlot && slot < kMaxBindlessTextures) {
+            inOutSlots.baseColorTex = static_cast<int32_t>(slot);
+            inOutParams.baseColor   = glm::vec3(1.0f);
+        }
+    }
+    if (baked.hasMetalness && !baked.metalnessRgba8.empty()) {
+        TextureCreateParams tp{};
+        tp.colorSpace      = TextureColorSpace::Linear;
+        tp.generateMipmaps = true;
+        tp.debugName       = "mtlx_bake_metal_" + mtlxMatName;
+        const uint32_t slot = m_textureManager.createTextureRGBA8(
+            context, baked.resolution, baked.resolution, baked.metalnessRgba8.data(), tp);
+        if (slot != TextureManager::kInvalidSlot && slot < kMaxBindlessTextures) {
+            inOutSlots.metallicTex    = static_cast<int32_t>(slot);
+            inOutParams.baseMetalness = 1.0f;
+        }
+    }
+    if (baked.hasRoughness && !baked.roughnessRgba8.empty()) {
+        TextureCreateParams tp{};
+        tp.colorSpace      = TextureColorSpace::Linear;
+        tp.generateMipmaps = true;
+        tp.debugName       = "mtlx_bake_rough_" + mtlxMatName;
+        const uint32_t slot = m_textureManager.createTextureRGBA8(
+            context, baked.resolution, baked.resolution, baked.roughnessRgba8.data(), tp);
+        if (slot != TextureManager::kInvalidSlot && slot < kMaxBindlessTextures) {
+            inOutSlots.roughnessTex       = static_cast<int32_t>(slot);
+            inOutParams.specularRoughness = 1.0f;
+        }
+    }
+    if (baked.hasNormal && !baked.normalRgba8.empty()) {
+        TextureCreateParams tp{};
+        tp.colorSpace      = TextureColorSpace::Linear;
+        tp.generateMipmaps = true;
+        tp.debugName       = "mtlx_bake_normal_" + mtlxMatName;
+        const uint32_t slot = m_textureManager.createTextureRGBA8(
+            context, baked.resolution, baked.resolution, baked.normalRgba8.data(), tp);
+        if (slot != TextureManager::kInvalidSlot && slot < kMaxBindlessTextures) {
+            inOutSlots.normalTex = static_cast<int32_t>(slot);
+        }
+    }
+    if (baked.hasFuzzWeight) {
+        inOutParams.fuzzWeight = baked.averageFuzzWeight;
+    }
+
+    SPDLOG_INFO("SceneGpuBridge: Baked MaterialX procedural graph '{}' ({}x{}, albedo={}, metal={}, rough={}, normal={})",
+                mtlxMatName, baked.resolution, baked.resolution,
+                inOutSlots.baseColorTex, inOutSlots.metallicTex,
+                inOutSlots.roughnessTex, inOutSlots.normalTex);
+    return true;
 }
 
 bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene) {
@@ -993,6 +671,8 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
     std::vector<GpuOpenPBRMaterial> gpuMaterials;
     gpuMaterials.reserve(usdMaterials.size() + 1u);
 
+    m_materialGBufferShaders.clear();
+    m_materialGBufferShaders.resize(usdMaterials.size() + 1u);
     m_proceduralMaterialCount = 0;
 
     auto loadTexSlot = [&](const std::string& path, TextureColorSpace cs) -> int32_t {
@@ -1022,8 +702,6 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         OpenPBRTextureSlots slots{};
         uint32_t shaderPipelineId = 0u;
 
-        // If external MaterialX document is referenced, compile through MaterialXCompiler + MaterialPipelineCache
-        // and extract authoritative OpenPBR constants + bake procedural nodegraphs!
         if (!usdMat.mtlxFilePath.empty() && m_mtlxCompiler.isInitialized()) {
             const std::string matName = !usdMat.mtlxMaterialName.empty()
                                             ? usdMat.mtlxMaterialName
@@ -1044,6 +722,11 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
             }
 
             if (params.hasProceduralGraph || usdMat.hasProceduralGraph) {
+                auto& gbufEntry              = m_materialGBufferShaders[i];
+                gbufEntry.mtlxPath           = usdMat.mtlxFilePath;
+                gbufEntry.mtlxMatName        = matName;
+                gbufEntry.hasProceduralGraph = true;
+
                 if (bakeProceduralMaterialX(context, usdMat.mtlxFilePath, matName, params, slots)) {
                     ++m_proceduralMaterialCount;
                     params.hasProceduralGraph = true;
@@ -1052,7 +735,6 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
             }
         }
 
-        // Load any file-backed texture channels not already populated by procedural baking
         if (slots.baseColorTex == kUnboundTextureSlot && !params.baseColorTex.empty()) {
             slots.baseColorTex = loadTexSlot(params.baseColorTex, TextureColorSpace::SRGB);
         }
@@ -1082,7 +764,6 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
             params, slots, shaderPipelineId, static_cast<uint32_t>(i)));
     }
 
-    // Append default fallback material at the end for meshes with materialIndex == -1
     m_defaultMaterialIndex = static_cast<uint32_t>(gpuMaterials.size());
     OpenPBRParams fallbackMat{};
     fallbackMat.baseColor         = glm::vec3(0.72f, 0.72f, 0.74f);
@@ -1099,11 +780,35 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
     gpuLights.reserve(sceneLights.size() + 2u);
     m_domeEnvTexSlot = -1;
 
+    bool foundDistantLight = false;
+    float bestAreaLum      = -1.0f;
+    m_primaryLightToDir    = glm::normalize(glm::vec3(0.55f, 0.78f, 0.42f));
+    m_primaryLightColor    = glm::vec3(3.0f, 2.88f, 2.64f);
+
     for (const auto& light : sceneLights) {
         GpuLight gl{};
         const uint32_t typeIdx = static_cast<uint32_t>(light.type);
+        const glm::vec3 emitDir = (glm::length(light.direction) > 1e-6f)
+                                      ? glm::normalize(light.direction)
+                                      : glm::vec3(0.0f, -1.0f, 0.0f);
+        const float effIntensity = light.getEffectiveIntensity();
+
         gl.positionType       = glm::vec4(light.position, static_cast<float>(typeIdx));
-        gl.directionIntensity = glm::vec4(glm::normalize(light.direction), light.getEffectiveIntensity());
+        gl.directionIntensity = glm::vec4(emitDir, effIntensity);
+
+        if (light.type == LightType::Distant && !foundDistantLight) {
+            m_primaryLightToDir = glm::normalize(-emitDir);
+            m_primaryLightColor = glm::max(light.color, glm::vec3(0.0f)) * effIntensity;
+            foundDistantLight   = true;
+        } else if (!foundDistantLight && light.type != LightType::Dome) {
+            const float lum = effIntensity * (0.2126f * light.color.r + 0.7152f * light.color.g + 0.0722f * light.color.b);
+            if (lum > bestAreaLum) {
+                bestAreaLum = lum;
+                glm::vec3 toLight = light.position - m_sceneCenter;
+                m_primaryLightToDir = (glm::length(toLight) > 1e-4f) ? glm::normalize(toLight) : glm::normalize(-emitDir);
+                m_primaryLightColor = glm::max(light.color, glm::vec3(0.0f)) * std::min(effIntensity, 8.0f);
+            }
+        }
 
         float param = 0.0f;
         float area  = 1.0f;
@@ -1162,7 +867,6 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
         gpuLights.push_back(gl);
     }
 
-    // Only inject default studio lighting when a bare USD asset has neither UsdLux lights nor emissive meshes
     if (gpuLights.empty()) {
         bool hasEmissive = false;
         for (const auto& m : scene.getMaterials()) {
@@ -1194,6 +898,10 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
 
 bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scene& scene) {
     destroyPrototypes(context);
+    if (m_gpuSkinner.isInitialized()) {
+        m_gpuSkinner.clearMeshes(context);
+    }
+    m_pendingGpuSkinning = false;
 
     const auto& sceneProtos = scene.getPrototypes();
     if (sceneProtos.empty()) {
@@ -1201,13 +909,32 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
         return true;
     }
 
-    const bool useRT  = m_accelStructures.isRayTracingActive();
-    const bool useBDA = context.supportsBufferDeviceAddress();
+    const bool useRT          = m_accelStructures.isRayTracingActive();
+    const bool useBDA         = context.supportsBufferDeviceAddress();
+    const bool useGpuSkinning = (m_gpuSkinningEnabled || scene.isGpuSkinningEnabled()) && m_gpuSkinner.isInitialized();
+
+    // Index GPU skinned prototype data
+    std::vector<bool> dynamicPrototypes(sceneProtos.size(), false);
+    std::unordered_map<uint32_t, const GpuSkinnedMeshData*> skinnedProtoMap;
+    if (useGpuSkinning) {
+        for (const auto& sm : scene.getGpuSkinnedMeshes()) {
+            if (sm.prototypeId >= 0 && static_cast<size_t>(sm.prototypeId) < sceneProtos.size()) {
+                const uint32_t pid = static_cast<uint32_t>(sm.prototypeId);
+                if (!sm.restPositions.empty() &&
+                    sm.jointIndices.size() == sm.restPositions.size() &&
+                    sm.jointWeights.size() == sm.restPositions.size()) {
+                    dynamicPrototypes[pid] = true;
+                    skinnedProtoMap.emplace(pid, &sm);
+                }
+            }
+        }
+    }
 
     vk::BufferUsageFlags vtxUsage =
         vk::BufferUsageFlagBits::eVertexBuffer |
         vk::BufferUsageFlagBits::eStorageBuffer |
-        vk::BufferUsageFlagBits::eTransferDst;
+        vk::BufferUsageFlagBits::eTransferDst |
+        vk::BufferUsageFlagBits::eTransferSrc;
     vk::BufferUsageFlags idxUsage =
         vk::BufferUsageFlagBits::eIndexBuffer |
         vk::BufferUsageFlagBits::eStorageBuffer |
@@ -1223,9 +950,11 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
 
     m_prototypes.resize(sceneProtos.size());
     std::vector<std::vector<BlasSubMeshBuildInput>> blasInputs(sceneProtos.size());
+    std::vector<GpuVertex> mergedVerts;
+    std::vector<uint32_t>  mergedIndices;
 
     for (size_t p = 0; p < sceneProtos.size(); ++p) {
-        const Mesh& mesh = sceneProtos[p];
+        const Mesh& mesh    = sceneProtos[p];
         const auto& verts   = mesh.getVertices();
         const auto& indices = mesh.getIndices();
         if (verts.empty() || indices.size() < 3u) {
@@ -1237,11 +966,22 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
         const auto& uvs      = mesh.getUVs();
         const auto& colors   = mesh.getColors();
 
+        const GpuSkinnedMeshData* skelData = nullptr;
+        if (auto it = skinnedProtoMap.find(static_cast<uint32_t>(p)); it != skinnedProtoMap.end()) {
+            if (it->second->restPositions.size() == verts.size()) {
+                skelData = it->second;
+            }
+        }
+
         std::vector<GpuVertex> gpuVerts(verts.size());
         for (size_t v = 0; v < verts.size(); ++v) {
-            const glm::vec3 pos = verts[v];
-            const glm::vec3 nrm = (v < normals.size()) ? normals[v] : glm::vec3(0.0f, 1.0f, 0.0f);
-            const glm::vec4 tan = (v < tangents.size()) ? tangents[v] : glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
+            const glm::vec3 pos = skelData ? skelData->restPositions[v] : verts[v];
+            const glm::vec3 nrm = (skelData && v < skelData->restNormals.size())
+                                      ? skelData->restNormals[v]
+                                      : ((v < normals.size()) ? normals[v] : glm::vec3(0.0f, 1.0f, 0.0f));
+            const glm::vec4 tan = (skelData && v < skelData->restTangents.size())
+                                      ? skelData->restTangents[v]
+                                      : ((v < tangents.size()) ? tangents[v] : glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
             const glm::vec2 uv  = (v < uvs.size()) ? uvs[v] : glm::vec2(0.0f, 0.0f);
             const glm::vec3 col = (v < colors.size()) ? colors[v] : glm::vec3(1.0f, 1.0f, 1.0f);
 
@@ -1266,11 +1006,13 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
             return false;
         }
 
-        gp.vertexCount = static_cast<uint32_t>(gpuVerts.size());
-        gp.indexCount  = static_cast<uint32_t>(indices.size());
-        gp.vertexBDA   = useBDA ? gp.vertexBuffer.getDeviceAddress(context) : 0;
-        gp.indexBDA    = useBDA ? gp.indexBuffer.getDeviceAddress(context) : 0;
-        gp.subMeshes   = mesh.getSubMeshes();
+        gp.vertexCount        = static_cast<uint32_t>(gpuVerts.size());
+        gp.indexCount         = static_cast<uint32_t>(indices.size());
+        gp.mergedVertexOffset = static_cast<uint32_t>(mergedVerts.size());
+        gp.mergedIndexOffset  = static_cast<uint32_t>(mergedIndices.size());
+        gp.vertexBDA          = useBDA ? gp.vertexBuffer.getDeviceAddress(context) : 0;
+        gp.indexBDA           = useBDA ? gp.indexBuffer.getDeviceAddress(context) : 0;
+        gp.subMeshes          = mesh.getSubMeshes();
         if (gp.subMeshes.empty()) {
             SubMesh whole{};
             whole.indexOffset   = 0;
@@ -1280,6 +1022,26 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
             gp.subMeshes.push_back(whole);
         }
         gp.valid = true;
+
+        mergedVerts.insert(mergedVerts.end(), gpuVerts.begin(), gpuVerts.end());
+        mergedIndices.insert(mergedIndices.end(), indices.begin(), indices.end());
+
+        if (skelData) {
+            const uint32_t maxJoints = std::max<uint32_t>(256u, static_cast<uint32_t>(skelData->skinningMatrices.size()));
+            if (m_gpuSkinner.registerSkinnedMesh(context,
+                                                 static_cast<uint32_t>(p),
+                                                 gpuVerts,
+                                                 skelData->jointIndices,
+                                                 skelData->jointWeights,
+                                                 gp.vertexBuffer.getBuffer(),
+                                                 maxJoints)) {
+                if (!skelData->skinningMatrices.empty()) {
+                    m_gpuSkinner.uploadJointMatrices(
+                        context, static_cast<uint32_t>(p), skelData->skinningMatrices);
+                }
+                m_pendingGpuSkinning = true;
+            }
+        }
 
         if (useRT) {
             blasInputs[p].reserve(gp.subMeshes.size());
@@ -1292,13 +1054,39 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
                 bi.indexOffset         = sm.indexOffset;
                 bi.indexCount          = sm.indexCount;
                 bi.opaque              = true;
+                bi.allowUpdate         = dynamicPrototypes[p];
                 blasInputs[p].push_back(bi);
             }
         }
     }
 
+    // Upload unified scene vertex & index buffers for single-call vkCmdDrawIndexedIndirectCount
+    if (!mergedVerts.empty() && !mergedIndices.empty()) {
+        const vk::DeviceSize mvBytes = sizeof(GpuVertex) * mergedVerts.size();
+        const vk::DeviceSize miBytes = sizeof(uint32_t) * mergedIndices.size();
+        if (m_mergedVertexBuffer.createVma(
+                context, mvBytes,
+                vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) &&
+            m_mergedVertexBuffer.uploadViaStaging(context, mergedVerts.data(), mvBytes, 0) &&
+            m_mergedIndexBuffer.createVma(
+                context, miBytes,
+                vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) &&
+            m_mergedIndexBuffer.uploadViaStaging(context, mergedIndices.data(), miBytes, 0)) {
+            m_mergedVertexCount = static_cast<uint32_t>(mergedVerts.size());
+            m_mergedIndexCount  = static_cast<uint32_t>(mergedIndices.size());
+        } else {
+            SPDLOG_WARN("SceneGpuBridge: Merged indirect buffers unavailable; falling back to per-prototype binds");
+            m_mergedVertexBuffer.cleanup(context);
+            m_mergedIndexBuffer.cleanup(context);
+            m_mergedVertexCount = 0;
+            m_mergedIndexCount  = 0;
+        }
+    }
+
     if (useRT) {
-        return m_accelStructures.buildAllBLAS(context, blasInputs);
+        return m_accelStructures.buildAllBLAS(context, blasInputs, dynamicPrototypes);
     }
     return true;
 }
@@ -1307,8 +1095,8 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
     const auto& instances = scene.getInstances();
     const auto& meshes    = scene.getMeshes();
 
-    std::vector<GpuInstanceData> gpuInstances;
-    std::vector<GpuSubMeshRef>   gpuSubMeshRefs;
+    std::vector<GpuInstanceData>   gpuInstances;
+    std::vector<GpuSubMeshRef>     gpuSubMeshRefs;
     std::vector<TlasInstanceInput> tlasInputs;
     m_drawCommands.clear();
 
@@ -1324,6 +1112,9 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
 
     for (size_t i = 0; i < instances.size(); ++i) {
         const SceneInstance& inst = instances[i];
+        if (!inst.visible) {
+            continue;
+        }
         if (inst.prototypeId < 0 || static_cast<size_t>(inst.prototypeId) >= m_prototypes.size()) {
             continue;
         }
@@ -1332,15 +1123,18 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
             continue;
         }
 
-        const uint32_t gpuInstId = static_cast<uint32_t>(gpuInstances.size());
+        const uint32_t gpuInstId     = static_cast<uint32_t>(gpuInstances.size());
         const uint32_t submeshOffset = static_cast<uint32_t>(gpuSubMeshRefs.size());
 
-        // Prefer per-instance submesh overrides from MeshData if available (matches prototype submesh count)
         const std::vector<SubMesh>* instSubMeshes = nullptr;
         if (inst.meshIndex < meshes.size() && !meshes[inst.meshIndex].subMeshes.empty() &&
             meshes[inst.meshIndex].subMeshes.size() == proto.subMeshes.size()) {
             instSubMeshes = &meshes[inst.meshIndex].subMeshes;
         }
+
+        const bool validBounds = inst.worldBounds.isValid();
+        const glm::vec3 bMin   = validBounds ? inst.worldBounds.getMin() : glm::vec3(0.0f);
+        const glm::vec3 bMax   = validBounds ? inst.worldBounds.getMax() : glm::vec3(0.0f);
 
         uint32_t emittedSubMeshes = 0;
         for (size_t s = 0; s < proto.subMeshes.size(); ++s) {
@@ -1354,7 +1148,8 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
             } else if (rawMat < 0 && inst.materialIndex >= 0) {
                 rawMat = inst.materialIndex;
             }
-            const uint32_t matIdx = resolveMatIndex(rawMat);
+            const uint32_t matIdx      = resolveMatIndex(rawMat);
+            const uint32_t subRefIndex = static_cast<uint32_t>(gpuSubMeshRefs.size());
 
             GpuSubMeshRef ref{};
             ref.vertexBDA     = proto.vertexBDA;
@@ -1362,15 +1157,21 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
             ref.indexOffset   = pSm.indexOffset;
             ref.indexCount    = pSm.indexCount;
             ref.materialIndex = matIdx;
-            ref.flags         = inst.isEmissive ? 1u : 0u;
+            // Bit 0: isEmissive; Bits 1..31: gpuInstId for indirect multi-draw lookup in gbuffer.vert
+            ref.flags = (gpuInstId << 1u) | (inst.isEmissive ? 1u : 0u);
             gpuSubMeshRefs.push_back(ref);
 
             DrawSubMeshCommand cmd{};
-            cmd.prototypeId   = static_cast<uint32_t>(inst.prototypeId);
-            cmd.instanceId    = gpuInstId;
-            cmd.indexOffset   = pSm.indexOffset;
-            cmd.indexCount    = pSm.indexCount;
-            cmd.materialIndex = matIdx;
+            cmd.prototypeId     = static_cast<uint32_t>(inst.prototypeId);
+            cmd.instanceId      = gpuInstId;
+            cmd.subMeshRefIndex = subRefIndex;
+            cmd.indexOffset     = pSm.indexOffset;
+            cmd.indexCount      = pSm.indexCount;
+            cmd.materialIndex   = matIdx;
+            cmd.worldBoundsMin  = bMin;
+            cmd.worldBoundsMax  = bMax;
+            cmd.hasValidBounds  = validBounds;
+            cmd.isSkinned       = inst.isSkinned;
             m_drawCommands.push_back(cmd);
 
             ++emittedSubMeshes;
@@ -1409,6 +1210,70 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         return m_accelStructures.buildTLAS(context, tlasInputs);
     }
     return true;
+}
+
+bool SceneGpuBridge::rebuildVolumes(VulkanContext& context, const Scene& scene) {
+    destroyVolumes(context);
+
+    const auto& sceneVolumes = scene.getVolumes();
+    if (sceneVolumes.empty()) {
+        return true;
+    }
+
+    m_volumes.reserve(sceneVolumes.size());
+    for (const auto& vol : sceneVolumes) {
+        if (!vol.isValid()) {
+            continue;
+        }
+        auto pass = std::make_unique<VolumetricPass>();
+        if (!pass->initialize(context)) {
+            SPDLOG_ERROR("SceneGpuBridge: Failed to initialize VolumetricPass for '{}'", vol.primPath);
+            return false;
+        }
+        if (!pass->uploadVolumeData(
+                context,
+                vol.dimX,
+                vol.dimY,
+                vol.dimZ,
+                vol.densityGrid,
+                vol.emissionGrid,
+                vol.worldBounds.getMin(),
+                vol.worldBounds.getMax())) {
+            SPDLOG_ERROR("SceneGpuBridge: Failed to upload 3D volume '{}'", vol.primPath);
+            pass->cleanup(context);
+            return false;
+        }
+        pass->setSettings(makeVolumetricSettings(vol));
+
+        GpuVolumeEntry entry{};
+        entry.pass     = std::move(pass);
+        entry.primPath = vol.primPath;
+        entry.visible  = vol.visible;
+        m_volumes.push_back(std::move(entry));
+
+        SPDLOG_INFO("SceneGpuBridge: Uploaded 3D volume '{}' ({}x{}x{}, visible={})",
+                    vol.primPath, vol.dimX, vol.dimY, vol.dimZ, vol.visible ? "true" : "false");
+    }
+    return true;
+}
+
+void SceneGpuBridge::updateVolumeTransforms(const Scene& scene) {
+    const auto& sceneVolumes = scene.getVolumes();
+    for (auto& entry : m_volumes) {
+        if (!entry.pass) {
+            continue;
+        }
+        for (const auto& vol : sceneVolumes) {
+            if (vol.primPath == entry.primPath) {
+                entry.visible = vol.visible;
+                if (vol.worldBounds.isValid()) {
+                    entry.pass->setWorldBounds(vol.worldBounds.getMin(), vol.worldBounds.getMax());
+                }
+                entry.pass->setSettings(makeVolumetricSettings(vol));
+                break;
+            }
+        }
+    }
 }
 
 } // namespace usd_vk

@@ -21,6 +21,7 @@ set(RENDER_SOURCES
     gi/gpu_skinning.cpp
     gi/volumetric_pass.cpp
     gi/command_pool_ring.cpp
+    gi/temporal_upscaler.cpp
     renderer.cpp
 )
 
@@ -43,6 +44,7 @@ set(RENDER_HEADERS
     gi/gpu_skinning.hpp
     gi/volumetric_pass.hpp
     gi/command_pool_ring.hpp
+    gi/temporal_upscaler.hpp
     renderer.hpp
 )
 

@@ -184,7 +184,6 @@ endif()
 if(MATERIAL_TEST_SOURCES)
     add_usd_vk_material_test(usd_vk_material_tests
         ${MATERIAL_TEST_SOURCES}
-        "${CMAKE_SOURCE_DIR}/src/render/gi/temporal_upscaler.cpp"
     )
 endif()
 

@@ -3,7 +3,10 @@
 #include <GLFW/glfw3.h>
 #include <spdlog/spdlog.h>
 
+#include "animation/player.hpp"
+#include "core/bounds.hpp"
 #include "render/gi/gi_types.hpp"
+#include "render/gi/temporal_upscaler.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -36,8 +39,8 @@ enum class ViewportDragMode {
  *
  * Manages GLFW window lifecycle, real-time dynamic resize adaptation,
  * Autodesk Maya viewport navigation, Vulkan context/renderer ownership,
- * authored USD camera selection, Dear ImGui integration, deterministic
- * input injection for automated GUI testing, headless capture, and shutdown.
+ * authored USD camera selection, AnimationPlayer playback clock,
+ * Dear ImGui panels, deterministic input injection, headless capture, and shutdown.
  */
 class Application {
 public:
@@ -113,6 +116,8 @@ public:
     ImGuiUI* getUI() const { return m_imguiUI.get(); }
     ImGuiContext* getImGuiContext() const { return m_imguiContext.get(); }
     ImGuiRenderer* getImGuiRenderer() const { return m_imguiRenderer.get(); }
+    AnimationPlayer& getAnimationPlayer() { return m_animPlayer; }
+    const AnimationPlayer& getAnimationPlayer() const { return m_animPlayer; }
 
     int getWindowWidth() const { return m_windowWidth; }
     int getWindowHeight() const { return m_windowHeight; }
@@ -126,14 +131,32 @@ public:
     void setScreenshotPath(const std::filesystem::path& path) { m_screenshotPath = path; }
     void setExrOutputPath(const std::filesystem::path& path) { m_exrOutputPath = path; }
 
-    // Render / GI / Camera Configuration (callable before or after initialize/loadScene)
+    // Render / GI / Wave 2 GPU / Camera Configuration (callable before or after initialize/loadScene)
     void setRenderMode(RenderMode mode);
     void setDebugView(DebugView view);
     void setTonemapMode(TonemapMode mode);
     void setForceDisableRT(bool disable);
     void setExposure(float exposure);
+    void setUpscalerConfig(const UpscalerConfig& config);
+    const UpscalerConfig& getUpscalerConfig() const { return m_upscalerConfig; }
+    void setGpuSkinningEnabled(bool enabled);
+    bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
+    void setGpuCullingEnabled(bool enabled);
+    bool isGpuCullingEnabled() const { return m_gpuCullingEnabled; }
+    void setMaterialXLiveShadersEnabled(bool enabled);
+    bool isMaterialXLiveShadersEnabled() const { return m_mtlxLiveShadersEnabled; }
+    void setVolumetricsEnabled(bool enabled);
+    bool isVolumetricsEnabled() const { return m_volumetricsEnabled; }
+    void setAsyncComputeEnabled(bool enabled);
+    bool isAsyncComputeEnabled() const { return m_asyncComputeEnabled; }
+    void setMultithreadedRecording(bool enabled);
+    bool isMultithreadedRecording() const { return m_mtRecordingEnabled; }
+    void setShaderHotReloadEnabled(bool enabled);
+    bool isShaderHotReloadEnabled() const { return m_shaderHotReloadEnabled; }
+
     void setRequestedCameraIndex(int index);
     bool selectSceneCamera(int index);
+    void frameBounds(const Bounds& bounds);
     void frameSceneBounds();
     void resetCameraToSceneDefault();
 
@@ -142,19 +165,19 @@ public:
     float getElapsedTime() const { return m_elapsedTime; }
 
     /**
-     * @brief Single coherent animation time in seconds derived from m_currentFrame.
+     * @brief Single coherent animation time in seconds backed by usd_vk::AnimationPlayer.
      */
     double getCurrentTime() const;
 
-    // Animation controls
+    // Animation controls (unified onto usd_vk::AnimationPlayer)
     void setPlaybackSpeed(float speed);
-    float getPlaybackSpeed() const { return m_playbackSpeed; }
+    float getPlaybackSpeed() const { return static_cast<float>(m_animPlayer.getSpeed()); }
 
-    void setLoop(bool loop) { m_loop = loop; }
-    bool isLoop() const { return m_loop; }
+    void setLoop(bool loop) { m_animPlayer.setLooping(loop); }
+    bool isLoop() const { return m_animPlayer.isLooping(); }
 
-    void setPlaying(bool playing) { m_playing = playing; }
-    bool isPlaying() const { return m_playing; }
+    void setPlaying(bool playing);
+    bool isPlaying() const { return m_animPlayer.isPlaying(); }
 
     void togglePlayback();
     void seekFrame(float frame);
@@ -198,6 +221,7 @@ private:
     void handleInput();
     void setupUICallbacks();
     void refreshSceneUIState();
+    void pushTelemetryToUI();
     void updateActiveDragMode();
     float getViewportHeightForTrack() const;
 
@@ -226,27 +250,30 @@ private:
     bool m_inFrameRender = false;
     bool m_simulatedMinimized = false;
 
-    // Pending / active GI settings & camera selection
+    // Pending / active GI, Wave 2 GPU settings & camera selection
     LumenGISettings m_initialGISettings{};
-    int m_requestedCameraIndex = 0;
-    int m_activeCameraIndex = -1;
+    UpscalerConfig  m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
+    bool            m_gpuSkinningEnabled     = false;
+    bool            m_gpuCullingEnabled      = true;
+    bool            m_gpuCullingOverridden   = false;
+    bool            m_mtlxLiveShadersEnabled = false;
+    bool            m_volumetricsEnabled     = true;
+    bool            m_asyncComputeEnabled    = false;
+    bool            m_mtRecordingEnabled     = false;
+    bool            m_shaderHotReloadEnabled = false;
+    int             m_requestedCameraIndex   = 0;
+    int             m_activeCameraIndex      = -1;
+    std::string     m_selectedPrimPath;
 
     // Output capture paths
     std::filesystem::path m_screenshotPath;
     std::filesystem::path m_exrOutputPath;
 
-    // Timing & playback
+    // Timing & unified AnimationPlayer playback clock
     float m_deltaTime = 0.0f;
     float m_elapsedTime = 0.0f;
     float m_lastFrameTime = 0.0f;
-    float m_playbackSpeed = 1.0f;
-    double m_framesPerSecond = 24.0;
-
-    bool m_playing = true;
-    float m_currentFrame = 0.0f;
-    float m_startFrame = 0.0f;
-    float m_endFrame = 100.0f;
-    bool m_loop = true;
+    AnimationPlayer m_animPlayer{0.0, 100.0, 24.0};
 
     uint64_t m_maxFrames = 0;
     uint64_t m_renderedFrames = 0;

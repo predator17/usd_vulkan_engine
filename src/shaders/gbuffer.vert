@@ -17,10 +17,14 @@ layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer {
     GpuInstanceData instances[];
 };
 
+layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer {
+    GpuSubMeshRef subMeshRefs[];
+};
+
 layout(push_constant) uniform GBufferPush {
     uint instanceId;
     uint materialId;
-    uint pad0;
+    uint useIndirectDraw; // 0 = push constant mode, 1 = vkCmdDrawIndexedIndirectCount via gl_InstanceIndex
     uint pad1;
 } push;
 
@@ -35,7 +39,15 @@ layout(location = 7) out flat uint outMaterialId;
 layout(location = 8) out flat float outDetSign;
 
 void main() {
-    GpuInstanceData inst = instances[push.instanceId];
+    uint instIdx = push.instanceId;
+    uint matIdx  = push.materialId;
+    if (push.useIndirectDraw != 0u) {
+        GpuSubMeshRef subRef = subMeshRefs[gl_InstanceIndex];
+        instIdx = subRef.flags >> 1u;
+        matIdx  = subRef.materialIndex;
+    }
+
+    GpuInstanceData inst = instances[instIdx];
 
     vec4 worldPos     = inst.model * vec4(inPosU.xyz, 1.0);
     vec4 prevWorldPos = inst.prevModel * vec4(inPosU.xyz, 1.0);
@@ -66,6 +78,10 @@ void main() {
     }
 
     vec4 currClip = ubo.viewProj * worldPos;
+    // Remove camera sub-pixel Halton jitter from clip coordinates used for velocity vectors
+    // so motion vectors stay strictly zero on static cameras (ubo.proj[2].xy == 0 when unjittered).
+    vec4 unjitteredCurrClip = currClip;
+    unjitteredCurrClip.xy += vec2(ubo.proj[2][0], ubo.proj[2][1]) * currClip.w;
     vec4 prevClip = ubo.prevViewProj * prevWorldPos;
 
     gl_Position     = currClip;
@@ -74,8 +90,8 @@ void main() {
     outWorldTangent = vec4(worldT, inTangent.w);
     outUV           = vec2(inPosU.w, inNormalV.w);
     outVertColor    = inColorPad.rgb;
-    outCurrClip     = currClip;
+    outCurrClip     = unjitteredCurrClip;
     outPrevClip     = prevClip;
-    outMaterialId   = push.materialId;
+    outMaterialId   = matIdx;
     outDetSign      = detSign;
 }

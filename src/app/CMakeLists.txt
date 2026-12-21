@@ -11,10 +11,11 @@ set(APP_HEADERS
 add_library(usd_vk_app ${APP_SOURCES} ${APP_HEADERS})
 target_include_directories(usd_vk_app PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(usd_vk_app PUBLIC GLFW_INCLUDE_NONE)
-target_compile_options(usd_vk_app PRIVATE -Wall -Wextra)
+target_compile_options(usd_vk_app PRIVATE "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>")
 target_link_libraries(usd_vk_app
     PUBLIC
         usd_vk_core
+        usd_vk_animation
         usd_vk_render
         usd_vk_scene
         usd_vk_material
@@ -26,7 +27,7 @@ target_link_libraries(usd_vk_app
 add_executable(usd_vulkan_engine main.cpp)
 target_include_directories(usd_vulkan_engine PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(usd_vulkan_engine PRIVATE GLFW_INCLUDE_NONE)
-target_compile_options(usd_vulkan_engine PRIVATE -Wall -Wextra)
+target_compile_options(usd_vulkan_engine PRIVATE "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>")
 target_link_libraries(usd_vulkan_engine
     PRIVATE
         usd_vk_app

@@ -67,9 +67,16 @@ struct CliOptions {
     bool headless = false;
     bool forceDisableRT = false;
     bool pauseAnimation = false;
+    bool gpuSkinning = false;
+    bool disableGpuCulling = false;
+    bool mtlxLiveShaders = false;
+    bool asyncCompute = false;
+    bool mtRecording = false;
+    bool shaderHotReload = false;
     int cameraIndex = 0;
     float exposure = 1.0f;
     float startFrame = -1.0f;
+    usd_vk::UpscalerConfig upscalerConfig{usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true};
     usd_vk::RenderMode renderMode = usd_vk::RenderMode::LumenGI;
     usd_vk::DebugView debugView = usd_vk::DebugView::Final;
     usd_vk::TonemapMode tonemapMode = usd_vk::TonemapMode::ACES;
@@ -93,6 +100,14 @@ void printUsage(const char* programName) {
         << "                            indirect, reflections, surface_cache, motion\n"
         << "  --tonemap <mode>          aces (default), agx, none\n"
         << "  --no-rt                   Force-disable hardware ray tracing (run fallback GI)\n"
+        << "  --upscaler <backend>      none (default), taau (built-in TAAU + RCAS)\n"
+        << "  --upscale-scale <float>   Internal render scale in [0.5, 1.0] (e.g. 0.67)\n"
+        << "  --gpu-skinning            Enable GPU compute skeletal skinning + in-place BLAS refit\n"
+        << "  --no-gpu-culling          Disable GPU frustum culling & indirect multi-draw\n"
+        << "  --mtlx-live-shaders       Enable live compiled MaterialX G-Buffer pipelines\n"
+        << "  --async-compute           Enable dedicated async compute queue timeline sync\n"
+        << "  --mt-recording            Enable multi-threaded secondary command buffer recording\n"
+        << "  --shader-hot-reload       Enable live GLSL shader hot-reload file watcher\n"
         << "  --camera <index>          Select authored UsdGeomCamera by 0-based index\n"
         << "  --exposure <value>        Linear exposure multiplier (default: 1.0)\n"
         << "  --start-frame <frame>     Seek to animation frame on startup\n"
@@ -222,6 +237,16 @@ bool parseTonemapMode(std::string_view raw, usd_vk::TonemapMode& out) {
     return false;
 }
 
+bool parseUpscalerBackend(std::string_view raw, usd_vk::UpscalerBackend& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "none" || s == "off") { out = usd_vk::UpscalerBackend::None; return true; }
+    if (s == "taau" || s == "builtin" || s == "builtintaau") { out = usd_vk::UpscalerBackend::BuiltinTAAU; return true; }
+    if (s == "dlss") { out = usd_vk::UpscalerBackend::DLSS; return true; }
+    if (s == "fsr") { out = usd_vk::UpscalerBackend::FSR; return true; }
+    if (s == "xess") { out = usd_vk::UpscalerBackend::XeSS; return true; }
+    return false;
+}
+
 bool parseCliArgs(int argc, char* argv[], CliOptions& opts) {
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -238,6 +263,30 @@ bool parseCliArgs(int argc, char* argv[], CliOptions& opts) {
             opts.pauseAnimation = true;
         } else if (arg == "--wireframe") {
             opts.renderMode = usd_vk::RenderMode::Wireframe;
+        } else if (arg == "--gpu-skinning") {
+            opts.gpuSkinning = true;
+        } else if (arg == "--no-gpu-culling") {
+            opts.disableGpuCulling = true;
+        } else if (arg == "--mtlx-live-shaders") {
+            opts.mtlxLiveShaders = true;
+        } else if (arg == "--async-compute") {
+            opts.asyncCompute = true;
+        } else if (arg == "--mt-recording") {
+            opts.mtRecording = true;
+        } else if (arg == "--shader-hot-reload") {
+            opts.shaderHotReload = true;
+        } else if (arg == "--upscaler" && i + 1 < argc) {
+            if (!parseUpscalerBackend(argv[++i], opts.upscalerConfig.backend)) {
+                std::cerr << "Invalid --upscaler value (expected: none, taau)\n";
+                return false;
+            }
+        } else if (arg == "--upscale-scale" && i + 1 < argc) {
+            float scale = 1.0f;
+            if (!parseFloat(argv[++i], scale) || scale < 0.5f || scale > 1.0f) {
+                std::cerr << "Invalid --upscale-scale value (expected float in [0.5, 1.0])\n";
+                return false;
+            }
+            opts.upscalerConfig.renderScale = scale;
         } else if (arg == "--width" && i + 1 < argc) {
             if (!parsePositiveInt(argv[++i], opts.width)) {
                 std::cerr << "Invalid --width value\n";
@@ -296,7 +345,6 @@ bool parseCliArgs(int argc, char* argv[], CliOptions& opts) {
         }
     }
 
-    // If capturing in headless mode without explicit --frames, converge for 24 frames
     if (opts.headless && !opts.framesExplicitlySet &&
         (!opts.screenshotPath.empty() || !opts.exrOutPath.empty())) {
         opts.maxFrames = 24;
@@ -437,6 +485,15 @@ int main(int argc, char* argv[]) {
     app.setTonemapMode(opts.tonemapMode);
     app.setForceDisableRT(opts.forceDisableRT);
     app.setExposure(opts.exposure);
+    app.setUpscalerConfig(opts.upscalerConfig);
+    app.setGpuSkinningEnabled(opts.gpuSkinning);
+    if (opts.disableGpuCulling) {
+        app.setGpuCullingEnabled(false);
+    }
+    app.setMaterialXLiveShadersEnabled(opts.mtlxLiveShaders);
+    app.setAsyncComputeEnabled(opts.asyncCompute);
+    app.setMultithreadedRecording(opts.mtRecording);
+    app.setShaderHotReloadEnabled(opts.shaderHotReload);
     app.setRequestedCameraIndex(opts.cameraIndex);
     if (!opts.screenshotPath.empty()) {
         app.setScreenshotPath(opts.screenshotPath);

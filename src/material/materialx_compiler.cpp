@@ -486,6 +486,8 @@ layout(location = 5) out vec4 outCurrClip;
 layout(location = 6) out vec4 outPrevClip;
 layout(location = 7) out flat uint outMaterialId;
 layout(location = 8) out flat float outDetSign;
+layout(location = 9) out vec3 outObjectPos;
+layout(location = 10) out vec3 outObjectNormal;
 
 void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
     float s = (N.z >= 0.0) ? 1.0 : -1.0;
@@ -526,7 +528,12 @@ void main() {
     }
 
     vec4 currClip = ubo.viewProj * worldPos;
+    vec4 unjitteredCurrClip = currClip;
+    unjitteredCurrClip.xy += vec2(ubo.proj[2][0], ubo.proj[2][1]) * currClip.w;
     vec4 prevClip = ubo.prevViewProj * prevWorldPos;
+
+    float objNLen = length(inNormalV.xyz);
+    vec3 objN = (objNLen > 1e-6) ? (inNormalV.xyz / objNLen) : vec3(0.0, 1.0, 0.0);
 
     gl_Position     = currClip;
     outWorldPos     = worldPos.xyz;
@@ -534,10 +541,12 @@ void main() {
     outWorldTangent = vec4(worldT, inTangent.w);
     outUV           = vec2(inPosU.w, inNormalV.w);
     outVertColor    = inColorPad.rgb;
-    outCurrClip     = currClip;
+    outCurrClip     = unjitteredCurrClip;
     outPrevClip     = prevClip;
     outMaterialId   = push.materialId;
     outDetSign      = detSign;
+    outObjectPos    = inPosU.xyz;
+    outObjectNormal = objN;
 }
 )GLSL";
 }
@@ -669,6 +678,8 @@ layout(location = 5) in vec4 inCurrClip;
 layout(location = 6) in vec4 inPrevClip;
 layout(location = 7) in flat uint inMaterialId;
 layout(location = 8) in flat float inDetSign;
+layout(location = 9) in vec3 inObjectPos;
+layout(location = 10) in vec3 inObjectNormal;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     GpuFrameUniforms ubo;
@@ -756,49 +767,54 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
         };
 
         auto mapKnownPrivateUniform = [](const std::string& var) -> std::string {
-            if (var == mx::HW::WORLD_MATRIX ||
-                var == mx::HW::WORLD_INVERSE_MATRIX ||
-                var == mx::HW::WORLD_TRANSPOSE_MATRIX ||
-                var == mx::HW::WORLD_INVERSE_TRANSPOSE_MATRIX) {
+            if (var == mx::HW::WORLD_MATRIX || var == mx::HW::T_WORLD_MATRIX ||
+                var == mx::HW::WORLD_INVERSE_MATRIX || var == mx::HW::T_WORLD_INVERSE_MATRIX ||
+                var == mx::HW::WORLD_TRANSPOSE_MATRIX || var == mx::HW::T_WORLD_TRANSPOSE_MATRIX ||
+                var == mx::HW::WORLD_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::T_WORLD_INVERSE_TRANSPOSE_MATRIX) {
                 return "mat4(1.0)";
             }
-            if (var == mx::HW::VIEW_MATRIX || var == mx::HW::WORLD_VIEW_MATRIX) {
+            if (var == mx::HW::VIEW_MATRIX || var == mx::HW::T_VIEW_MATRIX ||
+                var == mx::HW::WORLD_VIEW_MATRIX || var == mx::HW::T_WORLD_VIEW_MATRIX) {
                 return "ubo.view";
             }
-            if (var == mx::HW::VIEW_INVERSE_MATRIX) {
+            if (var == mx::HW::VIEW_INVERSE_MATRIX || var == mx::HW::T_VIEW_INVERSE_MATRIX) {
                 return "ubo.invView";
             }
-            if (var == mx::HW::VIEW_TRANSPOSE_MATRIX) {
+            if (var == mx::HW::VIEW_TRANSPOSE_MATRIX || var == mx::HW::T_VIEW_TRANSPOSE_MATRIX) {
                 return "transpose(ubo.view)";
             }
-            if (var == mx::HW::VIEW_INVERSE_TRANSPOSE_MATRIX) {
+            if (var == mx::HW::VIEW_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::T_VIEW_INVERSE_TRANSPOSE_MATRIX) {
                 return "transpose(ubo.invView)";
             }
-            if (var == mx::HW::PROJ_MATRIX) {
+            if (var == mx::HW::PROJ_MATRIX || var == mx::HW::T_PROJ_MATRIX) {
                 return "ubo.proj";
             }
-            if (var == mx::HW::PROJ_INVERSE_MATRIX) {
+            if (var == mx::HW::PROJ_INVERSE_MATRIX || var == mx::HW::T_PROJ_INVERSE_MATRIX) {
                 return "ubo.invProj";
             }
-            if (var == mx::HW::PROJ_TRANSPOSE_MATRIX) {
+            if (var == mx::HW::PROJ_TRANSPOSE_MATRIX || var == mx::HW::T_PROJ_TRANSPOSE_MATRIX) {
                 return "transpose(ubo.proj)";
             }
-            if (var == mx::HW::PROJ_INVERSE_TRANSPOSE_MATRIX) {
+            if (var == mx::HW::PROJ_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::T_PROJ_INVERSE_TRANSPOSE_MATRIX) {
                 return "transpose(ubo.invProj)";
             }
-            if (var == mx::HW::VIEW_PROJECTION_MATRIX || var == mx::HW::WORLD_VIEW_PROJECTION_MATRIX) {
+            if (var == mx::HW::VIEW_PROJECTION_MATRIX || var == mx::HW::T_VIEW_PROJECTION_MATRIX ||
+                var == mx::HW::WORLD_VIEW_PROJECTION_MATRIX || var == mx::HW::T_WORLD_VIEW_PROJECTION_MATRIX) {
                 return "ubo.viewProj";
             }
-            if (var == mx::HW::VIEW_POSITION) {
+            if (var == mx::HW::VIEW_POSITION || var == mx::HW::T_VIEW_POSITION) {
                 return "(ubo.cameraPosTime.xyz)";
             }
-            if (var == mx::HW::TIME) {
+            if (var == mx::HW::VIEW_DIRECTION || var == mx::HW::T_VIEW_DIRECTION) {
+                return "normalize(inWorldPos - ubo.cameraPosTime.xyz)";
+            }
+            if (var == mx::HW::TIME || var == mx::HW::T_TIME) {
                 return "(ubo.cameraPosTime.w)";
             }
-            if (var == mx::HW::FRAME) {
+            if (var == mx::HW::FRAME || var == mx::HW::T_FRAME) {
                 return "float(ubo.counts.w)";
             }
-            if (var == mx::HW::ALPHA_THRESHOLD) {
+            if (var == mx::HW::ALPHA_THRESHOLD || var == mx::HW::T_ALPHA_THRESHOLD) {
                 return "0.25";
             }
             return {};
@@ -907,19 +923,26 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
                     continue;
                 }
                 const std::string& var = port->getVariable();
+                // MaterialX replaces "$positionObject"/"$texcoord" tokens AFTER emitPixelStage,
+                // so strip any leading '$' when matching vertex bridge inputs.
+                const std::string key = (!var.empty() && var[0] == '$') ? var.substr(1) : var;
                 const std::string typeName = _syntax->getTypeName(port->getType());
                 std::string rhs;
-                if (var.rfind("position", 0) == 0) {
+                if (key == mx::HW::POSITION_OBJECT) {
+                    rhs = "inObjectPos";
+                } else if (key.rfind("position", 0) == 0) {
                     rhs = "inWorldPos";
-                } else if (var.rfind("normal", 0) == 0) {
+                } else if (key == mx::HW::NORMAL_OBJECT) {
+                    rhs = "inObjectNormal";
+                } else if (key.rfind("normal", 0) == 0) {
                     rhs = "geoN";
-                } else if (var.rfind("tangent", 0) == 0) {
+                } else if (key.rfind("tangent", 0) == 0) {
                     rhs = "T";
-                } else if (var.rfind("bitangent", 0) == 0) {
+                } else if (key.rfind("bitangent", 0) == 0) {
                     rhs = "B";
-                } else if (var.rfind("texcoord", 0) == 0) {
+                } else if (key.rfind("texcoord", 0) == 0) {
                     rhs = (typeName == "vec3") ? "vec3(inUV, 0.0)" : "inUV";
-                } else if (var.rfind("color", 0) == 0) {
+                } else if (key.rfind("color", 0) == 0) {
                     if (typeName == "vec4") {
                         rhs = "vec4(inVertColor, 1.0)";
                     } else if (typeName == "vec3") {
