@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+namespace usd_vk {
+
 class VulkanContext;
 
 /**
@@ -92,3 +94,5 @@ private:
     bool m_initialized = false;
     bool m_isGLSL = false;
 };
+
+} // namespace usd_vk

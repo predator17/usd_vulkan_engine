@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+namespace usd_vk {
+
 /**
  * @brief Provenance / authoring mode of an extracted USD material.
  */
@@ -134,3 +136,5 @@ struct UsdMaterialData {
         return false;
     }
 };
+
+} // namespace usd_vk

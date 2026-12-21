@@ -31,6 +31,12 @@ public:
     void setLightTheme();
 
     /**
+     * @brief Override ImGui mouse position deterministically during automated GUI tests.
+     */
+    void setSimulatedMousePos(float x, float y);
+    void clearSimulatedMousePos();
+
+    /**
      * @brief Start a new GLFW + ImGui frame.
      * Call after ImGuiRenderer::newFrame() and before building UI widgets.
      */
@@ -45,6 +51,9 @@ private:
     bool m_initialized = false;
     ImGuiIO* m_io = nullptr;
     ImGuiStyle* m_style = nullptr;
+    bool m_hasSimulatedMousePos = false;
+    float m_simulatedMouseX = 0.0f;
+    float m_simulatedMouseY = 0.0f;
 };
 
 } // namespace usd_vk

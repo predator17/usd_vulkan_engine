@@ -53,6 +53,8 @@
 #include <unordered_map>
 #include <utility>
 
+namespace usd_vk {
+
 namespace {
 
 glm::mat4 gfMatrixToGlm(const pxr::GfMatrix4d& m) {
@@ -1496,3 +1498,5 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
         ++m_revision;
     }
 }
+
+} // namespace usd_vk

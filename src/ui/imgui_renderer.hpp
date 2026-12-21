@@ -4,10 +4,11 @@
 
 #include <cstdint>
 
-class VulkanContext;
 struct ImDrawData;
 
 namespace usd_vk {
+
+class VulkanContext;
 
 /**
  * @brief Vulkan renderer backend wrapper for Dear ImGui v1.93.1.

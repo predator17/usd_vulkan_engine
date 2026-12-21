@@ -10,12 +10,19 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
 #include <unordered_map>
 
 using Catch::Approx;
+using usd_vk::Mesh;
+using usd_vk::MeshData;
+using usd_vk::MeshExtractor;
+using usd_vk::Scene;
+using usd_vk::SubMesh;
+using usd_vk::USDStage;
 
 namespace {
 
@@ -25,12 +32,14 @@ std::string dataPath(const std::string& relative) {
 
 struct TempUsda {
     std::string path;
-    TempUsda(const std::string& p, const std::string& content) : path(p) {
+    TempUsda(const std::string& filename, const std::string& content)
+        : path((std::filesystem::temp_directory_path() / filename).string()) {
         std::ofstream ofs(path);
         ofs << content;
     }
     ~TempUsda() {
-        std::remove(path.c_str());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
     }
 };
 
@@ -88,7 +97,7 @@ TEST_CASE("Mesh: Container operations, normals, tangents, and bounds", "[usd][me
 
 TEST_CASE("MeshExtractor: N-gon triangulation and leftHanded vs rightHanded orientation", "[usd][mesh]") {
     TempUsda file(
-        "/tmp/usd_vk_test_ngon_orientation.usda",
+        "usd_vk_test_ngon_orientation.usda",
         "#usda 1.0\n"
         "(\n"
         "    defaultPrim = \"World\"\n"
@@ -135,7 +144,7 @@ TEST_CASE("MeshExtractor: All primvar interpolation modes (constant, uniform, ve
     // - uniform per-face displayColor (red on face 0, blue on face 1)
     // - faceVarying normals (hard edge tilt)
     TempUsda file(
-        "/tmp/usd_vk_test_primvars.usda",
+        "usd_vk_test_primvars.usda",
         "#usda 1.0\n"
         "(\n"
         "    defaultPrim = \"World\"\n"

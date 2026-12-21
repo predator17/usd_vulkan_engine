@@ -149,7 +149,7 @@ void ImGuiUI::renderMainMenuBar() {
     if (ImGui::BeginMenu("View")) {
         ImGui::Checkbox("Show Stats", &m_showStats);
         ImGui::Checkbox("Lumen GI Controls", &m_showGIControls);
-        if (ImGui::MenuItem("Reset / Frame Camera")) {
+        if (ImGui::MenuItem("Reset / Frame Camera", "Home")) {
             if (m_resetCameraCallback) {
                 m_resetCameraCallback();
             }
@@ -430,7 +430,8 @@ void ImGuiUI::renderPlaybackControls() {
         ImGuiCond_Always,
         ImVec2(0.5f, 1.0f)
     );
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 48.0f), ImGuiCond_Always);
+    const float barWidth = std::min(560.0f, std::max(260.0f, viewport->WorkSize.x - 16.0f));
+    ImGui::SetNextWindowSize(ImVec2(barWidth, 48.0f), ImGuiCond_Always);
 
     const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoTitleBar |
                                          ImGuiWindowFlags_NoResize |

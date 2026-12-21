@@ -2,7 +2,7 @@
 
 #include <sstream>
 
-namespace Assert {
+namespace usd_vk::Assert {
 
 void assertTrue(bool condition, const char* expr, const char* file, int line) {
     if (!condition) {
@@ -22,4 +22,4 @@ void assertFalse(bool condition, const char* expr, const char* file, int line) {
     }
 }
 
-} // namespace Assert
+} // namespace usd_vk::Assert

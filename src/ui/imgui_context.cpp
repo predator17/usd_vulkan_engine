@@ -65,6 +65,7 @@ void ImGuiContext::shutdown() {
 
     m_io = nullptr;
     m_style = nullptr;
+    m_hasSimulatedMousePos = false;
     m_initialized = false;
 
     SPDLOG_INFO("ImGuiContext shutdown");
@@ -84,6 +85,19 @@ void ImGuiContext::setLightTheme() {
     ImGui::StyleColorsLight();
 }
 
+void ImGuiContext::setSimulatedMousePos(float x, float y) {
+    m_hasSimulatedMousePos = true;
+    m_simulatedMouseX = x;
+    m_simulatedMouseY = y;
+    if (m_initialized && m_io) {
+        m_io->AddMousePosEvent(x, y);
+    }
+}
+
+void ImGuiContext::clearSimulatedMousePos() {
+    m_hasSimulatedMousePos = false;
+}
+
 void ImGuiContext::newFrame() {
     if (!m_initialized) {
         SPDLOG_ERROR("ImGuiContext::newFrame called before initialization");
@@ -91,6 +105,9 @@ void ImGuiContext::newFrame() {
     }
 
     ImGui_ImplGlfw_NewFrame();
+    if (m_hasSimulatedMousePos && m_io) {
+        m_io->AddMousePosEvent(m_simulatedMouseX, m_simulatedMouseY);
+    }
     ImGui::NewFrame();
 }
 

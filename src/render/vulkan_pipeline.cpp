@@ -6,6 +6,8 @@
 #include <array>
 #include <utility>
 
+namespace usd_vk {
+
 VulkanPipeline::~VulkanPipeline() {
     if (m_device) {
         destroyResources(m_device);
@@ -455,3 +457,5 @@ void VulkanPipeline::cleanup(VulkanContext& context) {
     destroyResources(device);
     m_device = vk::Device();
 }
+
+} // namespace usd_vk

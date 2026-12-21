@@ -6,6 +6,8 @@
 #include <array>
 #include <utility>
 
+namespace usd_vk {
+
 VulkanSwapchain::~VulkanSwapchain() {
     if (m_device) {
         destroySwapchainResources(m_device, m_allocator, true);
@@ -563,3 +565,5 @@ vk::Result VulkanSwapchain::acquireNextImage(VulkanContext& context,
         m_swapchain, timeout, signalSemaphore, vk::Fence(), &outImageIndex
     );
 }
+
+} // namespace usd_vk

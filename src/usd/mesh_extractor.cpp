@@ -20,6 +20,8 @@
 #include <utility>
 #include <vector>
 
+namespace usd_vk {
+
 namespace {
 
 enum class InterpMode {
@@ -583,3 +585,5 @@ bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh,
     outMesh.computeBounds();
     return outMesh.isValid();
 }
+
+} // namespace usd_vk

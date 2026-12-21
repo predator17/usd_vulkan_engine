@@ -11,6 +11,12 @@
 #include <array>
 #include <vector>
 
+using usd_vk::PipelineConfig;
+using usd_vk::Shader;
+using usd_vk::ShaderCompiler;
+using usd_vk::VulkanContext;
+using usd_vk::VulkanPipeline;
+
 namespace {
 
 constexpr const char* kMinimalVertGLSL = R"(

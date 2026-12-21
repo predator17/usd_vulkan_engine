@@ -3,6 +3,9 @@
 #include <render/vulkan_swapchain.hpp>
 #include "glfw_test_fixture.hpp"
 
+using usd_vk::VulkanContext;
+using usd_vk::VulkanSwapchain;
+
 TEST_CASE("VulkanSwapchain: Default construction", "[render][vulkan][swapchain]") {
     VulkanSwapchain swapchain;
 

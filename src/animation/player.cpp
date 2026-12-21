@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
+
+namespace usd_vk {
 
 AnimationPlayer::AnimationPlayer(double startTimeCode,
                                  double endTimeCode,
@@ -124,3 +127,5 @@ double AnimationPlayer::timeCodeToSeconds(double timeCode) const {
 double AnimationPlayer::secondsToTimeCode(double seconds) const {
     return seconds * m_timeCodesPerSecond;
 }
+
+} // namespace usd_vk

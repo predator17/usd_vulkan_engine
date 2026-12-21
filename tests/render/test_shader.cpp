@@ -10,6 +10,10 @@
 #include <fstream>
 #include <string>
 
+using usd_vk::Shader;
+using usd_vk::ShaderCompiler;
+using usd_vk::VulkanContext;
+
 TEST_CASE("Shader: Default construction and stage utilities", "[render][vulkan][shader]") {
     Shader shader;
 

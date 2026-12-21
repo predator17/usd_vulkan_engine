@@ -16,8 +16,10 @@ endif()
 # Project Options
 option(USD_VULKAN_ENGINE_BUILD_TESTS "Build unit and integration tests" ON)
 option(USD_VULKAN_ENGINE_VALIDATION "Enable Vulkan validation layers" ON)
+option(USD_VK_ENABLE_WAYLAND "Enable native Linux Wayland WSI support" OFF)
 option(USD_VK_BUILD_SHADERC_FROM_SOURCE "Build shaderc from source via CPM instead of using local VULKAN_SDK" OFF)
 option(USD_VK_PREFETCH_DEPS_ONLY "Populate CPM dependency cache and return without configuring targets" OFF)
+option(USD_VK_REQUIRE_USD "Require local OpenUSD + MaterialX stack (set OFF for core-only builds when OpenUSD is absent)" ON)
 
 # Global math and validation compile definitions
 add_compile_definitions(
@@ -26,6 +28,70 @@ add_compile_definitions(
 )
 if(USD_VULKAN_ENGINE_VALIDATION)
     add_compile_definitions(USD_VULKAN_ENGINE_VALIDATION=1)
+endif()
+
+#==============================================================================
+# Platform-Specific Compiler Flags, Definitions & SDK Discovery
+#==============================================================================
+if(WIN32)
+    add_compile_definitions(
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+    )
+    if(MSVC)
+        add_compile_options(
+            /utf-8
+            $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+            $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
+        )
+    endif()
+    if(USD_VK_ENABLE_WAYLAND)
+        message(STATUS "USD_VK_ENABLE_WAYLAND=ON ignored on Windows (using Win32 WSI)")
+    endif()
+elseif(APPLE)
+    add_compile_definitions(USD_VK_APPLE_MOLTENVK=1)
+    if(USD_VK_ENABLE_WAYLAND)
+        message(STATUS "USD_VK_ENABLE_WAYLAND=ON ignored on macOS (using Cocoa / MoltenVK WSI)")
+    endif()
+
+    set(_APPLE_VULKAN_SDK_HINTS)
+    if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+        list(APPEND _APPLE_VULKAN_SDK_HINTS "$ENV{VULKAN_SDK}")
+    endif()
+    list(APPEND _APPLE_VULKAN_SDK_HINTS
+        "/opt/homebrew"
+        "/usr/local"
+    )
+
+    find_library(USD_VK_MOLTENVK_LIBRARY
+        NAMES MoltenVK
+        HINTS ${_APPLE_VULKAN_SDK_HINTS}
+        PATH_SUFFIXES lib
+    )
+    find_file(USD_VK_MOLTENVK_ICD_FILE
+        NAMES MoltenVK_icd.json
+        HINTS ${_APPLE_VULKAN_SDK_HINTS}
+        PATH_SUFFIXES share/vulkan/icd.d etc/vulkan/icd.d
+    )
+
+    if(USD_VK_MOLTENVK_LIBRARY)
+        get_filename_component(_MOLTENVK_LIB_DIR "${USD_VK_MOLTENVK_LIBRARY}" DIRECTORY)
+        list(APPEND CMAKE_BUILD_RPATH "${_MOLTENVK_LIB_DIR}")
+        list(REMOVE_DUPLICATES CMAKE_BUILD_RPATH)
+        message(STATUS "macOS MoltenVK library: ${USD_VK_MOLTENVK_LIBRARY}")
+    else()
+        message(STATUS "macOS MoltenVK library not found in VULKAN_SDK/Homebrew (relying on runtime ICD discovery)")
+    endif()
+    if(USD_VK_MOLTENVK_ICD_FILE)
+        message(STATUS "macOS MoltenVK ICD manifest: ${USD_VK_MOLTENVK_ICD_FILE}")
+    endif()
+else()
+    if(USD_VK_ENABLE_WAYLAND)
+        add_compile_definitions(USD_VK_ENABLE_WAYLAND=1)
+        message(STATUS "Linux WSI: X11/XCB + Wayland enabled (USD_VK_ENABLE_WAYLAND=ON)")
+    else()
+        message(STATUS "Linux WSI: X11/XCB only (USD_VK_ENABLE_WAYLAND=OFF)")
+    endif()
 endif()
 
 list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
@@ -132,16 +198,40 @@ else()
     message(FATAL_ERROR "Failed to fetch Vulkan-Headers / Vulkan-Hpp v1.4.370 via CPM")
 endif()
 
+set(_VULKAN_LOADER_OPTIONS
+    "BUILD_TESTS OFF"
+)
+if(WIN32)
+    if(MSVC)
+        list(APPEND _VULKAN_LOADER_OPTIONS
+            "DYNAMIC_LINK_MSVC_RUNTIME_LIBRARY ON"
+        )
+    endif()
+elseif(APPLE)
+    list(APPEND _VULKAN_LOADER_OPTIONS
+        "BUILD_WSI_XCB_SUPPORT OFF"
+        "BUILD_WSI_XLIB_SUPPORT OFF"
+        "BUILD_WSI_WAYLAND_SUPPORT OFF"
+    )
+else()
+    if(USD_VK_ENABLE_WAYLAND)
+        set(_VULKAN_LOADER_WAYLAND_OPT "ON")
+    else()
+        set(_VULKAN_LOADER_WAYLAND_OPT "OFF")
+    endif()
+    list(APPEND _VULKAN_LOADER_OPTIONS
+        "BUILD_WSI_XCB_SUPPORT ON"
+        "BUILD_WSI_XLIB_SUPPORT ON"
+        "BUILD_WSI_WAYLAND_SUPPORT ${_VULKAN_LOADER_WAYLAND_OPT}"
+    )
+endif()
+
 CPMAddPackage(
     NAME Vulkan-Loader
     GITHUB_REPOSITORY KhronosGroup/Vulkan-Loader
     VERSION 1.4.370
     GIT_TAG v1.4.370
-    OPTIONS
-        "BUILD_TESTS OFF"
-        "BUILD_WSI_XCB_SUPPORT ON"
-        "BUILD_WSI_XLIB_SUPPORT ON"
-        "BUILD_WSI_WAYLAND_SUPPORT OFF"
+    OPTIONS ${_VULKAN_LOADER_OPTIONS}
 )
 if(Vulkan-Loader_ADDED)
     if(TARGET vulkan AND NOT TARGET Vulkan::Loader)
@@ -172,18 +262,39 @@ endif()
 # Windowing & UI Stack (GLFW 3.5.1, Dear ImGui v1.93.1, ImGuiFileDialog v0.6.8)
 #==============================================================================
 
+set(_GLFW_OPTIONS
+    "GLFW_BUILD_TESTS OFF"
+    "GLFW_BUILD_DOCS OFF"
+    "GLFW_BUILD_EXAMPLES OFF"
+    "GLFW_USE_OSMESA OFF"
+    "GLFW_INSTALL OFF"
+)
+if(WIN32)
+    list(APPEND _GLFW_OPTIONS
+        "GLFW_BUILD_WIN32 ON"
+    )
+elseif(APPLE)
+    list(APPEND _GLFW_OPTIONS
+        "GLFW_BUILD_COCOA ON"
+    )
+else()
+    if(USD_VK_ENABLE_WAYLAND)
+        set(_GLFW_WAYLAND_OPT "ON")
+    else()
+        set(_GLFW_WAYLAND_OPT "OFF")
+    endif()
+    list(APPEND _GLFW_OPTIONS
+        "GLFW_BUILD_X11 ON"
+        "GLFW_BUILD_WAYLAND ${_GLFW_WAYLAND_OPT}"
+    )
+endif()
+
 CPMAddPackage(
     NAME glfw
     GITHUB_REPOSITORY glfw/glfw
     VERSION 3.5.1
     GIT_TAG 3.5.1
-    OPTIONS
-        "GLFW_BUILD_TESTS OFF"
-        "GLFW_BUILD_DOCS OFF"
-        "GLFW_BUILD_EXAMPLES OFF"
-        "GLFW_BUILD_WAYLAND OFF"
-        "GLFW_USE_OSMESA OFF"
-        "GLFW_INSTALL OFF"
+    OPTIONS ${_GLFW_OPTIONS}
 )
 if(glfw_ADDED)
     message(STATUS "GLFW 3.5.1 via CPM")
@@ -264,21 +375,27 @@ if(tinyexr_ADDED)
     add_library(tinyexr STATIC
         "${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c"
     )
-    set_source_files_properties("${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c" PROPERTIES
-        COMPILE_OPTIONS "-std=gnu17;-w"
-    )
+    if(MSVC)
+        set_source_files_properties("${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c" PROPERTIES
+            COMPILE_OPTIONS "/W0"
+        )
+    else()
+        set_source_files_properties("${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c" PROPERTIES
+            COMPILE_OPTIONS "-std=gnu17;-w"
+        )
+    endif()
     target_include_directories(tinyexr SYSTEM PUBLIC
         "${tinyexr_SOURCE_DIR}"
         "${tinyexr_SOURCE_DIR}/deps/miniz"
     )
     add_library(tinyexr::tinyexr ALIAS tinyexr)
-    message(STATUS "tinyexr v1.0.13 (miniz.c -std=gnu17) via CPM")
+    message(STATUS "tinyexr v1.0.13 (miniz.c) via CPM")
 endif()
 
 #==============================================================================
 # Runtime GLSL -> SPIR-V Compiler (shaderc_shared)
 #==============================================================================
-# Primary: Local $VULKAN_SDK libshaderc_shared.so (pure C ABI, zero build overhead)
+# Primary: Local $VULKAN_SDK shaderc_shared (pure C ABI, zero build overhead)
 # Fallback: -DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON via exact lockstep CPM pins
 
 set(_SHADERC_FOUND_LOCAL FALSE)
@@ -288,32 +405,66 @@ if(NOT USD_VK_BUILD_SHADERC_FROM_SOURCE)
     if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
         list(APPEND _VULKAN_SDK_HINTS "$ENV{VULKAN_SDK}")
     endif()
-    list(APPEND _VULKAN_SDK_HINTS
-        "/mnt/wd_hdd_18t/rd/dependencies/vulkan/1.3.290.0/x86_64"
-    )
+    if(APPLE)
+        list(APPEND _VULKAN_SDK_HINTS
+            "/opt/homebrew"
+            "/usr/local"
+        )
+    elseif(UNIX)
+        list(APPEND _VULKAN_SDK_HINTS
+            "/mnt/wd_hdd_18t/rd/dependencies/vulkan/1.3.290.0/x86_64"
+            "/usr"
+            "/usr/local"
+        )
+    endif()
 
     find_path(SHADERC_INCLUDE_DIR
         NAMES shaderc/shaderc.hpp
         HINTS ${_VULKAN_SDK_HINTS}
-        PATH_SUFFIXES include
+        PATH_SUFFIXES include Include
         NO_DEFAULT_PATH
     )
     find_library(SHADERC_SHARED_LIBRARY
         NAMES shaderc_shared
         HINTS ${_VULKAN_SDK_HINTS}
-        PATH_SUFFIXES lib lib64
+        PATH_SUFFIXES lib lib64 Lib
         NO_DEFAULT_PATH
     )
+    if(WIN32)
+        find_file(SHADERC_SHARED_DLL
+            NAMES shaderc_shared.dll
+            HINTS ${_VULKAN_SDK_HINTS}
+            PATH_SUFFIXES Bin bin
+            NO_DEFAULT_PATH
+        )
+    endif()
 
     if(SHADERC_INCLUDE_DIR AND SHADERC_SHARED_LIBRARY)
-        add_library(shaderc_shared SHARED IMPORTED GLOBAL)
-        set_target_properties(shaderc_shared PROPERTIES
-            IMPORTED_LOCATION "${SHADERC_SHARED_LIBRARY}"
-            INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
-            INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
-        )
-        get_filename_component(_SHADERC_LIB_DIR "${SHADERC_SHARED_LIBRARY}" DIRECTORY)
-        if(NOT WIN32)
+        if(WIN32)
+            if(SHADERC_SHARED_DLL)
+                add_library(shaderc_shared SHARED IMPORTED GLOBAL)
+                set_target_properties(shaderc_shared PROPERTIES
+                    IMPORTED_IMPLIB "${SHADERC_SHARED_LIBRARY}"
+                    IMPORTED_LOCATION "${SHADERC_SHARED_DLL}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                )
+            else()
+                add_library(shaderc_shared UNKNOWN IMPORTED GLOBAL)
+                set_target_properties(shaderc_shared PROPERTIES
+                    IMPORTED_LOCATION "${SHADERC_SHARED_LIBRARY}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                )
+            endif()
+        else()
+            add_library(shaderc_shared SHARED IMPORTED GLOBAL)
+            set_target_properties(shaderc_shared PROPERTIES
+                IMPORTED_LOCATION "${SHADERC_SHARED_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+            )
+            get_filename_component(_SHADERC_LIB_DIR "${SHADERC_SHARED_LIBRARY}" DIRECTORY)
             list(APPEND CMAKE_BUILD_RPATH "${_SHADERC_LIB_DIR}")
             list(REMOVE_DUPLICATES CMAKE_BUILD_RPATH)
         endif()
@@ -377,14 +528,63 @@ find_package(Threads REQUIRED)
 #==============================================================================
 # OpenUSD v26.11.1 + MaterialX v1.39.6 + oneTBB v2023.2.0 (Local Native Stack)
 #==============================================================================
-include(${CMAKE_SOURCE_DIR}/cmake/UsdConfig.cmake)
+set(_USD_STACK_AVAILABLE FALSE)
+if(DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "" AND EXISTS "$ENV{USD_ROOT}/pxrConfig.cmake")
+    set(_USD_STACK_AVAILABLE TRUE)
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/install/26.11.1/pxrConfig.cmake")
+    set(_USD_STACK_AVAILABLE TRUE)
+endif()
 
-#==============================================================================
-# Project Subdirectories
-#==============================================================================
-add_subdirectory(src)
+if(USD_VK_REQUIRE_USD OR _USD_STACK_AVAILABLE)
+    include(${CMAKE_SOURCE_DIR}/cmake/UsdConfig.cmake)
 
-if(USD_VULKAN_ENGINE_BUILD_TESTS)
-    enable_testing()
-    add_subdirectory(tests)
+    #==========================================================================
+    # Project Subdirectories (Full Engine + All Test Suites)
+    #==========================================================================
+    add_subdirectory(src)
+
+    if(USD_VULKAN_ENGINE_BUILD_TESTS)
+        enable_testing()
+        add_subdirectory(tests)
+    endif()
+else()
+    message(STATUS "OpenUSD not found and USD_VK_REQUIRE_USD=OFF: configuring core, camera, animation, and core tests only.")
+    add_subdirectory(src/core)
+    add_subdirectory(src/camera)
+    add_subdirectory(src/animation)
+
+    if(USD_VULKAN_ENGINE_BUILD_TESTS)
+        enable_testing()
+        file(GLOB _CORE_ONLY_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/core/*.cpp")
+        if(_CORE_ONLY_TEST_SOURCES)
+            add_executable(usd_vk_core_tests ${_CORE_ONLY_TEST_SOURCES})
+            target_link_libraries(usd_vk_core_tests
+                PRIVATE
+                    usd_vk_core
+                    Catch2::Catch2WithMain
+                    Vulkan::Vulkan
+                    glm::glm
+                    spdlog::spdlog
+                    Threads::Threads
+            )
+            target_include_directories(usd_vk_core_tests
+                PRIVATE
+                    "${CMAKE_SOURCE_DIR}/src"
+                    "${CMAKE_SOURCE_DIR}/tests"
+            )
+            target_compile_definitions(usd_vk_core_tests PRIVATE
+                TEST_SHADER_DIR="${CMAKE_BINARY_DIR}/shaders"
+                TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/data"
+            )
+            if(MSVC)
+                target_compile_options(usd_vk_core_tests PRIVATE /W4)
+            else()
+                target_compile_options(usd_vk_core_tests PRIVATE -Wall -Wextra)
+            endif()
+            add_test(NAME usd_vk_core_tests COMMAND usd_vk_core_tests
+                WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+            set_target_properties(usd_vk_core_tests PROPERTIES FOLDER "Tests")
+            message(STATUS "Registered core-only test suite: usd_vk_core_tests")
+        endif()
+    endif()
 endif()

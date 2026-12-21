@@ -3,6 +3,8 @@
 #include <vulkan/vulkan.hpp>
 #include <vector>
 
+namespace usd_vk {
+
 class VulkanContext;
 class Shader;
 
@@ -88,3 +90,5 @@ private:
     bool m_hasPipeline = false;
     bool m_usesShaderObjects = false;
 };
+
+} // namespace usd_vk

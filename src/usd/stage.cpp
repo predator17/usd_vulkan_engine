@@ -15,6 +15,8 @@
 #include <system_error>
 #include <utility>
 
+namespace usd_vk {
+
 class USDStage::Impl {
 public:
     pxr::UsdStageRefPtr stage;
@@ -319,3 +321,5 @@ pxr::UsdStageRefPtr USDStage::getRawStage() const {
     }
     return m_impl->stage;
 }
+
+} // namespace usd_vk

@@ -9,9 +9,9 @@
 #include <unordered_map>
 #include <vector>
 
-class VulkanContext;
-
 namespace usd_vk {
+
+class VulkanContext;
 
 enum class TextureColorSpace : uint32_t {
     Linear = 0,

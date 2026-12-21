@@ -12,6 +12,8 @@
 struct GLFWwindow;
 #include "vulkan_swapchain.hpp"
 
+namespace usd_vk {
+
 struct VulkanQueueFamilyIndices {
     std::optional<uint32_t> graphicsFamily;
     std::optional<uint32_t> presentFamily;
@@ -140,3 +142,5 @@ private:
     VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
     std::unique_ptr<DebugCallbackState> m_debugState;
 };
+
+} // namespace usd_vk

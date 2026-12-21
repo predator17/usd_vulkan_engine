@@ -8,10 +8,18 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
 using Catch::Approx;
+using usd_vk::AnimationPlayer;
+using usd_vk::LightType;
+using usd_vk::MeshData;
+using usd_vk::Scene;
+using usd_vk::SceneCamera;
+using usd_vk::SceneLight;
+using usd_vk::SkelInfo;
 
 namespace {
 
@@ -21,12 +29,14 @@ std::string dataPath(const std::string& relative) {
 
 struct TempUsda {
     std::string path;
-    TempUsda(const std::string& p, const std::string& content) : path(p) {
+    TempUsda(const std::string& filename, const std::string& content)
+        : path((std::filesystem::temp_directory_path() / filename).string()) {
         std::ofstream ofs(path);
         ofs << content;
     }
     ~TempUsda() {
-        std::remove(path.c_str());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
     }
 };
 
@@ -147,7 +157,7 @@ TEST_CASE("Transform extraction: Spinning cube and Scene 05 dynamic beacon & shu
 
 TEST_CASE("Transform extraction: Z-up and metersPerUnit canonical conversion", "[usd][transform]") {
     TempUsda zupFile(
-        "/tmp/usd_vk_test_zup_cm.usda",
+        "usd_vk_test_zup_cm.usda",
         "#usda 1.0\n"
         "(\n"
         "    defaultPrim = \"World\"\n"
@@ -241,7 +251,7 @@ TEST_CASE("Scene: UsdLux lights and UsdGeomCamera extraction", "[usd][lights][ca
 
     SECTION("All UsdLux light types including SphereLight, DiskLight, DomeLight texture & exposure") {
         TempUsda lightsFile(
-            "/tmp/usd_vk_test_all_lights.usda",
+            "usd_vk_test_all_lights.usda",
             "#usda 1.0\n"
             "(\n"
             "    defaultPrim = \"World\"\n"
@@ -340,7 +350,7 @@ TEST_CASE("Scene: UsdSkel 19-joint walk_cycle.usda query and skinning deformatio
 
 TEST_CASE("Transform extraction: Animated PointInstancer with invisibleIds (no explicit ids)", "[usd][transform][instancing]") {
     TempUsda animPI(
-        "/tmp/usd_vk_test_anim_point_instancer.usda",
+        "usd_vk_test_anim_point_instancer.usda",
         "#usda 1.0\n"
         "(\n"
         "    defaultPrim = \"World\"\n"

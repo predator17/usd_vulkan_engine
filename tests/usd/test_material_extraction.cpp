@@ -10,6 +10,12 @@
 #include <string>
 
 using Catch::Approx;
+using usd_vk::MaterialExtractor;
+using usd_vk::MeshData;
+using usd_vk::Scene;
+using usd_vk::UsdMaterialData;
+using usd_vk::UsdMaterialSourceType;
+using usd_vk::USDStage;
 
 namespace {
 
@@ -19,12 +25,14 @@ std::string dataPath(const std::string& relative) {
 
 struct TempUsda {
     std::string path;
-    TempUsda(const std::string& p, const std::string& content) : path(p) {
+    TempUsda(const std::string& filename, const std::string& content)
+        : path((std::filesystem::temp_directory_path() / filename).string()) {
         std::ofstream ofs(path);
         ofs << content;
     }
     ~TempUsda() {
-        std::remove(path.c_str());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
     }
 };
 
@@ -238,7 +246,7 @@ TEST_CASE("MaterialExtractor: UsdPreviewSurface fallback, shadingVariant switch,
 
     SECTION("Synthetic UsdPreviewSurface with UsdUVTexture bindings") {
         TempUsda texUsda(
-            "/tmp/usd_vk_test_preview_textures.usda",
+            "usd_vk_test_preview_textures.usda",
             "#usda 1.0\n"
             "(\n"
             "    defaultPrim = \"World\"\n"

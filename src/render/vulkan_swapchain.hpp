@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <vector>
 
+namespace usd_vk {
+
 class VulkanContext;
 
 class VulkanSwapchain {
@@ -72,3 +74,5 @@ private:
 
     bool m_initialized = false;
 };
+
+} // namespace usd_vk

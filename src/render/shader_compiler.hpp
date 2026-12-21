@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+namespace usd_vk {
+
 /**
  * @brief In-process GLSL-to-SPIR-V shader compiler powered by libshaderc
  *
@@ -63,3 +65,5 @@ public:
      */
     static std::string getStageDefinition(Shader::Stage stage);
 };
+
+} // namespace usd_vk

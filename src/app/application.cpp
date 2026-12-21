@@ -20,6 +20,8 @@
 #include <cmath>
 #include <vector>
 
+namespace usd_vk {
+
 namespace {
 
 Application* getAppFromWindow(GLFWwindow* window) {
@@ -43,6 +45,52 @@ bool imguiWantsMouse() {
     return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
 }
 
+ImGuiKey glfwKeyToImGuiKey(int key) {
+    switch (key) {
+        case GLFW_KEY_TAB: return ImGuiKey_Tab;
+        case GLFW_KEY_LEFT: return ImGuiKey_LeftArrow;
+        case GLFW_KEY_RIGHT: return ImGuiKey_RightArrow;
+        case GLFW_KEY_UP: return ImGuiKey_UpArrow;
+        case GLFW_KEY_DOWN: return ImGuiKey_DownArrow;
+        case GLFW_KEY_PAGE_UP: return ImGuiKey_PageUp;
+        case GLFW_KEY_PAGE_DOWN: return ImGuiKey_PageDown;
+        case GLFW_KEY_HOME: return ImGuiKey_Home;
+        case GLFW_KEY_END: return ImGuiKey_End;
+        case GLFW_KEY_INSERT: return ImGuiKey_Insert;
+        case GLFW_KEY_DELETE: return ImGuiKey_Delete;
+        case GLFW_KEY_BACKSPACE: return ImGuiKey_Backspace;
+        case GLFW_KEY_SPACE: return ImGuiKey_Space;
+        case GLFW_KEY_ENTER: return ImGuiKey_Enter;
+        case GLFW_KEY_ESCAPE: return ImGuiKey_Escape;
+        case GLFW_KEY_LEFT_CONTROL: return ImGuiKey_LeftCtrl;
+        case GLFW_KEY_RIGHT_CONTROL: return ImGuiKey_RightCtrl;
+        case GLFW_KEY_LEFT_SHIFT: return ImGuiKey_LeftShift;
+        case GLFW_KEY_RIGHT_SHIFT: return ImGuiKey_RightShift;
+        case GLFW_KEY_LEFT_ALT: return ImGuiKey_LeftAlt;
+        case GLFW_KEY_RIGHT_ALT: return ImGuiKey_RightAlt;
+        case GLFW_KEY_LEFT_SUPER: return ImGuiKey_LeftSuper;
+        case GLFW_KEY_RIGHT_SUPER: return ImGuiKey_RightSuper;
+        default: break;
+    }
+    if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z) {
+        return static_cast<ImGuiKey>(ImGuiKey_A + (key - GLFW_KEY_A));
+    }
+    if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+        return static_cast<ImGuiKey>(ImGuiKey_0 + (key - GLFW_KEY_0));
+    }
+    if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F12) {
+        return static_cast<ImGuiKey>(ImGuiKey_F1 + (key - GLFW_KEY_F1));
+    }
+    return ImGuiKey_None;
+}
+
+void injectImGuiModifiers(ImGuiIO& io, int mods) {
+    io.AddKeyEvent(ImGuiMod_Ctrl, (mods & GLFW_MOD_CONTROL) != 0);
+    io.AddKeyEvent(ImGuiMod_Shift, (mods & GLFW_MOD_SHIFT) != 0);
+    io.AddKeyEvent(ImGuiMod_Alt, (mods & GLFW_MOD_ALT) != 0);
+    io.AddKeyEvent(ImGuiMod_Super, (mods & GLFW_MOD_SUPER) != 0);
+}
+
 void framebufferResizeCallback(GLFWwindow* window, int width, int height) {
     if (auto* app = getAppFromWindow(window)) {
         app->handleFramebufferResize(
@@ -52,45 +100,15 @@ void framebufferResizeCallback(GLFWwindow* window, int width, int height) {
     }
 }
 
-void keyCallback(GLFWwindow* window, int key, int /*scancode*/, int action, int mods) {
-    auto* app = getAppFromWindow(window);
-    if (!app) {
-        return;
+void windowRefreshCallback(GLFWwindow* window) {
+    if (auto* app = getAppFromWindow(window)) {
+        app->handleWindowRefresh();
     }
+}
 
-    if (action == GLFW_PRESS && key == GLFW_KEY_O && (mods & GLFW_MOD_CONTROL) != 0) {
-        if (!imguiWantsTextInput()) {
-            app->openFileDialog();
-        }
-        return;
-    }
-
-    if (imguiWantsKeyboard()) {
-        return;
-    }
-
-    if (action == GLFW_PRESS || action == GLFW_REPEAT) {
-        switch (key) {
-            case GLFW_KEY_ESCAPE:
-                if (action == GLFW_PRESS) {
-                    app->requestShutdown();
-                    glfwSetWindowShouldClose(window, GLFW_TRUE);
-                }
-                break;
-            case GLFW_KEY_SPACE:
-                if (action == GLFW_PRESS) {
-                    app->togglePlayback();
-                }
-                break;
-            case GLFW_KEY_LEFT:
-                app->previousFrame();
-                break;
-            case GLFW_KEY_RIGHT:
-                app->nextFrame();
-                break;
-            default:
-                break;
-        }
+void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+    if (auto* app = getAppFromWindow(window)) {
+        app->handleKey(key, scancode, action, mods);
     }
 }
 
@@ -100,12 +118,16 @@ void cursorPosCallback(GLFWwindow* window, double xpos, double ypos) {
         return;
     }
 
-    if (imguiWantsMouse() && !app->isMouseDragging()) {
-        app->handleMouseMotion(xpos, ypos);
-        return;
+    if (auto* imguiCtx = app->getImGuiContext()) {
+        imguiCtx->clearSimulatedMousePos();
     }
-
     app->handleMouseMotion(xpos, ypos);
+}
+
+void cursorEnterCallback(GLFWwindow* window, int entered) {
+    if (auto* app = getAppFromWindow(window)) {
+        app->handleCursorEnter(entered == GLFW_TRUE);
+    }
 }
 
 void scrollCallback(GLFWwindow* window, double /*xoffset*/, double yoffset) {
@@ -123,8 +145,13 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
         return;
     }
 
-    if (action == GLFW_PRESS && imguiWantsMouse()) {
-        return;
+    // Strict ImGui mouse isolation: never START a viewport drag over an ImGui panel,
+    // but ALWAYS allow mouse button RELEASE to finish an active viewport drag cleanly.
+    if (action == GLFW_PRESS) {
+        if (imguiWantsMouse()) {
+            return;
+        }
+        app->syncCursorPositionFromWindow();
     }
 
     app->handleMouseButton(button, action, mods);
@@ -190,6 +217,10 @@ void Application::shutdown() {
     destroyWindow();
 
     m_initialized = false;
+    m_inFrameRender = false;
+    m_simulatedMinimized = false;
+    clearMouseDragState();
+
     if (g_application == this) {
         g_application = nullptr;
     }
@@ -208,6 +239,8 @@ bool Application::initialize(const std::string& windowTitle,
     m_windowWidth = width;
     m_windowHeight = height;
     m_headless = headless;
+    m_simulatedMinimized = false;
+    m_renderedFrames = 0;
 
     if (!createWindow(windowTitle, width, height, headless)) {
         shutdown();
@@ -231,9 +264,11 @@ bool Application::initialize(const std::string& windowTitle,
 
     m_scene = std::make_unique<Scene>();
     m_camera = std::make_unique<Camera>();
+    const vk::Extent2D swapExtent = m_context->getSwapchain().getExtent();
+    m_camera->setViewportSize(swapExtent.width, swapExtent.height);
     m_renderer->setCamera(m_camera.get());
 
-    m_imguiContext = std::make_unique<usd_vk::ImGuiContext>();
+    m_imguiContext = std::make_unique<ImGuiContext>();
     if (!m_imguiContext->initialize(m_window, !headless)) {
         SPDLOG_ERROR("Failed to initialize ImGui context");
         shutdown();
@@ -244,7 +279,7 @@ bool Application::initialize(const std::string& windowTitle,
     const uint32_t imageCount = swapchain.getImageCount();
     const uint32_t minImageCount = std::max(swapchain.getMinImageCount(), 2u);
 
-    m_imguiRenderer = std::make_unique<usd_vk::ImGuiRenderer>();
+    m_imguiRenderer = std::make_unique<ImGuiRenderer>();
     if (!m_imguiRenderer->initialize(*m_context,
                                      swapchain.getRenderPass(),
                                      minImageCount,
@@ -257,11 +292,12 @@ bool Application::initialize(const std::string& windowTitle,
 
     m_renderer->setImGuiRenderer(m_imguiRenderer.get());
 
-    m_imguiUI = std::make_unique<usd_vk::ImGuiUI>();
+    m_imguiUI = std::make_unique<ImGuiUI>();
     m_imguiUI->setRayTracingSupported(m_context->supportsRayTracing());
     m_imguiUI->setGISettings(m_renderer->getGISettings());
     setupUICallbacks();
 
+    m_lastFrameTime = static_cast<float>(glfwGetTime());
     g_application = this;
     m_initialized = true;
     m_running.store(true, std::memory_order_relaxed);
@@ -320,17 +356,7 @@ bool Application::loadScene(const std::string& filePath) {
         selectSceneCamera(camIdx);
     } else {
         m_activeCameraIndex = -1;
-        const glm::vec3 bMin = m_scene->getMinBounds();
-        const glm::vec3 bMax = m_scene->getMaxBounds();
-        const float boundRadius = glm::length(bMax - bMin) * 0.5f;
-        if (m_camera) {
-            m_camera->frameBounds(bMin, bMax, 45.0f);
-        }
-        if (m_renderer) {
-            const float nearClip = std::clamp(boundRadius * 0.01f, 0.0001f, 0.05f);
-            const float farClip  = std::max(boundRadius * 100.0f, 500.0f);
-            m_renderer->setCameraLens(45.0f, nearClip, farClip);
-        }
+        frameSceneBounds();
     }
 
     refreshSceneUIState();
@@ -357,8 +383,14 @@ bool Application::selectSceneCamera(int index) {
     }
     focusDist = std::clamp(focusDist, 0.5f, 100.0f);
 
+    // For level-horizon cameras (standard Maya/USD), bind world +Y as up so 360-deg Maya
+    // turntable orbiting stays horizon-level without rolling while preserving exact initial view.
+    const bool isLevelHorizon = (std::abs(cam.right.y) < 0.05f) &&
+                                (cam.up.y > 0.0f) &&
+                                (std::abs(cam.forward.y) < 0.995f);
+    m_camera->setUp(isLevelHorizon ? glm::vec3(0.0f, 1.0f, 0.0f) : cam.up);
+
     // Exact order required so Camera::setPosition computes spherical coords around target
-    m_camera->setUp(cam.up);
     m_camera->setTarget(cam.position + cam.forward * focusDist);
     m_camera->setPosition(cam.position);
 
@@ -377,22 +409,36 @@ bool Application::selectSceneCamera(int index) {
     return true;
 }
 
-void Application::resetCameraToSceneDefault() {
-    if (m_scene && !m_scene->getCameras().empty()) {
-        selectSceneCamera(m_activeCameraIndex >= 0 ? m_activeCameraIndex : 0);
-    } else if (m_scene && m_scene->isLoaded() && m_camera) {
+void Application::frameSceneBounds() {
+    if (!m_camera) {
+        return;
+    }
+
+    if (m_scene && m_scene->isLoaded()) {
         const glm::vec3 bMin = m_scene->getMinBounds();
         const glm::vec3 bMax = m_scene->getMaxBounds();
         const float boundRadius = glm::length(bMax - bMin) * 0.5f;
-        m_camera->frameBounds(bMin, bMax, 45.0f);
+        const float fovY = m_renderer ? m_renderer->getCameraFovY() : 45.0f;
+        m_camera->frameBounds(bMin, bMax, fovY);
         if (m_renderer) {
             const float nearClip = std::clamp(boundRadius * 0.01f, 0.0001f, 0.05f);
             const float farClip  = std::max(boundRadius * 100.0f, 500.0f);
-            m_renderer->setCameraLens(45.0f, nearClip, farClip);
+            m_renderer->setCameraLens(fovY, nearClip, farClip);
             m_renderer->resetTemporalHistory();
         }
-    } else if (m_camera) {
+    } else {
         m_camera->reset();
+        if (m_renderer) {
+            m_renderer->resetTemporalHistory();
+        }
+    }
+}
+
+void Application::resetCameraToSceneDefault() {
+    if (m_scene && !m_scene->getCameras().empty()) {
+        selectSceneCamera(m_activeCameraIndex >= 0 ? m_activeCameraIndex : 0);
+    } else {
+        frameSceneBounds();
     }
 }
 
@@ -410,7 +456,7 @@ void Application::refreshSceneUIState() {
     m_imguiUI->setSceneCameras(camNames, m_activeCameraIndex);
 
     // Discover USD VariantSets on the loaded stage
-    std::vector<usd_vk::VariantSetUIInfo> variantSets;
+    std::vector<VariantSetUIInfo> variantSets;
     if (const USDStage* stage = m_scene->getStage(); stage && stage->isValid()) {
         if (pxr::UsdStageRefPtr raw = stage->getRawStage()) {
             for (const pxr::UsdPrim& prim : raw->Traverse()) {
@@ -419,7 +465,7 @@ void Application::refreshSceneUIState() {
                 }
                 const std::string primPath = prim.GetPath().GetString();
                 for (const std::string& setName : stage->getVariantSetNames(primPath)) {
-                    usd_vk::VariantSetUIInfo info{};
+                    VariantSetUIInfo info{};
                     info.primPath = primPath;
                     info.variantSetName = setName;
                     info.variants = stage->getVariantNames(primPath, setName);
@@ -434,7 +480,7 @@ void Application::refreshSceneUIState() {
     m_imguiUI->setVariantSets(variantSets);
 }
 
-void Application::setRenderMode(usd_vk::RenderMode mode) {
+void Application::setRenderMode(RenderMode mode) {
     m_initialGISettings.renderMode = mode;
     if (m_renderer) {
         m_renderer->setRenderMode(mode);
@@ -444,7 +490,7 @@ void Application::setRenderMode(usd_vk::RenderMode mode) {
     }
 }
 
-void Application::setDebugView(usd_vk::DebugView view) {
+void Application::setDebugView(DebugView view) {
     m_initialGISettings.debugView = view;
     if (m_renderer) {
         m_renderer->setDebugView(view);
@@ -454,7 +500,7 @@ void Application::setDebugView(usd_vk::DebugView view) {
     }
 }
 
-void Application::setTonemapMode(usd_vk::TonemapMode mode) {
+void Application::setTonemapMode(TonemapMode mode) {
     m_initialGISettings.tonemapMode = mode;
     if (m_renderer) {
         m_renderer->setTonemapMode(mode);
@@ -506,6 +552,10 @@ void Application::run() {
     mainLoop();
 }
 
+bool Application::stepSingleFrame(float fixedDeltaTime) {
+    return renderFrameInternal(fixedDeltaTime, /*pollEvents=*/true, nullptr);
+}
+
 double Application::getCurrentTime() const {
     return (m_framesPerSecond > 0.0)
                ? (static_cast<double>(m_currentFrame) / m_framesPerSecond)
@@ -546,7 +596,7 @@ void Application::openFileDialog() {
 
 void Application::setWireframeMode(bool enabled) {
     if (enabled) {
-        m_initialGISettings.renderMode = usd_vk::RenderMode::Wireframe;
+        m_initialGISettings.renderMode = RenderMode::Wireframe;
     }
     if (m_renderer) {
         m_renderer->setWireframeMode(enabled);
@@ -559,8 +609,73 @@ void Application::setWireframeMode(bool enabled) {
 void Application::handleFramebufferResize(uint32_t width, uint32_t height) {
     m_windowWidth = static_cast<int>(width);
     m_windowHeight = static_cast<int>(height);
+    m_simulatedMinimized = (width == 0u || height == 0u);
+    if (m_camera && width > 0u && height > 0u) {
+        m_camera->setViewportSize(width, height);
+    }
     if (m_renderer) {
         m_renderer->notifyFramebufferResized(width, height);
+    }
+}
+
+void Application::handleWindowRefresh() {
+    // Continuously re-render during live OS window-border resize drags
+    if (!m_initialized || m_headless || m_inFrameRender || m_simulatedMinimized ||
+        !m_running.load(std::memory_order_relaxed) ||
+        s_globalShutdownRequested.load(std::memory_order_relaxed)) {
+        return;
+    }
+
+    renderFrameInternal(0.0f, /*pollEvents=*/false, nullptr);
+}
+
+void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
+    if (action == GLFW_PRESS && key == GLFW_KEY_O && (mods & GLFW_MOD_CONTROL) != 0) {
+        if (!imguiWantsTextInput()) {
+            openFileDialog();
+        }
+        return;
+    }
+
+    if (imguiWantsKeyboard()) {
+        return;
+    }
+
+    if (action == GLFW_PRESS || action == GLFW_REPEAT) {
+        switch (key) {
+            case GLFW_KEY_ESCAPE:
+                if (action == GLFW_PRESS) {
+                    requestShutdown();
+                    if (m_window) {
+                        glfwSetWindowShouldClose(m_window, GLFW_TRUE);
+                    }
+                }
+                break;
+            case GLFW_KEY_SPACE:
+                if (action == GLFW_PRESS) {
+                    togglePlayback();
+                }
+                break;
+            case GLFW_KEY_F:
+            case GLFW_KEY_A:
+                if (action == GLFW_PRESS) {
+                    frameSceneBounds();
+                }
+                break;
+            case GLFW_KEY_HOME:
+                if (action == GLFW_PRESS) {
+                    resetCameraToSceneDefault();
+                }
+                break;
+            case GLFW_KEY_LEFT:
+                previousFrame();
+                break;
+            case GLFW_KEY_RIGHT:
+                nextFrame();
+                break;
+            default:
+                break;
+        }
     }
 }
 
@@ -583,13 +698,16 @@ bool Application::createWindow(const std::string& title, int width, int height, 
 
     glfwSetWindowUserPointer(m_window, this);
     glfwSetFramebufferSizeCallback(m_window, framebufferResizeCallback);
+    glfwSetWindowRefreshCallback(m_window, windowRefreshCallback);
     glfwSetKeyCallback(m_window, keyCallback);
     glfwSetCursorPosCallback(m_window, cursorPosCallback);
+    glfwSetCursorEnterCallback(m_window, cursorEnterCallback);
     glfwSetScrollCallback(m_window, scrollCallback);
     glfwSetMouseButtonCallback(m_window, mouseButtonCallback);
     glfwSetWindowFocusCallback(m_window, windowFocusCallback);
 
-    SPDLOG_INFO("Window created: {}x{} (headless={})", width, height, headless ? "true" : "false");
+    SPDLOG_INFO("Window created: {}x{} (headless={}, resizable=true)",
+                width, height, headless ? "true" : "false");
     return true;
 }
 
@@ -604,6 +722,126 @@ void Application::destroyWindow() {
     }
 }
 
+bool Application::renderFrameInternal(float fixedDeltaTime,
+                                      bool pollEvents,
+                                      bool* outSkippedMinimized) {
+    if (outSkippedMinimized) {
+        *outSkippedMinimized = false;
+    }
+
+    if (!m_initialized || !m_window || m_inFrameRender) {
+        return false;
+    }
+
+    if (!m_running.load(std::memory_order_relaxed) ||
+        s_globalShutdownRequested.load(std::memory_order_relaxed) ||
+        glfwWindowShouldClose(m_window)) {
+        return false;
+    }
+
+    m_inFrameRender = true;
+    struct RenderGuard {
+        bool& flag;
+        ~RenderGuard() { flag = false; }
+    } guard{m_inFrameRender};
+
+    if (pollEvents) {
+        glfwPollEvents();
+        handleInput();
+
+        if (!m_running.load(std::memory_order_relaxed) ||
+            s_globalShutdownRequested.load(std::memory_order_relaxed) ||
+            glfwWindowShouldClose(m_window)) {
+            return false;
+        }
+    }
+
+    int fbWidth = 0;
+    int fbHeight = 0;
+    glfwGetFramebufferSize(m_window, &fbWidth, &fbHeight);
+    if (m_simulatedMinimized || fbWidth <= 0 || fbHeight <= 0) {
+        m_lastFrameTime = static_cast<float>(glfwGetTime());
+        if (outSkippedMinimized) {
+            *outSkippedMinimized = true;
+        }
+        return true;
+    }
+
+    // Auto-recover renderer if OS restored window from 0x0 without firing resize callback
+    if (m_renderer && m_renderer->isMinimized()) {
+        handleFramebufferResize(static_cast<uint32_t>(fbWidth), static_cast<uint32_t>(fbHeight));
+    }
+
+    const float now = static_cast<float>(glfwGetTime());
+    if (fixedDeltaTime > 0.0f) {
+        m_deltaTime = std::clamp(fixedDeltaTime, 0.0f, 0.25f);
+    } else {
+        m_deltaTime = std::clamp(now - m_lastFrameTime, 0.0f, 0.25f);
+    }
+    m_lastFrameTime = now;
+    m_elapsedTime += m_deltaTime;
+
+    if (m_playing) {
+        const float frameSpan = std::max(0.0f, m_endFrame - m_startFrame);
+        if (frameSpan > 0.0f) {
+            m_currentFrame += m_deltaTime * static_cast<float>(m_framesPerSecond) * m_playbackSpeed;
+            if (m_currentFrame > m_endFrame) {
+                if (m_loop) {
+                    m_currentFrame = m_startFrame + std::fmod(m_currentFrame - m_startFrame, frameSpan);
+                } else {
+                    m_currentFrame = m_endFrame;
+                    m_playing = false;
+                }
+            } else if (m_currentFrame < m_startFrame) {
+                if (m_loop) {
+                    m_currentFrame = m_endFrame - std::fmod(m_startFrame - m_currentFrame, frameSpan);
+                } else {
+                    m_currentFrame = m_startFrame;
+                    m_playing = false;
+                }
+            }
+        } else {
+            m_currentFrame = m_startFrame;
+        }
+    }
+
+    const double animTime = getCurrentTime();
+    if (m_scene && m_scene->isLoaded() && m_endFrame > m_startFrame) {
+        m_scene->updateAnimation(animTime);
+    }
+
+    if (m_imguiUI) {
+        m_imguiUI->setPlaying(m_playing);
+        m_imguiUI->setCurrentFrame(m_currentFrame);
+        m_imguiUI->setPlaybackSpeed(m_playbackSpeed);
+        m_imguiUI->setLoop(m_loop);
+        if (m_renderer) {
+            m_imguiUI->setGISettings(m_renderer->getGISettings());
+            m_imguiUI->setGIStats(m_renderer->getGIStats());
+        }
+    }
+
+    if (m_imguiRenderer) {
+        m_imguiRenderer->newFrame();
+    }
+    if (m_imguiContext) {
+        m_imguiContext->newFrame();
+    }
+    if (m_imguiUI) {
+        m_imguiUI->render();
+    }
+    if (m_imguiContext) {
+        m_imguiContext->render();
+    }
+
+    if (m_renderer && m_context) {
+        m_renderer->render(*m_context, static_cast<float>(animTime));
+    }
+
+    ++m_renderedFrames;
+    return true;
+}
+
 void Application::mainLoop() {
     m_lastFrameTime = static_cast<float>(glfwGetTime());
     m_renderedFrames = 0;
@@ -612,87 +850,16 @@ void Application::mainLoop() {
            !s_globalShutdownRequested.load(std::memory_order_relaxed) &&
            m_window != nullptr &&
            !glfwWindowShouldClose(m_window)) {
-        glfwPollEvents();
-        handleInput();
-
-        if (!m_running.load(std::memory_order_relaxed) ||
-            s_globalShutdownRequested.load(std::memory_order_relaxed) ||
-            glfwWindowShouldClose(m_window)) {
+        bool skippedMinimized = false;
+        if (!renderFrameInternal(0.0f, /*pollEvents=*/true, &skippedMinimized)) {
             break;
         }
 
-        int fbWidth = 0;
-        int fbHeight = 0;
-        glfwGetFramebufferSize(m_window, &fbWidth, &fbHeight);
-        if (fbWidth == 0 || fbHeight == 0) {
+        if (skippedMinimized) {
             glfwWaitEventsTimeout(0.05);
-            m_lastFrameTime = static_cast<float>(glfwGetTime());
             continue;
         }
 
-        const float now = static_cast<float>(glfwGetTime());
-        m_deltaTime = std::clamp(now - m_lastFrameTime, 0.0f, 0.25f);
-        m_lastFrameTime = now;
-        m_elapsedTime += m_deltaTime;
-
-        if (m_playing) {
-            const float frameSpan = std::max(0.0f, m_endFrame - m_startFrame);
-            if (frameSpan > 0.0f) {
-                m_currentFrame += m_deltaTime * static_cast<float>(m_framesPerSecond) * m_playbackSpeed;
-                if (m_currentFrame > m_endFrame) {
-                    if (m_loop) {
-                        m_currentFrame = m_startFrame + std::fmod(m_currentFrame - m_startFrame, frameSpan);
-                    } else {
-                        m_currentFrame = m_endFrame;
-                        m_playing = false;
-                    }
-                } else if (m_currentFrame < m_startFrame) {
-                    if (m_loop) {
-                        m_currentFrame = m_endFrame - std::fmod(m_startFrame - m_currentFrame, frameSpan);
-                    } else {
-                        m_currentFrame = m_startFrame;
-                        m_playing = false;
-                    }
-                }
-            } else {
-                m_currentFrame = m_startFrame;
-            }
-        }
-
-        const double animTime = getCurrentTime();
-        if (m_scene && m_scene->isLoaded() && m_endFrame > m_startFrame) {
-            m_scene->updateAnimation(animTime);
-        }
-
-        if (m_imguiUI) {
-            m_imguiUI->setPlaying(m_playing);
-            m_imguiUI->setCurrentFrame(m_currentFrame);
-            m_imguiUI->setPlaybackSpeed(m_playbackSpeed);
-            m_imguiUI->setLoop(m_loop);
-            if (m_renderer) {
-                m_imguiUI->setGISettings(m_renderer->getGISettings());
-                m_imguiUI->setGIStats(m_renderer->getGIStats());
-            }
-        }
-
-        if (m_imguiRenderer) {
-            m_imguiRenderer->newFrame();
-        }
-        if (m_imguiContext) {
-            m_imguiContext->newFrame();
-        }
-        if (m_imguiUI) {
-            m_imguiUI->render();
-        }
-        if (m_imguiContext) {
-            m_imguiContext->render();
-        }
-
-        if (m_renderer && m_context) {
-            m_renderer->render(*m_context, static_cast<float>(animTime));
-        }
-
-        ++m_renderedFrames;
         if (m_maxFrames > 0 && m_renderedFrames >= m_maxFrames) {
             break;
         }
@@ -763,25 +930,25 @@ void Application::setupUICallbacks() {
         }
     });
 
-    m_imguiUI->setRenderModeCallback([this](usd_vk::RenderMode mode) {
+    m_imguiUI->setRenderModeCallback([this](RenderMode mode) {
         if (m_renderer) {
             m_renderer->setRenderMode(mode);
         }
     });
 
-    m_imguiUI->setDebugViewCallback([this](usd_vk::DebugView view) {
+    m_imguiUI->setDebugViewCallback([this](DebugView view) {
         if (m_renderer) {
             m_renderer->setDebugView(view);
         }
     });
 
-    m_imguiUI->setTonemapModeCallback([this](usd_vk::TonemapMode mode) {
+    m_imguiUI->setTonemapModeCallback([this](TonemapMode mode) {
         if (m_renderer) {
             m_renderer->setTonemapMode(mode);
         }
     });
 
-    m_imguiUI->setGISettingsCallback([this](const usd_vk::LumenGISettings& settings) {
+    m_imguiUI->setGISettingsCallback([this](const LumenGISettings& settings) {
         if (m_renderer) {
             m_renderer->setGISettings(settings);
         }
@@ -807,28 +974,59 @@ void Application::setupUICallbacks() {
     m_imguiUI->setFrameRange(m_startFrame, std::max(m_endFrame, m_startFrame + 1.0f));
 }
 
-void Application::handleMouseButton(int button, int action, int /*mods*/) {
-    if (button == GLFW_MOUSE_BUTTON_LEFT) {
-        if (action == GLFW_PRESS) {
-            m_mouseLeftPressed = true;
-            if (m_window) {
-                glfwGetCursorPos(m_window, &m_lastMouseX, &m_lastMouseY);
-                m_hasLastMousePos = true;
-            }
-        } else if (action == GLFW_RELEASE) {
-            m_mouseLeftPressed = false;
-        }
-    } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
-        if (action == GLFW_PRESS) {
-            m_mouseRightPressed = true;
-            if (m_window) {
-                glfwGetCursorPos(m_window, &m_lastMouseX, &m_lastMouseY);
-                m_hasLastMousePos = true;
-            }
-        } else if (action == GLFW_RELEASE) {
-            m_mouseRightPressed = false;
+void Application::syncCursorPositionFromWindow() {
+    if (m_window) {
+        glfwGetCursorPos(m_window, &m_lastMouseX, &m_lastMouseY);
+        m_hasLastMousePos = true;
+    }
+}
+
+void Application::updateActiveDragMode() {
+    if (m_mouseLeftPressed) {
+        m_activeDragMode = ViewportDragMode::Tumble;
+    } else if (m_mouseMiddlePressed) {
+        m_activeDragMode = ViewportDragMode::Track;
+    } else if (m_mouseRightPressed) {
+        m_activeDragMode = ViewportDragMode::Dolly;
+    } else {
+        m_activeDragMode = ViewportDragMode::None;
+    }
+}
+
+float Application::getViewportHeightForTrack() const {
+    if (m_window && !m_simulatedMinimized) {
+        int winW = 0;
+        int winH = 0;
+        glfwGetWindowSize(m_window, &winW, &winH);
+        if (winH > 0) {
+            return static_cast<float>(winH);
         }
     }
+    return static_cast<float>(std::max(1, m_windowHeight));
+}
+
+void Application::handleMouseButton(int button, int action, int /*mods*/) {
+    const bool isPress = (action == GLFW_PRESS);
+    const bool isRelease = (action == GLFW_RELEASE);
+    if (!isPress && !isRelease) {
+        return;
+    }
+
+    if (isPress && !m_hasLastMousePos) {
+        syncCursorPositionFromWindow();
+    }
+
+    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+        m_mouseLeftPressed = isPress;
+    } else if (button == GLFW_MOUSE_BUTTON_MIDDLE) {
+        m_mouseMiddlePressed = isPress;
+    } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+        m_mouseRightPressed = isPress;
+    } else {
+        return;
+    }
+
+    updateActiveDragMode();
 }
 
 void Application::handleMouseMotion(double xpos, double ypos) {
@@ -845,23 +1043,30 @@ void Application::handleMouseMotion(double xpos, double ypos) {
     m_lastMouseX = xpos;
     m_lastMouseY = ypos;
 
-    if (!m_camera) {
+    if (!m_camera || m_activeDragMode == ViewportDragMode::None) {
         return;
     }
 
-    if (m_mouseLeftPressed) {
-        constexpr float orbitSpeed = 0.005f;
-        m_camera->orbit(
-            static_cast<float>(-deltaX) * orbitSpeed,
-            static_cast<float>(-deltaY) * orbitSpeed
-        );
-    }
+    const float dx = static_cast<float>(deltaX);
+    const float dy = static_cast<float>(deltaY);
 
-    if (m_mouseRightPressed) {
-        m_camera->pan(
-            static_cast<float>(deltaX),
-            static_cast<float>(deltaY)
-        );
+    switch (m_activeDragMode) {
+        case ViewportDragMode::Tumble:
+            // Maya Alt+LMB / LMB: tumble (dx > 0 -> azimuth -=, dy > 0 -> elevation +=)
+            m_camera->tumble(dx, dy);
+            break;
+        case ViewportDragMode::Track: {
+            // Maya Alt+MMB / MMB: exact 1:1 screen-space track
+            const float fovY = m_renderer ? m_renderer->getCameraFovY() : 45.0f;
+            m_camera->track(dx, dy, getViewportHeightForTrack(), fovY);
+            break;
+        }
+        case ViewportDragMode::Dolly:
+            // Maya Alt+RMB / RMB: smooth exponential dolly (right/down = in, left/up = out)
+            m_camera->dolly(dx, dy);
+            break;
+        case ViewportDragMode::None:
+            break;
     }
 }
 
@@ -870,12 +1075,109 @@ void Application::handleMouseScroll(double yoffset) {
         return;
     }
 
-    constexpr float zoomSpeed = 0.12f;
-    m_camera->zoom(static_cast<float>(yoffset) * zoomSpeed);
+    // Scroll up (yoffset > 0) dollies IN; scroll down (yoffset < 0) dollies OUT
+    m_camera->zoom(static_cast<float>(yoffset) * Camera::kDefaultScrollSensitivity);
+}
+
+void Application::handleCursorEnter(bool entered) {
+    if (!entered && !isMouseDragging()) {
+        // Prevent any position jump when the cursor re-enters the window at a new edge
+        m_hasLastMousePos = false;
+    }
 }
 
 void Application::clearMouseDragState() {
     m_mouseLeftPressed = false;
+    m_mouseMiddlePressed = false;
     m_mouseRightPressed = false;
+    m_activeDragMode = ViewportDragMode::None;
     m_hasLastMousePos = false;
 }
+
+void Application::simulateMouseButton(int button, int action, int mods) {
+    if (ImGui::GetCurrentContext() != nullptr) {
+        ImGuiIO& io = ImGui::GetIO();
+        injectImGuiModifiers(io, mods);
+        if (button >= 0 && button < ImGuiMouseButton_COUNT) {
+            io.AddMouseButtonEvent(button, action == GLFW_PRESS);
+        }
+    }
+
+    if (action == GLFW_PRESS && imguiWantsMouse()) {
+        return;
+    }
+
+    handleMouseButton(button, action, mods);
+}
+
+void Application::simulateCursorPos(double xpos, double ypos) {
+    if (m_imguiContext && m_imguiContext->isInitialized()) {
+        m_imguiContext->setSimulatedMousePos(static_cast<float>(xpos), static_cast<float>(ypos));
+    } else if (ImGui::GetCurrentContext() != nullptr) {
+        ImGui::GetIO().AddMousePosEvent(static_cast<float>(xpos), static_cast<float>(ypos));
+    }
+
+    handleMouseMotion(xpos, ypos);
+}
+
+void Application::simulateScroll(double xoffset, double yoffset) {
+    if (ImGui::GetCurrentContext() != nullptr) {
+        ImGui::GetIO().AddMouseWheelEvent(static_cast<float>(xoffset), static_cast<float>(yoffset));
+    }
+
+    if (imguiWantsMouse()) {
+        return;
+    }
+
+    handleMouseScroll(yoffset);
+}
+
+void Application::simulateScroll(double yoffset) {
+    simulateScroll(0.0, yoffset);
+}
+
+void Application::simulateKey(int key, int action, int mods, int scancode) {
+    if (ImGui::GetCurrentContext() != nullptr) {
+        ImGuiIO& io = ImGui::GetIO();
+        injectImGuiModifiers(io, mods);
+        const ImGuiKey igKey = glfwKeyToImGuiKey(key);
+        if (igKey != ImGuiKey_None && (action == GLFW_PRESS || action == GLFW_RELEASE)) {
+            io.AddKeyEvent(igKey, action == GLFW_PRESS);
+        }
+    }
+
+    handleKey(key, scancode, action, mods);
+}
+
+void Application::simulateFramebufferResize(uint32_t width, uint32_t height) {
+    if (width == 0u || height == 0u) {
+        handleFramebufferResize(0u, 0u);
+        return;
+    }
+
+    m_simulatedMinimized = false;
+    if (m_window) {
+        glfwSetWindowSize(m_window, static_cast<int>(width), static_cast<int>(height));
+        for (int attempt = 0; attempt < 30; ++attempt) {
+            glfwPollEvents();
+            int fbW = 0;
+            int fbH = 0;
+            glfwGetFramebufferSize(m_window, &fbW, &fbH);
+            if (fbW == static_cast<int>(width) && fbH == static_cast<int>(height)) {
+                break;
+            }
+            glfwWaitEventsTimeout(0.01);
+        }
+        int fbW = 0;
+        int fbH = 0;
+        glfwGetFramebufferSize(m_window, &fbW, &fbH);
+        if (fbW > 0 && fbH > 0) {
+            handleFramebufferResize(static_cast<uint32_t>(fbW), static_cast<uint32_t>(fbH));
+            return;
+        }
+    }
+
+    handleFramebufferResize(width, height);
+}
+
+} // namespace usd_vk

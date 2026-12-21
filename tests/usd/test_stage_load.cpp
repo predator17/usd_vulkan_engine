@@ -13,6 +13,7 @@
 #include <string>
 
 using Catch::Approx;
+using usd_vk::USDStage;
 
 namespace {
 
@@ -22,12 +23,14 @@ std::string dataPath(const std::string& relative) {
 
 struct TempFile {
     std::string path;
-    TempFile(const std::string& p, const std::string& content) : path(p) {
+    TempFile(const std::string& filename, const std::string& content)
+        : path((std::filesystem::temp_directory_path() / filename).string()) {
         std::ofstream ofs(path);
         ofs << content;
     }
     ~TempFile() {
-        std::remove(path.c_str());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
     }
 };
 
@@ -62,14 +65,14 @@ TEST_CASE("USDStage: Failure on nonexistent and invalid files", "[usd][stage]") 
     }
 
     SECTION("Malformed non-USD file fails cleanly") {
-        TempFile bad("/tmp/usd_vk_test_invalid.usda", "This is definitely not a valid USD file\n");
+        TempFile bad("usd_vk_test_invalid.usda", "This is definitely not a valid USD file\n");
         REQUIRE_FALSE(stage.load(bad.path));
         REQUIRE_FALSE(stage.isValid());
         REQUIRE(stage.getRawStage() == nullptr);
     }
 
     SECTION("Failed load clears previously valid stage") {
-        TempFile good("/tmp/usd_vk_test_good_then_bad.usda",
+        TempFile good("usd_vk_test_good_then_bad.usda",
                       "#usda 1.0\n(\n    defaultPrim = \"World\"\n)\ndef Xform \"World\" {}\n");
         REQUIRE(stage.load(good.path));
         REQUIRE(stage.isValid());
@@ -82,7 +85,7 @@ TEST_CASE("USDStage: Failure on nonexistent and invalid files", "[usd][stage]") 
 
 TEST_CASE("USDStage: Basic stage lifecycle, metadata, and unload", "[usd][stage]") {
     TempFile stageFile(
-        "/tmp/usd_vk_test_metadata.usda",
+        "usd_vk_test_metadata.usda",
         "#usda 1.0\n"
         "(\n"
         "    defaultPrim = \"MyRoot\"\n"
@@ -125,9 +128,9 @@ TEST_CASE("USDStage: Basic stage lifecycle, metadata, and unload", "[usd][stage]
 }
 
 TEST_CASE("USDStage: Reloading different files and fallback root prim", "[usd][stage]") {
-    TempFile file1("/tmp/usd_vk_test_file1.usda",
+    TempFile file1("usd_vk_test_file1.usda",
                    "#usda 1.0\ndef Xform \"Root1\" {}\n");
-    TempFile file2("/tmp/usd_vk_test_file2.usda",
+    TempFile file2("usd_vk_test_file2.usda",
                    "#usda 1.0\ndef Xform \"Root2\" {}\n");
 
     USDStage stage;
@@ -144,7 +147,7 @@ TEST_CASE("USDStage: Reloading different files and fallback root prim", "[usd][s
 
 TEST_CASE("USDStage: Valid USDA variants and external references", "[usd][stage]") {
     TempFile varFile(
-        "/tmp/usd_vk_test_variants.usda",
+        "usd_vk_test_variants.usda",
         "#usda 1.0\n"
         "(\n"
         "    defaultPrim = \"Root\"\n"
@@ -181,10 +184,10 @@ TEST_CASE("USDStage: Valid USDA variants and external references", "[usd][stage]
     REQUIRE_FALSE(stage.setVariantSelection("/Root", "shading", "nonexistent_variant"));
 
     // Valid USDA reference syntax
-    TempFile refFile("/tmp/usd_vk_test_ref_target.usda",
+    TempFile refFile("usd_vk_test_ref_target.usda",
                      "#usda 1.0\n(\n    defaultPrim = \"Referenced\"\n)\n"
                      "def Xform \"Referenced\" {\n    def Xform \"Nested\" {}\n}\n");
-    TempFile mainFile("/tmp/usd_vk_test_ref_main.usda",
+    TempFile mainFile("usd_vk_test_ref_main.usda",
                       "#usda 1.0\n(\n    defaultPrim = \"Root\"\n)\n"
                       "def Xform \"Root\" (\n"
                       "    prepend references = @./usd_vk_test_ref_target.usda@</Referenced>\n"

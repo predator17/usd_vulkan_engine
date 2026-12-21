@@ -9,6 +9,9 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
+
+namespace usd_vk {
 
 /**
  * @brief Extracts triangle Mesh geometry from OpenUSD UsdGeomMesh prims.
@@ -43,3 +46,5 @@ public:
                         const MaterialResolver& materialResolver = nullptr,
                         const pxr::UsdPrim& bindingPrim = pxr::UsdPrim());
 };
+
+} // namespace usd_vk

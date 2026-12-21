@@ -15,9 +15,9 @@
 #include <cstdint>
 #include <vector>
 
-class VulkanContext;
-
 namespace usd_vk {
+
+class VulkanContext;
 
 struct GpuPrototypeMesh {
     VulkanBuffer            vertexBuffer;

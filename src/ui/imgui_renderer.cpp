@@ -132,11 +132,13 @@ void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass,
     }
     m_imageCount = clampedCount;
 
-    if (renderPass && renderPass != m_renderPass) {
+    if (renderPass) {
         if (m_device) {
             static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
         }
 
+        // Always rebuild the main ImGui pipeline on swapchain recreation because
+        // Vulkan drivers may recycle the exact numeric VkRenderPass handle address.
         m_renderPass = renderPass;
 
         ImGui_ImplVulkan_PipelineInfo pipelineInfo{};

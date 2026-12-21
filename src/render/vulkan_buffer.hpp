@@ -4,6 +4,8 @@
 #include <vk_mem_alloc.h>
 #include <cstdint>
 
+namespace usd_vk {
+
 class VulkanContext;
 
 class VulkanBuffer {
@@ -103,3 +105,5 @@ public:
 private:
     bool m_manuallyMapped = false;
 };
+
+} // namespace usd_vk

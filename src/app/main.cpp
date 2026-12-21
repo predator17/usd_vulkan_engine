@@ -14,6 +14,18 @@
 #include <string_view>
 #include <vector>
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#elif defined(__APPLE__)
+#  include <mach-o/dyld.h>
+#endif
+
 namespace {
 
 volatile std::sig_atomic_t g_receivedSignal = 0;
@@ -21,8 +33,24 @@ volatile std::sig_atomic_t g_receivedSignal = 0;
 // Strictly async-signal-safe: touches only sig_atomic_t and a lock-free std::atomic<bool>.
 void signalHandler(int sig) noexcept {
     g_receivedSignal = sig;
-    Application::requestGlobalShutdown();
+    usd_vk::Application::requestGlobalShutdown();
 }
+
+#if defined(_WIN32)
+BOOL WINAPI win32ConsoleCtrlHandler(DWORD ctrlType) {
+    switch (ctrlType) {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+        case CTRL_CLOSE_EVENT:
+        case CTRL_SHUTDOWN_EVENT:
+            g_receivedSignal = static_cast<std::sig_atomic_t>(SIGINT);
+            usd_vk::Application::requestGlobalShutdown();
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+#endif
 
 struct LoggerScopeGuard {
     LoggerScopeGuard() { usd_vk::Logger::init(); }
@@ -279,10 +307,32 @@ bool parseCliArgs(int argc, char* argv[], CliOptions& opts) {
 
 std::filesystem::path getExecutableDirectory(const char* argv0) {
     std::error_code ec;
+#if defined(_WIN32)
+    std::vector<char> buf(MAX_PATH, '\0');
+    DWORD len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    while (len > 0 && len == buf.size() && buf.size() < 32768) {
+        buf.resize(buf.size() * 2, '\0');
+        len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    }
+    if (len > 0 && len < buf.size()) {
+        return std::filesystem::path(std::string(buf.data(), len)).parent_path();
+    }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            const auto canonical = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
+            return (ec ? std::filesystem::path(buf.c_str()) : canonical).parent_path();
+        }
+    }
+#elif defined(__linux__)
     const auto selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
     if (!ec && !selfExe.empty()) {
         return selfExe.parent_path();
     }
+#endif
     if (argv0 && *argv0 != '\0') {
         const auto exePath = std::filesystem::weakly_canonical(argv0, ec);
         if (!ec && !exePath.empty()) {
@@ -367,15 +417,20 @@ int main(int argc, char* argv[]) {
     LoggerScopeGuard loggerGuard;
     SPDLOG_INFO("USD Vulkan Engine starting...");
 
-    Application::clearGlobalShutdown();
+    usd_vk::Application::clearGlobalShutdown();
     g_receivedSignal = 0;
 
     std::signal(SIGINT, signalHandler);
+#ifdef SIGTERM
     std::signal(SIGTERM, signalHandler);
+#endif
+#if defined(_WIN32)
+    SetConsoleCtrlHandler(win32ConsoleCtrlHandler, TRUE);
+#endif
 
     const std::string usdFile = resolveAssetPath(opts.assetPath, argv[0]);
 
-    Application app;
+    usd_vk::Application app;
     app.setMaxFrames(opts.maxFrames);
     app.setRenderMode(opts.renderMode);
     app.setDebugView(opts.debugView);

@@ -6,6 +6,10 @@
 
 #include <vector>
 
+using usd_vk::UniformBuffer;
+using usd_vk::VulkanContext;
+using usd_vk::VulkanDescriptor;
+
 TEST_CASE("VulkanDescriptor: Default construction", "[render][vulkan][descriptor]") {
     VulkanDescriptor descriptor;
 

@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <vector>
 
+namespace usd_vk {
+
 class VulkanContext;
 
 class VulkanDescriptor {
@@ -46,3 +48,5 @@ private:
     bool m_hasLayout = false;
     bool m_hasDescriptorSet = false;
 };
+
+} // namespace usd_vk

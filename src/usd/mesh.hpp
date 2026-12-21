@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+namespace usd_vk {
+
 /**
  * @brief Contiguous triangle index range sharing a single material binding (from UsdGeomSubset).
  */
@@ -166,3 +168,5 @@ private:
     bool m_isEmissive = false;
     bool m_isSkinned = false;
 };
+
+} // namespace usd_vk

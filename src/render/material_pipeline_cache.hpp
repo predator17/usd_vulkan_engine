@@ -12,9 +12,9 @@
 #include <unordered_map>
 #include <vector>
 
-class VulkanContext;
-
 namespace usd_vk {
+
+class VulkanContext;
 
 struct CachedMaterialShaders {
     uint64_t contentHash = 0;

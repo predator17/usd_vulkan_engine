@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+namespace usd_vk {
+
 /**
  * @brief OpenUSD v26.11.1 Stage wrapper with payload, variant, and stage-metrics control.
  */
@@ -89,3 +91,5 @@ private:
     bool m_valid = false;
     bool m_payloadsLoaded = false;
 };
+
+} // namespace usd_vk

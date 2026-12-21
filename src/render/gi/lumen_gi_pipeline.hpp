@@ -14,9 +14,9 @@
 #include <string>
 #include <vector>
 
-class VulkanContext;
-
 namespace usd_vk {
+
+class VulkanContext;
 
 struct GpuImage {
     vk::Image     image;
@@ -62,6 +62,15 @@ public:
     bool resize(VulkanContext& context,
                 vk::RenderPass swapchainRenderPass,
                 vk::Extent2D extent);
+
+    bool resize(VulkanContext& context,
+                vk::RenderPass swapchainRenderPass,
+                uint32_t newWidth,
+                uint32_t newHeight);
+
+    bool resize(VulkanContext& context,
+                uint32_t newWidth,
+                uint32_t newHeight);
 
     bool isInitialized() const { return m_initialized; }
 
@@ -123,7 +132,7 @@ private:
     bool createFrameUniformBuffers(VulkanContext& context);
     bool createDescriptorLayoutsAndPool(VulkanContext& context);
     bool createScreenSizedResources(VulkanContext& context, vk::Extent2D extent);
-    void destroyScreenSizedResources(vk::Device device, VmaAllocator allocator);
+    void destroyScreenSizedResources(vk::Device device, VmaAllocator allocator, bool destroyRenderPass = false);
     bool createGBufferRenderPassAndFramebuffer(VulkanContext& context);
     bool createPipelines(VulkanContext& context, vk::RenderPass swapchainRenderPass);
     bool createTonemapPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass);
@@ -144,9 +153,10 @@ private:
                                                  bool isCompute,
                                                  bool isVertex);
 
-    vk::Device    m_device;
-    VmaAllocator  m_allocator = VK_NULL_HANDLE;
-    vk::Extent2D  m_extent{0, 0};
+    vk::Device     m_device;
+    VmaAllocator   m_allocator = VK_NULL_HANDLE;
+    vk::RenderPass m_swapchainRenderPass;
+    vk::Extent2D   m_extent{0, 0};
 
     // Samplers
     vk::Sampler m_nearestSampler;

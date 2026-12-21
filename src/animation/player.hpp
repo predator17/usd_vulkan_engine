@@ -1,5 +1,7 @@
 #pragma once
 
+namespace usd_vk {
+
 /**
  * @brief Timecode-aware animation playback controller for OpenUSD scenes.
  *
@@ -68,3 +70,5 @@ private:
     bool m_playing = false;
     bool m_loop = true;
 };
+
+} // namespace usd_vk

@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+namespace usd_vk {
+
 namespace {
 
 constexpr const char* kValidationLayerName = "VK_LAYER_KHRONOS_validation";
@@ -346,6 +348,37 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
     }
     extensions.assign(glfwExtensions, glfwExtensions + glfwExtensionCount);
 
+    // Query available instance extensions once (for debug_utils & macOS/MoltenVK portability)
+    std::set<std::string> availableInstanceExts;
+    {
+        uint32_t extCount = 0;
+        vk::Result extRes = vk::enumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
+        if (extRes == vk::Result::eSuccess && extCount > 0) {
+            std::vector<vk::ExtensionProperties> availableExts(extCount);
+            extRes = vk::enumerateInstanceExtensionProperties(nullptr, &extCount, availableExts.data());
+            if (extRes == vk::Result::eSuccess) {
+                for (const auto& ep : availableExts) {
+                    availableInstanceExts.emplace(ep.extensionName.data());
+                }
+            }
+        }
+    }
+
+#ifdef __APPLE__
+    bool enablePortabilityEnumeration = false;
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+    if (availableInstanceExts.count(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) > 0) {
+        extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        enablePortabilityEnumeration = true;
+    }
+#endif
+#ifdef VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME
+    if (availableInstanceExts.count(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) > 0) {
+        extensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+    }
+#endif
+#endif
+
     m_validationEnabled = false;
     if (wantValidation) {
         // Query instance layers
@@ -368,23 +401,7 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
             }
         }
 
-        // Query instance extensions for VK_EXT_debug_utils
-        uint32_t extCount = 0;
-        vk::Result extRes = vk::enumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
-        std::vector<vk::ExtensionProperties> availableExts(extCount);
-        if (extRes == vk::Result::eSuccess && extCount > 0) {
-            extRes = vk::enumerateInstanceExtensionProperties(nullptr, &extCount, availableExts.data());
-        }
-
-        bool hasDebugUtils = false;
-        if (extRes == vk::Result::eSuccess) {
-            for (const auto& ep : availableExts) {
-                if (std::strcmp(ep.extensionName.data(), VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0) {
-                    hasDebugUtils = true;
-                    break;
-                }
-            }
-        }
+        const bool hasDebugUtils = availableInstanceExts.count(VK_EXT_DEBUG_UTILS_EXTENSION_NAME) > 0;
 
         if (hasValidationLayer) {
             layers.push_back(kValidationLayerName);
@@ -426,6 +443,11 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
     appInfo.setApiVersion(m_apiVersion);
 
     vk::InstanceCreateInfo createInfo{};
+#ifdef __APPLE__
+    if (enablePortabilityEnumeration) {
+        createInfo.flags |= vk::InstanceCreateFlagBits::eEnumeratePortabilityKHR;
+    }
+#endif
     createInfo.setPApplicationInfo(&appInfo);
     createInfo.setEnabledLayerCount(static_cast<uint32_t>(layers.size()));
     createInfo.setPpEnabledLayerNames(layers.empty() ? nullptr : layers.data());
@@ -753,6 +775,13 @@ bool VulkanContext::createLogicalDevice() {
     // Device extensions
     std::vector<const char*> enabledExtensions = s_requiredDeviceExtensions;
 
+    // Vulkan spec (VUID-VkDeviceCreateInfo-pProperties-04451): if VK_KHR_portability_subset
+    // is exposed by the physical device (e.g., MoltenVK on macOS), it MUST be enabled.
+    constexpr const char* kPortabilitySubsetExt = "VK_KHR_portability_subset";
+    if (availExts.count(kPortabilitySubsetExt) > 0) {
+        enabledExtensions.push_back(kPortabilitySubsetExt);
+    }
+
     // Opportunistically enable hardware ray tracing (graceful non-RT fallback on CPU/non-RT GPUs)
     const bool canEnableRT =
         hasAS && hasDHO && hasRQ &&
@@ -927,3 +956,5 @@ bool VulkanContext::endSingleTimeCommands(vk::CommandBuffer commandBuffer) const
 
     return true;
 }
+
+} // namespace usd_vk

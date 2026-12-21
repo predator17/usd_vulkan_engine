@@ -9,6 +9,8 @@
 
 #include <string>
 
+namespace usd_vk {
+
 /**
  * @brief Extracts structured UsdMaterialData from OpenUSD UsdShadeMaterial prims.
  *
@@ -39,3 +41,5 @@ public:
      */
     static UsdMaterialData makeDefault(const std::string& name = "DefaultMaterial");
 };
+
+} // namespace usd_vk

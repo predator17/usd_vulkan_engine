@@ -22,6 +22,8 @@
 #include <filesystem>
 #include <unordered_set>
 
+namespace usd_vk {
+
 namespace {
 
 bool endsWithIgnoreCase(const std::string& str, const std::string& suffix) {
@@ -711,3 +713,5 @@ UsdMaterialData MaterialExtractor::extract(const pxr::UsdShadeMaterial& material
 
     return data;
 }
+
+} // namespace usd_vk

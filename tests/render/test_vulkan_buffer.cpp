@@ -6,6 +6,12 @@
 #include <cstring>
 #include <vector>
 
+using usd_vk::IndexBuffer;
+using usd_vk::UniformBuffer;
+using usd_vk::VertexBuffer;
+using usd_vk::VulkanBuffer;
+using usd_vk::VulkanContext;
+
 TEST_CASE("VulkanBuffer: Default construction", "[render][vulkan][buffer]") {
     VulkanBuffer buffer;
 

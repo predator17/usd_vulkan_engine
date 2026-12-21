@@ -103,13 +103,13 @@ TEST_CASE("Assert: USD_FALSE throws std::runtime_error on failure", "[core][asse
     }
 }
 
-TEST_CASE("Assert: Direct Assert::assertTrue and Assert::assertFalse calls", "[core][assert]") {
-    REQUIRE_NOTHROW(Assert::assertTrue(true, "ok", "file.cpp", 10));
-    REQUIRE_NOTHROW(Assert::assertFalse(false, "ok", "file.cpp", 20));
+TEST_CASE("Assert: Direct usd_vk::Assert::assertTrue and usd_vk::Assert::assertFalse calls", "[core][assert]") {
+    REQUIRE_NOTHROW(usd_vk::Assert::assertTrue(true, "ok", "file.cpp", 10));
+    REQUIRE_NOTHROW(usd_vk::Assert::assertFalse(false, "ok", "file.cpp", 20));
 
     try {
-        Assert::assertTrue(false, "custom_expr", "custom_file.cpp", 123);
-        FAIL("Expected Assert::assertTrue to throw");
+        usd_vk::Assert::assertTrue(false, "custom_expr", "custom_file.cpp", 123);
+        FAIL("Expected usd_vk::Assert::assertTrue to throw");
     } catch (const std::runtime_error& ex) {
         const std::string msg = ex.what();
         REQUIRE(msg.find("custom_expr") != std::string::npos);
@@ -117,8 +117,8 @@ TEST_CASE("Assert: Direct Assert::assertTrue and Assert::assertFalse calls", "[c
     }
 
     try {
-        Assert::assertFalse(true, "bad_flag", "other.cpp", 456);
-        FAIL("Expected Assert::assertFalse to throw");
+        usd_vk::Assert::assertFalse(true, "bad_flag", "other.cpp", 456);
+        FAIL("Expected usd_vk::Assert::assertFalse to throw");
     } catch (const std::runtime_error& ex) {
         const std::string msg = ex.what();
         REQUIRE(msg.find("bad_flag") != std::string::npos);

@@ -5,7 +5,11 @@
 #include "render/gi/gi_types.hpp"
 #include "render/renderer.hpp"
 #include "render/vulkan_context.hpp"
+#include "render/vulkan_swapchain.hpp"
 #include "scene/scene.hpp"
+#include "ui/imgui_context.hpp"
+#include "ui/imgui_renderer.hpp"
+#include "ui/imgui_ui.hpp"
 
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
@@ -18,7 +22,18 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
+
+using usd_vk::Camera;
+using usd_vk::ImGuiContext;
+using usd_vk::ImGuiRenderer;
+using usd_vk::ImGuiUI;
+using usd_vk::Renderer;
+using usd_vk::Scene;
+using usd_vk::SceneCamera;
+using usd_vk::VulkanContext;
+using usd_vk::VulkanSwapchain;
 
 namespace {
 
@@ -725,4 +740,497 @@ TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdS
     }
 
     REQUIRE(h.context.getValidationErrorCount() == 0);
+}
+
+// ============================================================================
+// Test 7: Exact Autodesk Maya Viewport Camera Controls (Math + Rendered Pixels)
+// ============================================================================
+
+TEST_CASE("Maya Viewport Controls: Exact Tumble, Track/Pan, Dolly/Zoom math and visual pixel verification",
+          "[lumen_gi][camera][maya]") {
+    // --- Part A: Pure mathematical verification of Maya sign conventions & clamping ---
+    {
+        Camera cam;
+        cam.setViewportSize(1280u, 720u);
+        cam.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        cam.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+        cam.setRadius(4.0f);
+        cam.setAzimuth(0.0f);
+        cam.setElevation(0.0f);
+
+        auto projectPt = [&](const glm::vec3& pt) -> glm::vec2 {
+            const glm::mat4 vp = cam.getProjectionMatrix(1280.0f / 720.0f, 45.0f, 0.05f, 100.0f) *
+                                 cam.getViewMatrix();
+            const glm::vec4 clip = vp * glm::vec4(pt, 1.0f);
+            const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+            return glm::vec2((ndc.x * 0.5f + 0.5f) * 1280.0f,
+                             (ndc.y * 0.5f + 0.5f) * 720.0f);
+        };
+
+        const glm::vec3 frontPt(0.0f, 0.0f, 1.0f);
+        const glm::vec2 baseFrontPx = projectPt(frontPt);
+        REQUIRE(baseFrontPx.x == Catch::Approx(640.0f).margin(1e-2f));
+        REQUIRE(baseFrontPx.y == Catch::Approx(360.0f).margin(1e-2f));
+
+        // 1. Maya Tumble RIGHT (dx > 0): azimuth decreases, camera orbits LEFT, front face rotates RIGHT on screen
+        {
+            Camera c = cam;
+            const float azBefore = c.getAzimuth();
+            c.tumble(+100.0f, 0.0f);
+            REQUIRE(c.getAzimuth() < azBefore);
+            REQUIRE(c.getPosition().x < 0.0f);
+
+            const glm::mat4 vp = c.getProjectionMatrix(1280.0f / 720.0f, 45.0f, 0.05f, 100.0f) * c.getViewMatrix();
+            const glm::vec4 clip = vp * glm::vec4(frontPt, 1.0f);
+            const float screenX = ((clip.x / clip.w) * 0.5f + 0.5f) * 1280.0f;
+            REQUIRE(screenX > baseFrontPx.x + 20.0f);
+        }
+
+        // 2. Maya Tumble DOWN (dy > 0): elevation increases, camera rises UP, front face tilts DOWN (higher screen Y)
+        {
+            Camera c = cam;
+            const float elBefore = c.getElevation();
+            c.tumble(0.0f, +100.0f);
+            REQUIRE(c.getElevation() > elBefore);
+            REQUIRE(c.getPosition().y > 0.0f);
+
+            const glm::mat4 vp = c.getProjectionMatrix(1280.0f / 720.0f, 45.0f, 0.05f, 100.0f) * c.getViewMatrix();
+            const glm::vec4 clip = vp * glm::vec4(frontPt, 1.0f);
+            const float screenY = ((clip.y / clip.w) * 0.5f + 0.5f) * 720.0f;
+            REQUIRE(screenY > baseFrontPx.y + 20.0f);
+        }
+
+        // 3. Maya Tumble UP (dy < 0): elevation decreases, camera drops DOWN, front face tilts UP (lower screen Y)
+        {
+            Camera c = cam;
+            const float elBefore = c.getElevation();
+            c.tumble(0.0f, -100.0f);
+            REQUIRE(c.getElevation() < elBefore);
+            REQUIRE(c.getPosition().y < 0.0f);
+
+            const glm::mat4 vp = c.getProjectionMatrix(1280.0f / 720.0f, 45.0f, 0.05f, 100.0f) * c.getViewMatrix();
+            const glm::vec4 clip = vp * glm::vec4(frontPt, 1.0f);
+            const float screenY = ((clip.y / clip.w) * 0.5f + 0.5f) * 720.0f;
+            REQUIRE(screenY < baseFrontPx.y - 20.0f);
+        }
+
+        // 4. Gimbal-safe elevation clamp strictly in [-89.5 deg, +89.5 deg]
+        {
+            Camera c = cam;
+            const float maxRad = glm::radians(89.5f);
+            c.tumble(0.0f, +1.0e6f);
+            REQUIRE(c.getElevation() == Catch::Approx(maxRad).margin(1e-5f));
+            const glm::mat4 vTop = c.getViewMatrix();
+            for (int col = 0; col < 4; ++col) {
+                for (int row = 0; row < 4; ++row) {
+                    REQUIRE(std::isfinite(vTop[col][row]));
+                }
+            }
+
+            c.tumble(0.0f, -2.0e6f);
+            REQUIRE(c.getElevation() == Catch::Approx(-maxRad).margin(1e-5f));
+            const glm::mat4 vBot = c.getViewMatrix();
+            for (int col = 0; col < 4; ++col) {
+                for (int row = 0; row < 4; ++row) {
+                    REQUIRE(std::isfinite(vBot[col][row]));
+                }
+            }
+        }
+
+        // 5. Maya Track / Pan 1:1 exact pixel tracking at target plane
+        {
+            Camera c = cam;
+            c.track(+120.0f, +90.0f, 720.0f, 45.0f);
+            REQUIRE(c.getTarget().x < 0.0f); // Camera & target moved LEFT
+            REQUIRE(c.getTarget().y > 0.0f); // Camera & target moved UP
+
+            const glm::mat4 vp = c.getProjectionMatrix(1280.0f / 720.0f, 45.0f, 0.05f, 100.0f) * c.getViewMatrix();
+            const glm::vec4 clip = vp * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+            const glm::vec2 shiftedPx(((clip.x / clip.w) * 0.5f + 0.5f) * 1280.0f,
+                                      ((clip.y / clip.w) * 0.5f + 0.5f) * 720.0f);
+            // World origin at target depth moves EXACTLY (+120 px right, +90 px down)
+            REQUIRE(shiftedPx.x == Catch::Approx(640.0f + 120.0f).margin(0.5f));
+            REQUIRE(shiftedPx.y == Catch::Approx(360.0f + 90.0f).margin(0.5f));
+        }
+
+        // 6. Maya Dolly / Zoom (Alt+RMB drag right/down = IN, left/up = OUT; scroll up = IN, down = OUT)
+        {
+            Camera c = cam;
+            const float r0 = c.getRadius();
+
+            c.dolly(+100.0f, 0.0f);
+            REQUIRE(c.getRadius() < r0);
+            c.dolly(-100.0f, 0.0f);
+            REQUIRE(c.getRadius() == Catch::Approx(r0).margin(1e-4f));
+
+            c.dolly(0.0f, +100.0f);
+            REQUIRE(c.getRadius() < r0);
+            c.dolly(0.0f, -100.0f);
+            REQUIRE(c.getRadius() == Catch::Approx(r0).margin(1e-4f));
+
+            c.zoom(+2.0f * Camera::kDefaultScrollSensitivity);
+            REQUIRE(c.getRadius() < r0);
+            c.zoom(-2.0f * Camera::kDefaultScrollSensitivity);
+            REQUIRE(c.getRadius() == Catch::Approx(r0).margin(1e-4f));
+        }
+    }
+
+    // --- Part B: Visual GPU Pixel-Render Verification (before/after rendered centroids & areas) ---
+    {
+        const std::filesystem::path tmpUsda = getScreenshotDir() / "test_maya_camera_probe.usda";
+        {
+            std::ofstream ofs(tmpUsda);
+            // White-centered cube at origin + small bright blue marker cube protruding on front (+Z = +0.75)
+            ofs << "#usda 1.0\n"
+                   "(\n"
+                   "    defaultPrim = \"World\"\n"
+                   "    metersPerUnit = 1.0\n"
+                   "    upAxis = \"Y\"\n"
+                   ")\n"
+                   "def Xform \"World\" {\n"
+                   "    def Scope \"Looks\" {\n"
+                   "        def Material \"Mat_RedBody\" {\n"
+                   "            token outputs:surface.connect = </World/Looks/Mat_RedBody/PBR.outputs:surface>\n"
+                   "            def Shader \"PBR\" {\n"
+                   "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                   "                color3f inputs:diffuseColor = (0.95, 0.08, 0.08)\n"
+                   "                token outputs:surface\n"
+                   "            }\n"
+                   "        }\n"
+                   "        def Material \"Mat_BlueFront\" {\n"
+                   "            token outputs:surface.connect = </World/Looks/Mat_BlueFront/PBR.outputs:surface>\n"
+                   "            def Shader \"PBR\" {\n"
+                   "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                   "                color3f inputs:diffuseColor = (0.05, 0.15, 0.98)\n"
+                   "                token outputs:surface\n"
+                   "            }\n"
+                   "        }\n"
+                   "    }\n"
+                   "    def Mesh \"CenterCube\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                   "        rel material:binding = </World/Looks/Mat_RedBody>\n"
+                   "        int[] faceVertexCounts = [4,4,4,4,4,4]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, 20,21,22,23]\n"
+                   "        point3f[] points = [(-0.5,-0.5,0.5),(0.5,-0.5,0.5),(0.5,0.5,0.5),(-0.5,0.5,0.5), (0.5,-0.5,-0.5),(-0.5,-0.5,-0.5),(-0.5,0.5,-0.5),(0.5,0.5,-0.5), (-0.5,0.5,0.5),(0.5,0.5,0.5),(0.5,0.5,-0.5),(-0.5,0.5,-0.5), (-0.5,-0.5,-0.5),(0.5,-0.5,-0.5),(0.5,-0.5,0.5),(-0.5,-0.5,0.5), (0.5,-0.5,0.5),(0.5,-0.5,-0.5),(0.5,0.5,-0.5),(0.5,0.5,0.5), (-0.5,-0.5,-0.5),(-0.5,-0.5,0.5),(-0.5,0.5,0.5),(-0.5,0.5,-0.5)]\n"
+                   "    }\n"
+                   "    def Mesh \"FrontMarker\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                   "        rel material:binding = </World/Looks/Mat_BlueFront>\n"
+                   "        int[] faceVertexCounts = [4,4,4,4,4,4]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, 20,21,22,23]\n"
+                   "        point3f[] points = [(-0.18,-0.18,0.85),(0.18,-0.18,0.85),(0.18,0.18,0.85),(-0.18,0.18,0.85), (0.18,-0.18,0.55),(-0.18,-0.18,0.55),(-0.18,0.18,0.55),(0.18,0.18,0.55), (-0.18,0.18,0.85),(0.18,0.18,0.85),(0.18,0.18,0.55),(-0.18,0.18,0.55), (-0.18,-0.18,0.55),(0.18,-0.18,0.55),(0.18,-0.18,0.85),(-0.18,-0.18,0.85), (0.18,-0.18,0.85),(0.18,-0.18,0.55),(0.18,0.18,0.55),(0.18,0.18,0.85), (-0.18,-0.18,0.55),(-0.18,-0.18,0.85),(-0.18,0.18,0.85),(-0.18,0.18,0.55)]\n"
+                   "    }\n"
+                   "}\n";
+        }
+
+        HeadlessHarness h;
+        REQUIRE(h.init(/*forceDisableRT=*/false, 1280u, 720u));
+        Scene scene;
+        REQUIRE(scene.load(tmpUsda.string()));
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+        h.activeFovY = 45.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        auto resetProbeCam = [&]() {
+            h.camera.setViewportSize(1280u, 720u);
+            h.camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+            h.camera.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+            h.camera.setRadius(5.0f);
+            h.camera.setAzimuth(0.0f);
+            h.camera.setElevation(0.0f);
+            h.renderer.resetTemporalHistory();
+        };
+
+        struct BlobMetrics {
+            float cx = 0.0f;
+            float cy = 0.0f;
+            uint32_t pixels = 0;
+        };
+
+        auto measureBlobs = [&](BlobMetrics& outBlueFront, BlobMetrics& outAllObject) {
+            h.renderFrames(2, 0.0f);
+            uint32_t w = 0, hgt = 0;
+            std::vector<float> hdr;
+            REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+            REQUIRE(w == 1280u);
+            REQUIRE(hgt == 720u);
+
+            double bSumX = 0.0, bSumY = 0.0;
+            double aSumX = 0.0, aSumY = 0.0;
+            uint32_t bCnt = 0, aCnt = 0;
+
+            for (uint32_t y = 0; y < hgt; ++y) {
+                for (uint32_t x = 0; x < w; ++x) {
+                    const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+                    const float r = hdr[idx + 0];
+                    const float b = hdr[idx + 2];
+                    if (b > 0.70f && r < 0.25f) {
+                        bSumX += x;
+                        bSumY += y;
+                        ++bCnt;
+                    }
+                    if (r > 0.50f || b > 0.50f) {
+                        aSumX += x;
+                        aSumY += y;
+                        ++aCnt;
+                    }
+                }
+            }
+            outBlueFront.pixels = bCnt;
+            outBlueFront.cx = (bCnt > 0) ? static_cast<float>(bSumX / bCnt) : 0.0f;
+            outBlueFront.cy = (bCnt > 0) ? static_cast<float>(bSumY / bCnt) : 0.0f;
+            outAllObject.pixels = aCnt;
+            outAllObject.cx = (aCnt > 0) ? static_cast<float>(aSumX / aCnt) : 0.0f;
+            outAllObject.cy = (aCnt > 0) ? static_cast<float>(aSumY / aCnt) : 0.0f;
+        };
+
+        // Baseline centered view
+        resetProbeCam();
+        BlobMetrics blueBase{}, allBase{};
+        measureBlobs(blueBase, allBase);
+        REQUIRE(blueBase.pixels > 500u);
+        REQUIRE(allBase.pixels > 5000u);
+        REQUIRE(blueBase.cx == Catch::Approx(640.0f).margin(4.0f));
+        REQUIRE(blueBase.cy == Catch::Approx(360.0f).margin(4.0f));
+
+        // Visual Tumble RIGHT (dx = +90): blue front marker must rotate RIGHT (cx increases)
+        resetProbeCam();
+        h.camera.tumble(+90.0f, 0.0f);
+        BlobMetrics blueTumbleR{}, allTumbleR{};
+        measureBlobs(blueTumbleR, allTumbleR);
+        SPDLOG_INFO("Maya Visual TumbleRight: blueCX {:.1f} -> {:.1f}", blueBase.cx, blueTumbleR.cx);
+        CHECK(blueTumbleR.cx > blueBase.cx + 35.0f);
+
+        // Visual Tumble DOWN (dy = +90): blue front marker must tilt DOWN (cy increases)
+        resetProbeCam();
+        h.camera.tumble(0.0f, +90.0f);
+        BlobMetrics blueTumbleD{}, allTumbleD{};
+        measureBlobs(blueTumbleD, allTumbleD);
+        SPDLOG_INFO("Maya Visual TumbleDown: blueCY {:.1f} -> {:.1f}", blueBase.cy, blueTumbleD.cy);
+        CHECK(blueTumbleD.cy > blueBase.cy + 35.0f);
+
+        // Visual Tumble UP (dy = -90): blue front marker must tilt UP (cy decreases)
+        resetProbeCam();
+        h.camera.tumble(0.0f, -90.0f);
+        BlobMetrics blueTumbleU{}, allTumbleU{};
+        measureBlobs(blueTumbleU, allTumbleU);
+        SPDLOG_INFO("Maya Visual TumbleUp: blueCY {:.1f} -> {:.1f}", blueBase.cy, blueTumbleU.cy);
+        CHECK(blueTumbleU.cy < blueBase.cy - 35.0f);
+
+        // Visual Track RIGHT & DOWN (dx = +100, dy = +75): whole object shifts right & down ~1:1
+        resetProbeCam();
+        h.camera.track(+100.0f, +75.0f, 720.0f, 45.0f);
+        BlobMetrics blueTrack{}, allTrack{};
+        measureBlobs(blueTrack, allTrack);
+        SPDLOG_INFO("Maya Visual Track(+100,+75): obj ({:.1f},{:.1f}) -> ({:.1f},{:.1f})",
+                    allBase.cx, allBase.cy, allTrack.cx, allTrack.cy);
+        CHECK(allTrack.cx == Catch::Approx(allBase.cx + 100.0f).margin(12.0f));
+        CHECK(allTrack.cy == Catch::Approx(allBase.cy + 75.0f).margin(12.0f));
+
+        // Visual Dolly IN (dx = +120): object grows noticeably larger in pixels
+        resetProbeCam();
+        h.camera.dolly(+120.0f, 0.0f);
+        BlobMetrics blueIn{}, allIn{};
+        measureBlobs(blueIn, allIn);
+        SPDLOG_INFO("Maya Visual DollyIn: pixels {} -> {}", allBase.pixels, allIn.pixels);
+        CHECK(allIn.pixels > static_cast<uint32_t>(allBase.pixels * 1.6f));
+
+        // Visual Dolly OUT (dx = -120): object shrinks noticeably smaller in pixels
+        resetProbeCam();
+        h.camera.dolly(-120.0f, 0.0f);
+        BlobMetrics blueOut{}, allOut{};
+        measureBlobs(blueOut, allOut);
+        SPDLOG_INFO("Maya Visual DollyOut: pixels {} -> {}", allBase.pixels, allOut.pixels);
+        CHECK(allOut.pixels < static_cast<uint32_t>(allBase.pixels * 0.65f));
+
+        REQUIRE(h.context.getValidationErrorCount() == 0);
+
+        std::error_code ec;
+        std::filesystem::remove(tmpUsda, ec);
+    }
+}
+
+// ============================================================================
+// Test 8: Dynamic Real-Time Multi-Resolution Viewport Resize + 0x0 Minimize/Restore
+// ============================================================================
+
+TEST_CASE("Dynamic Viewport Resize: 1280x720 -> 640x360 -> 1600x500 -> 500x800 -> 0x0 -> 1280x720 with ImGui & 0 validation errors",
+          "[lumen_gi][resize]") {
+    REQUIRE(glfwInit() == GLFW_TRUE);
+
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+    glfwWindowHint(GLFW_FOCUSED, GLFW_FALSE);
+    glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+
+    GLFWwindow* window = glfwCreateWindow(1280, 720, "DynamicResizeTest", nullptr, nullptr);
+    REQUIRE(window != nullptr);
+
+    VulkanContext context;
+    Renderer renderer;
+    ImGuiContext imguiCtx;
+    ImGuiRenderer imguiRenderer;
+
+    struct ResizeTestCleanup {
+        VulkanContext& ctx;
+        Renderer& ren;
+        ImGuiRenderer& igRen;
+        ImGuiContext& igCtx;
+        GLFWwindow*& win;
+        ~ResizeTestCleanup() {
+            if (ctx.isInitialized()) {
+                ctx.waitIdle();
+            }
+            ren.setImGuiRenderer(nullptr);
+            igRen.shutdown();
+            igCtx.shutdown();
+            if (ctx.isInitialized()) {
+                ren.cleanup(ctx);
+                ctx.shutdown();
+            }
+            if (win) {
+                glfwDestroyWindow(win);
+                win = nullptr;
+            }
+            glfwTerminate();
+        }
+    } cleanupGuard{context, renderer, imguiRenderer, imguiCtx, window};
+
+    REQUIRE(context.initialize(window, /*enableValidationLayers=*/true));
+
+    usd_vk::LumenGISettings settings{};
+    settings.renderMode  = usd_vk::RenderMode::LumenGI;
+    settings.debugView   = usd_vk::DebugView::Final;
+    settings.tonemapMode = usd_vk::TonemapMode::ACES;
+    renderer.setGISettings(settings);
+    REQUIRE(renderer.initialize(context));
+
+    Camera camera;
+    camera.setViewportSize(1280u, 720u);
+    renderer.setCamera(&camera);
+
+    Scene scene;
+    REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+    renderer.setScene(&scene);
+
+    // Position camera cleanly from Cornell Box MainCamera
+    {
+        const auto& cams = scene.getCameras();
+        REQUIRE_FALSE(cams.empty());
+        const SceneCamera& cam = cams[0];
+        const glm::vec3 center = 0.5f * (scene.getMinBounds() + scene.getMaxBounds());
+        const float focusDist = std::clamp(glm::dot(center - cam.position, cam.forward), 0.5f, 100.0f);
+        camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        camera.setTarget(cam.position + cam.forward * focusDist);
+        camera.setPosition(cam.position);
+        renderer.setCameraLens(std::clamp(std::max(cam.fovYDegrees, cam.fovXDegrees), 15.0f, 120.0f),
+                               std::max(cam.nearClip, 0.01f),
+                               std::max(cam.farClip, 100.0f));
+    }
+
+    // Initialize full Dear ImGui context + Vulkan renderer + UI so resize exercises ImGuiRenderer::onSwapchainRecreated
+    REQUIRE(imguiCtx.initialize(window, /*enableIniPersistence=*/false));
+
+    const VulkanSwapchain& initialSwapchain = context.getSwapchain();
+    REQUIRE(imguiRenderer.initialize(context,
+                                     initialSwapchain.getRenderPass(),
+                                     std::max(initialSwapchain.getMinImageCount(), 2u),
+                                     initialSwapchain.getImageCount(),
+                                     0));
+    renderer.setImGuiRenderer(&imguiRenderer);
+
+    ImGuiUI imguiUI;
+    imguiUI.setRayTracingSupported(context.supportsRayTracing());
+    imguiUI.setGISettings(renderer.getGISettings());
+
+    auto renderWithImGui = [&](uint32_t frameCount) {
+        for (uint32_t i = 0; i < frameCount; ++i) {
+            glfwPollEvents();
+            imguiRenderer.newFrame();
+            imguiCtx.newFrame();
+            imguiUI.render();
+            imguiCtx.render();
+            renderer.render(context, 0.0f);
+        }
+        context.waitIdle();
+    };
+
+    auto resizeAndVerify = [&](uint32_t reqW, uint32_t reqH) {
+        glfwSetWindowSize(window, static_cast<int>(reqW), static_cast<int>(reqH));
+        for (int attempt = 0; attempt < 30; ++attempt) {
+            glfwPollEvents();
+            int fbW = 0, fbH = 0;
+            glfwGetFramebufferSize(window, &fbW, &fbH);
+            if (fbW == static_cast<int>(reqW) && fbH == static_cast<int>(reqH)) {
+                break;
+            }
+            glfwWaitEventsTimeout(0.01);
+        }
+        int actualFbW = 0, actualFbH = 0;
+        glfwGetFramebufferSize(window, &actualFbW, &actualFbH);
+        REQUIRE(actualFbW == static_cast<int>(reqW));
+        REQUIRE(actualFbH == static_cast<int>(reqH));
+
+        renderer.notifyFramebufferResized(reqW, reqH);
+        renderWithImGui(4u);
+
+        const vk::Extent2D swapExt = context.getSwapchain().getExtent();
+        REQUIRE(swapExt.width == reqW);
+        REQUIRE(swapExt.height == reqH);
+        REQUIRE(camera.getViewportWidth() == reqW);
+        REQUIRE(camera.getViewportHeight() == reqH);
+        REQUIRE(camera.getAspectRatio() == Catch::Approx(static_cast<float>(reqW) / static_cast<float>(reqH)).margin(1e-4f));
+
+        uint32_t capW = 0, capH = 0;
+        std::vector<float> hdr;
+        REQUIRE(renderer.captureLinearHDR(context, capW, capH, hdr));
+        REQUIRE(capW == reqW);
+        REQUIRE(capH == reqH);
+
+        const ImageStats stats = analyzeRect(hdr, capW, capH, 0, 0, capW, capH);
+        SPDLOG_INFO("Dynamic Resize {}x{}: meanLum={:.4f}, nonFinite={}, validationErrors={}",
+                    capW, capH, stats.meanLuminance, stats.nonFiniteCount, context.getValidationErrorCount());
+        REQUIRE(stats.nonFiniteCount == 0u);
+        REQUIRE(stats.meanLuminance > 0.02f);
+        REQUIRE(context.getValidationErrorCount() == 0u);
+    };
+
+    // 1. Initial 1280x720
+    renderWithImGui(4u);
+    {
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdr;
+        REQUIRE(renderer.captureLinearHDR(context, w, hgt, hdr));
+        REQUIRE(w == 1280u);
+        REQUIRE(hgt == 720u);
+        const ImageStats s = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
+        REQUIRE(s.nonFiniteCount == 0u);
+        REQUIRE(s.meanLuminance > 0.02f);
+        REQUIRE(context.getValidationErrorCount() == 0u);
+    }
+
+    // 2. Shrink 1280x720 -> 640x360
+    resizeAndVerify(640u, 360u);
+
+    // 3. Ultra-wide 640x360 -> 1600x500
+    resizeAndVerify(1600u, 500u);
+
+    // 4. Portrait 1600x500 -> 500x800
+    resizeAndVerify(500u, 800u);
+
+    // 5. Minimized 0x0 (must skip rendering cleanly with 0 crashes and 0 validation errors)
+    renderer.notifyFramebufferResized(0u, 0u);
+    REQUIRE(renderer.isMinimized());
+    REQUIRE_FALSE(renderer.handleResize(context));
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE_NOTHROW(renderer.render(context, 0.0f));
+    }
+    REQUIRE(context.getValidationErrorCount() == 0u);
+
+    // 6. Restore 0x0 -> 1280x720
+    resizeAndVerify(1280u, 720u);
+    REQUIRE_FALSE(renderer.isMinimized());
+    REQUIRE(context.getValidationErrorCount() == 0u);
 }

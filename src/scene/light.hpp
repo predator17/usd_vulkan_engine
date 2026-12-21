@@ -5,6 +5,8 @@
 #include <cmath>
 #include <string>
 
+namespace usd_vk {
+
 /**
  * @brief Supported OpenUSD UsdLux light types.
  */
@@ -62,3 +64,5 @@ struct SceneLight {
         return color * getEffectiveIntensity();
     }
 };
+
+} // namespace usd_vk

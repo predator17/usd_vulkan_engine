@@ -6,6 +6,9 @@
 #include <cstring>
 #include <vector>
 
+using usd_vk::VulkanContext;
+using usd_vk::VulkanQueueFamilyIndices;
+
 TEST_CASE("VulkanContext: Default construction", "[render][vulkan][context]") {
     VulkanContext context;
 

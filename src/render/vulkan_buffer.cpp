@@ -5,6 +5,8 @@
 #include <cstring>
 #include <utility>
 
+namespace usd_vk {
+
 VulkanBuffer::~VulkanBuffer() {
     destroyInternal();
 }
@@ -447,3 +449,5 @@ void UniformBuffer::cleanup(VulkanContext& context) {
     m_manuallyMapped = false;
     VulkanBuffer::cleanup(context);
 }
+
+} // namespace usd_vk

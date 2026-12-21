@@ -8,6 +8,8 @@
 #include <memory>
 #include <sstream>
 
+namespace usd_vk {
+
 namespace {
 
 shaderc_shader_kind toShadercKind(Shader::Stage stage) {
@@ -234,3 +236,5 @@ std::string ShaderCompiler::getStageDefinition(Shader::Stage stage) {
         default:                            return "";
     }
 }
+
+} // namespace usd_vk

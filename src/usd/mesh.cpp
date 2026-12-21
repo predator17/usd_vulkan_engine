@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstddef>
 
+namespace usd_vk {
+
 namespace {
 
 glm::vec3 buildOrthogonalTangent(const glm::vec3& normal) {
@@ -215,3 +217,5 @@ void Mesh::computeBounds() {
     m_localBounds.computeFromVertices(m_vertices);
     m_worldBounds = transformBounds(m_localBounds, m_transform);
 }
+
+} // namespace usd_vk

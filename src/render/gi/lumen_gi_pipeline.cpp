@@ -13,9 +13,52 @@
 #include <cstring>
 #include <fstream>
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#elif defined(__APPLE__)
+#  include <mach-o/dyld.h>
+#endif
+
 namespace usd_vk {
 
 namespace {
+
+std::filesystem::path getCurrentExecutablePath() {
+    std::error_code ec;
+#if defined(_WIN32)
+    std::vector<char> buf(MAX_PATH, '\0');
+    DWORD len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    while (len > 0 && len == buf.size() && buf.size() < 32768) {
+        buf.resize(buf.size() * 2, '\0');
+        len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    }
+    if (len > 0 && len < buf.size()) {
+        return std::filesystem::path(std::string(buf.data(), len));
+    }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            const auto canonical = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
+            return ec ? std::filesystem::path(buf.c_str()) : canonical;
+        }
+    }
+#elif defined(__linux__)
+    const auto selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec && !selfExe.empty()) {
+        return selfExe;
+    }
+#endif
+    return {};
+}
 
 constexpr uint32_t kMaxHiZMips = 8u;
 
@@ -74,8 +117,8 @@ std::filesystem::path resolveShaderFile(const std::string& relPath) {
         roots.push_back(cwd.parent_path());
         roots.push_back(cwd.parent_path().parent_path());
     }
-    fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    if (!ec && !exe.empty()) {
+    fs::path exe = getCurrentExecutablePath();
+    if (!exe.empty()) {
         fs::path d = exe.parent_path();
         for (int i = 0; i < 5 && !d.empty(); ++i) {
             roots.push_back(d);
@@ -167,9 +210,10 @@ bool LumenGIPipeline::initialize(VulkanContext& context,
         return false;
     }
 
-    m_device    = context.getDevice();
-    m_allocator = context.getVmaAllocator();
-    m_extent    = extent;
+    m_device              = context.getDevice();
+    m_allocator           = context.getVmaAllocator();
+    m_swapchainRenderPass = swapchainRenderPass;
+    m_extent              = extent;
 
     if (!createSamplers(context) ||
         !createSurfaceCacheBuffers(context) ||
@@ -204,17 +248,25 @@ bool LumenGIPipeline::resize(VulkanContext& context,
         return false;
     }
 
+    const vk::RenderPass effectiveRenderPass = swapchainRenderPass ? swapchainRenderPass : m_swapchainRenderPass;
+    if (!effectiveRenderPass) {
+        SPDLOG_ERROR("LumenGIPipeline::resize: Missing swapchain render pass");
+        return false;
+    }
+
     context.waitIdle();
-    destroyScreenSizedResources(m_device, m_allocator);
+    // Preserve m_gbufferRenderPass so m_gbufferPipeline stays bound to a live, identical render pass
+    destroyScreenSizedResources(m_device, m_allocator, /*destroyRenderPass=*/false);
 
     if (m_tonemapPipeline) {
         m_device.destroyPipeline(m_tonemapPipeline);
         m_tonemapPipeline = vk::Pipeline();
     }
 
-    m_extent = extent;
+    m_extent              = extent;
+    m_swapchainRenderPass = effectiveRenderPass;
     if (!createScreenSizedResources(context, extent) ||
-        !createTonemapPipeline(context, swapchainRenderPass)) {
+        !createTonemapPipeline(context, m_swapchainRenderPass)) {
         SPDLOG_ERROR("LumenGIPipeline::resize: Failed to recreate resources for {}x{}",
                      extent.width, extent.height);
         return false;
@@ -224,6 +276,19 @@ bool LumenGIPipeline::resize(VulkanContext& context,
     m_resetHistoryRequested = true;
     m_hasValidCaptureFrame  = false;
     return true;
+}
+
+bool LumenGIPipeline::resize(VulkanContext& context,
+                             vk::RenderPass swapchainRenderPass,
+                             uint32_t newWidth,
+                             uint32_t newHeight) {
+    return resize(context, swapchainRenderPass, vk::Extent2D{newWidth, newHeight});
+}
+
+bool LumenGIPipeline::resize(VulkanContext& context,
+                             uint32_t newWidth,
+                             uint32_t newHeight) {
+    return resize(context, m_swapchainRenderPass, vk::Extent2D{newWidth, newHeight});
 }
 
 void LumenGIPipeline::cleanup(VulkanContext& context) {
@@ -239,7 +304,7 @@ void LumenGIPipeline::cleanup(VulkanContext& context) {
     }
 
     destroyPipelines(dev);
-    destroyScreenSizedResources(dev, alloc);
+    destroyScreenSizedResources(dev, alloc, /*destroyRenderPass=*/true);
 
     m_cacheCells.cleanup(context);
     for (auto& b : m_cacheTotal)    b.cleanup(context);
@@ -273,6 +338,7 @@ void LumenGIPipeline::cleanup(VulkanContext& context) {
     m_linearSampler           = vk::Sampler();
 
     m_hizSets.clear();
+    m_swapchainRenderPass  = vk::RenderPass();
     m_device               = vk::Device();
     m_allocator            = VK_NULL_HANDLE;
     m_hasValidCaptureFrame = false;
@@ -686,16 +752,20 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
     return context.endSingleTimeCommands(cmd);
 }
 
-void LumenGIPipeline::destroyScreenSizedResources(vk::Device device, VmaAllocator allocator) {
+void LumenGIPipeline::destroyScreenSizedResources(vk::Device device,
+                                                  VmaAllocator allocator,
+                                                  bool destroyRenderPass) {
     if (device) {
         if (m_gbufferFramebuffer) device.destroyFramebuffer(m_gbufferFramebuffer);
-        if (m_gbufferRenderPass)  device.destroyRenderPass(m_gbufferRenderPass);
+        if (destroyRenderPass && m_gbufferRenderPass) device.destroyRenderPass(m_gbufferRenderPass);
         for (auto& mv : m_hizMipViews) {
             if (mv) device.destroyImageView(mv);
         }
     }
     m_gbufferFramebuffer = vk::Framebuffer();
-    m_gbufferRenderPass  = vk::RenderPass();
+    if (destroyRenderPass) {
+        m_gbufferRenderPass = vk::RenderPass();
+    }
     m_hizMipViews.clear();
 
     destroyImage(device, allocator, m_gWorldPosDepth);
@@ -721,79 +791,81 @@ void LumenGIPipeline::destroyScreenSizedResources(vk::Device device, VmaAllocato
 bool LumenGIPipeline::createGBufferRenderPassAndFramebuffer(VulkanContext& context) {
     vk::Device dev = context.getDevice();
 
-    const std::array<vk::Format, 5> colorFormats = {
-        vk::Format::eR32G32B32A32Sfloat,
-        vk::Format::eR16G16B16A16Sfloat,
-        vk::Format::eR16G16B16A16Sfloat,
-        vk::Format::eR32G32B32A32Sfloat,
-        vk::Format::eR16G16B16A16Sfloat,
-    };
+    if (!m_gbufferRenderPass) {
+        const std::array<vk::Format, 5> colorFormats = {
+            vk::Format::eR32G32B32A32Sfloat,
+            vk::Format::eR16G16B16A16Sfloat,
+            vk::Format::eR16G16B16A16Sfloat,
+            vk::Format::eR32G32B32A32Sfloat,
+            vk::Format::eR16G16B16A16Sfloat,
+        };
 
-    std::array<vk::AttachmentDescription, 6> attachments{};
-    std::array<vk::AttachmentReference, 5> colorRefs{};
-    for (uint32_t i = 0; i < 5; ++i) {
-        attachments[i].setFormat(colorFormats[i]);
-        attachments[i].setSamples(vk::SampleCountFlagBits::e1);
-        attachments[i].setLoadOp(vk::AttachmentLoadOp::eClear);
-        attachments[i].setStoreOp(vk::AttachmentStoreOp::eStore);
-        attachments[i].setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
-        attachments[i].setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
-        attachments[i].setInitialLayout(vk::ImageLayout::eUndefined);
-        attachments[i].setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
-        colorRefs[i] = vk::AttachmentReference{i, vk::ImageLayout::eColorAttachmentOptimal};
-    }
+        std::array<vk::AttachmentDescription, 6> attachments{};
+        std::array<vk::AttachmentReference, 5> colorRefs{};
+        for (uint32_t i = 0; i < 5; ++i) {
+            attachments[i].setFormat(colorFormats[i]);
+            attachments[i].setSamples(vk::SampleCountFlagBits::e1);
+            attachments[i].setLoadOp(vk::AttachmentLoadOp::eClear);
+            attachments[i].setStoreOp(vk::AttachmentStoreOp::eStore);
+            attachments[i].setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
+            attachments[i].setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+            attachments[i].setInitialLayout(vk::ImageLayout::eUndefined);
+            attachments[i].setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+            colorRefs[i] = vk::AttachmentReference{i, vk::ImageLayout::eColorAttachmentOptimal};
+        }
 
-    attachments[5].setFormat(vk::Format::eD32Sfloat);
-    attachments[5].setSamples(vk::SampleCountFlagBits::e1);
-    attachments[5].setLoadOp(vk::AttachmentLoadOp::eClear);
-    attachments[5].setStoreOp(vk::AttachmentStoreOp::eStore);
-    attachments[5].setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
-    attachments[5].setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
-    attachments[5].setInitialLayout(vk::ImageLayout::eUndefined);
-    attachments[5].setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
-    vk::AttachmentReference depthRef{5, vk::ImageLayout::eDepthStencilAttachmentOptimal};
+        attachments[5].setFormat(vk::Format::eD32Sfloat);
+        attachments[5].setSamples(vk::SampleCountFlagBits::e1);
+        attachments[5].setLoadOp(vk::AttachmentLoadOp::eClear);
+        attachments[5].setStoreOp(vk::AttachmentStoreOp::eStore);
+        attachments[5].setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
+        attachments[5].setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+        attachments[5].setInitialLayout(vk::ImageLayout::eUndefined);
+        attachments[5].setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+        vk::AttachmentReference depthRef{5, vk::ImageLayout::eDepthStencilAttachmentOptimal};
 
-    vk::SubpassDescription subpass{};
-    subpass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics);
-    subpass.setColorAttachmentCount(static_cast<uint32_t>(colorRefs.size()));
-    subpass.setPColorAttachments(colorRefs.data());
-    subpass.setPDepthStencilAttachment(&depthRef);
+        vk::SubpassDescription subpass{};
+        subpass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics);
+        subpass.setColorAttachmentCount(static_cast<uint32_t>(colorRefs.size()));
+        subpass.setPColorAttachments(colorRefs.data());
+        subpass.setPDepthStencilAttachment(&depthRef);
 
-    std::array<vk::SubpassDependency, 2> deps{};
-    deps[0].setSrcSubpass(VK_SUBPASS_EXTERNAL);
-    deps[0].setDstSubpass(0);
-    deps[0].setSrcStageMask(vk::PipelineStageFlagBits::eComputeShader |
-                            vk::PipelineStageFlagBits::eColorAttachmentOutput |
-                            vk::PipelineStageFlagBits::eLateFragmentTests);
-    deps[0].setSrcAccessMask(vk::AccessFlagBits::eShaderRead |
-                             vk::AccessFlagBits::eColorAttachmentWrite |
-                             vk::AccessFlagBits::eDepthStencilAttachmentWrite);
-    deps[0].setDstStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
-                            vk::PipelineStageFlagBits::eEarlyFragmentTests |
-                            vk::PipelineStageFlagBits::eLateFragmentTests);
-    deps[0].setDstAccessMask(vk::AccessFlagBits::eColorAttachmentWrite |
-                             vk::AccessFlagBits::eDepthStencilAttachmentRead |
-                             vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+        std::array<vk::SubpassDependency, 2> deps{};
+        deps[0].setSrcSubpass(VK_SUBPASS_EXTERNAL);
+        deps[0].setDstSubpass(0);
+        deps[0].setSrcStageMask(vk::PipelineStageFlagBits::eComputeShader |
+                                vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                                vk::PipelineStageFlagBits::eLateFragmentTests);
+        deps[0].setSrcAccessMask(vk::AccessFlagBits::eShaderRead |
+                                 vk::AccessFlagBits::eColorAttachmentWrite |
+                                 vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+        deps[0].setDstStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                                vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                                vk::PipelineStageFlagBits::eLateFragmentTests);
+        deps[0].setDstAccessMask(vk::AccessFlagBits::eColorAttachmentWrite |
+                                 vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                                 vk::AccessFlagBits::eDepthStencilAttachmentWrite);
 
-    deps[1].setSrcSubpass(0);
-    deps[1].setDstSubpass(VK_SUBPASS_EXTERNAL);
-    deps[1].setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
-                            vk::PipelineStageFlagBits::eLateFragmentTests);
-    deps[1].setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite |
-                             vk::AccessFlagBits::eDepthStencilAttachmentWrite);
-    deps[1].setDstStageMask(vk::PipelineStageFlagBits::eComputeShader);
-    deps[1].setDstAccessMask(vk::AccessFlagBits::eShaderRead);
+        deps[1].setSrcSubpass(0);
+        deps[1].setDstSubpass(VK_SUBPASS_EXTERNAL);
+        deps[1].setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                                vk::PipelineStageFlagBits::eLateFragmentTests);
+        deps[1].setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite |
+                                 vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+        deps[1].setDstStageMask(vk::PipelineStageFlagBits::eComputeShader);
+        deps[1].setDstAccessMask(vk::AccessFlagBits::eShaderRead);
 
-    vk::RenderPassCreateInfo rpInfo{};
-    rpInfo.setAttachmentCount(static_cast<uint32_t>(attachments.size()));
-    rpInfo.setPAttachments(attachments.data());
-    rpInfo.setSubpassCount(1);
-    rpInfo.setPSubpasses(&subpass);
-    rpInfo.setDependencyCount(static_cast<uint32_t>(deps.size()));
-    rpInfo.setPDependencies(deps.data());
+        vk::RenderPassCreateInfo rpInfo{};
+        rpInfo.setAttachmentCount(static_cast<uint32_t>(attachments.size()));
+        rpInfo.setPAttachments(attachments.data());
+        rpInfo.setSubpassCount(1);
+        rpInfo.setPSubpasses(&subpass);
+        rpInfo.setDependencyCount(static_cast<uint32_t>(deps.size()));
+        rpInfo.setPDependencies(deps.data());
 
-    if (dev.createRenderPass(&rpInfo, nullptr, &m_gbufferRenderPass) != vk::Result::eSuccess) {
-        return false;
+        if (dev.createRenderPass(&rpInfo, nullptr, &m_gbufferRenderPass) != vk::Result::eSuccess) {
+            return false;
+        }
     }
 
     std::array<vk::ImageView, 6> views = {

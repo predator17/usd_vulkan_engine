@@ -20,6 +20,8 @@
 #include <cstddef>
 #include <utility>
 
+namespace usd_vk {
+
 namespace {
 
 struct Vertex {
@@ -100,6 +102,7 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_rtModeDirty(std::exchange(other.m_rtModeDirty, false))
     , m_descriptorsDirty(std::exchange(other.m_descriptorsDirty, true))
     , m_framebufferResized(std::exchange(other.m_framebufferResized, false))
+    , m_minimized(std::exchange(other.m_minimized, false))
     , m_wireframeMode(std::exchange(other.m_wireframeMode, false))
 {}
 
@@ -145,6 +148,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_rtModeDirty = std::exchange(other.m_rtModeDirty, false);
         m_descriptorsDirty = std::exchange(other.m_descriptorsDirty, true);
         m_framebufferResized = std::exchange(other.m_framebufferResized, false);
+        m_minimized = std::exchange(other.m_minimized, false);
         m_wireframeMode = std::exchange(other.m_wireframeMode, false);
     }
     return *this;
@@ -241,7 +245,7 @@ void Renderer::setScene(const Scene* scene) {
     }
 }
 
-void Renderer::setCamera(const Camera* camera) {
+void Renderer::setCamera(Camera* camera) {
     m_camera = camera;
     m_hasPrevViewProj = false;
     if (m_giPipeline) {
@@ -249,7 +253,7 @@ void Renderer::setCamera(const Camera* camera) {
     }
 }
 
-void Renderer::setImGuiRenderer(usd_vk::ImGuiRenderer* imguiRenderer) {
+void Renderer::setImGuiRenderer(ImGuiRenderer* imguiRenderer) {
     m_imguiRenderer = imguiRenderer;
 }
 
@@ -364,7 +368,12 @@ void Renderer::setCameraLens(float fovYDegrees, float nearClip, float farClip) {
 void Renderer::notifyFramebufferResized(uint32_t width, uint32_t height) {
     m_pendingWidth = width;
     m_pendingHeight = height;
+    m_minimized = (width == 0u || height == 0u);
     m_framebufferResized = true;
+}
+
+bool Renderer::handleResize(VulkanContext& context) {
+    return recreateSwapchain(context);
 }
 
 bool Renderer::captureLinearHDR(VulkanContext& context,
@@ -509,6 +518,11 @@ void Renderer::render(VulkanContext& context, float time) {
     vk::Device device = context.getDevice();
     VulkanSwapchain& swapchain = context.getSwapchain();
 
+    // Skip rendering cleanly while minimized (0x0 framebuffer)
+    if (m_minimized) {
+        return;
+    }
+
     // Handle explicit resize notification before acquiring an image
     if (m_framebufferResized || context.getFramebufferResized()) {
         if (!recreateSwapchain(context)) {
@@ -594,10 +608,12 @@ void Renderer::render(VulkanContext& context, float time) {
     );
 
     if (acquireRes == vk::Result::eErrorOutOfDateKHR) {
+        SPDLOG_DEBUG("Renderer: acquireNextImageKHR returned eErrorOutOfDateKHR; recreating swapchain");
         recreateSwapchain(context);
         return;
     }
-    if (acquireRes != vk::Result::eSuccess && acquireRes != vk::Result::eSuboptimalKHR) {
+    const bool suboptimalAcquire = (acquireRes == vk::Result::eSuboptimalKHR);
+    if (acquireRes != vk::Result::eSuccess && !suboptimalAcquire) {
         SPDLOG_ERROR("Renderer: acquireNextImageKHR failed: {}", vk::to_string(acquireRes));
         return;
     }
@@ -769,10 +785,13 @@ void Renderer::render(VulkanContext& context, float time) {
     presentInfo.setPImageIndices(&imageIndex);
 
     vk::Result presentRes = context.getPresentQueue().presentKHR(&presentInfo);
-    if (presentRes == vk::Result::eErrorOutOfDateKHR ||
+    if (suboptimalAcquire ||
+        presentRes == vk::Result::eErrorOutOfDateKHR ||
         presentRes == vk::Result::eSuboptimalKHR ||
         m_framebufferResized ||
         context.getFramebufferResized()) {
+        SPDLOG_DEBUG("Renderer: post-present recreate (suboptAcq={}, presentRes={}, fbResized={})",
+                     suboptimalAcquire, vk::to_string(presentRes), m_framebufferResized);
         recreateSwapchain(context);
     } else if (presentRes != vk::Result::eSuccess) {
         SPDLOG_ERROR("Renderer: presentKHR failed: {}", vk::to_string(presentRes));
@@ -879,6 +898,7 @@ void Renderer::cleanup(VulkanContext& context) {
     m_descriptorsDirty = true;
     m_hasPrevViewProj = false;
     m_framebufferResized = false;
+    m_minimized = false;
     m_initialized = false;
 }
 
@@ -1107,6 +1127,10 @@ bool Renderer::createPipeline(VulkanContext& context) {
 }
 
 bool Renderer::recreateSwapchain(VulkanContext& context) {
+    if (m_minimized) {
+        return false;
+    }
+
     uint32_t width = m_pendingWidth;
     uint32_t height = m_pendingHeight;
 
@@ -1118,7 +1142,8 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
         height = static_cast<uint32_t>(std::max(0, fbH));
     }
 
-    if (width == 0 || height == 0) {
+    if (width == 0u || height == 0u) {
+        m_minimized = true;
         return false;
     }
 
@@ -1130,6 +1155,7 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
         return false;
     }
 
+    const vk::Extent2D newExtent = swapchain.getExtent();
     m_renderPass = swapchain.getRenderPass();
     m_framebuffers = swapchain.getFramebuffers();
 
@@ -1139,7 +1165,7 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
     }
 
     m_fillPipelineConfig.renderPass = m_renderPass;
-    m_fillPipelineConfig.extent = swapchain.getExtent();
+    m_fillPipelineConfig.extent = newExtent;
     if (m_pipeline && !m_pipeline->rebuildGraphicsPipeline(context, m_fillPipelineConfig)) {
         SPDLOG_ERROR("Renderer: Failed to rebuild fill pipeline after swapchain recreation");
         return false;
@@ -1147,14 +1173,14 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
 
     if (m_wireframePipeline) {
         m_wireframePipelineConfig.renderPass = m_renderPass;
-        m_wireframePipelineConfig.extent = swapchain.getExtent();
+        m_wireframePipelineConfig.extent = newExtent;
         if (!m_wireframePipeline->rebuildGraphicsPipeline(context, m_wireframePipelineConfig)) {
             SPDLOG_WARN("Renderer: Failed to rebuild wireframe pipeline after swapchain recreation");
         }
     }
 
     if (m_giPipeline && m_giPipeline->isInitialized()) {
-        if (!m_giPipeline->resize(context, m_renderPass, swapchain.getExtent())) {
+        if (!m_giPipeline->resize(context, m_renderPass, newExtent)) {
             SPDLOG_ERROR("Renderer: Failed to resize LumenGIPipeline");
             return false;
         }
@@ -1171,11 +1197,16 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
         );
     }
 
+    if (m_camera) {
+        m_camera->setViewportSize(newExtent.width, newExtent.height);
+    }
+
     m_hasPrevViewProj = false;
+    m_minimized = false;
     m_framebufferResized = false;
     context.setFramebufferResized(false);
     SPDLOG_INFO("Renderer: Recreated swapchain ({}x{}, {} images)",
-                swapchain.getExtent().width, swapchain.getExtent().height, swapchain.getImageCount());
+                newExtent.width, newExtent.height, swapchain.getImageCount());
     return true;
 }
 
@@ -1266,3 +1297,5 @@ bool Renderer::createMeshBuffers(VulkanContext& context, const Scene* scene) {
 
     return true;
 }
+
+} // namespace usd_vk

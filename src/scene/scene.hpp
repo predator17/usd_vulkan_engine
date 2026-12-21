@@ -15,6 +15,8 @@
 #include <unordered_map>
 #include <vector>
 
+namespace usd_vk {
+
 class USDStage;
 
 /**
@@ -279,3 +281,5 @@ private:
     uint64_t m_geometryRevision = 0;
     uint64_t m_transformRevision = 0;
 };
+
+} // namespace usd_vk

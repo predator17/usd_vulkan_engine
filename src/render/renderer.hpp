@@ -12,16 +12,15 @@
 #include "vulkan_buffer.hpp"
 #include "vulkan_pipeline.hpp"
 
+namespace usd_vk {
+
 class VulkanContext;
 class Scene;
 class Shader;
 class Camera;
-
-namespace usd_vk {
 class ImGuiRenderer;
 class SceneGpuBridge;
 class LumenGIPipeline;
-} // namespace usd_vk
 
 /**
  * @brief Main Vulkan renderer for USD Vulkan Engine.
@@ -48,8 +47,8 @@ public:
     void cleanup(VulkanContext& context);
 
     void setScene(const Scene* scene);
-    void setCamera(const Camera* camera);
-    void setImGuiRenderer(usd_vk::ImGuiRenderer* imguiRenderer);
+    void setCamera(Camera* camera);
+    void setImGuiRenderer(ImGuiRenderer* imguiRenderer);
 
     // Display & GI Controls
     void setWireframeMode(bool enabled);
@@ -81,6 +80,8 @@ public:
     float getCameraFarClip() const { return m_cameraFarClip; }
 
     void notifyFramebufferResized(uint32_t width, uint32_t height);
+    bool handleResize(VulkanContext& context);
+    bool isMinimized() const { return m_minimized; }
 
     void render(VulkanContext& context, float time = 0.0f);
 
@@ -184,8 +185,8 @@ private:
 
     // Non-owning references
     const Scene* m_scene = nullptr;
-    const Camera* m_camera = nullptr;
-    usd_vk::ImGuiRenderer* m_imguiRenderer = nullptr;
+    Camera* m_camera = nullptr;
+    ImGuiRenderer* m_imguiRenderer = nullptr;
 
     uint32_t m_currentFrame = 0;
     uint32_t m_pendingWidth = 0;
@@ -196,5 +197,8 @@ private:
     bool m_rtModeDirty = false;
     bool m_descriptorsDirty = true;
     bool m_framebufferResized = false;
+    bool m_minimized = false;
     bool m_wireframeMode = false;
 };
+
+} // namespace usd_vk
