@@ -1,0 +1,245 @@
+#pragma once
+
+#include "render/gi/gi_types.hpp"
+#include "render/gi/scene_gpu_bridge.hpp"
+#include "render/vulkan_buffer.hpp"
+
+#include <vulkan/vulkan.hpp>
+#include <vk_mem_alloc.h>
+#include <glm/glm.hpp>
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+class VulkanContext;
+
+namespace usd_vk {
+
+struct GpuImage {
+    vk::Image     image;
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    vk::ImageView view;
+    vk::Format    format     = vk::Format::eUndefined;
+    uint32_t      width      = 0;
+    uint32_t      height     = 0;
+    uint32_t      mipLevels  = 1;
+
+    bool valid() const {
+        return static_cast<bool>(image) && allocation != VK_NULL_HANDLE && static_cast<bool>(view);
+    }
+};
+
+/**
+ * @brief 6-Pass Hybrid Hardware-RT Lumen-Style Global Illumination Pipeline.
+ *
+ * Passes:
+ *  1. Deferred G-Buffer + Motion Vectors (`gbuffer.vert`, `gbuffer.frag`)
+ *  2. Hi-Z Min/Max Depth Pyramid (`gi/hiz_build.comp`)
+ *  3. World-Space Persistent Surface / Radiance Cache (`gi/surface_cache_update.comp`, RT)
+ *  4. Hybrid Direct OpenPBR + SSGI/SSR + Hardware RT Gather (`gi/lumen_gather.comp` / `_fallback.comp`)
+ *  5. Spatiotemporal Edge-Stopping Denoiser + Linear HDR Compose (`gi/lumen_denoise.comp`, `gi/lumen_atrous.comp`)
+ *  6. ACES / AgX / None Tonemapping to SRGB Swapchain (`tonemap.vert`, `tonemap.frag`)
+ */
+class LumenGIPipeline {
+public:
+    static constexpr uint32_t kMaxFramesInFlight = 2u;
+
+    LumenGIPipeline() = default;
+    ~LumenGIPipeline();
+
+    LumenGIPipeline(const LumenGIPipeline&) = delete;
+    LumenGIPipeline& operator=(const LumenGIPipeline&) = delete;
+
+    bool initialize(VulkanContext& context,
+                    vk::RenderPass swapchainRenderPass,
+                    vk::Extent2D extent);
+
+    void cleanup(VulkanContext& context);
+
+    bool resize(VulkanContext& context,
+                vk::RenderPass swapchainRenderPass,
+                vk::Extent2D extent);
+
+    bool isInitialized() const { return m_initialized; }
+
+    void resetTemporalHistory() { m_resetHistoryRequested = true; }
+    void requestClearSurfaceCache() { m_pendingClearSurfaceCache = true; }
+
+    /**
+     * @brief Update descriptor sets when scene buffers, textures, or TLAS changed.
+     */
+    void updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge);
+
+    /**
+     * @brief Record Passes 1..5 (G-Buffer, Hi-Z, Surface Cache, Gather, Denoise+Compose) before swapchain pass.
+     */
+    void recordPreSwapchainPasses(vk::CommandBuffer cmd,
+                                  VulkanContext& context,
+                                  uint32_t frameSlot,
+                                  const SceneGpuBridge& bridge,
+                                  const GpuFrameUniforms& frameUniforms,
+                                  const LumenGISettings& settings);
+
+    /**
+     * @brief Record Pass 6 (Tonemap fullscreen draw) inside the active swapchain render pass.
+     */
+    void recordTonemapPass(vk::CommandBuffer cmd,
+                           vk::Extent2D swapchainExtent,
+                           const LumenGISettings& settings);
+
+    /**
+     * @brief Read back the latest linear HDR display image (RGBA32F, pre-tonemap, zero ImGui overlay).
+     */
+    bool captureLinearHDR(VulkanContext& context,
+                          uint32_t& outWidth,
+                          uint32_t& outHeight,
+                          std::vector<float>& outRgbaFloat) const;
+
+    /**
+     * @brief Read back the latest display image tonemapped + IEC sRGB OETF encoded as RGBA8.
+     */
+    bool captureTonemappedRGBA8(VulkanContext& context,
+                                const LumenGISettings& settings,
+                                uint32_t& outWidth,
+                                uint32_t& outHeight,
+                                std::vector<uint8_t>& outRgba8) const;
+
+    bool saveScreenshotPNG(VulkanContext& context,
+                           const LumenGISettings& settings,
+                           const std::filesystem::path& outputPath) const;
+
+    bool saveScreenshotEXR(VulkanContext& context,
+                           const std::filesystem::path& outputPath) const;
+
+    uint32_t getAccumulatedFrameIndex() const { return m_frameCounter; }
+    vk::Extent2D getExtent() const { return m_extent; }
+
+private:
+    bool createSamplers(VulkanContext& context);
+    bool createSurfaceCacheBuffers(VulkanContext& context);
+    bool createFrameUniformBuffers(VulkanContext& context);
+    bool createDescriptorLayoutsAndPool(VulkanContext& context);
+    bool createScreenSizedResources(VulkanContext& context, vk::Extent2D extent);
+    void destroyScreenSizedResources(vk::Device device, VmaAllocator allocator);
+    bool createGBufferRenderPassAndFramebuffer(VulkanContext& context);
+    bool createPipelines(VulkanContext& context, vk::RenderPass swapchainRenderPass);
+    bool createTonemapPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass);
+    void destroyPipelines(vk::Device device);
+    void updateScreenDescriptorSets(vk::Device device);
+
+    bool createImage2D(VulkanContext& context,
+                       uint32_t width, uint32_t height, uint32_t mipLevels,
+                       vk::Format format,
+                       vk::ImageUsageFlags usage,
+                       vk::ImageAspectFlags aspect,
+                       GpuImage& outImage);
+    void destroyImage(vk::Device device, VmaAllocator allocator, GpuImage& img);
+
+    vk::ShaderModule loadComputeOrGraphicsShader(VulkanContext& context,
+                                                 const std::string& relGlslPath,
+                                                 const std::string& relSpvPath,
+                                                 bool isCompute,
+                                                 bool isVertex);
+
+    vk::Device    m_device;
+    VmaAllocator  m_allocator = VK_NULL_HANDLE;
+    vk::Extent2D  m_extent{0, 0};
+
+    // Samplers
+    vk::Sampler m_nearestSampler;
+    vk::Sampler m_linearSampler;
+
+    // G-Buffer (5 color + 1 depth)
+    GpuImage m_gWorldPosDepth;
+    GpuImage m_gNormalRough;
+    GpuImage m_gAlbedoMetal;
+    GpuImage m_gEmissiveMatId;
+    GpuImage m_gMotionGeoNorm;
+    GpuImage m_gDepth;
+    vk::RenderPass  m_gbufferRenderPass;
+    vk::Framebuffer m_gbufferFramebuffer;
+
+    // Hi-Z Depth Pyramid
+    GpuImage                   m_hizPyramid;
+    std::vector<vk::ImageView> m_hizMipViews;
+    uint32_t                   m_hizMipLevels = 1u;
+
+    // Lighting, Temporal History, À-Trous & Final HDR Display Images
+    GpuImage                 m_directEmissive;
+    GpuImage                 m_rawIndirectDiff;
+    GpuImage                 m_rawIndirectSpec;
+    std::array<GpuImage, 2>  m_accumDiff;
+    std::array<GpuImage, 2>  m_accumSpec;
+    std::array<GpuImage, 2>  m_historyGeo;
+    std::array<GpuImage, 2>  m_atrousDiff;
+    std::array<GpuImage, 2>  m_atrousSpec;
+    std::array<GpuImage, 2>  m_hdrDisplay;
+
+    // Persistent World-Space Surface / Radiance Cache SSBOs
+    VulkanBuffer                 m_cacheCells;
+    std::array<VulkanBuffer, 2>  m_cacheTotal;
+    std::array<VulkanBuffer, 2>  m_cacheIndirect;
+
+    // Per-frame-in-flight Uniform Buffers
+    std::array<UniformBuffer, kMaxFramesInFlight> m_frameUBOs;
+
+    // Descriptor Pool & Layouts
+    vk::DescriptorPool      m_descriptorPool;
+    vk::DescriptorSetLayout m_sceneSetLayout;
+    vk::DescriptorSetLayout m_hizSetLayout;
+    vk::DescriptorSetLayout m_cacheSetLayout;
+    vk::DescriptorSetLayout m_gatherRtSetLayout;
+    vk::DescriptorSetLayout m_gatherFallbackSetLayout;
+    vk::DescriptorSetLayout m_denoiseSetLayout;
+    vk::DescriptorSetLayout m_atrousSetLayout;
+    vk::DescriptorSetLayout m_tonemapSetLayout;
+
+    // Descriptor Sets
+    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_sceneSets;
+    std::vector<vk::DescriptorSet>                    m_hizSets;
+    std::array<vk::DescriptorSet, 2>                  m_cacheSets;
+    std::array<vk::DescriptorSet, 2>                  m_gatherRtSets;
+    std::array<vk::DescriptorSet, 2>                  m_gatherFallbackSets;
+    std::array<vk::DescriptorSet, 2>                  m_denoiseSets;
+    std::array<std::array<vk::DescriptorSet, 3>, 2>   m_atrousSets;
+    std::array<vk::DescriptorSet, 2>                  m_tonemapSets;
+
+    // Pipeline Layouts & Pipelines
+    vk::PipelineLayout m_gbufferPipelineLayout;
+    vk::Pipeline       m_gbufferPipeline;
+
+    vk::PipelineLayout m_hizPipelineLayout;
+    vk::Pipeline       m_hizPipeline;
+
+    vk::PipelineLayout m_cachePipelineLayout;
+    vk::Pipeline       m_cachePipeline;
+
+    vk::PipelineLayout m_gatherRtPipelineLayout;
+    vk::Pipeline       m_gatherRtPipeline;
+
+    vk::PipelineLayout m_gatherFallbackPipelineLayout;
+    vk::Pipeline       m_gatherFallbackPipeline;
+
+    vk::PipelineLayout m_denoisePipelineLayout;
+    vk::Pipeline       m_denoisePipeline;
+
+    vk::PipelineLayout m_atrousPipelineLayout;
+    vk::Pipeline       m_atrousPipeline;
+
+    vk::PipelineLayout m_tonemapPipelineLayout;
+    vk::Pipeline       m_tonemapPipeline;
+
+    // State
+    uint32_t m_frameCounter             = 0u;
+    uint32_t m_lastWrittenParity        = 0u;
+    bool     m_rtPipelinesCreated       = false;
+    bool     m_pendingClearSurfaceCache = true;
+    bool     m_resetHistoryRequested    = true;
+    bool     m_hasValidCaptureFrame     = false;
+    bool     m_initialized              = false;
+};
+
+} // namespace usd_vk

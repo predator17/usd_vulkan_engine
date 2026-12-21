@@ -3,6 +3,8 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <cctype>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -32,9 +34,19 @@ struct CliOptions {
     int width = 1280;
     int height = 720;
     uint64_t maxFrames = 0;
+    bool framesExplicitlySet = false;
     bool enableValidation = true;
     bool headless = false;
-    bool wireframe = false;
+    bool forceDisableRT = false;
+    bool pauseAnimation = false;
+    int cameraIndex = 0;
+    float exposure = 1.0f;
+    float startFrame = -1.0f;
+    usd_vk::RenderMode renderMode = usd_vk::RenderMode::LumenGI;
+    usd_vk::DebugView debugView = usd_vk::DebugView::Final;
+    usd_vk::TonemapMode tonemapMode = usd_vk::TonemapMode::ACES;
+    std::filesystem::path screenshotPath;
+    std::filesystem::path exrOutPath;
     bool showHelp = false;
 };
 
@@ -42,13 +54,31 @@ void printUsage(const char* programName) {
     std::cout
         << "Usage: " << programName << " [options] [path/to/scene.usda]\n\n"
         << "Options:\n"
-        << "  -h, --help            Show this help message and exit\n"
-        << "  --width <pixels>      Initial window width (default: 1280)\n"
-        << "  --height <pixels>     Initial window height (default: 720)\n"
-        << "  --headless            Create a hidden window for automated/headless runs\n"
-        << "  --frames <N>          Exit cleanly after rendering N frames (0 = unlimited)\n"
-        << "  --no-validation       Disable Vulkan validation layers\n"
-        << "  --wireframe           Start in wireframe display mode\n";
+        << "  -h, --help                Show this help message and exit\n"
+        << "  --width <pixels>          Initial window width (default: 1280)\n"
+        << "  --height <pixels>         Initial window height (default: 720)\n"
+        << "  --headless                Create a hidden window for automated/headless runs\n"
+        << "  --frames <N>              Exit cleanly after rendering N frames (0 = unlimited)\n"
+        << "  --no-validation           Disable Vulkan validation layers\n"
+        << "  --render-mode <mode>      lumen (default), openpbr, solid, wireframe\n"
+        << "  --debug-view <view>       final, albedo, normals, roughness_metallic, direct,\n"
+        << "                            indirect, reflections, surface_cache, motion\n"
+        << "  --tonemap <mode>          aces (default), agx, none\n"
+        << "  --no-rt                   Force-disable hardware ray tracing (run fallback GI)\n"
+        << "  --camera <index>          Select authored UsdGeomCamera by 0-based index\n"
+        << "  --exposure <value>        Linear exposure multiplier (default: 1.0)\n"
+        << "  --start-frame <frame>     Seek to animation frame on startup\n"
+        << "  --pause                   Start with animation paused\n"
+        << "  --screenshot <out.png>    Save tonemapped PNG screenshot after final frame\n"
+        << "  --exr-out <out.exr>       Save linear HDR EXR capture after final frame\n"
+        << "  --wireframe               Shortcut for --render-mode wireframe\n";
+}
+
+std::string toLowerCopy(std::string_view sv) {
+    std::string out(sv);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
 }
 
 bool parsePositiveInt(const char* arg, int& outValue) {
@@ -58,6 +88,19 @@ bool parsePositiveInt(const char* arg, int& outValue) {
     char* end = nullptr;
     const long val = std::strtol(arg, &end, 10);
     if (end == arg || *end != '\0' || val <= 0 || val > 16384) {
+        return false;
+    }
+    outValue = static_cast<int>(val);
+    return true;
+}
+
+bool parseNonNegativeInt(const char* arg, int& outValue) {
+    if (!arg || *arg == '\0') {
+        return false;
+    }
+    char* end = nullptr;
+    const long val = std::strtol(arg, &end, 10);
+    if (end == arg || *end != '\0' || val < 0 || val > 100000) {
         return false;
     }
     outValue = static_cast<int>(val);
@@ -77,6 +120,80 @@ bool parseNonNegativeUint64(const char* arg, uint64_t& outValue) {
     return true;
 }
 
+bool parseFloat(const char* arg, float& outValue) {
+    if (!arg || *arg == '\0') {
+        return false;
+    }
+    char* end = nullptr;
+    const float val = std::strtof(arg, &end);
+    if (end == arg || *end != '\0') {
+        return false;
+    }
+    outValue = val;
+    return true;
+}
+
+bool parseRenderMode(std::string_view raw, usd_vk::RenderMode& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "lumen" || s == "lumengi" || s == "lumen_gi" || s == "lumen-gi" || s == "hybrid" || s == "hybridgi") {
+        out = usd_vk::RenderMode::LumenGI;
+        return true;
+    }
+    if (s == "openpbr" || s == "pbr") {
+        out = usd_vk::RenderMode::OpenPBR;
+        return true;
+    }
+    if (s == "solid") {
+        out = usd_vk::RenderMode::Solid;
+        return true;
+    }
+    if (s == "wireframe" || s == "wire") {
+        out = usd_vk::RenderMode::Wireframe;
+        return true;
+    }
+    return false;
+}
+
+bool parseDebugView(std::string_view raw, usd_vk::DebugView& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "final") { out = usd_vk::DebugView::Final; return true; }
+    if (s == "albedo" || s == "basecolor") { out = usd_vk::DebugView::Albedo; return true; }
+    if (s == "normal" || s == "normals") { out = usd_vk::DebugView::Normals; return true; }
+    if (s == "roughness_metallic" || s == "roughness" || s == "metallic" || s == "rm") {
+        out = usd_vk::DebugView::RoughnessMetallic;
+        return true;
+    }
+    if (s == "direct" || s == "direct_lighting" || s == "directlighting") {
+        out = usd_vk::DebugView::DirectLighting;
+        return true;
+    }
+    if (s == "indirect" || s == "indirect_gi" || s == "indirectgi" || s == "gi") {
+        out = usd_vk::DebugView::IndirectGI;
+        return true;
+    }
+    if (s == "reflections" || s == "reflection" || s == "specular") {
+        out = usd_vk::DebugView::Reflections;
+        return true;
+    }
+    if (s == "surface_cache" || s == "surfacecache" || s == "cache") {
+        out = usd_vk::DebugView::SurfaceCache;
+        return true;
+    }
+    if (s == "motion" || s == "motion_vectors" || s == "motionvectors") {
+        out = usd_vk::DebugView::MotionVectors;
+        return true;
+    }
+    return false;
+}
+
+bool parseTonemapMode(std::string_view raw, usd_vk::TonemapMode& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "aces") { out = usd_vk::TonemapMode::ACES; return true; }
+    if (s == "agx") { out = usd_vk::TonemapMode::AgX; return true; }
+    if (s == "none" || s == "linear") { out = usd_vk::TonemapMode::None; return true; }
+    return false;
+}
+
 bool parseCliArgs(int argc, char* argv[], CliOptions& opts) {
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -87,8 +204,12 @@ bool parseCliArgs(int argc, char* argv[], CliOptions& opts) {
             opts.headless = true;
         } else if (arg == "--no-validation") {
             opts.enableValidation = false;
+        } else if (arg == "--no-rt") {
+            opts.forceDisableRT = true;
+        } else if (arg == "--pause") {
+            opts.pauseAnimation = true;
         } else if (arg == "--wireframe") {
-            opts.wireframe = true;
+            opts.renderMode = usd_vk::RenderMode::Wireframe;
         } else if (arg == "--width" && i + 1 < argc) {
             if (!parsePositiveInt(argv[++i], opts.width)) {
                 std::cerr << "Invalid --width value\n";
@@ -104,13 +225,55 @@ bool parseCliArgs(int argc, char* argv[], CliOptions& opts) {
                 std::cerr << "Invalid --frames value\n";
                 return false;
             }
+            opts.framesExplicitlySet = true;
+        } else if (arg == "--render-mode" && i + 1 < argc) {
+            if (!parseRenderMode(argv[++i], opts.renderMode)) {
+                std::cerr << "Invalid --render-mode value\n";
+                return false;
+            }
+        } else if (arg == "--debug-view" && i + 1 < argc) {
+            if (!parseDebugView(argv[++i], opts.debugView)) {
+                std::cerr << "Invalid --debug-view value\n";
+                return false;
+            }
+        } else if (arg == "--tonemap" && i + 1 < argc) {
+            if (!parseTonemapMode(argv[++i], opts.tonemapMode)) {
+                std::cerr << "Invalid --tonemap value\n";
+                return false;
+            }
+        } else if (arg == "--camera" && i + 1 < argc) {
+            if (!parseNonNegativeInt(argv[++i], opts.cameraIndex)) {
+                std::cerr << "Invalid --camera value\n";
+                return false;
+            }
+        } else if (arg == "--exposure" && i + 1 < argc) {
+            if (!parseFloat(argv[++i], opts.exposure) || opts.exposure <= 0.0f) {
+                std::cerr << "Invalid --exposure value\n";
+                return false;
+            }
+        } else if (arg == "--start-frame" && i + 1 < argc) {
+            if (!parseFloat(argv[++i], opts.startFrame)) {
+                std::cerr << "Invalid --start-frame value\n";
+                return false;
+            }
+        } else if (arg == "--screenshot" && i + 1 < argc) {
+            opts.screenshotPath = argv[++i];
+        } else if (arg == "--exr-out" && i + 1 < argc) {
+            opts.exrOutPath = argv[++i];
         } else if (!arg.empty() && arg[0] == '-') {
-            std::cerr << "Unknown option: " << arg << "\n";
+            std::cerr << "Unknown or incomplete option: " << arg << "\n";
             return false;
         } else {
             opts.assetPath = std::string(arg);
         }
     }
+
+    // If capturing in headless mode without explicit --frames, converge for 24 frames
+    if (opts.headless && !opts.framesExplicitlySet &&
+        (!opts.screenshotPath.empty() || !opts.exrOutPath.empty())) {
+        opts.maxFrames = 24;
+    }
+
     return true;
 }
 
@@ -171,7 +334,6 @@ std::string resolveAssetPath(const std::string& requestedPath, const char* argv0
         return requestedPath;
     }
 
-    // Default asset search order relative to CWD / executable / repo root
     const std::vector<std::filesystem::path> defaults = {
         std::filesystem::path("data") / "scenes" / "01_cornell_box_gi.usda",
         std::filesystem::path("data") / "spinning_cube.usda",
@@ -215,6 +377,18 @@ int main(int argc, char* argv[]) {
 
     Application app;
     app.setMaxFrames(opts.maxFrames);
+    app.setRenderMode(opts.renderMode);
+    app.setDebugView(opts.debugView);
+    app.setTonemapMode(opts.tonemapMode);
+    app.setForceDisableRT(opts.forceDisableRT);
+    app.setExposure(opts.exposure);
+    app.setRequestedCameraIndex(opts.cameraIndex);
+    if (!opts.screenshotPath.empty()) {
+        app.setScreenshotPath(opts.screenshotPath);
+    }
+    if (!opts.exrOutPath.empty()) {
+        app.setExrOutputPath(opts.exrOutPath);
+    }
 
     if (!app.initialize("USD Vulkan Engine",
                         opts.width,
@@ -225,23 +399,21 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    if (opts.wireframe) {
-        app.setWireframeMode(true);
-    }
-
     if (!app.loadScene(usdFile)) {
         SPDLOG_WARN("Failed to load USD file: {}", usdFile);
         SPDLOG_INFO("Usage: {} [options] <path/to/file.usda>", argv[0]);
     }
 
-    SPDLOG_INFO("Starting render loop...");
-    SPDLOG_INFO("Controls:");
-    SPDLOG_INFO("  ESC      - Exit");
-    SPDLOG_INFO("  Ctrl+O   - Open USD / MaterialX file");
-    SPDLOG_INFO("  SPACE    - Pause/Play animation");
-    SPDLOG_INFO("  LEFT     - Previous frame");
-    SPDLOG_INFO("  RIGHT    - Next frame");
+    if (opts.startFrame >= 0.0f) {
+        app.seekFrame(opts.startFrame);
+        if (!opts.pauseAnimation) {
+            app.setPlaying(true);
+        }
+    } else if (opts.pauseAnimation) {
+        app.setPlaying(false);
+    }
 
+    SPDLOG_INFO("Starting render loop...");
     app.run();
 
     if (g_receivedSignal != 0) {

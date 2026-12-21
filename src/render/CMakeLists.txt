@@ -13,6 +13,9 @@ set(RENDER_SOURCES
     shader_compiler.cpp
     texture_manager.cpp
     material_pipeline_cache.cpp
+    gi/accel_structure.cpp
+    gi/scene_gpu_bridge.cpp
+    gi/lumen_gi_pipeline.cpp
     renderer.cpp
 )
 
@@ -26,6 +29,10 @@ set(RENDER_HEADERS
     shader_compiler.hpp
     texture_manager.hpp
     material_pipeline_cache.hpp
+    gi/gi_types.hpp
+    gi/accel_structure.hpp
+    gi/scene_gpu_bridge.hpp
+    gi/lumen_gi_pipeline.hpp
     renderer.hpp
 )
 

@@ -3,8 +3,11 @@
 #include <GLFW/glfw3.h>
 #include <spdlog/spdlog.h>
 
+#include "render/gi/gi_types.hpp"
+
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -23,7 +26,8 @@ class ImGuiUI;
  * @brief Main application class for USD Vulkan Engine.
  *
  * Manages GLFW window lifecycle, Vulkan context/renderer ownership,
- * Dear ImGui integration, input handling, and deterministic shutdown.
+ * authored USD camera selection, Dear ImGui integration, input handling,
+ * headless screenshot/EXR capture, and deterministic shutdown.
  */
 class Application {
 public:
@@ -87,9 +91,23 @@ public:
     Scene* getScene() const { return m_scene.get(); }
     Camera* getCamera() const { return m_camera.get(); }
 
-    // Frame cap (0 = unlimited; useful for automated smoke runs)
+    // Frame cap (0 = unlimited; useful for automated/headless runs)
     void setMaxFrames(uint64_t maxFrames) { m_maxFrames = maxFrames; }
     uint64_t getMaxFrames() const { return m_maxFrames; }
+
+    // Headless / CLI Capture Outputs
+    void setScreenshotPath(const std::filesystem::path& path) { m_screenshotPath = path; }
+    void setExrOutputPath(const std::filesystem::path& path) { m_exrOutputPath = path; }
+
+    // Render / GI / Camera Configuration (callable before or after initialize/loadScene)
+    void setRenderMode(usd_vk::RenderMode mode);
+    void setDebugView(usd_vk::DebugView view);
+    void setTonemapMode(usd_vk::TonemapMode mode);
+    void setForceDisableRT(bool disable);
+    void setExposure(float exposure);
+    void setRequestedCameraIndex(int index);
+    bool selectSceneCamera(int index);
+    void resetCameraToSceneDefault();
 
     // Timing
     float getDeltaTime() const { return m_deltaTime; }
@@ -106,6 +124,9 @@ public:
 
     void setLoop(bool loop) { m_loop = loop; }
     bool isLoop() const { return m_loop; }
+
+    void setPlaying(bool playing) { m_playing = playing; }
+    bool isPlaying() const { return m_playing; }
 
     void togglePlayback();
     void seekFrame(float frame);
@@ -131,6 +152,7 @@ private:
     void mainLoop();
     void handleInput();
     void setupUICallbacks();
+    void refreshSceneUIState();
 
     static_assert(std::atomic<bool>::is_always_lock_free,
                   "std::atomic<bool> must be lock-free for async-signal-safe shutdown");
@@ -154,6 +176,15 @@ private:
 
     std::atomic<bool> m_running{false};
     bool m_initialized = false;
+
+    // Pending / active GI settings & camera selection
+    usd_vk::LumenGISettings m_initialGISettings{};
+    int m_requestedCameraIndex = 0;
+    int m_activeCameraIndex = -1;
+
+    // Output capture paths
+    std::filesystem::path m_screenshotPath;
+    std::filesystem::path m_exrOutputPath;
 
     // Timing & playback
     float m_deltaTime = 0.0f;

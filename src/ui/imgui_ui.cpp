@@ -15,24 +15,36 @@ namespace {
 
 const char* renderModeName(RenderMode mode) {
     switch (mode) {
-        case RenderMode::Solid: return "Solid";
+        case RenderMode::Solid:     return "Solid";
         case RenderMode::Wireframe: return "Wireframe";
-        case RenderMode::OpenPBR: return "OpenPBR (MaterialX)";
-        case RenderMode::HybridGI: return "Hybrid RT GI";
+        case RenderMode::OpenPBR:   return "OpenPBR (Direct + Env)";
+        case RenderMode::LumenGI:   return "Lumen GI (Hybrid RT)";
     }
-    return "Solid";
+    return "Lumen GI (Hybrid RT)";
 }
 
 const char* debugViewName(DebugView view) {
     switch (view) {
-        case DebugView::Final: return "Final";
-        case DebugView::Albedo: return "Albedo";
-        case DebugView::Normals: return "Normals";
+        case DebugView::Final:             return "Final";
+        case DebugView::Albedo:            return "Albedo";
+        case DebugView::Normals:           return "Normals";
         case DebugView::RoughnessMetallic: return "Roughness / Metallic";
-        case DebugView::DirectLighting: return "Direct Lighting";
-        case DebugView::IndirectGI: return "Indirect GI";
+        case DebugView::DirectLighting:    return "Direct Lighting";
+        case DebugView::IndirectGI:        return "Indirect GI";
+        case DebugView::Reflections:       return "Reflections";
+        case DebugView::SurfaceCache:      return "Surface Cache";
+        case DebugView::MotionVectors:     return "Motion Vectors";
     }
     return "Final";
+}
+
+const char* tonemapModeName(TonemapMode mode) {
+    switch (mode) {
+        case TonemapMode::ACES: return "ACES Filmic";
+        case TonemapMode::AgX:  return "AgX";
+        case TonemapMode::None: return "None (Linear)";
+    }
+    return "ACES Filmic";
 }
 
 constexpr const char* kUsdFileDialogKey = "ChooseUSDFile";
@@ -48,15 +60,38 @@ ImGuiUI::ImGuiUI() {
 void ImGuiUI::setWireframeMode(bool wireframe) {
     m_wireframeMode = wireframe;
     if (wireframe) {
-        m_renderMode = RenderMode::Wireframe;
-    } else if (m_renderMode == RenderMode::Wireframe) {
-        m_renderMode = RenderMode::Solid;
+        if (m_giSettings.renderMode != RenderMode::Wireframe) {
+            m_prevNonWireframeMode = m_giSettings.renderMode;
+        }
+        m_giSettings.renderMode = RenderMode::Wireframe;
+    } else if (m_giSettings.renderMode == RenderMode::Wireframe) {
+        m_giSettings.renderMode = m_prevNonWireframeMode;
     }
 }
 
 void ImGuiUI::setRenderMode(RenderMode mode) {
-    m_renderMode = mode;
+    m_giSettings.renderMode = mode;
+    if (mode != RenderMode::Wireframe) {
+        m_prevNonWireframeMode = mode;
+    }
     m_wireframeMode = (mode == RenderMode::Wireframe);
+}
+
+void ImGuiUI::setGISettings(const LumenGISettings& settings) {
+    m_giSettings = settings;
+    if (settings.renderMode != RenderMode::Wireframe) {
+        m_prevNonWireframeMode = settings.renderMode;
+    }
+    m_wireframeMode = (settings.renderMode == RenderMode::Wireframe);
+}
+
+void ImGuiUI::setSceneCameras(const std::vector<std::string>& cameraNames, int activeIndex) {
+    m_cameraNames = cameraNames;
+    m_activeCameraIndex = activeIndex;
+}
+
+void ImGuiUI::setVariantSets(const std::vector<VariantSetUIInfo>& variantSets) {
+    m_variantSets = variantSets;
 }
 
 void ImGuiUI::setCurrentFile(const std::string& file) {
@@ -82,6 +117,9 @@ void ImGuiUI::copyPathToBuffer(const std::string& path) {
 void ImGuiUI::render() {
     renderMainMenuBar();
     renderPlaybackControls();
+    if (m_showGIControls) {
+        renderGIControls();
+    }
     if (m_showStats) {
         renderStats();
     }
@@ -110,7 +148,8 @@ void ImGuiUI::renderMainMenuBar() {
 
     if (ImGui::BeginMenu("View")) {
         ImGui::Checkbox("Show Stats", &m_showStats);
-        if (ImGui::MenuItem("Reset Camera")) {
+        ImGui::Checkbox("Lumen GI Controls", &m_showGIControls);
+        if (ImGui::MenuItem("Reset / Frame Camera")) {
             if (m_resetCameraCallback) {
                 m_resetCameraCallback();
             }
@@ -124,23 +163,19 @@ void ImGuiUI::renderMainMenuBar() {
                 m_wireframeCallback(m_wireframeMode);
             }
             if (m_renderModeCallback) {
-                m_renderModeCallback(m_renderMode);
+                m_renderModeCallback(m_giSettings.renderMode);
             }
         }
 
         if (ImGui::BeginMenu("Render Mode")) {
             const RenderMode modes[] = {
+                RenderMode::LumenGI,
+                RenderMode::OpenPBR,
                 RenderMode::Solid,
                 RenderMode::Wireframe,
-                RenderMode::OpenPBR,
-                RenderMode::HybridGI,
             };
             for (RenderMode mode : modes) {
-                const bool disabled = (mode == RenderMode::HybridGI && !m_rayTracingSupported);
-                if (disabled) {
-                    ImGui::BeginDisabled();
-                }
-                const bool selected = (m_renderMode == mode);
+                const bool selected = (m_giSettings.renderMode == mode);
                 if (ImGui::MenuItem(renderModeName(mode), nullptr, selected)) {
                     const bool prevWireframe = m_wireframeMode;
                     setRenderMode(mode);
@@ -148,11 +183,8 @@ void ImGuiUI::renderMainMenuBar() {
                         m_wireframeCallback(m_wireframeMode);
                     }
                     if (m_renderModeCallback) {
-                        m_renderModeCallback(m_renderMode);
+                        m_renderModeCallback(m_giSettings.renderMode);
                     }
-                }
-                if (disabled) {
-                    ImGui::EndDisabled();
                 }
             }
             ImGui::EndMenu();
@@ -166,14 +198,67 @@ void ImGuiUI::renderMainMenuBar() {
                 DebugView::RoughnessMetallic,
                 DebugView::DirectLighting,
                 DebugView::IndirectGI,
+                DebugView::Reflections,
+                DebugView::SurfaceCache,
+                DebugView::MotionVectors,
             };
             for (DebugView view : views) {
-                const bool selected = (m_debugView == view);
+                const bool selected = (m_giSettings.debugView == view);
                 if (ImGui::MenuItem(debugViewName(view), nullptr, selected)) {
-                    m_debugView = view;
+                    m_giSettings.debugView = view;
                     if (m_debugViewCallback) {
-                        m_debugViewCallback(m_debugView);
+                        m_debugViewCallback(m_giSettings.debugView);
                     }
+                }
+            }
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("Tonemapper")) {
+            const TonemapMode modes[] = {
+                TonemapMode::ACES,
+                TonemapMode::AgX,
+                TonemapMode::None,
+            };
+            for (TonemapMode mode : modes) {
+                const bool selected = (m_giSettings.tonemapMode == mode);
+                if (ImGui::MenuItem(tonemapModeName(mode), nullptr, selected)) {
+                    m_giSettings.tonemapMode = mode;
+                    if (m_tonemapModeCallback) {
+                        m_tonemapModeCallback(m_giSettings.tonemapMode);
+                    }
+                }
+            }
+            ImGui::EndMenu();
+        }
+
+        if (!m_cameraNames.empty() && ImGui::BeginMenu("Scene Cameras")) {
+            for (int i = 0; i < static_cast<int>(m_cameraNames.size()); ++i) {
+                const bool selected = (m_activeCameraIndex == i);
+                if (ImGui::MenuItem(m_cameraNames[static_cast<size_t>(i)].c_str(), nullptr, selected)) {
+                    m_activeCameraIndex = i;
+                    if (m_cameraSelectCallback) {
+                        m_cameraSelectCallback(i);
+                    }
+                }
+            }
+            ImGui::EndMenu();
+        }
+
+        if (!m_variantSets.empty() && ImGui::BeginMenu("USD Variants")) {
+            for (auto& vs : m_variantSets) {
+                const std::string label = vs.primPath + " : " + vs.variantSetName;
+                if (ImGui::BeginMenu(label.c_str())) {
+                    for (const auto& variant : vs.variants) {
+                        const bool selected = (vs.currentSelection == variant);
+                        if (ImGui::MenuItem(variant.c_str(), nullptr, selected)) {
+                            vs.currentSelection = variant;
+                            if (m_variantSelectCallback) {
+                                m_variantSelectCallback(vs.primPath, vs.variantSetName, variant);
+                            }
+                        }
+                    }
+                    ImGui::EndMenu();
                 }
             }
             ImGui::EndMenu();
@@ -190,6 +275,71 @@ void ImGuiUI::renderMainMenuBar() {
     }
 
     ImGui::EndMainMenuBar();
+}
+
+void ImGuiUI::renderGIControls() {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 320.0f, viewport->WorkPos.y + 32.0f),
+        ImGuiCond_FirstUseEver
+    );
+    ImGui::SetNextWindowSize(ImVec2(310.0f, 320.0f), ImGuiCond_FirstUseEver);
+
+    if (ImGui::Begin("Lumen GI Controls", &m_showGIControls)) {
+        bool changed = false;
+
+        if (!m_rayTracingSupported) {
+            ImGui::BeginDisabled();
+        }
+        bool useRT = !m_giSettings.forceDisableRT;
+        if (ImGui::Checkbox("Hardware Ray Tracing", &useRT)) {
+            m_giSettings.forceDisableRT = !useRT;
+            changed = true;
+        }
+        if (!m_rayTracingSupported) {
+            ImGui::EndDisabled();
+        }
+
+        if (ImGui::Checkbox("Screen-Space GI / SSR", &m_giSettings.enableSSGI)) {
+            changed = true;
+        }
+        if (ImGui::Checkbox("World Surface Cache", &m_giSettings.enableSurfaceCache)) {
+            changed = true;
+        }
+        if (ImGui::Checkbox("Spatiotemporal Denoiser", &m_giSettings.enableDenoise)) {
+            changed = true;
+        }
+
+        ImGui::Separator();
+
+        if (ImGui::SliderFloat("Exposure", &m_giSettings.exposure, 0.1f, 4.0f, "%.2f")) {
+            changed = true;
+        }
+        if (ImGui::SliderFloat("GI Intensity", &m_giSettings.giIntensity, 0.0f, 3.0f, "%.2f")) {
+            changed = true;
+        }
+
+        int bounces = static_cast<int>(m_giSettings.giBounceCount);
+        if (ImGui::SliderInt("GI Bounces", &bounces, 0, 4)) {
+            m_giSettings.giBounceCount = static_cast<uint32_t>(bounces);
+            changed = true;
+        }
+
+        int rpp = static_cast<int>(m_giSettings.raysPerPixel);
+        if (ImGui::SliderInt("Rays / Pixel", &rpp, 1, 4)) {
+            m_giSettings.raysPerPixel = static_cast<uint32_t>(rpp);
+            changed = true;
+        }
+
+        if (ImGui::SliderFloat("Temporal Alpha", &m_giSettings.temporalBlendAlpha, 0.02f, 0.50f, "%.2f")) {
+            changed = true;
+        }
+
+        if (changed && m_giSettingsCallback) {
+            m_giSettingsCallback(m_giSettings);
+        }
+    }
+    ImGui::End();
 }
 
 void ImGuiUI::renderFileLoader() {
@@ -261,7 +411,6 @@ void ImGuiUI::renderFileLoader() {
     }
     ImGui::End();
 
-    // Render ImGuiFileDialog properly: check Display() -> IsOk() -> Close()
     if (IGFD::FileDialog::Instance()->Display(kUsdFileDialogKey,
                                               ImGuiWindowFlags_NoCollapse,
                                               ImVec2(640.0f, 420.0f))) {
@@ -382,32 +531,42 @@ void ImGuiUI::renderStats() {
         ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 32.0f),
         ImGuiCond_FirstUseEver
     );
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 190.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(305.0f, 255.0f), ImGuiCond_FirstUseEver);
 
     const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoResize |
                                          ImGuiWindowFlags_NoScrollbar |
                                          ImGuiWindowFlags_NoCollapse;
 
     if (ImGui::Begin("Stats", &m_showStats, windowFlags)) {
-        ImGui::Text("USD Vulkan Engine");
+        ImGui::Text("USD Vulkan Engine (OpenPBR + Lumen GI)");
         ImGui::Separator();
-        ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
-        ImGui::Text("Frame: %.1f / %.1f", m_currentFrame, m_endFrame);
-        ImGui::Text("Status: %s (%.2fx%s)",
-                    m_playing ? "Playing" : "Paused",
-                    m_playbackSpeed,
-                    m_loop ? ", Loop" : "");
-        ImGui::Text("Mode: %s", renderModeName(m_renderMode));
-        if (m_debugView != DebugView::Final) {
-            ImGui::Text("Debug: %s", debugViewName(m_debugView));
+        ImGui::Text("FPS: %.1f (GI Frame %u)", ImGui::GetIO().Framerate, m_giStats.frameIndex);
+        ImGui::Text("Anim: %.1f / %.1f (%s)",
+                    m_currentFrame, m_endFrame,
+                    m_playing ? "Playing" : "Paused");
+        ImGui::Text("Mode: %s", renderModeName(m_giSettings.renderMode));
+        ImGui::Text("Tonemap: %s (Exp %.2f)",
+                    tonemapModeName(m_giSettings.tonemapMode), m_giSettings.exposure);
+        if (m_giSettings.debugView != DebugView::Final) {
+            ImGui::Text("Debug: %s", debugViewName(m_giSettings.debugView));
         }
-        ImGui::Text("Hardware RT: %s", m_rayTracingSupported ? "Available" : "Unavailable");
+
+        const char* rtLabel = !m_rayTracingSupported ? "Unavailable"
+                                                     : (m_giStats.rtActive ? "Active (RTX)" : "Fallback (Disabled)");
+        ImGui::Text("Hardware RT: %s", rtLabel);
+        ImGui::Separator();
+        ImGui::Text("Scene: %u protos, %u insts, %u lights",
+                    m_giStats.prototypeCount, m_giStats.instanceCount, m_giStats.lightCount);
+        ImGui::Text("Materials: %u (%u procedural MtlX)",
+                    m_giStats.materialCount, m_giStats.proceduralMaterialCount);
+        ImGui::Text("BLAS: %u | Cache Cell: %.3fm",
+                    m_giStats.blasCount, m_giStats.surfaceCacheCellSize);
 
         if (!m_currentFile.empty()) {
             ImGui::Separator();
             std::string shortFile = m_currentFile;
-            if (shortFile.length() > 32) {
-                shortFile = "..." + shortFile.substr(shortFile.length() - 29);
+            if (shortFile.length() > 34) {
+                shortFile = "..." + shortFile.substr(shortFile.length() - 31);
             }
             ImGui::Text("Asset: %s", shortFile.c_str());
         }

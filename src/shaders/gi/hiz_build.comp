@@ -1,0 +1,36 @@
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D srcDepthTex;
+layout(set = 0, binding = 1, rg32f) readonly uniform image2D srcMipImg;
+layout(set = 0, binding = 2, rg32f) writeonly uniform image2D dstMipImg;
+
+layout(push_constant) uniform HiZPush {
+    ivec4 params; // x = dstWidth, y = dstHeight, z = mipLevel, w = srcWidth
+    ivec4 srcDim; // x = srcWidth, y = srcHeight, z = 0, w = 0
+} push;
+
+void main() {
+    ivec2 dstCoord = ivec2(gl_GlobalInvocationID.xy);
+    if (dstCoord.x >= push.params.x || dstCoord.y >= push.params.y) {
+        return;
+    }
+
+    if (push.params.z == 0) {
+        float d = texelFetch(srcDepthTex, dstCoord, 0).r;
+        imageStore(dstMipImg, dstCoord, vec4(d, d, 0.0, 0.0));
+        return;
+    }
+
+    ivec2 srcMax = max(push.srcDim.xy - ivec2(1), ivec2(0));
+    ivec2 base   = dstCoord * 2;
+    vec2 d00 = imageLoad(srcMipImg, clamp(base + ivec2(0, 0), ivec2(0), srcMax)).rg;
+    vec2 d10 = imageLoad(srcMipImg, clamp(base + ivec2(1, 0), ivec2(0), srcMax)).rg;
+    vec2 d01 = imageLoad(srcMipImg, clamp(base + ivec2(0, 1), ivec2(0), srcMax)).rg;
+    vec2 d11 = imageLoad(srcMipImg, clamp(base + ivec2(1, 1), ivec2(0), srcMax)).rg;
+
+    float minD = min(min(d00.x, d10.x), min(d01.x, d11.x));
+    float maxD = max(max(d00.y, d10.y), max(d01.y, d11.y));
+    imageStore(dstMipImg, dstCoord, vec4(minD, maxD, 0.0, 0.0));
+}

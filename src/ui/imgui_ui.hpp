@@ -1,5 +1,7 @@
 #pragma once
 
+#include "render/gi/gi_types.hpp"
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -7,27 +9,19 @@
 
 namespace usd_vk {
 
-enum class RenderMode : uint8_t {
-    Solid = 0,
-    Wireframe,
-    OpenPBR,
-    HybridGI,
-};
-
-enum class DebugView : uint8_t {
-    Final = 0,
-    Albedo,
-    Normals,
-    RoughnessMetallic,
-    DirectLighting,
-    IndirectGI,
+struct VariantSetUIInfo {
+    std::string primPath;
+    std::string variantSetName;
+    std::vector<std::string> variants;
+    std::string currentSelection;
 };
 
 /**
  * @brief Main UI for USD Vulkan Engine.
  *
  * Provides menu bar, USD/MaterialX file loader, playback controls,
- * rendering/GI debug controls, and viewport stats overlay.
+ * Lumen GI / OpenPBR / Tonemapping controls, scene camera & USD variant selectors,
+ * and viewport telemetry stats overlay.
  */
 class ImGuiUI {
 public:
@@ -41,6 +35,10 @@ public:
     using WireframeCallback = std::function<void(bool)>;
     using RenderModeCallback = std::function<void(RenderMode)>;
     using DebugViewCallback = std::function<void(DebugView)>;
+    using TonemapModeCallback = std::function<void(TonemapMode)>;
+    using GISettingsCallback = std::function<void(const LumenGISettings&)>;
+    using CameraSelectCallback = std::function<void(int)>;
+    using VariantSelectCallback = std::function<void(const std::string&, const std::string&, const std::string&)>;
     using ResetCameraCallback = std::function<void()>;
 
     ImGuiUI();
@@ -57,6 +55,10 @@ public:
     void setWireframeCallback(WireframeCallback cb) { m_wireframeCallback = std::move(cb); }
     void setRenderModeCallback(RenderModeCallback cb) { m_renderModeCallback = std::move(cb); }
     void setDebugViewCallback(DebugViewCallback cb) { m_debugViewCallback = std::move(cb); }
+    void setTonemapModeCallback(TonemapModeCallback cb) { m_tonemapModeCallback = std::move(cb); }
+    void setGISettingsCallback(GISettingsCallback cb) { m_giSettingsCallback = std::move(cb); }
+    void setCameraSelectCallback(CameraSelectCallback cb) { m_cameraSelectCallback = std::move(cb); }
+    void setVariantSelectCallback(VariantSelectCallback cb) { m_variantSelectCallback = std::move(cb); }
     void setResetCameraCallback(ResetCameraCallback cb) { m_resetCameraCallback = std::move(cb); }
 
     // Rendering / GI state
@@ -64,13 +66,25 @@ public:
     bool isWireframeMode() const { return m_wireframeMode; }
 
     void setRenderMode(RenderMode mode);
-    RenderMode getRenderMode() const { return m_renderMode; }
+    RenderMode getRenderMode() const { return m_giSettings.renderMode; }
 
-    void setDebugView(DebugView view) { m_debugView = view; }
-    DebugView getDebugView() const { return m_debugView; }
+    void setDebugView(DebugView view) { m_giSettings.debugView = view; }
+    DebugView getDebugView() const { return m_giSettings.debugView; }
+
+    void setTonemapMode(TonemapMode mode) { m_giSettings.tonemapMode = mode; }
+    TonemapMode getTonemapMode() const { return m_giSettings.tonemapMode; }
+
+    void setGISettings(const LumenGISettings& settings);
+    const LumenGISettings& getGISettings() const { return m_giSettings; }
+
+    void setGIStats(const LumenGIStats& stats) { m_giStats = stats; }
 
     void setRayTracingSupported(bool supported) { m_rayTracingSupported = supported; }
     bool isRayTracingSupported() const { return m_rayTracingSupported; }
+
+    // Scene cameras & USD variants
+    void setSceneCameras(const std::vector<std::string>& cameraNames, int activeIndex);
+    void setVariantSets(const std::vector<VariantSetUIInfo>& variantSets);
 
     // Playback state
     void setPlaying(bool playing) { m_playing = playing; }
@@ -103,10 +117,12 @@ public:
     void renderMainMenuBar();
     void renderFileLoader();
     void renderPlaybackControls();
+    void renderGIControls();
     void renderStats();
 
     void showFileLoader() { m_showFileLoader = true; }
     void showStats(bool show) { m_showStats = show; }
+    void showGIControls(bool show) { m_showGIControls = show; }
 
 private:
     void copyPathToBuffer(const std::string& path);
@@ -122,6 +138,10 @@ private:
     WireframeCallback m_wireframeCallback;
     RenderModeCallback m_renderModeCallback;
     DebugViewCallback m_debugViewCallback;
+    TonemapModeCallback m_tonemapModeCallback;
+    GISettingsCallback m_giSettingsCallback;
+    CameraSelectCallback m_cameraSelectCallback;
+    VariantSelectCallback m_variantSelectCallback;
     ResetCameraCallback m_resetCameraCallback;
 
     // Playback & display state
@@ -129,8 +149,9 @@ private:
     bool m_loop = true;
     float m_playbackSpeed = 1.0f;
     bool m_wireframeMode = false;
-    RenderMode m_renderMode = RenderMode::Solid;
-    DebugView m_debugView = DebugView::Final;
+    LumenGISettings m_giSettings{};
+    LumenGIStats m_giStats{};
+    RenderMode m_prevNonWireframeMode = RenderMode::LumenGI;
     bool m_rayTracingSupported = false;
     float m_currentFrame = 0.0f;
     float m_startFrame = 0.0f;
@@ -138,9 +159,15 @@ private:
     std::string m_currentFile;
     std::vector<std::string> m_recentFiles;
 
+    // Scene cameras & USD variant sets
+    std::vector<std::string> m_cameraNames;
+    int m_activeCameraIndex = -1;
+    std::vector<VariantSetUIInfo> m_variantSets;
+
     // Window visibility
     bool m_showFileLoader = false;
     bool m_showStats = true;
+    bool m_showGIControls = false;
 
     // File path input buffer (always null-terminated)
     char m_filePathBuffer[512] = "";

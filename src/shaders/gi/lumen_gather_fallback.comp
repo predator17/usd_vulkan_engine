@@ -1,0 +1,184 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#define GI_USE_RAY_QUERY 0
+#include "gi/gi_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Set 0: Global Scene Resources (NO RT acceleration structure bindings!)
+layout(set = 0, binding = 0) uniform FrameUBO { GpuFrameUniforms ubo; };
+layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer   { GpuOpenPBRMaterial materials[]; };
+layout(std430, set = 0, binding = 2) readonly buffer LightBuffer      { GpuLight lights[]; };
+layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer   { GpuInstanceData instances[]; };
+layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer { GpuSubMeshRef subMeshRefs[]; };
+layout(set = 0, binding = 5) uniform sampler2D bindlessTextures[256];
+
+// Set 1: Non-RT Fallback Gather Pass Resources (SSGI + Analytical OpenPBR Direct + Dome/Sky IBL)
+layout(set = 1, binding = 1) uniform sampler2D gWorldPosDepth;
+layout(set = 1, binding = 2) uniform sampler2D gNormalRough;
+layout(set = 1, binding = 3) uniform sampler2D gAlbedoMetal;
+layout(set = 1, binding = 4) uniform sampler2D gEmissiveMatId;
+layout(set = 1, binding = 5) uniform sampler2D gMotionGeoNorm;
+layout(set = 1, binding = 6) uniform sampler2D hizPyramid;
+layout(set = 1, binding = 7) uniform sampler2D prevLitHdr;
+layout(set = 1, binding = 11, rgba16f) writeonly uniform image2D outDirectEmissive;
+layout(set = 1, binding = 12, rgba16f) writeonly uniform image2D outIndirectDiffuse;
+layout(set = 1, binding = 13, rgba16f) writeonly uniform image2D outIndirectSpecular;
+
+#include "gi/gi_rt_helpers.glsl"
+
+bool traceScreenSpaceFallback(vec3 worldOrigin, vec3 rayDir, out vec3 outRadiance) {
+    outRadiance = vec3(0.0);
+    if ((ubo.flags.z & FRAME_FLAG_SSGI_ENABLED) == 0u ||
+        (ubo.flags.z & FRAME_FLAG_RESET_HISTORY) != 0u ||
+        ubo.counts.w == 0u) {
+        return false;
+    }
+    const int kSteps = 16;
+    for (int s = 1; s <= kSteps; ++s) {
+        float t = 0.05 + 3.0 * (float(s * s) / float(kSteps * kSteps));
+        vec3 sampleP = worldOrigin + rayDir * t;
+        vec4 clipP   = ubo.prevViewProj * vec4(sampleP, 1.0);
+        if (clipP.w <= 1e-4) {
+            return false;
+        }
+        vec3 ndc = clipP.xyz / clipP.w;
+        vec2 uv  = ndc.xy * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.015))) || any(greaterThan(uv, vec2(0.985))) || ndc.z <= 0.0 || ndc.z >= 0.9999) {
+            return false;
+        }
+        vec2 hizDepth = textureLod(hizPyramid, uv, 1.0).rg;
+        if (ndc.z >= hizDepth.x && ndc.z <= hizDepth.y + 0.005) {
+            vec4 gWp = textureLod(gWorldPosDepth, uv, 0.0);
+            if (gWp.w > 0.0 && length(gWp.xyz - sampleP) < 0.12) {
+                outRadiance = sanitizeColor(textureLod(prevLitHdr, uv, 0.0).rgb);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 res = ivec2(ubo.viewportParams.xy);
+    if (px.x >= res.x || px.y >= res.y) {
+        return;
+    }
+
+    vec2 uv = (vec2(px) + 0.5) * ubo.viewportParams.zw;
+    vec4 wpDepth = texelFetch(gWorldPosDepth, px, 0);
+
+    if (wpDepth.w <= 0.0) {
+        vec4 ndc = vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+        vec4 viewDir4 = ubo.invProj * ndc;
+        vec3 worldDir = normalize((ubo.invView * vec4(normalize(viewDir4.xyz / max(viewDir4.w, 1e-5)), 0.0)).xyz);
+        vec3 sky = evalEnvironmentRadiance(worldDir);
+        imageStore(outDirectEmissive, px, vec4(sky, 1.0));
+        imageStore(outIndirectDiffuse, px, vec4(0.0));
+        imageStore(outIndirectSpecular, px, vec4(0.0));
+        return;
+    }
+
+    vec4 nRough = texelFetch(gNormalRough, px, 0);
+    vec4 albMet = texelFetch(gAlbedoMetal, px, 0);
+    vec4 emMat  = texelFetch(gEmissiveMatId, px, 0);
+    vec4 motGeo = texelFetch(gMotionGeoNorm, px, 0);
+
+    uint matIdRaw = floatBitsToUint(emMat.a);
+    uint matCount = max(ubo.counts.y, 1u);
+    uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
+
+    GpuOpenPBRMaterial mat = materials[matIdx];
+    mat.baseColorWeight.rgb           = albMet.rgb;
+    mat.baseRoughMetalSpecWeightIor.y = albMet.a;
+    mat.specularColorRoughness.a      = nRough.w;
+
+    vec3 P    = wpDepth.xyz;
+    vec3 N    = normalize(nRough.xyz);
+    vec3 geoN = octDecodeNormal(motGeo.zw);
+    vec3 V    = normalize(ubo.cameraPosTime.xyz - P);
+    if (dot(N, V) < 0.0) {
+        N = -N;
+    }
+    vec3 T, B;
+    openpbrBuildONB(N, T, B);
+
+    uint rng = initRng(uvec2(px), ubo.counts.w, 211u);
+    uint renderMode = ubo.flags.x;
+
+    if (renderMode == RENDER_MODE_SOLID) {
+        vec3 keyDir = normalize(vec3(0.55, 0.80, 0.45));
+        float ndl = max(dot(N, keyDir), 0.0);
+        float hemi = 0.25 + 0.25 * (N.y * 0.5 + 0.5);
+        vec3 col = albMet.rgb * (hemi + ndl * 0.85) + emMat.rgb;
+        imageStore(outDirectEmissive, px, vec4(sanitizeColor(col), 1.0));
+        imageStore(outIndirectDiffuse, px, vec4(0.0));
+        imageStore(outIndirectSpecular, px, vec4(0.0));
+        return;
+    }
+
+    // Analytical OpenPBR direct lighting (unshadowed in non-RT fallback) + HDR emission
+    vec3 directEmissive = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, rng) + emMat.rgb);
+
+    // Screen-Space SSGI diffuse bounce + analytical hemisphere/Dome sky fallback
+    vec3 ssgiIrrad = vec3(0.0);
+    vec3 rayOrig = P + geoN * 0.01;
+    const int kRays = 2;
+    for (int r = 0; r < kRays; ++r) {
+        vec3 L = sampleCosineHemisphere(nextFloat2(rng), N);
+        vec3 rad = vec3(0.0);
+        if (!traceScreenSpaceFallback(rayOrig, L, rad)) {
+            rad = evalEnvironmentRadiance(L);
+            if (length(rad) < 1e-4) {
+                rad = vec3(0.04, 0.042, 0.045) * (0.5 + 0.5 * L.y);
+            }
+        }
+        ssgiIrrad += rad;
+    }
+    ssgiIrrad = (ssgiIrrad / float(kRays)) * OPENPBR_PI;
+
+    // Screen-Space SSR + analytical Fresnel/Coat/Thin-Film/Fuzz environment IBL
+    float NdotV      = max(dot(N, V), 1e-4);
+    float metalness  = albMet.a;
+    float specWeight = clamp(mat.baseRoughMetalSpecWeightIor.z, 0.0, 1.0);
+    float specIor    = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
+    float coatWeight = clamp(mat.coatColorWeight.a, 0.0, 1.0);
+    float coatIor    = max(mat.coatRoughIorDarkAniso.y, 1.0);
+    float fuzzWeight = clamp(mat.fuzzColorWeight.a, 0.0, 1.0);
+    float fuzzRough  = clamp(mat.fuzzRoughThinFilm.x, 0.01, 1.0);
+    float thinFilmW  = clamp(mat.fuzzRoughThinFilm.y, 0.0, 1.0);
+    float thinFilmUm = max(mat.fuzzRoughThinFilm.z, 0.0);
+    float thinFilmIor = max(mat.fuzzRoughThinFilm.w, 1.0);
+
+    vec3 R = reflect(-V, N);
+    vec3 reflRad = vec3(0.0);
+    if (!traceScreenSpaceFallback(rayOrig, R, reflRad)) {
+        reflRad = evalEnvironmentRadiance(R);
+        if (length(reflRad) < 1e-4) {
+            reflRad = vec3(0.06, 0.065, 0.075);
+        }
+    }
+
+    float etaS = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
+    vec3 Fspec = mix(vec3(openpbrFresnelDielectric(NdotV, etaS)),
+                     openpbrFresnelConductorF82(NdotV, albMet.rgb, mat.specularColorRoughness.rgb),
+                     metalness);
+    if (thinFilmW > 0.0 && thinFilmUm > 0.0) {
+        vec3 Fairy = openpbrFresnelAiry(NdotV, thinFilmUm, thinFilmIor, etaS,
+                                        metalness > 0.5, albMet.rgb, mat.specularColorRoughness.rgb);
+        Fspec = mix(Fspec, Fairy, thinFilmW);
+    }
+    float Fcoat = openpbrFresnelDielectric(NdotV, coatIor) * coatWeight;
+    float fuzzAlb = (fuzzWeight > 0.0) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRough) : 0.0;
+
+    vec3 specTerm = reflRad * (Fspec * specWeight + vec3(Fcoat)) +
+                    (ssgiIrrad * OPENPBR_INV_PI) * fuzzWeight * mat.fuzzColorWeight.rgb * fuzzAlb;
+
+    imageStore(outDirectEmissive, px, vec4(directEmissive, 1.0));
+    imageStore(outIndirectDiffuse, px, vec4(sanitizeColor(ssgiIrrad), 1.0));
+    imageStore(outIndirectSpecular, px, vec4(sanitizeColor(specTerm), 1.0));
+}

@@ -123,6 +123,42 @@ function(add_usd_vk_render_test test_name)
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
+function(add_usd_vk_lumen_gi_test test_name)
+    add_executable(${test_name} ${ARGN})
+    target_link_libraries(${test_name}
+        PRIVATE
+            usd_vk_core
+            usd_vk_render
+            usd_vk_ui
+            usd_vk_scene
+            usd_vk_camera
+            usd_vk_material
+            usd_vk_usd
+            Catch2::Catch2WithMain
+            Vulkan::Vulkan
+            Vulkan::Loader
+            glm::glm
+            spdlog::spdlog
+            Threads::Threads
+            glfw
+    )
+    target_include_directories(${test_name}
+        PRIVATE
+            "${CMAKE_SOURCE_DIR}/src"
+            "${CMAKE_SOURCE_DIR}/tests"
+    )
+    target_compile_definitions(${test_name} PRIVATE
+        TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_DATA_DIR="${TEST_DATA_DIR}"
+        TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+    )
+    target_compile_options(${test_name} PRIVATE -Wall -Wextra)
+    add_dependencies(${test_name} shaders)
+    add_test(NAME ${test_name} COMMAND ${test_name}
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
+endfunction()
+
 #==============================================================================
 # Discover & Register Test Suites
 #==============================================================================
@@ -131,6 +167,9 @@ file(GLOB CORE_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/core/
 file(GLOB USD_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/usd/*.cpp")
 file(GLOB MATERIAL_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/material/*.cpp")
 file(GLOB RENDER_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/render/*.cpp")
+
+set(LUMEN_GI_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/render/test_lumen_gi.cpp")
+list(REMOVE_ITEM RENDER_TEST_SOURCES "${LUMEN_GI_TEST_SOURCE}")
 
 if(CORE_TEST_SOURCES)
     add_usd_vk_core_test(usd_vk_core_tests ${CORE_TEST_SOURCES})
@@ -148,8 +187,13 @@ if(RENDER_TEST_SOURCES)
     add_usd_vk_render_test(usd_vk_render_tests ${RENDER_TEST_SOURCES})
 endif()
 
+if(EXISTS "${LUMEN_GI_TEST_SOURCE}")
+    add_usd_vk_lumen_gi_test(usd_vk_lumen_gi_tests "${LUMEN_GI_TEST_SOURCE}")
+endif()
+
 message(STATUS "Registered test suites:")
 message(STATUS "  Core tests:     ${CORE_TEST_SOURCES}")
 message(STATUS "  USD tests:      ${USD_TEST_SOURCES}")
 message(STATUS "  Material tests: ${MATERIAL_TEST_SOURCES}")
 message(STATUS "  Render tests:   ${RENDER_TEST_SOURCES}")
+message(STATUS "  Lumen GI tests: ${LUMEN_GI_TEST_SOURCE}")

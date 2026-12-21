@@ -9,11 +9,16 @@
 #include "ui/imgui_context.hpp"
 #include "ui/imgui_renderer.hpp"
 #include "ui/imgui_ui.hpp"
+#include "usd/stage.hpp"
 
+#include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usd/variantSets.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace {
 
@@ -53,7 +58,6 @@ void keyCallback(GLFWwindow* window, int key, int /*scancode*/, int action, int 
         return;
     }
 
-    // Handle Ctrl+O globally unless typing into an ImGui text field
     if (action == GLFW_PRESS && key == GLFW_KEY_O && (mods & GLFW_MOD_CONTROL) != 0) {
         if (!imguiWantsTextInput()) {
             app->openFileDialog();
@@ -96,8 +100,6 @@ void cursorPosCallback(GLFWwindow* window, double xpos, double ypos) {
         return;
     }
 
-    // Allow active viewport drags to continue smoothly, and keep cursor tracking synced
-    // so re-entering the viewport from an ImGui window never causes a jump.
     if (imguiWantsMouse() && !app->isMouseDragging()) {
         app->handleMouseMotion(xpos, ypos);
         return;
@@ -121,8 +123,6 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
         return;
     }
 
-    // Always process mouse button releases even if cursor is over ImGui,
-    // preventing stuck drag state when releasing over a UI panel.
     if (action == GLFW_PRESS && imguiWantsMouse()) {
         return;
     }
@@ -152,12 +152,10 @@ Application::~Application() {
 void Application::shutdown() {
     m_running.store(false, std::memory_order_relaxed);
 
-    // 1. Wait for all GPU work to complete before destroying any Vulkan objects
     if (m_context && m_context->isInitialized()) {
         m_context->waitIdle();
     }
 
-    // 2. Detach UI and tear down ImGui Vulkan backend before ImGui context and VulkanContext
     m_imguiUI.reset();
 
     if (m_renderer) {
@@ -174,7 +172,6 @@ void Application::shutdown() {
         m_imguiContext.reset();
     }
 
-    // 3. Clean up Renderer GPU resources while VulkanContext/Device is still alive
     if (m_renderer) {
         if (m_context && m_context->isInitialized()) {
             m_renderer->cleanup(*m_context);
@@ -182,17 +179,14 @@ void Application::shutdown() {
         m_renderer.reset();
     }
 
-    // 4. Release scene and camera
     m_scene.reset();
     m_camera.reset();
 
-    // 5. Destroy VulkanContext (Swapchain, Device, Surface, Instance) BEFORE destroying GLFWwindow!
     if (m_context) {
         m_context->shutdown();
         m_context.reset();
     }
 
-    // 6. Destroy GLFW window and terminate GLFW last (WSI spec requirement)
     destroyWindow();
 
     m_initialized = false;
@@ -220,7 +214,6 @@ bool Application::initialize(const std::string& windowTitle,
         return false;
     }
 
-    // Initialize Vulkan context
     m_context = std::make_unique<VulkanContext>();
     if (!m_context->initialize(m_window, enableValidationLayers)) {
         SPDLOG_ERROR("Failed to initialize Vulkan context");
@@ -228,20 +221,18 @@ bool Application::initialize(const std::string& windowTitle,
         return false;
     }
 
-    // Initialize renderer
     m_renderer = std::make_unique<Renderer>();
+    m_renderer->setGISettings(m_initialGISettings);
     if (!m_renderer->initialize(*m_context)) {
         SPDLOG_ERROR("Failed to initialize renderer");
         shutdown();
         return false;
     }
 
-    // Initialize scene and camera
     m_scene = std::make_unique<Scene>();
     m_camera = std::make_unique<Camera>();
     m_renderer->setCamera(m_camera.get());
 
-    // Initialize ImGui context (GLFW platform backend; disable imgui.ini writes in headless mode)
     m_imguiContext = std::make_unique<usd_vk::ImGuiContext>();
     if (!m_imguiContext->initialize(m_window, !headless)) {
         SPDLOG_ERROR("Failed to initialize ImGui context");
@@ -249,7 +240,6 @@ bool Application::initialize(const std::string& windowTitle,
         return false;
     }
 
-    // Initialize ImGui Vulkan renderer against swapchain's compatible render pass
     const VulkanSwapchain& swapchain = m_context->getSwapchain();
     const uint32_t imageCount = swapchain.getImageCount();
     const uint32_t minImageCount = std::max(swapchain.getMinImageCount(), 2u);
@@ -267,9 +257,9 @@ bool Application::initialize(const std::string& windowTitle,
 
     m_renderer->setImGuiRenderer(m_imguiRenderer.get());
 
-    // Initialize ImGui UI
     m_imguiUI = std::make_unique<usd_vk::ImGuiUI>();
     m_imguiUI->setRayTracingSupported(m_context->supportsRayTracing());
+    m_imguiUI->setGISettings(m_renderer->getGISettings());
     setupUICallbacks();
 
     g_application = this;
@@ -280,7 +270,7 @@ bool Application::initialize(const std::string& windowTitle,
                 width, height,
                 enableValidationLayers ? "on" : "off",
                 headless ? "on" : "off",
-                m_context->supportsRayTracing() ? "yes" : "no");
+                m_renderer->isRayTracingActive() ? "active" : "fallback");
     return true;
 }
 
@@ -296,33 +286,205 @@ bool Application::loadScene(const std::string& filePath) {
         return false;
     }
 
-    // Synchronize animation frame range with loaded scene
+    // Synchronize animation frame range & FPS with loaded USD stage
+    const double fps = m_scene->getFps();
+    m_framesPerSecond = (fps > 0.0) ? fps : 24.0;
+
     const double startTC = m_scene->getStartTimeCode();
     const double endTC = m_scene->getEndTimeCode();
     if (endTC > startTC) {
-        if (startTC == 0.0 && (endTC - startTC) < 10.0) {
-            // Stub Scene reports endTimeCode in seconds (100/24); convert to frames
-            m_startFrame = 0.0f;
-            m_endFrame = std::max(1.0f, static_cast<float>(std::round(endTC * m_framesPerSecond)));
-        } else {
-            m_startFrame = static_cast<float>(startTC);
-            m_endFrame = static_cast<float>(endTC);
-        }
+        m_startFrame = static_cast<float>(startTC);
+        m_endFrame = static_cast<float>(endTC);
         m_currentFrame = std::clamp(m_currentFrame, m_startFrame, m_endFrame);
-        if (m_imguiUI) {
-            m_imguiUI->setFrameRange(m_startFrame, m_endFrame);
-        }
+    } else {
+        m_startFrame = 0.0f;
+        m_endFrame = 0.0f;
+        m_currentFrame = 0.0f;
+    }
+
+    if (m_imguiUI) {
+        m_imguiUI->setFrameRange(m_startFrame, std::max(m_endFrame, m_startFrame + 1.0f));
+        m_imguiUI->setCurrentFile(filePath);
     }
 
     if (m_renderer) {
         m_renderer->setScene(m_scene.get());
     }
 
-    if (m_imguiUI) {
-        m_imguiUI->setCurrentFile(filePath);
+    // Auto-select authored UsdGeomCamera (or frame scene bounds as fallback)
+    if (!m_scene->getCameras().empty()) {
+        const int camIdx = (m_requestedCameraIndex >= 0 &&
+                            m_requestedCameraIndex < static_cast<int>(m_scene->getCameras().size()))
+                               ? m_requestedCameraIndex
+                               : 0;
+        selectSceneCamera(camIdx);
+    } else {
+        m_activeCameraIndex = -1;
+        if (m_camera) {
+            m_camera->frameBounds(m_scene->getMinBounds(), m_scene->getMaxBounds(), 45.0f);
+        }
+        if (m_renderer) {
+            m_renderer->setCameraLens(45.0f, 0.05f, 500.0f);
+        }
     }
 
+    refreshSceneUIState();
     return true;
+}
+
+bool Application::selectSceneCamera(int index) {
+    if (!m_scene || !m_camera) {
+        return false;
+    }
+    const auto& cameras = m_scene->getCameras();
+    if (cameras.empty()) {
+        return false;
+    }
+
+    const int clamped = std::clamp(index, 0, static_cast<int>(cameras.size()) - 1);
+    const SceneCamera& cam = cameras[static_cast<size_t>(clamped)];
+
+    // Compute comfortable orbit pivot along camera forward axis
+    const glm::vec3 sceneCenter = 0.5f * (m_scene->getMinBounds() + m_scene->getMaxBounds());
+    float focusDist = glm::dot(sceneCenter - cam.position, cam.forward);
+    if (focusDist < 0.5f) {
+        focusDist = std::max(glm::length(sceneCenter - cam.position), 2.0f);
+    }
+    focusDist = std::clamp(focusDist, 0.5f, 100.0f);
+
+    // Exact order required so Camera::setPosition computes spherical coords around target
+    m_camera->setUp(cam.up);
+    m_camera->setTarget(cam.position + cam.forward * focusDist);
+    m_camera->setPosition(cam.position);
+
+    // Authored USD cameras often specify focalLength + horizontalAperture without verticalAperture;
+    // max(fovY, fovX) preserves intended wide framing across 16:9 viewports.
+    const float fovY = std::clamp(std::max(cam.fovYDegrees, cam.fovXDegrees), 15.0f, 120.0f);
+    if (m_renderer) {
+        m_renderer->setCameraLens(fovY, std::max(cam.nearClip, 0.01f), std::max(cam.farClip, 100.0f));
+        m_renderer->resetTemporalHistory();
+    }
+
+    m_activeCameraIndex = clamped;
+    SPDLOG_INFO("Selected USD camera [{}] '{}' (pos=({:.2f},{:.2f},{:.2f}), fovY={:.1f} deg)",
+                clamped, cam.name, cam.position.x, cam.position.y, cam.position.z, fovY);
+    refreshSceneUIState();
+    return true;
+}
+
+void Application::resetCameraToSceneDefault() {
+    if (m_scene && !m_scene->getCameras().empty()) {
+        selectSceneCamera(m_activeCameraIndex >= 0 ? m_activeCameraIndex : 0);
+    } else if (m_scene && m_scene->isLoaded() && m_camera) {
+        m_camera->frameBounds(m_scene->getMinBounds(), m_scene->getMaxBounds(), 45.0f);
+        if (m_renderer) {
+            m_renderer->setCameraLens(45.0f, 0.05f, 500.0f);
+            m_renderer->resetTemporalHistory();
+        }
+    } else if (m_camera) {
+        m_camera->reset();
+    }
+}
+
+void Application::refreshSceneUIState() {
+    if (!m_imguiUI || !m_scene) {
+        return;
+    }
+
+    std::vector<std::string> camNames;
+    camNames.reserve(m_scene->getCameras().size());
+    for (size_t i = 0; i < m_scene->getCameras().size(); ++i) {
+        const auto& c = m_scene->getCameras()[i];
+        camNames.push_back("[" + std::to_string(i) + "] " + (c.name.empty() ? c.primPath : c.name));
+    }
+    m_imguiUI->setSceneCameras(camNames, m_activeCameraIndex);
+
+    // Discover USD VariantSets on the loaded stage
+    std::vector<usd_vk::VariantSetUIInfo> variantSets;
+    if (const USDStage* stage = m_scene->getStage(); stage && stage->isValid()) {
+        if (pxr::UsdStageRefPtr raw = stage->getRawStage()) {
+            for (const pxr::UsdPrim& prim : raw->Traverse()) {
+                if (!prim.HasVariantSets()) {
+                    continue;
+                }
+                const std::string primPath = prim.GetPath().GetString();
+                for (const std::string& setName : stage->getVariantSetNames(primPath)) {
+                    usd_vk::VariantSetUIInfo info{};
+                    info.primPath = primPath;
+                    info.variantSetName = setName;
+                    info.variants = stage->getVariantNames(primPath, setName);
+                    info.currentSelection = stage->getVariantSelection(primPath, setName);
+                    if (!info.variants.empty()) {
+                        variantSets.push_back(std::move(info));
+                    }
+                }
+            }
+        }
+    }
+    m_imguiUI->setVariantSets(variantSets);
+}
+
+void Application::setRenderMode(usd_vk::RenderMode mode) {
+    m_initialGISettings.renderMode = mode;
+    if (m_renderer) {
+        m_renderer->setRenderMode(mode);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setRenderMode(mode);
+    }
+}
+
+void Application::setDebugView(usd_vk::DebugView view) {
+    m_initialGISettings.debugView = view;
+    if (m_renderer) {
+        m_renderer->setDebugView(view);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setDebugView(view);
+    }
+}
+
+void Application::setTonemapMode(usd_vk::TonemapMode mode) {
+    m_initialGISettings.tonemapMode = mode;
+    if (m_renderer) {
+        m_renderer->setTonemapMode(mode);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setTonemapMode(mode);
+    }
+}
+
+void Application::setForceDisableRT(bool disable) {
+    m_initialGISettings.forceDisableRT = disable;
+    if (m_renderer) {
+        m_renderer->setForceDisableRT(disable);
+    }
+    if (m_imguiUI) {
+        auto s = m_imguiUI->getGISettings();
+        s.forceDisableRT = disable;
+        m_imguiUI->setGISettings(s);
+    }
+}
+
+void Application::setExposure(float exposure) {
+    m_initialGISettings.exposure = std::clamp(exposure, 0.05f, 16.0f);
+    if (m_renderer) {
+        auto s = m_renderer->getGISettings();
+        s.exposure = m_initialGISettings.exposure;
+        m_renderer->setGISettings(s);
+    }
+    if (m_imguiUI) {
+        auto s = m_imguiUI->getGISettings();
+        s.exposure = m_initialGISettings.exposure;
+        m_imguiUI->setGISettings(s);
+    }
+}
+
+void Application::setRequestedCameraIndex(int index) {
+    m_requestedCameraIndex = std::max(0, index);
+    if (m_scene && m_scene->isLoaded() && !m_scene->getCameras().empty()) {
+        selectSceneCamera(m_requestedCameraIndex);
+    }
 }
 
 void Application::run() {
@@ -335,7 +497,9 @@ void Application::run() {
 }
 
 double Application::getCurrentTime() const {
-    return static_cast<double>(m_currentFrame) / m_framesPerSecond;
+    return (m_framesPerSecond > 0.0)
+               ? (static_cast<double>(m_currentFrame) / m_framesPerSecond)
+               : 0.0;
 }
 
 void Application::setPlaybackSpeed(float speed) {
@@ -348,7 +512,7 @@ void Application::togglePlayback() {
 }
 
 void Application::seekFrame(float frame) {
-    m_currentFrame = std::clamp(frame, m_startFrame, m_endFrame);
+    m_currentFrame = std::clamp(frame, m_startFrame, std::max(m_startFrame, m_endFrame));
     m_playing = false;
 }
 
@@ -371,6 +535,9 @@ void Application::openFileDialog() {
 }
 
 void Application::setWireframeMode(bool enabled) {
+    if (enabled) {
+        m_initialGISettings.renderMode = usd_vk::RenderMode::Wireframe;
+    }
     if (m_renderer) {
         m_renderer->setWireframeMode(enabled);
     }
@@ -444,7 +611,6 @@ void Application::mainLoop() {
             break;
         }
 
-        // Pause rendering cleanly while window is minimized (0x0 framebuffer)
         int fbWidth = 0;
         int fbHeight = 0;
         glfwGetFramebufferSize(m_window, &fbWidth, &fbHeight);
@@ -459,11 +625,10 @@ void Application::mainLoop() {
         m_lastFrameTime = now;
         m_elapsedTime += m_deltaTime;
 
-        // Single coherent playback clock driven by m_currentFrame
         if (m_playing) {
             const float frameSpan = std::max(0.0f, m_endFrame - m_startFrame);
-            m_currentFrame += m_deltaTime * static_cast<float>(m_framesPerSecond) * m_playbackSpeed;
             if (frameSpan > 0.0f) {
+                m_currentFrame += m_deltaTime * static_cast<float>(m_framesPerSecond) * m_playbackSpeed;
                 if (m_currentFrame > m_endFrame) {
                     if (m_loop) {
                         m_currentFrame = m_startFrame + std::fmod(m_currentFrame - m_startFrame, frameSpan);
@@ -485,23 +650,21 @@ void Application::mainLoop() {
         }
 
         const double animTime = getCurrentTime();
-        if (m_scene && m_scene->isLoaded()) {
+        if (m_scene && m_scene->isLoaded() && m_endFrame > m_startFrame) {
             m_scene->updateAnimation(animTime);
         }
 
-        // Sync application state into UI
         if (m_imguiUI) {
             m_imguiUI->setPlaying(m_playing);
             m_imguiUI->setCurrentFrame(m_currentFrame);
             m_imguiUI->setPlaybackSpeed(m_playbackSpeed);
             m_imguiUI->setLoop(m_loop);
             if (m_renderer) {
-                m_imguiUI->setWireframeMode(m_renderer->isWireframeMode());
+                m_imguiUI->setGISettings(m_renderer->getGISettings());
+                m_imguiUI->setGIStats(m_renderer->getGIStats());
             }
         }
 
-        // Exact Dear ImGui + Vulkan frame order:
-        // ImGuiRenderer::newFrame -> ImGuiContext::newFrame -> UI::render -> ImGui::Render -> Renderer::render
         if (m_imguiRenderer) {
             m_imguiRenderer->newFrame();
         }
@@ -527,6 +690,20 @@ void Application::mainLoop() {
 
     if (m_context && m_context->isInitialized()) {
         m_context->waitIdle();
+    }
+
+    // Export headless / CLI screenshots from pre-ImGui HDR buffer
+    if (m_renderer && m_context && m_renderedFrames > 0) {
+        if (!m_screenshotPath.empty()) {
+            if (!m_renderer->saveScreenshotPNG(*m_context, m_screenshotPath)) {
+                SPDLOG_ERROR("Failed to save PNG screenshot to '{}'", m_screenshotPath.string());
+            }
+        }
+        if (!m_exrOutputPath.empty()) {
+            if (!m_renderer->saveScreenshotEXR(*m_context, m_exrOutputPath)) {
+                SPDLOG_ERROR("Failed to save EXR capture to '{}'", m_exrOutputPath.string());
+            }
+        }
     }
 }
 
@@ -573,17 +750,51 @@ void Application::setupUICallbacks() {
     m_imguiUI->setWireframeCallback([this](bool wireframe) {
         if (m_renderer) {
             m_renderer->setWireframeMode(wireframe);
-            SPDLOG_INFO("Wireframe mode: {}", wireframe ? "enabled" : "disabled");
         }
     });
+
+    m_imguiUI->setRenderModeCallback([this](usd_vk::RenderMode mode) {
+        if (m_renderer) {
+            m_renderer->setRenderMode(mode);
+        }
+    });
+
+    m_imguiUI->setDebugViewCallback([this](usd_vk::DebugView view) {
+        if (m_renderer) {
+            m_renderer->setDebugView(view);
+        }
+    });
+
+    m_imguiUI->setTonemapModeCallback([this](usd_vk::TonemapMode mode) {
+        if (m_renderer) {
+            m_renderer->setTonemapMode(mode);
+        }
+    });
+
+    m_imguiUI->setGISettingsCallback([this](const usd_vk::LumenGISettings& settings) {
+        if (m_renderer) {
+            m_renderer->setGISettings(settings);
+        }
+    });
+
+    m_imguiUI->setCameraSelectCallback([this](int idx) {
+        selectSceneCamera(idx);
+    });
+
+    m_imguiUI->setVariantSelectCallback(
+        [this](const std::string& primPath, const std::string& variantSet, const std::string& variantName) {
+            if (m_scene && m_scene->setVariantSelection(primPath, variantSet, variantName)) {
+                SPDLOG_INFO("Switched USD variant {}[{}] -> {}", primPath, variantSet, variantName);
+                refreshSceneUIState();
+            }
+        }
+    );
 
     m_imguiUI->setResetCameraCallback([this]() {
-        if (m_camera) {
-            m_camera->reset();
-        }
+        resetCameraToSceneDefault();
     });
 
-    m_imguiUI->setFrameRange(m_startFrame, m_endFrame);
+    m_imguiUI->setFrameRange(m_startFrame, std::max(m_endFrame, m_startFrame + 1.0f));
 }
 
 void Application::handleMouseButton(int button, int action, int /*mods*/) {
