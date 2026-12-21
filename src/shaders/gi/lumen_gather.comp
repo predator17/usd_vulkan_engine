@@ -1,0 +1,443 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#define GI_USE_RAY_QUERY 1
+#include "gi/gi_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Set 0: Global Scene Resources
+layout(set = 0, binding = 0) uniform FrameUBO { GpuFrameUniforms ubo; };
+layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer   { GpuOpenPBRMaterial materials[]; };
+layout(std430, set = 0, binding = 2) readonly buffer LightBuffer      { GpuLight lights[]; };
+layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer   { GpuInstanceData instances[]; };
+layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer { GpuSubMeshRef subMeshRefs[]; };
+layout(set = 0, binding = 5) uniform sampler2D bindlessTextures[256];
+
+// Set 1: Gather Pass Resources (RT-enabled)
+layout(set = 1, binding = 0) uniform accelerationStructureEXT topLevelAS;
+layout(set = 1, binding = 1) uniform sampler2D gWorldPosDepth;
+layout(set = 1, binding = 2) uniform sampler2D gNormalRough;
+layout(set = 1, binding = 3) uniform sampler2D gAlbedoMetal;
+layout(set = 1, binding = 4) uniform sampler2D gEmissiveMatId;
+layout(set = 1, binding = 5) uniform sampler2D gMotionGeoNorm;
+layout(set = 1, binding = 6) uniform sampler2D hizPyramid;
+layout(set = 1, binding = 7) uniform sampler2D prevLitHdr;
+layout(std430, set = 1, binding = 8)  readonly buffer SurfaceCacheCells { GpuSurfaceCacheCell cacheCells[]; };
+layout(std430, set = 1, binding = 9)  readonly buffer CacheTotalCurr    { vec4 cacheTotalCurr[]; };
+layout(std430, set = 1, binding = 10) readonly buffer CacheIndCurr      { vec4 cacheIndirectCurr[]; };
+layout(set = 1, binding = 11, rgba16f) writeonly uniform image2D outDirectEmissive;
+layout(set = 1, binding = 12, rgba16f) writeonly uniform image2D outIndirectDiffuse;
+layout(set = 1, binding = 13, rgba16f) writeonly uniform image2D outIndirectSpecular;
+
+#include "gi/gi_rt_helpers.glsl"
+
+vec4 lookupSurfaceCacheIndirect(vec3 worldPos, vec3 geoN) {
+    if ((ubo.flags.z & FRAME_FLAG_CACHE_ENABLED) == 0u) {
+        return vec4(0.0);
+    }
+    uint key = packSurfaceCacheKey(worldPos, geoN, ubo.sceneCenterCell);
+    if (key == 0u) {
+        return vec4(0.0);
+    }
+    uint bucket = surfaceCacheBucket(key);
+    for (uint probe = 0u; probe < 8u; ++probe) {
+        uint slot = (bucket + probe) & SURFACE_CACHE_MASK;
+        uint existing = cacheCells[slot].keyAndMeta.x;
+        if (existing == key) {
+            return cacheIndirectCurr[slot];
+        }
+        if (existing == 0u) {
+            break;
+        }
+    }
+    return vec4(0.0);
+}
+
+// Fast Screen-Space Hi-Z trace against previous-frame lit HDR buffer (Lumen Step 1)
+bool traceScreenSpaceHiZ(vec3 worldOrigin, vec3 rayDir, float maxDist, out vec3 outRadiance) {
+    outRadiance = vec3(0.0);
+    if ((ubo.flags.z & FRAME_FLAG_SSGI_ENABLED) == 0u ||
+        (ubo.flags.z & FRAME_FLAG_RESET_HISTORY) != 0u ||
+        ubo.counts.w == 0u) {
+        return false;
+    }
+
+    const int kSteps = 12;
+    float stepLen = min(maxDist, 2.5) / float(kSteps);
+    vec3 prevP = worldOrigin;
+
+    for (int s = 1; s <= kSteps; ++s) {
+        float t = stepLen * float(s) * float(s) / float(kSteps); // Quadratic step distribution near surface
+        vec3 sampleP = worldOrigin + rayDir * (0.04 + t);
+        vec4 clipP   = ubo.prevViewProj * vec4(sampleP, 1.0);
+        if (clipP.w <= 1e-4) {
+            return false;
+        }
+        vec3 ndc = clipP.xyz / clipP.w;
+        vec2 uv  = ndc.xy * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.015))) || any(greaterThan(uv, vec2(0.985))) || ndc.z <= 0.0 || ndc.z >= 0.9999) {
+            return false;
+        }
+
+        // Check Hi-Z depth pyramid (mip 1) for intersection
+        vec2 hizDepth = textureLod(hizPyramid, uv, 1.0).rg;
+        if (ndc.z >= hizDepth.x && ndc.z <= hizDepth.y + 0.004) {
+            // Confirm thickness against full-res G-Buffer world position to avoid thin-wall / foreground bleed
+            vec4 gWp = textureLod(gWorldPosDepth, uv, 0.0);
+            if (gWp.w > 0.0) {
+                float distToSurf = length(gWp.xyz - sampleP);
+                vec3 surfN = octDecodeNormal(textureLod(gMotionGeoNorm, uv, 0.0).zw);
+                if (distToSurf < 0.08 && dot(surfN, -rayDir) > 0.15) {
+                    outRadiance = sanitizeColor(textureLod(prevLitHdr, uv, 0.0).rgb);
+                    return true;
+                }
+            }
+        }
+        prevP = sampleP;
+    }
+    return false;
+}
+
+// Shade a hardware-RT hit point with exact Direct + Emission + Multi-Bounce Surface Cache
+vec3 shadeHardwareHit(const HitSurface hit, inout uint rng) {
+    vec3 hitDiffAlb = hit.albedo * (1.0 - hit.metalness);
+    vec3 directIrrad = evalDirectDiffuseIrradiance(hit.worldPos, hit.geoNormal, hit.shadingNormal, rng);
+    vec3 bounce1 = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * directIrrad;
+
+    vec4 multiBounce = lookupSurfaceCacheIndirect(hit.worldPos, hit.geoNormal);
+    vec3 total = bounce1 + (multiBounce.a > 0.5 ? multiBounce.rgb : vec3(0.0));
+    return min(sanitizeColor(total), vec3(250.0));
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 res = ivec2(ubo.viewportParams.xy);
+    if (px.x >= res.x || px.y >= res.y) {
+        return;
+    }
+
+    vec2 uv = (vec2(px) + 0.5) * ubo.viewportParams.zw;
+    vec4 wpDepth = texelFetch(gWorldPosDepth, px, 0);
+
+    // Sky / Background pixel
+    if (wpDepth.w <= 0.0) {
+        vec4 ndc = vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+        vec4 viewDir4 = ubo.invProj * ndc;
+        vec3 worldDir = normalize((ubo.invView * vec4(normalize(viewDir4.xyz / max(viewDir4.w, 1e-5)), 0.0)).xyz);
+        vec3 sky = evalEnvironmentRadiance(worldDir);
+        imageStore(outDirectEmissive, px, vec4(sky, 1.0));
+        imageStore(outIndirectDiffuse, px, vec4(0.0));
+        imageStore(outIndirectSpecular, px, vec4(0.0));
+        return;
+    }
+
+    vec4 nRough = texelFetch(gNormalRough, px, 0);
+    vec4 albMet = texelFetch(gAlbedoMetal, px, 0);
+    vec4 emMat  = texelFetch(gEmissiveMatId, px, 0);
+    vec4 motGeo = texelFetch(gMotionGeoNorm, px, 0);
+
+    uint matIdRaw = floatBitsToUint(emMat.a);
+    uint matCount = max(ubo.counts.y, 1u);
+    uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
+
+    GpuOpenPBRMaterial mat = materials[matIdx];
+    // Apply texture-evaluated G-Buffer values into mat for exact BSDF shading
+    mat.baseColorWeight.rgb           = albMet.rgb;
+    mat.baseRoughMetalSpecWeightIor.y = albMet.a;
+    mat.specularColorRoughness.a      = nRough.w;
+
+    vec3 P    = wpDepth.xyz;
+    vec3 N    = normalize(nRough.xyz);
+    vec3 geoN = octDecodeNormal(motGeo.zw);
+    vec3 V    = normalize(ubo.cameraPosTime.xyz - P);
+    if (dot(geoN, V) < 0.0) {
+        geoN = -geoN;
+    }
+    if (dot(N, V) < 0.0) {
+        N = -N;
+    }
+    vec3 T, B;
+    openpbrBuildONB(N, T, B);
+
+    uint rng = initRng(uvec2(px), ubo.counts.w, 101u);
+    uint renderMode = ubo.flags.x;
+
+    // ------------------------------------------------------------------------
+    // 1. Solid Preview Mode (clean hemisphere + key shading)
+    // ------------------------------------------------------------------------
+    if (renderMode == RENDER_MODE_SOLID) {
+        vec3 keyDir = normalize(vec3(0.55, 0.80, 0.45));
+        float ndl = max(dot(N, keyDir), 0.0);
+        float hemi = 0.25 + 0.25 * (N.y * 0.5 + 0.5);
+        vec3 col = albMet.rgb * (hemi + ndl * 0.85) + emMat.rgb;
+        imageStore(outDirectEmissive, px, vec4(sanitizeColor(col), 1.0));
+        imageStore(outIndirectDiffuse, px, vec4(0.0));
+        imageStore(outIndirectSpecular, px, vec4(0.0));
+        return;
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Direct Lighting (Full 8-Lobe OpenPBR v1.1.2 + Hardware RT Shadows) + HDR Emission
+    // ------------------------------------------------------------------------
+    vec3 directLight = evalDirectOpenPBR(mat, P, geoN, N, T, B, V, true, rng);
+    vec3 directEmissive = sanitizeColor(directLight + emMat.rgb);
+
+    // Unpack key OpenPBR lobe weights
+    float baseWeight    = clamp(mat.baseColorWeight.a, 0.0, 1.0);
+    float metalness     = clamp(mat.baseRoughMetalSpecWeightIor.y, 0.0, 1.0);
+    float specWeight    = clamp(mat.baseRoughMetalSpecWeightIor.z, 0.0, 1.0);
+    float specIor       = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
+    float specRough     = clamp(mat.specularColorRoughness.a, 0.02, 1.0);
+    float specAniso     = clamp(mat.specularAnisoTransWeightDepth.x, 0.0, 1.0);
+    float specRot       = mat.specularAnisoTransWeightDepth.y;
+    float transWeight   = clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    vec3  transColor    = clamp(mat.transmissionColorOpacity.rgb, vec3(0.0), vec3(1.0));
+    float coatWeight    = clamp(mat.coatColorWeight.a, 0.0, 1.0);
+    vec3  coatColor     = clamp(mat.coatColorWeight.rgb, vec3(0.0), vec3(1.0));
+    float coatRough     = clamp(mat.coatRoughIorDarkAniso.x, 0.02, 1.0);
+    float coatIor       = max(mat.coatRoughIorDarkAniso.y, 1.0);
+    float coatDark      = clamp(mat.coatRoughIorDarkAniso.z, 0.0, 1.0);
+    float fuzzWeight    = clamp(mat.fuzzColorWeight.a, 0.0, 1.0);
+    vec3  fuzzColor     = clamp(mat.fuzzColorWeight.rgb, vec3(0.0), vec3(1.0));
+    float fuzzRough     = clamp(mat.fuzzRoughThinFilm.x, 0.01, 1.0);
+    float thinFilmW     = clamp(mat.fuzzRoughThinFilm.y, 0.0, 1.0);
+    float thinFilmUm    = max(mat.fuzzRoughThinFilm.z, 0.0);
+    float thinFilmIor   = max(mat.fuzzRoughThinFilm.w, 1.0);
+    bool  thinWalled    = (mat.flags.x & OPENPBR_FLAG_THIN_WALLED) != 0u;
+
+    float NdotV = max(dot(N, V), 1e-4);
+
+    // OpenPBR Mode (Direct + Environment IBL only, no multi-bounce RT GI)
+    if (renderMode == RENDER_MODE_OPENPBR) {
+        vec3 envDiff = evalEnvironmentRadiance(N) * OPENPBR_PI;
+        vec3 R = reflect(-V, N);
+        vec3 envSpec = evalEnvironmentRadiance(R);
+
+        float etaS = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
+        vec3 Fspec = mix(vec3(openpbrFresnelDielectric(NdotV, etaS)),
+                         openpbrFresnelConductorF82(NdotV, albMet.rgb, mat.specularColorRoughness.rgb),
+                         metalness);
+        if (thinFilmW > 0.0 && thinFilmUm > 0.0) {
+            vec3 Fairy = openpbrFresnelAiry(NdotV, thinFilmUm, thinFilmIor, etaS,
+                                            metalness > 0.5, albMet.rgb, mat.specularColorRoughness.rgb);
+            Fspec = mix(Fspec, Fairy, thinFilmW);
+        }
+        float Fcoat = openpbrFresnelDielectric(NdotV, coatIor) * coatWeight;
+        float fuzzAlb = (fuzzWeight > 0.0) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRough) : 0.0;
+        vec3 specTerm = envSpec * (Fspec * specWeight + vec3(Fcoat)) +
+                        evalEnvironmentRadiance(N) * fuzzWeight * fuzzColor * fuzzAlb;
+
+        imageStore(outDirectEmissive, px, vec4(directEmissive, 1.0));
+        imageStore(outIndirectDiffuse, px, vec4(sanitizeColor(envDiff), 1.0));
+        imageStore(outIndirectSpecular, px, vec4(sanitizeColor(specTerm), 1.0));
+        return;
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. Lumen GI Pass: Hybrid Screen-Space Hi-Z + Hardware RT Diffuse Gather
+    //    Stores DEMODULATED incoming irradiance E_indirect (preserves crisp textures!)
+    // ------------------------------------------------------------------------
+    float bias    = max(ubo.giParams0.w, 1e-5);
+    float tMin    = max(bias * 0.5, 1e-5);
+    float maxDist = max(ubo.giParams0.y, 1.0);
+    vec3  rayOrig = P + geoN * bias;
+
+    vec3 indirectDiffIrrad = vec3(0.0);
+    bool needsDiffuse = (metalness < 0.99) && (transWeight < 0.99) && (baseWeight > 1e-3 || fuzzWeight > 1e-3);
+
+    if (needsDiffuse) {
+        uint diffRays = clamp(ubo.flags.w, 1u, 4u);
+        uint gridSide = (diffRays >= 4u) ? 2u : 1u;
+        vec3 sumRad = vec3(0.0);
+        for (uint r = 0u; r < diffRays; ++r) {
+            vec2 xi = nextFloat2(rng);
+            if (gridSide == 2u) {
+                vec2 strata = vec2(float(r & 1u), float((r >> 1u) & 1u));
+                xi = (strata + xi) * 0.5;
+            }
+            vec3 Ldiff = sampleCosineHemisphere(xi, N);
+            if (dot(Ldiff, geoN) <= 0.0) {
+                Ldiff = sampleCosineHemisphere(nextFloat2(rng), geoN);
+            }
+
+            vec3 rayRad = vec3(0.0);
+            bool ssHit = traceScreenSpaceHiZ(rayOrig, Ldiff, maxDist, rayRad);
+            if (!ssHit) {
+                HitSurface hit;
+                if (traceClosestHit(rayOrig, Ldiff, tMin, maxDist, true, hit)) {
+                    rayRad = shadeHardwareHit(hit, rng);
+                } else {
+                    rayRad = evalEnvironmentRadiance(Ldiff);
+                }
+            }
+            // Soft-knee firefly suppression on indirect diffuse rays (prevents extreme emitter spikes)
+            float rayLum = openpbrLuminance(rayRad);
+            if (rayLum > 14.0) {
+                rayRad *= (14.0 + log(1.0 + rayLum - 14.0)) / rayLum;
+            }
+            sumRad += rayRad;
+        }
+        // Cosine-weighted hemisphere integral: E = PI * avg(L_in)
+        indirectDiffIrrad = (sumRad / float(diffRays)) * OPENPBR_PI;
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. Specular / Coat / Thin-Film / Fuzz / Transmission RT Gather
+    // ------------------------------------------------------------------------
+    vec3 indirectSpec = vec3(0.0);
+
+    // Coat darkening & vertical attenuation matching openpbr_bsdf.glsl
+    float coatF0 = openpbrIorToF0(coatIor);
+    float kCoat  = 1.0 - (1.0 - coatF0) / max(coatIor * coatIor, 1.0);
+    vec3  baseDark = (1.0 - kCoat) / max(vec3(1.0) - albMet.rgb * kCoat, vec3(1e-4));
+    vec3  belowCoat = mix(vec3(1.0), baseDark * coatColor, coatWeight * coatDark);
+    float fuzzDirAlb = (fuzzWeight > 0.0) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRough) : 0.0;
+    float belowFuzz  = max(1.0 - fuzzWeight * fuzzDirAlb, 0.0);
+
+    // 4a. Base Specular / Metal / Thin-Film GGX VNDF Ray
+    if (specWeight > 1e-3) {
+        vec3 specT = T;
+        vec3 specB = B;
+        openpbrRotateTangentFrame(N, specT, specB, specRot);
+        float effRough = openpbrCoatEffectiveRoughness(specRough, coatRough, coatWeight);
+        vec2  alpha    = openpbrAnisotropyAlpha(effRough, specAniso);
+        float avgAlpha = sqrt(alpha.x * alpha.y);
+        vec3  Vloc     = openpbrToLocal(V, specT, specB, N);
+        vec3  Hloc     = openpbrSampleGgxVNDF(nextFloat2(rng), Vloc, alpha);
+        vec3  Lloc     = reflect(-Vloc, Hloc);
+        vec3  Lspec    = openpbrToWorld(Lloc, specT, specB, N);
+
+        if (dot(Lspec, N) > 1e-4) {
+            vec3 H = normalize(V + Lspec);
+            float VdotH = clamp(dot(V, H), 0.0, 1.0);
+            float etaS  = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
+            float f0Diel = openpbrIorToF0(etaS);
+
+            vec3 Fdielectric = vec3(openpbrFresnelDielectric(VdotH, etaS));
+            if (thinFilmW > 0.0 && thinFilmUm > 0.0) {
+                vec3 FairyD = openpbrFresnelAiry(VdotH, thinFilmUm, thinFilmIor, etaS, false, vec3(0.0), vec3(0.0));
+                Fdielectric = mix(Fdielectric, FairyD, thinFilmW);
+            }
+            vec3 msDiel = openpbrGgxMultiScatter(NdotV, avgAlpha, vec3(f0Diel));
+
+            vec3 metalF0  = clamp(baseWeight * albMet.rgb, vec3(0.0), vec3(1.0));
+            vec3 metalF82 = clamp(mat.specularColorRoughness.rgb, vec3(0.0), vec3(1.0));
+            vec3 Fmetal   = openpbrFresnelConductorF82(VdotH, metalF0, metalF82);
+            if (thinFilmW > 0.0 && thinFilmUm > 0.0) {
+                vec3 FairyM = openpbrFresnelAiry(VdotH, thinFilmUm, thinFilmIor, 1.0, true, metalF0, metalF82);
+                Fmetal = mix(Fmetal, FairyM, thinFilmW);
+            }
+            vec3 msMetal = openpbrGgxMultiScatter(NdotV, avgAlpha, metalF0);
+
+            float G1L = openpbrGgxG1(Lloc, alpha);
+            vec3 reflWeight = mix(mat.specularColorRoughness.rgb * Fdielectric * msDiel,
+                                  Fmetal * msMetal,
+                                  metalness) * specWeight * G1L * belowCoat * belowFuzz;
+
+            vec3 reflRad = vec3(0.0);
+            HitSurface hit;
+            if (traceClosestHit(rayOrig, Lspec, tMin, maxDist, true, hit)) {
+                reflRad = shadeHardwareHit(hit, rng);
+                // Smooth mirror chrome reflects crisp direct+env of hit surfaces too
+                if (specRough < 0.15 && hit.metalness > 0.5) {
+                    vec3 hitR = reflect(Lspec, hit.shadingNormal);
+                    reflRad += hit.albedo * evalEnvironmentRadiance(hitR);
+                }
+            } else {
+                reflRad = evalEnvironmentRadiance(Lspec);
+            }
+            indirectSpec += reflWeight * reflRad;
+        }
+    }
+
+    // 4b. Clearcoat GGX Reflection Ray
+    if (coatWeight > 1e-3) {
+        vec2 coatAlpha = openpbrAnisotropyAlpha(coatRough, mat.coatRoughIorDarkAniso.w);
+        vec3 Vloc = openpbrToLocal(V, T, B, N);
+        vec3 Hloc = openpbrSampleGgxVNDF(nextFloat2(rng), Vloc, coatAlpha);
+        vec3 Lloc = reflect(-Vloc, Hloc);
+        vec3 Lcoat = openpbrToWorld(Lloc, T, B, N);
+        if (dot(Lcoat, N) > 1e-4) {
+            vec3 H = normalize(V + Lcoat);
+            float VdotH = clamp(dot(V, H), 0.0, 1.0);
+            float Fcoat = openpbrFresnelDielectric(VdotH, coatIor);
+            float G1L   = openpbrGgxG1(Lloc, coatAlpha);
+            vec3 coatRad = vec3(0.0);
+            HitSurface hit;
+            if (traceClosestHit(rayOrig, Lcoat, tMin, maxDist, true, hit)) {
+                coatRad = shadeHardwareHit(hit, rng);
+            } else {
+                coatRad = evalEnvironmentRadiance(Lcoat);
+            }
+            indirectSpec += belowFuzz * coatWeight * Fcoat * G1L * coatRad;
+        }
+    }
+
+    // 4c. Dielectric Transmission / Refraction Ray (Dual-interface solid glass or thin-walled!)
+    if (transWeight > 1e-3 && metalness < 0.99) {
+        float etaS  = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
+        float Frefl = openpbrFresnelDielectric(NdotV, etaS);
+        vec3  tOrig = P - geoN * bias;
+
+        vec2 alpha = openpbrAnisotropyAlpha(specRough, specAniso);
+        vec3 Vloc  = openpbrToLocal(V, T, B, N);
+        vec3 Hloc  = openpbrSampleGgxVNDF(nextFloat2(rng), Vloc, alpha);
+        vec3 H     = openpbrToWorld(Hloc, T, B, N);
+
+        vec3 refractDir;
+        if (thinWalled) {
+            refractDir = normalize(-V + (H - N) * specRough * 0.5);
+        } else {
+            refractDir = refract(-V, H, 1.0 / max(etaS, 1.001));
+            if (dot(refractDir, refractDir) < 1e-6) {
+                refractDir = reflect(-V, H);
+            } else {
+                refractDir = normalize(refractDir);
+            }
+        }
+
+        vec3 transRad = vec3(0.0);
+        HitSurface innerHit;
+        if (traceClosestHit(tOrig, refractDir, tMin, maxDist, false, innerHit)) {
+            if (!thinWalled && !innerHit.frontFace) {
+                // Exiting solid glass back-face -> second Snell refraction into background!
+                vec3 backN = -innerHit.shadingNormal;
+                vec3 exitDir = refract(refractDir, backN, max(etaS, 1.001));
+                if (dot(exitDir, exitDir) < 1e-6) {
+                    exitDir = refractDir; // Graceful grazing TIR pass-through
+                } else {
+                    exitDir = normalize(exitDir);
+                }
+                vec3 exitOrig = innerHit.worldPos + innerHit.geoNormal * bias;
+                HitSurface bgHit;
+                if (traceClosestHit(exitOrig, exitDir, tMin, maxDist, true, bgHit)) {
+                    transRad = shadeHardwareHit(bgHit, rng);
+                } else {
+                    transRad = evalEnvironmentRadiance(exitDir);
+                }
+            } else {
+                transRad = shadeHardwareHit(innerHit, rng);
+            }
+        } else {
+            transRad = evalEnvironmentRadiance(refractDir);
+        }
+
+        vec3 transAtten = belowFuzz * belowCoat * (1.0 - metalness) * transWeight * (1.0 - Frefl) * transColor;
+        indirectSpec += transAtten * transRad;
+    }
+
+    // 4d. Fuzz / Microfiber Velvet Sheen Indirect Contribution
+    if (fuzzWeight > 1e-3) {
+        vec3 fuzzIrrad = indirectDiffIrrad * OPENPBR_INV_PI + evalEnvironmentRadiance(N) * 0.25;
+        indirectSpec += fuzzWeight * fuzzColor * fuzzDirAlb * fuzzIrrad;
+    }
+
+    imageStore(outDirectEmissive, px, vec4(sanitizeColor(directEmissive), 1.0));
+    imageStore(outIndirectDiffuse, px, vec4(sanitizeColor(indirectDiffIrrad), 1.0));
+    imageStore(outIndirectSpecular, px, vec4(sanitizeColor(indirectSpec), 1.0));
+}

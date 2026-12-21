@@ -1,336 +1,124 @@
 #include <catch2/catch_all.hpp>
-using Catch::Approx;  // Catch2 v3
 #include <render/vulkan_context.hpp>
 #include <render/vulkan_swapchain.hpp>
-#define GLFW_INCLUDE_VULKAN
-#include <GLFW/glfw3.h>
+#include "glfw_test_fixture.hpp"
+
+using usd_vk::VulkanContext;
+using usd_vk::VulkanSwapchain;
 
 TEST_CASE("VulkanSwapchain: Default construction", "[render][vulkan][swapchain]") {
     VulkanSwapchain swapchain;
 
-    SECTION("Initially not created") {
-        REQUIRE_FALSE(swapchain.isInitialized());
-    }
-
-    SECTION("Swapchain handle is null") {
-        REQUIRE(swapchain.getSwapchain() == vk::SwapchainKHR());
-    }
-
-    SECTION("No image views initially") {
-        REQUIRE(swapchain.getImageViews().empty());
-    }
+    REQUIRE_FALSE(swapchain.isInitialized());
+    REQUIRE(swapchain.getSwapchain() == vk::SwapchainKHR());
+    REQUIRE(swapchain.getRenderPass() == vk::RenderPass());
+    REQUIRE(swapchain.getImageViews().empty());
+    REQUIRE(swapchain.getFramebuffers().empty());
+    REQUIRE(swapchain.getImageCount() == 0);
+    REQUIRE(swapchain.getImageFormat() == vk::Format::eUndefined);
+    REQUIRE(swapchain.getDepthFormat() == vk::Format::eUndefined);
 }
 
-TEST_CASE("VulkanSwapchain: Create and destroy", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
+TEST_CASE("VulkanSwapchain: Context-owned swapchain properties and depth format",
+          "[render][vulkan][swapchain][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
+    const VulkanSwapchain& swapchain = fx.context.getSwapchain();
+    REQUIRE(swapchain.isInitialized());
+    REQUIRE(swapchain.getSwapchain() != vk::SwapchainKHR());
+    REQUIRE(swapchain.getRenderPass() != vk::RenderPass());
+    REQUIRE(swapchain.getImageCount() >= 2);
+    REQUIRE(swapchain.getImageViews().size() == swapchain.getImageCount());
+    REQUIRE(swapchain.getFramebuffers().size() == swapchain.getImageCount());
+    REQUIRE(swapchain.getImageFormat() != vk::Format::eUndefined);
+    REQUIRE(swapchain.getExtent().width > 0);
+    REQUIRE(swapchain.getExtent().height > 0);
+    REQUIRE(swapchain.getDepthImage() != vk::Image());
+    REQUIRE(swapchain.getDepthImageView() != vk::ImageView());
+
+    vk::Format depthFmt = swapchain.getDepthFormat();
+    const bool validDepthFormat =
+        (depthFmt == vk::Format::eD32Sfloat) ||
+        (depthFmt == vk::Format::eD32SfloatS8Uint) ||
+        (depthFmt == vk::Format::eD24UnormS8Uint);
+    REQUIRE(validDepthFormat);
+
+    for (const auto& iv : swapchain.getImageViews()) {
+        REQUIRE(iv != vk::ImageView());
+    }
+    for (const auto& fb : swapchain.getFramebuffers()) {
+        REQUIRE(fb != vk::Framebuffer());
     }
 
-    VulkanSwapchain swapchain;
-    vk::Extent2D extent(800, 600);
-
-    SECTION("Can create swapchain") {
-        bool result = swapchain.create(context, extent);
-        if (result) {
-            REQUIRE(swapchain.isInitialized());
-            REQUIRE(swapchain.getSwapchain() != vk::SwapchainKHR());
-        }
-    }
-
-    SECTION("Swapchain has image views") {
-        if (swapchain.create(context, extent)) {
-            REQUIRE(swapchain.getImageViews().size() > 0);
-        }
-    }
-
-    SECTION("Swapchain has framebuffers") {
-        if (swapchain.create(context, extent)) {
-            REQUIRE(swapchain.getFramebuffers().size() > 0);
-        }
-    }
-
-    SECTION("Swapchain has render pass") {
-        if (swapchain.create(context, extent)) {
-            REQUIRE(swapchain.getRenderPass() != vk::RenderPass());
-        }
-    }
-
-    if (swapchain.isInitialized()) {
-        swapchain.cleanup(context);
-    }
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanSwapchain: Double creation protection", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
+TEST_CASE("VulkanSwapchain: Recreate at multiple extents",
+          "[render][vulkan][swapchain][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
-    }
+    VulkanSwapchain& swapchain = fx.context.getSwapchain();
 
-    VulkanSwapchain swapchain;
-    vk::Extent2D extent(800, 600);
+    REQUIRE(swapchain.recreate(fx.context, 640, 480));
+    REQUIRE(swapchain.isInitialized());
+    REQUIRE(swapchain.getSwapchain() != vk::SwapchainKHR());
+    REQUIRE(swapchain.getRenderPass() != vk::RenderPass());
+    REQUIRE(swapchain.getImageViews().size() == swapchain.getFramebuffers().size());
 
-    if (swapchain.create(context, extent)) {
-        SECTION("Second create returns false") {
-            bool result = swapchain.create(context, extent);
-            REQUIRE_FALSE(result);
-        }
+    REQUIRE(swapchain.recreate(fx.context, 1280, 720));
+    REQUIRE(swapchain.isInitialized());
+    REQUIRE(swapchain.getImageCount() >= 2);
 
-        swapchain.cleanup(context);
-    }
+    // Zero extent must be rejected gracefully (minimized window)
+    REQUIRE_FALSE(swapchain.recreate(fx.context, 0, 0));
 
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanSwapchain: Cleanup and recreate", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
+TEST_CASE("VulkanSwapchain: Double creation protection and safe double cleanup",
+          "[render][vulkan][swapchain][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
-    }
-
-    VulkanSwapchain swapchain;
-    vk::Extent2D extent(800, 600);
-
-    SECTION("Can cleanup and recreate") {
-        if (swapchain.create(context, extent)) {
-            swapchain.cleanup(context);
-            REQUIRE_FALSE(swapchain.isInitialized());
-
-            // Should be able to recreate
-            swapchain.create(context, extent);
-            REQUIRE(swapchain.isInitialized());
-
-            swapchain.cleanup(context);
-        }
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
-}
-
-TEST_CASE("VulkanSwapchain: Different extents", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
-    }
+    // Release context's swapchain before creating a standalone swapchain on the same surface
+    // (Vulkan WSI prohibits two active swapchains on one VkSurfaceKHR)
+    fx.context.getSwapchain().cleanup(fx.context);
+    REQUIRE_FALSE(fx.context.getSwapchain().isInitialized());
 
     VulkanSwapchain swapchain;
 
-    SECTION("Small extent") {
-        vk::Extent2D extent(64, 64);
-        if (swapchain.create(context, extent)) {
-            REQUIRE(swapchain.isInitialized());
-            swapchain.cleanup(context);
-        }
-    }
+    // Cleanup before create must be a safe no-op
+    REQUIRE_NOTHROW(swapchain.cleanup(fx.context));
+    REQUIRE_FALSE(swapchain.isInitialized());
 
-    SECTION("Large extent") {
-        vk::Extent2D extent(1920, 1080);
-        if (swapchain.create(context, extent)) {
-            REQUIRE(swapchain.isInitialized());
-            swapchain.cleanup(context);
-        }
-    }
+    vk::Extent2D extent{800, 600};
+    REQUIRE(swapchain.create(fx.context, extent));
+    REQUIRE(swapchain.isInitialized());
 
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
-}
+    // Second create while initialized must fail
+    REQUIRE_FALSE(swapchain.create(fx.context, extent));
 
-TEST_CASE("VulkanSwapchain: Image views count", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
+    // Cleanup nulls all handles and clears vectors
+    swapchain.cleanup(fx.context);
+    REQUIRE_FALSE(swapchain.isInitialized());
+    REQUIRE(swapchain.getSwapchain() == vk::SwapchainKHR());
+    REQUIRE(swapchain.getRenderPass() == vk::RenderPass());
+    REQUIRE(swapchain.getImageViews().empty());
+    REQUIRE(swapchain.getFramebuffers().empty());
+    REQUIRE(swapchain.getImageCount() == 0);
 
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
-    }
+    // Double cleanup must be safe (no double-free)
+    REQUIRE_NOTHROW(swapchain.cleanup(fx.context));
 
-    VulkanSwapchain swapchain;
-    vk::Extent2D extent(800, 600);
+    // Can recreate cleanly after cleanup
+    REQUIRE(swapchain.create(fx.context, extent));
+    REQUIRE(swapchain.isInitialized());
 
-    SECTION("Image view count matches framebuffer count") {
-        if (swapchain.create(context, extent)) {
-            REQUIRE(swapchain.getImageViews().size() == swapchain.getFramebuffers().size());
-        }
-    }
-
-    if (swapchain.isInitialized()) {
-        swapchain.cleanup(context);
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
-}
-
-TEST_CASE("VulkanSwapchain: Render pass creation", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
-    }
-
-    VulkanSwapchain swapchain;
-    vk::Extent2D extent(800, 600);
-
-    SECTION("Render pass is valid") {
-        if (swapchain.create(context, extent)) {
-            vk::RenderPass renderPass = swapchain.getRenderPass();
-            REQUIRE(renderPass != vk::RenderPass());
-        }
-    }
-
-    if (swapchain.isInitialized()) {
-        swapchain.cleanup(context);
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
-}
-
-TEST_CASE("VulkanSwapchain: Framebuffer creation", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
-    }
-
-    VulkanSwapchain swapchain;
-    vk::Extent2D extent(800, 600);
-
-    SECTION("Framebuffers are valid") {
-        if (swapchain.create(context, extent)) {
-            const auto& framebuffers = swapchain.getFramebuffers();
-            for (const auto& fb : framebuffers) {
-                REQUIRE(fb != vk::Framebuffer());
-            }
-        }
-    }
-
-    if (swapchain.isInitialized()) {
-        swapchain.cleanup(context);
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
-}
-
-TEST_CASE("VulkanSwapchain: Depth buffer", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
-    }
-
-    VulkanSwapchain swapchain;
-    vk::Extent2D extent(800, 600);
-
-    SECTION("Depth buffer is created") {
-        // Depth buffer creation is part of swapchain creation
-        // Just verify swapchain creates successfully
-        if (swapchain.create(context, extent)) {
-            REQUIRE(swapchain.isInitialized());
-        }
-    }
-
-    if (swapchain.isInitialized()) {
-        swapchain.cleanup(context);
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
-}
-
-TEST_CASE("VulkanSwapchain: Cleanup before create", "[render][vulkan][swapchain][VulkanGPUTests]") {
-    glfwInit();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return;  // SKIP: Vulkan not available
-    }
-
-    VulkanSwapchain swapchain;
-
-    SECTION("Cleanup before create is safe") {
-        swapchain.cleanup(context);
-        REQUIRE_FALSE(swapchain.isInitialized());
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
+    swapchain.cleanup(fx.context);
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }

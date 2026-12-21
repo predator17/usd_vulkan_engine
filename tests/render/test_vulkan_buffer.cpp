@@ -1,507 +1,243 @@
 #include <catch2/catch_all.hpp>
-using Catch::Approx;  // Catch2 v3
 #include <render/vulkan_context.hpp>
 #include <render/vulkan_buffer.hpp>
-#include <glm/glm.hpp>
-#define GLFW_INCLUDE_VULKAN
-#include <GLFW/glfw3.h>
-#include <vector>
+#include "glfw_test_fixture.hpp"
+
 #include <cstring>
+#include <vector>
 
-// Helper class to manage GLFW initialization
-class GLFWHelper {
-public:
-    static bool ensureInitialized() {
-        if (!s_initialized) {
-            if (glfwInit() == GLFW_TRUE) {
-                s_initialized = true;
-                return true;
-            }
-            return false;
-        }
-        return true;
-    }
-
-    static void terminate() {
-        if (s_initialized) {
-
-            s_initialized = false;
-        }
-    }
-
-private:
-    static inline bool s_initialized = false;
-};
+using usd_vk::IndexBuffer;
+using usd_vk::UniformBuffer;
+using usd_vk::VertexBuffer;
+using usd_vk::VulkanBuffer;
+using usd_vk::VulkanContext;
 
 TEST_CASE("VulkanBuffer: Default construction", "[render][vulkan][buffer]") {
     VulkanBuffer buffer;
 
-    SECTION("Initially not initialized") {
-        REQUIRE_FALSE(buffer.isInitialized());
-    }
-
-    SECTION("Size is zero") {
-        REQUIRE(buffer.getSize() == 0);
-    }
-
-    SECTION("Buffer handle is null") {
-        REQUIRE(buffer.getBuffer() == vk::Buffer());
-    }
-
-    SECTION("Memory handle is null") {
-        REQUIRE(buffer.getMemory() == vk::DeviceMemory());
-    }
+    REQUIRE_FALSE(buffer.isInitialized());
+    REQUIRE(buffer.getSize() == 0);
+    REQUIRE(buffer.getBuffer() == vk::Buffer());
+    REQUIRE(buffer.getMemory() == vk::DeviceMemory());
+    REQUIRE(buffer.getAllocation() == VK_NULL_HANDLE);
 }
 
-TEST_CASE("VulkanBuffer: Create simple buffer", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        return;  // SKIP: Vulkan not available
-    }
+TEST_CASE("VulkanBuffer: Create, double-create guard, cleanup and recreate",
+          "[render][vulkan][buffer][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
     VulkanBuffer buffer;
-    vk::DeviceSize size = 1024;
+    const vk::DeviceSize size = 1024;
 
-    bool result = buffer.create(context, size,
-                                 vk::BufferUsageFlagBits::eVertexBuffer,
-                                 vk::MemoryPropertyFlagBits::eHostVisible |
-                                 vk::MemoryPropertyFlagBits::eHostCoherent);
-    if (result) {
-        REQUIRE(buffer.isInitialized());
-        REQUIRE(buffer.getSize() == size);
-    }
+    REQUIRE(buffer.create(fx.context, size,
+                          vk::BufferUsageFlagBits::eVertexBuffer,
+                          vk::MemoryPropertyFlagBits::eHostVisible |
+                              vk::MemoryPropertyFlagBits::eHostCoherent));
+    REQUIRE(buffer.isInitialized());
+    REQUIRE(buffer.getSize() == size);
+    REQUIRE(buffer.getBuffer() != vk::Buffer());
+    REQUIRE(buffer.getAllocation() != VK_NULL_HANDLE);
 
-    if (buffer.isInitialized()) {
-        buffer.cleanup(context);
-    }
+    // Double creation must fail
+    REQUIRE_FALSE(buffer.create(fx.context, size,
+                                vk::BufferUsageFlagBits::eVertexBuffer,
+                                vk::MemoryPropertyFlagBits::eHostVisible));
 
-    context.shutdown();
-    glfwDestroyWindow(window);
+    buffer.cleanup(fx.context);
+    REQUIRE_FALSE(buffer.isInitialized());
+    REQUIRE(buffer.getSize() == 0);
+    REQUIRE(buffer.getBuffer() == vk::Buffer());
+
+    // Double cleanup is safe
+    REQUIRE_NOTHROW(buffer.cleanup(fx.context));
+
+    // Recreate with new size
+    REQUIRE(buffer.create(fx.context, 512,
+                          vk::BufferUsageFlagBits::eVertexBuffer,
+                          vk::MemoryPropertyFlagBits::eDeviceLocal));
+    REQUIRE(buffer.isInitialized());
+    REQUIRE(buffer.getSize() == 512);
+
+    buffer.cleanup(fx.context);
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanBuffer: Double creation protection", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
+TEST_CASE("VulkanBuffer: Move semantics destroy prior allocation cleanly",
+          "[render][vulkan][buffer][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
+    VulkanBuffer bufA;
+    VulkanBuffer bufB;
 
-    VulkanBuffer buffer;
+    REQUIRE(bufA.create(fx.context, 256,
+                        vk::BufferUsageFlagBits::eVertexBuffer,
+                        vk::MemoryPropertyFlagBits::eDeviceLocal));
+    REQUIRE(bufB.create(fx.context, 512,
+                        vk::BufferUsageFlagBits::eVertexBuffer,
+                        vk::MemoryPropertyFlagBits::eDeviceLocal));
 
-    if (buffer.create(context, 1024,
-                      vk::BufferUsageFlagBits::eVertexBuffer,
-                      vk::MemoryPropertyFlagBits::eHostVisible)) {
-        SECTION("Second create returns false") {
-            bool result = buffer.create(context, 1024,
-                                        vk::BufferUsageFlagBits::eVertexBuffer,
-                                        vk::MemoryPropertyFlagBits::eHostVisible);
-            REQUIRE_FALSE(result);
-        }
+    vk::Buffer handleB = bufB.getBuffer();
 
-        buffer.cleanup(context);
-    }
+    // Move-assign onto live bufA (must free bufA's old VMA allocation without leaking!)
+    bufA = std::move(bufB);
+    REQUIRE(bufA.isInitialized());
+    REQUIRE(bufA.getSize() == 512);
+    REQUIRE(bufA.getBuffer() == handleB);
+    REQUIRE_FALSE(bufB.isInitialized());
+    REQUIRE(bufB.getBuffer() == vk::Buffer());
 
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
+    // Move-construct bufC from bufA
+    VulkanBuffer bufC(std::move(bufA));
+    REQUIRE(bufC.isInitialized());
+    REQUIRE(bufC.getBuffer() == handleB);
+    REQUIRE_FALSE(bufA.isInitialized());
+
+    bufC.cleanup(fx.context);
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VertexBuffer: Create and populate", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
+TEST_CASE("VertexBuffer: Staging upload, GPU readback, and partial update",
+          "[render][vulkan][buffer][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
+    const std::vector<float> vertices = {
+        -1.0f,  2.5f,  3.25f,
+         4.5f, -5.0f,  6.75f,
+         7.0f,  8.5f, -9.125f
+    };
+    const vk::DeviceSize byteSize = vertices.size() * sizeof(float);
 
     VertexBuffer buffer;
+    REQUIRE(buffer.create(fx.context, vertices.data(), byteSize));
+    REQUIRE(buffer.isInitialized());
+    REQUIRE(buffer.getSize() == byteSize);
 
-    SECTION("Create with data") {
-        std::vector<float> vertices = {
-            0.0f, 0.0f, 0.0f,
-            1.0f, 0.0f, 0.0f,
-            0.0f, 1.0f, 0.0f
-        };
+    // Read back from DEVICE_LOCAL GPU memory and verify exact payload
+    std::vector<float> readback(vertices.size(), 0.0f);
+    REQUIRE(buffer.readback(fx.context, readback.data(), byteSize, 0));
+    REQUIRE(readback == vertices);
 
-        bool result = buffer.create(context, vertices.data(), vertices.size() * sizeof(float));
-        if (result) {
-            REQUIRE(buffer.isInitialized());
-            REQUIRE(buffer.getSize() == vertices.size() * sizeof(float));
-        }
-    }
+    // Partial update at offset 3 floats
+    const std::vector<float> patch = {42.0f, -43.5f, 44.25f};
+    REQUIRE(buffer.update(fx.context, patch.data(), patch.size() * sizeof(float), 3 * sizeof(float)));
 
-    if (buffer.isInitialized()) {
-        buffer.cleanup(context);
-    }
+    std::vector<float> expected = vertices;
+    expected[3] = patch[0];
+    expected[4] = patch[1];
+    expected[5] = patch[2];
 
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
+    std::vector<float> updatedReadback(vertices.size(), 0.0f);
+    REQUIRE(buffer.readback(fx.context, updatedReadback.data(), byteSize, 0));
+    REQUIRE(updatedReadback == expected);
+
+    buffer.cleanup(fx.context);
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("IndexBuffer: Create and populate", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
+TEST_CASE("IndexBuffer: Staging upload, GPU readback verification, and partial update",
+          "[render][vulkan][buffer][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
+    const std::vector<uint32_t> indices = {0, 1, 2, 2, 3, 0, 4, 5, 6, 7, 8, 9};
+    const vk::DeviceSize byteSize = indices.size() * sizeof(uint32_t);
 
     IndexBuffer buffer;
+    REQUIRE(buffer.create(fx.context, indices.data(), byteSize, static_cast<uint32_t>(indices.size())));
+    REQUIRE(buffer.isInitialized());
+    REQUIRE(buffer.getSize() == byteSize);
+    REQUIRE(buffer.getIndexCount() == indices.size());
 
-    SECTION("Create with data") {
-        std::vector<uint32_t> indices = {0, 1, 2, 2, 3, 0};
+    // GPU readback proves IndexBuffer::create(data) actually uploaded data to VRAM!
+    std::vector<uint32_t> readback(indices.size(), 0xDEADBEEFu);
+    REQUIRE(buffer.readback(fx.context, readback.data(), byteSize, 0));
+    REQUIRE(readback == indices);
 
-        bool result = buffer.create(context, indices.data(),
-                                     indices.size() * sizeof(uint32_t),
-                                     static_cast<uint32_t>(indices.size()));
-        if (result) {
-            REQUIRE(buffer.isInitialized());
-            REQUIRE(buffer.getIndexCount() == indices.size());
-        }
-    }
+    // Update second triangle indices and verify GPU readback
+    const std::vector<uint32_t> patch = {100u, 200u, 300u};
+    REQUIRE(buffer.update(fx.context, patch.data(), patch.size() * sizeof(uint32_t), 3 * sizeof(uint32_t)));
 
-    if (buffer.isInitialized()) {
-        buffer.cleanup(context);
-    }
+    std::vector<uint32_t> expected = indices;
+    expected[3] = 100u;
+    expected[4] = 200u;
+    expected[5] = 300u;
 
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
+    std::vector<uint32_t> afterPatch(indices.size(), 0u);
+    REQUIRE(buffer.readback(fx.context, afterPatch.data(), byteSize, 0));
+    REQUIRE(afterPatch == expected);
+
+    buffer.cleanup(fx.context);
+    REQUIRE(buffer.getIndexCount() == 0);
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("UniformBuffer: Create and update", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
+TEST_CASE("UniformBuffer: Persistent mapping, setData, and bounds checking",
+          "[render][vulkan][buffer][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
     UniformBuffer buffer;
+    REQUIRE(buffer.create(fx.context, 256));
+    REQUIRE(buffer.isInitialized());
+    REQUIRE(buffer.getSize() == 256);
 
-    SECTION("Create uniform buffer") {
-        bool result = buffer.create(context, 256);
-        if (result) {
-            REQUIRE(buffer.isInitialized());
-            REQUIRE(buffer.getSize() == 256);
-        }
-    }
+    const float payload[4] = {1.25f, 2.5f, 3.75f, 4.0f};
+    REQUIRE(buffer.setData(fx.context, payload, sizeof(payload)));
 
-    SECTION("Set data") {
-        if (buffer.create(context, 256)) {
-            float data[4] = {1.0f, 2.0f, 3.0f, 4.0f};
-            buffer.setData(context, data, sizeof(data));
-            // Just verify no crash
-            REQUIRE(true);
-        }
-    }
+    // Verify mapped contents match written data
+    void* mapped = buffer.map(fx.context);
+    REQUIRE(mapped != nullptr);
+    const auto* mappedFloats = static_cast<const float*>(mapped);
+    REQUIRE(mappedFloats[0] == Catch::Approx(1.25f));
+    REQUIRE(mappedFloats[1] == Catch::Approx(2.5f));
+    REQUIRE(mappedFloats[2] == Catch::Approx(3.75f));
+    REQUIRE(mappedFloats[3] == Catch::Approx(4.0f));
+    buffer.unmap(fx.context);
 
-    SECTION("Map and unmap") {
-        if (buffer.create(context, 256)) {
-            void* mapped = buffer.map(context);
-            if (mapped) {
-                // Write some data
-                float* data = static_cast<float*>(mapped);
-                data[0] = 1.0f;
-                data[1] = 2.0f;
-                buffer.unmap(context);
-            }
-            // Just verify no crash
-            REQUIRE(true);
-        }
-    }
+    // Out-of-bounds write must be rejected
+    std::vector<uint8_t> oversized(512, 0xAB);
+    REQUIRE_FALSE(buffer.setData(fx.context, oversized.data(), oversized.size()));
 
-    if (buffer.isInitialized()) {
-        buffer.cleanup(context);
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
+    buffer.cleanup(fx.context);
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanBuffer: Cleanup and recreate", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
+TEST_CASE("VulkanBuffer: Usages, large allocation, and buffer device address",
+          "[render][vulkan][buffer][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
 
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
+    SECTION("Large 10 MB device-local allocation") {
+        VulkanBuffer largeBuf;
+        const vk::DeviceSize largeSize = 10 * 1024 * 1024;
+        REQUIRE(largeBuf.create(fx.context, largeSize,
+                                vk::BufferUsageFlagBits::eStorageBuffer |
+                                    vk::BufferUsageFlagBits::eTransferDst,
+                                vk::MemoryPropertyFlagBits::eDeviceLocal));
+        REQUIRE(largeBuf.getSize() == largeSize);
+        largeBuf.cleanup(fx.context);
     }
 
-    VulkanBuffer buffer;
-
-    SECTION("Can cleanup and recreate") {
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eVertexBuffer,
-                          vk::MemoryPropertyFlagBits::eHostVisible)) {
-            buffer.cleanup(context);
-            REQUIRE_FALSE(buffer.isInitialized());
-
-            // Should be able to recreate
-            buffer.create(context, 512,
-                          vk::BufferUsageFlagBits::eVertexBuffer,
-                          vk::MemoryPropertyFlagBits::eHostVisible);
-            REQUIRE(buffer.isInitialized());
-            REQUIRE(buffer.getSize() == 512);
-
-            buffer.cleanup(context);
+    SECTION("Shader device address when BDA is supported") {
+        if (fx.context.supportsBufferDeviceAddress()) {
+            VulkanBuffer bdaBuf;
+            REQUIRE(bdaBuf.create(fx.context, 4096,
+                                  vk::BufferUsageFlagBits::eStorageBuffer |
+                                      vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                  vk::MemoryPropertyFlagBits::eDeviceLocal));
+            REQUIRE(bdaBuf.getDeviceAddress(fx.context) != 0);
+            bdaBuf.cleanup(fx.context);
         }
     }
 
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
-}
-
-TEST_CASE("VulkanBuffer: Different buffer usages", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
-
-    SECTION("Vertex buffer usage") {
-        VulkanBuffer buffer;
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eVertexBuffer,
-                          vk::MemoryPropertyFlagBits::eDeviceLocal)) {
-            REQUIRE(buffer.isInitialized());
-            buffer.cleanup(context);
-        }
-    }
-
-    SECTION("Index buffer usage") {
-        VulkanBuffer buffer;
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eIndexBuffer,
-                          vk::MemoryPropertyFlagBits::eDeviceLocal)) {
-            REQUIRE(buffer.isInitialized());
-            buffer.cleanup(context);
-        }
-    }
-
-    SECTION("Uniform buffer usage") {
-        VulkanBuffer buffer;
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eUniformBuffer,
-                          vk::MemoryPropertyFlagBits::eHostVisible |
-                          vk::MemoryPropertyFlagBits::eHostCoherent)) {
-            REQUIRE(buffer.isInitialized());
-            buffer.cleanup(context);
-        }
-    }
-
-    SECTION("Transfer source usage") {
-        VulkanBuffer buffer;
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eTransferSrc,
-                          vk::MemoryPropertyFlagBits::eHostVisible)) {
-            REQUIRE(buffer.isInitialized());
-            buffer.cleanup(context);
-        }
-    }
-
-    SECTION("Transfer destination usage") {
-        VulkanBuffer buffer;
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eTransferDst,
-                          vk::MemoryPropertyFlagBits::eDeviceLocal)) {
-            REQUIRE(buffer.isInitialized());
-            buffer.cleanup(context);
-        }
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
-}
-
-TEST_CASE("VulkanBuffer: Different memory types", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
-
-    SECTION("Device local memory") {
-        VulkanBuffer buffer;
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eVertexBuffer,
-                          vk::MemoryPropertyFlagBits::eDeviceLocal)) {
-            REQUIRE(buffer.isInitialized());
-            buffer.cleanup(context);
-        }
-    }
-
-    SECTION("Host visible memory") {
-        VulkanBuffer buffer;
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eUniformBuffer,
-                          vk::MemoryPropertyFlagBits::eHostVisible)) {
-            REQUIRE(buffer.isInitialized());
-            buffer.cleanup(context);
-        }
-    }
-
-    SECTION("Host coherent memory") {
-        VulkanBuffer buffer;
-        if (buffer.create(context, 1024,
-                          vk::BufferUsageFlagBits::eUniformBuffer,
-                          vk::MemoryPropertyFlagBits::eHostVisible |
-                          vk::MemoryPropertyFlagBits::eHostCoherent)) {
-            REQUIRE(buffer.isInitialized());
-            buffer.cleanup(context);
-        }
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
-}
-
-TEST_CASE("VulkanBuffer: Large buffer", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
-
-    VulkanBuffer buffer;
-    vk::DeviceSize largeSize = 10 * 1024 * 1024;  // 10 MB
-
-    SECTION("Can create large buffer") {
-        bool result = buffer.create(context, largeSize,
-                                     vk::BufferUsageFlagBits::eVertexBuffer,
-                                     vk::MemoryPropertyFlagBits::eDeviceLocal);
-        if (result) {
-            REQUIRE(buffer.getSize() == largeSize);
-            buffer.cleanup(context);
-        }
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
-}
-
-TEST_CASE("VertexBuffer: Update functionality", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
-
-    VertexBuffer buffer;
-
-    SECTION("Update method exists") {
-        if (buffer.create(context, 256)) {
-            std::vector<float> newData = {1.0f, 2.0f, 3.0f};
-            buffer.update(context, newData.data(), newData.size() * sizeof(float), 0);
-            // Just verify no crash (actual update may be stub)
-            REQUIRE(true);
-            buffer.cleanup(context);
-        }
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
-}
-
-TEST_CASE("IndexBuffer: Update functionality", "[render][vulkan][buffer][VulkanGPUTests]") {
-    GLFWHelper::ensureInitialized();
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Test", nullptr, nullptr);
-    REQUIRE(window);
-
-    VulkanContext context;
-    if (!context.initialize(window, false)) {
-        glfwDestroyWindow(window);
-        
-        return;  // SKIP: Vulkan not available
-    }
-
-    IndexBuffer buffer;
-
-    SECTION("Update method exists") {
-        if (buffer.create(context, 256)) {
-            std::vector<uint32_t> newIndices = {0, 1, 2};
-            buffer.update(context, newIndices.data(), newIndices.size() * sizeof(uint32_t), 0);
-            // Just verify no crash (actual update may be stub)
-            REQUIRE(true);
-            buffer.cleanup(context);
-        }
-    }
-
-    context.shutdown();
-    glfwDestroyWindow(window);
-    
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }

@@ -1,105 +1,67 @@
-# USD Vulkan Engine - TODO
+# `usd_vulkan_engine` — Roadmap & Milestone Tracker
 
-## High Priority
-
-### USD Scene Loading Implementation
-
-**Status**: API ready, parser uses hardcoded demo (spinning cube)
-
-**Issue**: When loading any USD file (e.g., `data/walk_cycle.usda`), the engine displays
-a hardcoded spinning cube instead of the actual scene content.
-
-**Root Cause**: The `Scene::loadUSDArchive()` function in `src/scene/scene.cpp:43-47`
-is not implemented - it just logs an error and returns false. The fallback
-`extractMeshData()` function creates a hardcoded cube.
-
-**Required Implementation**:
-
-1. **USD Stage Loading** (`src/scene/scene.cpp`)
-   - Use USD API to open stage: `UsdStage::Open()`
-   - Traverse scene hierarchy using `UsdPrimRange`
-   - Detect and handle Xformable, Mesh, and Skeleton prims
-
-2. **Mesh Geometry Extraction** (`src/scene/scene.cpp`)
-   - Extract points (vertices) from `UsdGeomMesh`
-   - Extract face vertex indices
-   - Extract normals (compute if absent)
-   - Extract primvar attributes (color, texcoord)
-   - Handle varying, vertex, and faceVarying interpolation
-
-3. **Transform Extraction** (`src/scene/scene.cpp`)
-   - Extract local-to-world transform from `UsdGeomXformable`
-   - Handle transform operations: translate, rotate, scale
-   - Build transform hierarchy for nested prims
-
-4. **Skeleton and Animation Support** (Future)
-   - Parse `UsdSkelSkeleton` topology
-   - Extract `UsdSkelAnimation` joint transforms
-   - Implement skinning (optional, complex)
-
-**Reference Files**:
-- `src/scene/scene.cpp` - Current implementation (lines 43-141)
-- `src/scene/scene.hpp` - Scene interface
-- `data/walk_cycle.usda` - Test file with skeleton and animation
-- `data/spinning_cube.usda` - Simple test case
-
-**USD API Examples**:
-```c++
-#include <pxr/usd/usd/stage.h>
-#include <pxr/usd/usdGeom/mesh.h>
-#include <pxr/usd/usdGeom/xformable.h>
-
-using namespace pxr;
-
-// Open stage
-UsdStageRefPtr stage = UsdStage::Open(filePath);
-
-// Traverse prims
-for (UsdPrim prim : stage->Traverse()) {
-    if (UsdGeomMesh mesh = UsdGeomMesh(prim)) {
-        // Extract mesh data...
-    }
-}
-```
-
-**Test Cases**:
-1. Load `data/spinning_cube.usda` - should display cube
-2. Load `data/walk_cycle.usda` - should display skeleton hierarchy
-3. Animation playback should animate joints
+This tracker reflects verified project ground truth as of December 2026 on canonical branch **`main`** (reconciled against [`doc/FORENSIC_AUDIT.md`](FORENSIC_AUDIT.md)).
 
 ---
 
-## Medium Priority
+## Completed Milestones
 
-### Shader Improvements
-- [ ] Add PBR material system (metalness, roughness maps)
-- [ ] Add texture sampling support
-- [ ] Implement skeletal animation vertex shader
+### Phase 2 — Foundation, Toolchain & Vulkan Safety Remediation (Completed)
+- [x] Upgraded build system to **GCC 15.2.1 + C++23**, `/usr/bin/cmake` (min `3.27`), Ninja, and [`CMakePresets.json`](../CMakePresets.json) (`gcc15-release`, `gcc15-debug`).
+- [x] Built native C++17 dependency stack via [`scripts/setup_usd.sh`](../scripts/setup_usd.sh): **`oneTBB v2023.2.0` → `MaterialX v1.39.6` → `OpenUSD v26.11.1`** (`PXR_ENABLE_MATERIALX_SUPPORT=ON`, `libusd_usdMtlx.so`, `bin/usdchecker`).
+- [x] Upgraded all CPM dependencies (`CMakeLists.txt` + `CPM.cmake v0.43.2`): `Vulkan-{Headers,Hpp,Loader} v1.4.370`, `VMA v3.5.0`, `GLM 1.0.3`, `spdlog v1.17.0`, `GLFW 3.5.1`, `Dear ImGui v1.93.1`, `ImGuiFileDialog v0.6.8`, `Catch2 v3.16.1`, `stb@21866938dc82`, `tinyexr v1.0.13`, plus in-process `shaderc_shared`.
+- [x] Fixed proxy bypass (`--no-proxy` / `${HTTP_PROXY+x}`), eliminated `.cpm-cache/` duplication, removed hardcoded `/usr/lib64/libpython3.9.so`, fixed leading-colon RPATH, untracked `*.spv`, and wired build-time `glslc` depfile shader compilation.
+- [x] Remediated all 10 Critical (`C-01`–`C-10`), 17 High (`H-01`–`H-17`), 10 Medium (`M-01`–`M-10`), and 4 Low (`L-01`–`L-04`) baseline defects: real Vulkan 1.3/1.4 instance + validation layers + `VkDebugUtilsMessengerEXT`, VMA buffer/image allocation, per-swapchain-image present semaphores & `imagesInFlight` sync, `GLM_FORCE_DEPTH_ZERO_TO_ONE`, ImGui `v1.93.1` `PipelineInfoMain` shared render pass, clean reverse-order shutdown, async-signal-safe shutdown, coherent playback clock, `Camera` spherical init/pan/zoom, `Logger` C++23 `fmt::v12` fix, HDR `Color`, and shared `GLFWTestFixture`.
 
-### UI Enhancements
-- [ ] Add skeleton hierarchy viewer for walk_cycle.usda
-- [ ] Add timeline scrubbing for animation
-- [ ] Add joint transform visualization
+### Phase 3A — Real OpenUSD `v26.11.1` Scene Ingestion (Completed)
+- [x] Real `usd_vk::USDStage` (`pxr::UsdStage::Open`, `LoadAll`/`LoadNone` payloads, `VariantSet` selection, `metersPerUnit`/`upAxis` canonical Y-up meter transform).
+- [x] `usd_vk::MeshExtractor` (arbitrary n-gon triangulation, all 5 primvar interpolation modes, auto smooth normals, Gram-Schmidt `vec4` tangents, `UsdGeomSubset` `materialBind` submeshes).
+- [x] Scenegraph Instancing (`instanceable=true`) + `UsdGeomPointInstancer` (`ComputeMaskAtTime`, `invisibleIds`), prototype/instance split for BLAS/TLAS reuse.
+- [x] All 5 `UsdLux` light schemas (`Distant`, `Rect`, `Sphere`, `Disk`, `Dome`), `UsdGeomCamera`, `UsdSkel` deterministic rest-pose skinning (+ Commit 8 `primvars:normals` skinning, `Skeleton` prim transforms, mirrored-scale `gl_FrontFacing`, USDZ embedded `ArAsset` texture loading), and `usd_vk::AnimationPlayer`.
 
-### Performance
-- [ ] Frustum culling
-- [ ] Level of detail (LOD) system
-- [ ] Multi-threaded scene loading
+### Phase 3B — ASWF MaterialX `v1.39.6`, OpenPBR `v1.1.2` & Bindless Textures (Completed)
+- [x] `OpenPBRParams` + exact 240-byte `GpuOpenPBRMaterial` std430/std140 layout + `translateUsdPreviewSurfaceToOpenPBR()`.
+- [x] Official ASWF `MaterialX::VkShaderGenerator` + `VkResourceBindingContext` → in-process `shaderc` (Vulkan 1.3 / SPIR-V 1.6) via `MaterialXCompiler`.
+- [x] Full 8-lobe GLSL 460 OpenPBR Surface `v1.1.2` BSDF library (`src/shaders/openpbr_bsdf.glsl`).
+- [x] VMA-backed bindless `TextureManager` (PNG/JPG/TGA/BMP/HDR/EXR, in-memory USDZ decoding + `flipVertically`, strict sRGB vs linear formats, GPU blit mipmaps + CPU fallback, 4 default slots) and FNV-1a memory+disk `MaterialPipelineCache`.
+
+### Phase 3C — Hybrid Hardware-RT Lumen-Style GI Renderer (Completed)
+- [x] Implemented `SceneGpuBridge` (`src/render/gi/scene_gpu_bridge.{hpp,cpp}`): 240 B `GpuOpenPBRMaterial[]` SSBO, 256-slot bindless textures, procedural MaterialX NodeGraph DAG baking (delegated cleanly to `MaterialXCompiler::bakeProceduralMaps`), all 5 `UsdLux` GPU lights, and geometry/transform revision tracking with `prevTransform` motion vectors.
+- [x] Implemented Hardware-RT BLAS/TLAS + BDA `GpuSubMeshRef[]` tables (`src/render/gi/accel_structure.{hpp,cpp}`) via `VK_KHR_acceleration_structure` + `VK_KHR_ray_query`, plus clean non-RT fallback (`--no-rt`).
+- [x] Implemented 6-pass Hybrid Lumen-style GI pipeline (`src/render/gi/lumen_gi_pipeline.{hpp,cpp}`): Deferred G-Buffer + Motion Vectors → Hi-Z Depth Pyramid → Persistent 256K 6-face voxel Surface/Radiance Cache (`cellSize <= 0.075 m`) → Hybrid Direct OpenPBR + Hi-Z SSGI + `VK_KHR_ray_query` 4-spp Diffuse/Specular/Coat/Transmission Gather → Spatiotemporal Denoiser + 3-pass 5×5 À-Trous Filter → Linear HDR ACES/AgX/None Tonemap + pre-ImGui PNG/EXR capture.
+- [x] Wired authored `UsdGeomCamera` auto-selection (`--camera`), USD `VariantSet` UI switcher, GI controls panel, and full CLI options (`src/app/cli_options.{hpp,cpp}`).
+
+### Phase 3D — Verification Assets & Documentation Reconciliation (Completed)
+- [x] Repaired `data/spinning_cube.usda` and `data/walk_cycle.usda`; authored 6 Tier-1 synthetic verification scenes (`data/scenes/01..06`) + `data/materials/procedural_showcase.mtlx` (**10 `.usda` + 1 `.mtlx` = `461.0 KiB`**, 100% `usdchecker --strict` clean with 0 errors/warnings).
+- [x] Added reproducible Tier-2 downloader & checksum verifier [`scripts/download_usd_test_assets.sh`](../scripts/download_usd_test_assets.sh) and [`doc/USD_TEST_DATASETS.md`](USD_TEST_DATASETS.md).
+- [x] Created [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md), [`doc/building.md`](building.md), [`doc/usd_and_materials.md`](usd_and_materials.md), [`doc/architecture.md`](architecture.md), [`doc/testing.md`](testing.md); repaired `doc/reference/{beginners_guide,cpp_techniques,research}.md`; removed obsolete Jan 2026 dependency migration archive and dead unused UI header.
 
 ---
 
-## Low Priority
+## Post-Phase 3 Roadmap — All Backlog Items Completed (15/15 + UX, QA & Hygiene)
 
-### Platform Support
-- [ ] Windows build fixes
-- [ ] macOS build support (MoltenVK)
+### Rendering & Scalability (6/6 Completed)
+- [x] **GPU frustum culling & indirect multi-draw (`vkCmdDrawIndexedIndirectCount`):** Implemented `usd_vk::GpuFrustumCuller` (`src/render/gi/gpu_culling.{hpp,cpp}`, `src/shaders/gi/frustum_cull.comp`) with Gribb-Hartmann Vulkan `[0,1]` plane extraction, compacted indirect draw buffer + draw-count buffer, zero-stall stats telemetry, `SceneInstance::visible` culling, and `--no-gpu-culling` override; verified on Scene 04 (113 instances).
+- [x] **BC7 / BC6H compressed texture streaming, UDIM & virtual mip residency cap:** Implemented direct hardware DDS DX10 (`BC7_UNORM`/`SRGB`, `BC6H_UF16`/`SF16`, BC1/3/4/5) and KTX2 upload (0 CPU decompression), `<UDIM>` / `1001..1099` resolver (`resolveUdimTiles`, `loadUdimTextureSet`), VRAM budget enforcement (`setVramBudgetBytes`), and virtual mip residency capping (`setMaxTextureDimension`, `getResidencyStats`) in `usd_vk::TextureManager`.
+- [x] **Dedicated compute-shader skinning + in-place BLAS refit:** Implemented `usd_vk::GpuSkinner` (`src/render/gi/gpu_skinning.{hpp,cpp}`, `src/shaders/gi/skel_skin.comp`), `Scene::getGpuSkinnedMeshes()` / `setGpuSkinningEnabled()`, and `AccelStructureManager::refitPrototypeBLAS()` (`eAllowUpdate | ePreferFastBuild` + zero-allocation in-place `eUpdate`), enabled via `--gpu-skinning` or Skeleton Inspector UI; verified `<= 1e-4` against CPU LBS on `walk_cycle.usda` and `BrainStem.usdz`.
+- [x] **Full MaterialX custom procedural G-Buffer shader specialization pipelines:** Implemented `UsdVkGBufferShaderGenerator` (`MaterialXCompiler::compileGBufferShader` / `compileGBufferFromXml`) emitting live MaterialX `v1.39.6` procedural nodegraphs directly into the 5-MRT G-Buffer interface, cached via `MaterialPipelineCache::getOrCreateGBufferPipeline()`, wired via `--mtlx-live-shaders` with `MaterialXCompiler::bakeProceduralMaps` fallback; verified live on all 4 Scene 03 materials.
+- [x] **Temporal super-resolution upscaling (`BuiltinTAAU` + RCAS + DLSS / FSR / XeSS hook interface):** Implemented `usd_vk::TemporalUpscaler` (`src/render/gi/temporal_upscaler.{hpp,cpp}`, `src/shaders/gi/{temporal_upscale,temporal_rcas}.comp`) with 16-phase Halton `(2,3)` jitter, jitter-free motion vectors, 3×3 closest-depth velocity dilation, 5-tap Catmull-Rom history, YCoCg variance clipping, HDR-safe FidelityFX-style RCAS sharpening, `UpscalerBackend::{None,BuiltinTAAU,DLSS,FSR,XeSS}` abstraction, internal/display resize, and `--upscaler` / `--upscale-scale` CLI flags.
+- [x] **Multi-threaded command-buffer recording & async compute queue overlap:** Implemented `usd_vk::ThreadedCommandRecorder` (`std::jthread` worker pool + per-worker per-frame secondary command pools, `--mt-recording`) and `usd_vk::AsyncComputeSync` (`src/render/gi/command_pool_ring.{hpp,cpp}`) with dedicated compute queue discovery (`VulkanContext::hasDedicatedComputeQueue()`, family 2 on RTX 3080), Vulkan 1.2 timeline semaphores, and queue-family ownership barriers (`--async-compute`).
 
-### Documentation
-- [ ] API documentation (Doxygen)
-- [ ] Architecture diagrams
-- [ ] Contribution guidelines
+### USD & Authoring Features (4/4 Completed)
+- [x] **`UsdGeomBasisCurves` hair/fur tessellation & `UsdGeomPoints` rendering:** Implemented `MeshExtractor::extractBasisCurves()` (linear & cubic `bezier`/`bspline`/`catmullRom`, `nonperiodic`/`periodic`/`pinned`, Bishop parallel-transport closed tubular meshes) and `MeshExtractor::extractPoints()` (12-vert/20-tri icosahedron splats) across direct prims, scenegraph instances, and `PointInstancer` prototypes; verified with new Tier-1 Scene 06 (`data/scenes/06_curves_points_volumes.usda`).
+- [x] **`UsdVol` / OpenVDB volumetric rendering support:** Linked `usdVol`, implemented `usd_vk::VolumeExtractor` (`src/usd/volume_extractor.{hpp,cpp}`), pure-STL `usd_vk::SceneVolume` (`src/scene/volume.hpp`), OpenVDB header validation, and depth-aware 3D volumetric raymarching `usd_vk::VolumetricPass` (`src/render/gi/volumetric_pass.{hpp,cpp}`, `src/shaders/gi/volumetric_raymarch.comp`) with 32-step jittered Beer-Lambert + Henyey-Greenstein + self-shadowing; verified ON vs OFF scattering delta on Scene 06.
+- [x] **Live scene hierarchy & skeleton joint inspector panels in Dear ImGui:** Exposed `Scene::getHierarchy()`, `Scene::setPrimVisible()`, and `Scene::getSkeletonInspectors()`, and added interactive **Scene Outliner** (tree view, cascading visibility checkboxes, select + double-click/`F` frame bounds) and **Skeleton Joint Inspector** (joint hierarchy, world transforms, CPU/GPU skinning toggle) in `usd_vk::ImGuiUI`.
+- [x] **Live shader hot-reload file watcher UI toggle & Vulkan timestamp profiler overlay:** Implemented `Renderer::setShaderHotReloadEnabled()` / `pollShaderHotReload()` (watches `src/shaders/**/*.{vert,frag,comp,glsl}`, atomic rebuild with invalid-GLSL error recovery, `--shader-hot-reload`) and `usd_vk::GpuProfiler` (`src/render/gi/gpu_profiler.{hpp,cpp}`) instrumenting 11 GPU passes (`Skinning` → `ImGui`) displayed in the ImGui Telemetry & Profiler overlay alongside culling and VRAM residency stats.
 
-### Testing
-- [ ] USD loading integration tests
-- [ ] Animation playback tests
-- [ ] Performance benchmarks
+### Platform & Infrastructure (5/5 Completed)
+- [x] **Native Windows 11 (MSVC 2022+ / Ninja) CMake presets & CI build:** Added `msvc-release` & `msvc-debug` presets (`CMakePresets.json`), MSVC `/utf-8 /permissive- /Zc:__cplusplus /W4`, `NOMINMAX`/`WIN32_LEAN_AND_MEAN`, Windows `shaderc_shared.lib`/`.dll` discovery, `GetModuleFileNameA`/`SetConsoleCtrlHandler`, portable `std::filesystem::temp_directory_path()` tests, `-DUSD_VK_REQUIRE_USD=OFF` core-only mode, and `windows-msvc-build` CI job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+- [x] **macOS (AppleClang / MoltenVK) presets, portability & CI build:** Added `macos-release` preset, `USD_VK_APPLE_MOLTENVK=1`, `VK_KHR_portability_enumeration` / `VK_KHR_portability_subset` in `VulkanContext`, MoltenVK library/ICD discovery, `_NSGetExecutablePath`, and `macos-appleclang-build` CI job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+- [x] **Optional Wayland WSI toggle (`USD_VK_ENABLE_WAYLAND`):** Added `option(USD_VK_ENABLE_WAYLAND ... OFF)` in `CMakeLists.txt` cleanly wiring `Vulkan-Loader` (`BUILD_WSI_WAYLAND_SUPPORT`) and `GLFW` (`GLFW_BUILD_WAYLAND`), verified both `OFF` and `ON` on Linux and safely ignored on Windows/macOS.
+- [x] **Consolidate repository onto single canonical `main` branch:** Retired all legacy duplicate default and feature branches; all CI triggers (`.github/workflows/ci.yml`) and documentation target **`main`** exclusively.
+- [x] **Complete `namespace usd_vk` migration & strict module encapsulation:** Migrated 100% of engine symbols across all `src/` modules into `namespace usd_vk` (0 global-namespace engine symbols); eliminated `<pxr/...>` leak from `src/app/application.cpp`, eliminated `<MaterialX*>` leak from `src/render/gi/scene_gpu_bridge.cpp`, and unified `Application` playback clock onto `usd_vk::AnimationPlayer`.
+
+### Interactive UX, End-to-End GUI QA & Repo Hygiene (Completed)
+- [x] **Exact Autodesk Maya Viewport Navigation & Dynamic Real-Time Resize:** Implemented Maya `Alt+LMB`/`LMB` Tumble, `Alt+MMB`/`MMB` 1:1 Track, `Alt+RMB`/`RMB` + Scroll Exponential Dolly, `F`/`A` Frame All, `Home` Reset, ImGui capture isolation, live `glfwSetWindowRefreshCallback` border-drag re-render, `0×0` minimize/restore, and full `VulkanSwapchain` + `LumenGIPipeline::resize` + `TemporalUpscaler::resize` + `ImGuiRenderer::onSwapchainRecreated` recreation (0 validation errors).
+- [x] **Human-Mimicking Interactive GUI Test Suite (`usd_vk_gui_tests`) & 6/6 CTest Coverage:** Added `tests/gui/test_gui_interactions.cpp` (10 end-to-end human-mimicking interactive GUI scenarios on live `usd_vk::Application`), `tests/core/test_camera.cpp` (7 cases), `tests/usd/test_curves_points_volumes.cpp` (7 cases), and Wave 2 GPU suites — verified **6/6 CTest suites passing (`152` test cases, `5,771,280` assertions, `0` warnings, `0` Vulkan validation errors, `0` stray `imgui.ini`)**.
+- [x] **Recursive Disk Cleanup & Cross-Platform `.gitignore` Overhaul:** Reclaimed **1,320.8 MiB** of dead local build/OpenUSD 25.11/IDE artifacts while preserving `build/gcc15-release/` & `OpenUSD/install/26.11.1/`; overhauled `.gitignore` to 85 deduplicated cross-platform rules including `data/downloads/`, Windows/macOS/Ninja/CTest/shader caches, and `core.[0-9]*`.

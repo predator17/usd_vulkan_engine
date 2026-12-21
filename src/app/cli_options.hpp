@@ -1,0 +1,72 @@
+#pragma once
+
+#include "render/gi/gi_types.hpp"
+#include "render/gi/temporal_upscaler.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <iosfwd>
+#include <string>
+
+namespace usd_vk {
+
+/**
+ * @brief Parsed command-line options for the USD Vulkan Engine executable.
+ */
+struct CliOptions {
+    std::string assetPath;
+    int width = 1280;
+    int height = 720;
+    uint64_t maxFrames = 0;
+    bool framesExplicitlySet = false;
+    bool enableValidation = true;
+    bool headless = false;
+    bool forceDisableRT = false;
+    bool pauseAnimation = false;
+    bool gpuSkinning = false;
+    bool disableGpuCulling = false;
+    bool mtlxLiveShaders = false;
+    bool asyncCompute = false;
+    bool mtRecording = false;
+    bool shaderHotReload = false;
+    int cameraIndex = 0;
+    float exposure = 1.0f;
+    float startFrame = -1.0f;
+    UpscalerConfig upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
+    RenderMode renderMode = RenderMode::LumenGI;
+    DebugView debugView = DebugView::Final;
+    TonemapMode tonemapMode = TonemapMode::ACES;
+    std::filesystem::path screenshotPath;
+    std::filesystem::path exrOutPath;
+    bool showHelp = false;
+};
+
+/**
+ * @brief Parse command-line arguments into CliOptions.
+ * @param argc Argument count (including argv[0]).
+ * @param argv Argument vector.
+ * @param opts Output options structure (reset/populated by parser).
+ * @param outError Optional error message populated on failure; when null, errors print to std::cerr.
+ * @return true if arguments were parsed cleanly, false on invalid or incomplete flags.
+ */
+bool parseCommandLineArgs(int argc,
+                          const char* const* argv,
+                          CliOptions& opts,
+                          std::string* outError = nullptr);
+
+bool parseCommandLineArgs(int argc,
+                          char* argv[],
+                          CliOptions& opts,
+                          std::string* outError = nullptr);
+
+/**
+ * @brief Print formatted CLI usage documentation to an output stream.
+ */
+void printCliUsage(const char* programName, std::ostream& out);
+
+/**
+ * @brief Resolve a requested or default USD/MaterialX asset path relative to CWD or executable ancestors.
+ */
+std::string resolveAssetPath(const std::string& requestedPath, const char* argv0);
+
+} // namespace usd_vk

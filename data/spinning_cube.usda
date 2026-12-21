@@ -1,128 +1,118 @@
 #usda 1.0
 (
     defaultPrim = "Root"
-    metersPerUnit = 0.01
-    upAxis = "Y"
+    doc = "usdchecker --strict compliant animated spinning cube with dual OpenPBR + UsdPreviewSurface material."
+    endTimeCode = 100
+    metersPerUnit = 1.0
+    startTimeCode = 0
     timeCodesPerSecond = 24
+    upAxis = "Y"
 )
 
 def Xform "Root"
 {
-    def Sphere "SpinningCube"(
-        prepend apiSchemas = ["SkelBindingAPI"]
-    )
+    def Xform "SpinningCubeXform"
     {
-        float3 xformOp:rotate = (0, 0, 0)
-        float3 xformOp:scale = (1, 1, 1)
-        float3 xformOp:translate = (0, 0, 0)
-        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotate", "xformOp:scale"]
-
-        rel material:binding = </Root/Looks/CubeMaterial>
-
-        # Cube definition using a single mesh with 8 vertices and 12 triangles
-        # Each face is made of 2 triangles
-        int[] faceVertexCounts = [6, 6, 6, 6, 6, 6]  # 6 vertices per face (2 triangles x 3 verts)
-        int[] faceVertexIndices = [
-            # Front face (Z+)
-            0, 1, 2, 2, 3, 0,
-            # Back face (Z-)
-            5, 4, 7, 7, 6, 5,
-            # Top face (Y+)
-            3, 2, 6, 6, 7, 3,
-            # Bottom face (Y-)
-            4, 5, 1, 1, 0, 4,
-            # Right face (X+)
-            7, 6, 2, 2, 1, 5,
-            # Left face (X-)
-            3, 0, 1, 1, 4, 3
-        ]
-
-        point3f[] points = [
-            (-0.5, -0.5, 0.5),   # 0: front-bottom-left
-            (0.5, -0.5, 0.5),    # 1: front-bottom-right
-            (0.5, 0.5, 0.5),     # 2: front-top-right
-            (-0.5, 0.5, 0.5),    # 3: front-top-left
-            (-0.5, -0.5, -0.5),  # 4: back-bottom-left
-            (0.5, -0.5, -0.5),   # 5: back-bottom-right
-            (0.5, 0.5, -0.5),    # 6: back-top-right
-            (-0.5, 0.5, -0.5)    # 7: back-top-left
-        ]
-
-        normal3f[] normals = [
-            (0, 0, 1),   # Front
-            (0, 0, -1),  # Back
-            (0, 1, 0),   # Top
-            (0, -1, 0),  # Bottom
-            (1, 0, 0),   # Right
-            (-1, 0, 0)   # Left
-        ]
-
-        int[] primvars:uv:indices = [
-            0, 1, 2, 2, 3, 0,
-            5, 4, 7, 7, 6, 5,
-            3, 2, 6, 6, 7, 3,
-            4, 5, 1, 1, 0, 4,
-            7, 6, 2, 2, 1, 5,
-            3, 0, 1, 1, 4, 3
-        ]
-
-        texCoord2f[] primvars:uv = [
-            (0, 0), (1, 0), (1, 1), (0, 1)
-        ]
-
-        float3[] primvars:displayColor = [
-            (1.0, 0.3, 0.3),  # Red color
-        ]
-    }
-
-    # Animation: rotate cube around Y axis for 100 frames
-    # Time samples at 24 fps: 0, 1/24, 2/24, ..., 100/24
-    # Spinning 360 degrees over 100 frames
-
-    # Sample every 10 frames for cleaner data
-    def Xform "SpinningCube_Rotate" (
-        prepend apiSchemas = ["SkelBindingAPI"]
-    )
-    {
-        float3 xformOp:rotate = (0, 0, 0)
-        float3 xformOp:translate = (0, 0, 0)
-        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotate"]
-
-        # Rotation animation samples (0 to 360 degrees over 100 frames)
-        # Frame 0 (0 degrees)
-        float3 xformOp:rotate.timeSamples = {
-            0: (0, 0, 0),
-            10: (0, 36, 0),
-            20: (0, 72, 0),
-            30: (0, 108, 0),
-            40: (0, 144, 0),
-            50: (0, 180, 0),
-            60: (0, 216, 0),
-            70: (0, 252, 0),
-            80: (0, 288, 0),
-            90: (0, 324, 0),
-            100: (0, 360, 0)
+        float xformOp:rotateY.timeSamples = {
+            0: 0,
+            10: 36,
+            20: 72,
+            30: 108,
+            40: 144,
+            50: 180,
+            60: 216,
+            70: 252,
+            80: 288,
+            90: 324,
+            100: 360
         }
-    }
-}
+        uniform token[] xformOpOrder = ["xformOp:rotateY"]
 
-def Scope "Looks"
-{
-    def Material "CubeMaterial"
-    {
-        token outputs:surface:connect = </Root/Looks/CubeMaterial/Shader.outputs:surface>
-
-        def Shader "Shader"
+        def Mesh "SpinningCube" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
         {
-            uniform token info:id = "UsdPreviewSurface"
-            token info:implementationSource = "sourceAsset"
-            asset info:implementationSource:sourceAsset = @usdPreviewSurface@
-
-            color3f inputs:diffuseColor = (1, 0.3, 0.3)
-            float inputs:metallic = 0
-            float inputs:roughness = 0.5
-            float inputs:opacity = 1
-            token outputs:surface
+            float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+            normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0), (-1, 0, 0), (-1, 0, 0), (-1, 0, 0), (-1, 0, 0)] (
+                interpolation = "vertex"
+            )
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, -0.5, -0.5), (-0.5, -0.5, -0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, -0.5, 0.5), (-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (0.5, 0.5, 0.5), (-0.5, -0.5, -0.5), (-0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (-0.5, 0.5, -0.5)]
+            texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+                interpolation = "vertex"
+            )
+            uniform token subdivisionScheme = "none"
+            color3f[] primvars:displayColor = [(0.82, 0.24, 0.20)] (
+                interpolation = "constant"
+            )
+            rel material:binding = </Root/Looks/CubeMaterial>
         }
+    }
+
+    def Scope "Looks"
+    {
+        def Material "CubeMaterial" (
+            prepend apiSchemas = ["MaterialXConfigAPI"]
+        )
+        {
+            string config:mtlx:version = "1.39"
+            token outputs:mtlx:surface.connect = </Root/Looks/CubeMaterial/OpenPBRShader.outputs:out>
+            token outputs:surface.connect = </Root/Looks/CubeMaterial/PreviewShader.outputs:surface>
+
+            def Shader "OpenPBRShader"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.82, 0.24, 0.2)
+                float inputs:base_metalness = 0.15
+                float inputs:specular_roughness = 0.28
+                float inputs:specular_ior = 1.5
+                float inputs:coat_weight = 0.3
+                float inputs:coat_roughness = 0.08
+                token outputs:out
+            }
+
+            def Shader "PreviewShader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.82, 0.24, 0.2)
+                float inputs:metallic = 0.15
+                float inputs:roughness = 0.28
+                float inputs:clearcoat = 0.3
+                float inputs:clearcoatRoughness = 0.08
+                float inputs:ior = 1.5
+                token outputs:surface
+            }
+        }
+    }
+
+    def Scope "Lights"
+    {
+        def DistantLight "KeyLight"
+        {
+            color3f inputs:color = (1, 0.97, 0.92)
+            float inputs:angle = 1.0
+            float inputs:intensity = 3.5
+            float3 xformOp:rotateXYZ = (-35, 30, 0)
+            uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+        }
+
+        def DomeLight "StudioDome"
+        {
+            color3f inputs:color = (0.35, 0.40, 0.48)
+            float inputs:intensity = 0.8
+        }
+    }
+
+    def Camera "MainCamera"
+    {
+        float2 clippingRange = (0.05, 100)
+        float focalLength = 35
+        float horizontalAperture = 24
+        float3 xformOp:rotateXYZ = (-20, 0, 0)
+        float3 xformOp:translate = (0, 1.15, 3.2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
     }
 }

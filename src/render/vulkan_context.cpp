@@ -1,17 +1,102 @@
 #include "vulkan_context.hpp"
 #include "vulkan_swapchain.hpp"
 #include "core/logger.hpp"
-#include <GLFW/glfw3.h>
-#include <vector>
-#include <set>
-#include <cstring>
 
-// Required device extensions for swapchain support
-const std::vector<const char*> VulkanContext::s_deviceExtensions = {
+#include <GLFW/glfw3.h>
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <cstring>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace usd_vk {
+
+namespace {
+
+constexpr const char* kValidationLayerName = "VK_LAYER_KHRONOS_validation";
+
+VKAPI_ATTR VkBool32 VKAPI_CALL debugUtilsCallback(
+    VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
+    VkDebugUtilsMessageTypeFlagsEXT /*messageType*/,
+    const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
+    void* pUserData)
+{
+    const char* message = (pCallbackData && pCallbackData->pMessage)
+                              ? pCallbackData->pMessage
+                              : "<empty validation message>";
+
+    if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+        if (pUserData) {
+            auto* errorCounter = static_cast<std::atomic<uint32_t>*>(pUserData);
+            errorCounter->fetch_add(1, std::memory_order_relaxed);
+        }
+        SPDLOG_ERROR("[Vulkan Validation] {}", message);
+    } else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
+        SPDLOG_WARN("[Vulkan Validation] {}", message);
+    } else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) {
+        SPDLOG_INFO("[Vulkan Validation] {}", message);
+    } else {
+        SPDLOG_DEBUG("[Vulkan Validation] {}", message);
+    }
+
+    return VK_FALSE;
+}
+
+VkDebugUtilsMessengerCreateInfoEXT makeDebugMessengerCreateInfo(void* userData) {
+    VkDebugUtilsMessengerCreateInfoEXT info{};
+    info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+    info.messageSeverity =
+        VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+        VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    info.messageType =
+        VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+        VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+        VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    info.pfnUserCallback = debugUtilsCallback;
+    info.pUserData = userData;
+    return info;
+}
+
+uint32_t stripPatchVersion(uint32_t apiVersion) {
+    return VK_MAKE_API_VERSION(
+        0,
+        VK_API_VERSION_MAJOR(apiVersion),
+        VK_API_VERSION_MINOR(apiVersion),
+        0
+    );
+}
+
+bool queryAvailableDeviceExtensions(vk::PhysicalDevice device, std::set<std::string>& outExtensions) {
+    outExtensions.clear();
+    uint32_t extensionCount = 0;
+    vk::Result res = device.enumerateDeviceExtensionProperties(nullptr, &extensionCount, nullptr);
+    if (res != vk::Result::eSuccess) {
+        return false;
+    }
+
+    std::vector<vk::ExtensionProperties> props(extensionCount);
+    res = device.enumerateDeviceExtensionProperties(nullptr, &extensionCount, props.data());
+    if (res != vk::Result::eSuccess) {
+        return false;
+    }
+
+    for (const auto& prop : props) {
+        outExtensions.emplace(prop.extensionName.data());
+    }
+    return true;
+}
+
+} // namespace
+
+const std::vector<const char*> VulkanContext::s_requiredDeviceExtensions = {
     VK_KHR_SWAPCHAIN_EXTENSION_NAME
 };
 
-VulkanContext::VulkanContext() = default;
+VulkanContext::VulkanContext()
+    : m_debugState(std::make_unique<DebugCallbackState>()) {}
 
 VulkanContext::~VulkanContext() {
     shutdown();
@@ -24,17 +109,33 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
     , m_surface(std::exchange(other.m_surface, vk::SurfaceKHR()))
     , m_graphicsQueue(std::exchange(other.m_graphicsQueue, vk::Queue()))
     , m_presentQueue(std::exchange(other.m_presentQueue, vk::Queue()))
+    , m_computeQueue(std::exchange(other.m_computeQueue, vk::Queue()))
     , m_commandPool(std::exchange(other.m_commandPool, vk::CommandPool()))
+    , m_vmaAllocator(std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE))
+    , m_window(std::exchange(other.m_window, nullptr))
     , m_swapchain(std::move(other.m_swapchain))
-    , m_queueFamilyIndices(other.m_queueFamilyIndices)
-    , m_initialized(other.m_initialized)
-    , m_framebufferResized(other.m_framebufferResized)
-    , m_elapsedTime(other.m_elapsedTime)
+    , m_queueFamilyIndices(std::exchange(other.m_queueFamilyIndices, VulkanQueueFamilyIndices{}))
+    , m_apiVersion(std::exchange(other.m_apiVersion, VK_API_VERSION_1_3))
+    , m_timestampPeriodNs(std::exchange(other.m_timestampPeriodNs, 0.0f))
+    , m_graphicsTimestampValidBits(std::exchange(other.m_graphicsTimestampValidBits, 0u))
+    , m_computeTimestampValidBits(std::exchange(other.m_computeTimestampValidBits, 0u))
+    , m_initialized(std::exchange(other.m_initialized, false))
+    , m_validationEnabled(std::exchange(other.m_validationEnabled, false))
+    , m_hasDedicatedComputeQueue(std::exchange(other.m_hasDedicatedComputeQueue, false))
+    , m_supportsRayTracing(std::exchange(other.m_supportsRayTracing, false))
+    , m_supportsDynamicRendering(std::exchange(other.m_supportsDynamicRendering, false))
+    , m_supportsBufferDeviceAddress(std::exchange(other.m_supportsBufferDeviceAddress, false))
+    , m_supportsFillModeNonSolid(std::exchange(other.m_supportsFillModeNonSolid, false))
+    , m_supportsDrawIndirectCount(std::exchange(other.m_supportsDrawIndirectCount, false))
+    , m_supportsMultiDrawIndirect(std::exchange(other.m_supportsMultiDrawIndirect, false))
+    , m_supportsDrawIndirectFirstInstance(std::exchange(other.m_supportsDrawIndirectFirstInstance, false))
+    , m_supportsTimelineSemaphore(std::exchange(other.m_supportsTimelineSemaphore, false))
+    , m_framebufferResized(std::exchange(other.m_framebufferResized, false))
+    , m_elapsedTime(std::exchange(other.m_elapsedTime, 0.0f))
+    , m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE))
+    , m_debugState(std::move(other.m_debugState))
 {
-    other.m_queueFamilyIndices = VulkanQueueFamilyIndices();
-    other.m_initialized = false;
-    other.m_framebufferResized = false;
-    other.m_elapsedTime = 0.0f;
+    other.m_debugState = std::make_unique<DebugCallbackState>();
 }
 
 VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
@@ -47,19 +148,54 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_surface = std::exchange(other.m_surface, vk::SurfaceKHR());
         m_graphicsQueue = std::exchange(other.m_graphicsQueue, vk::Queue());
         m_presentQueue = std::exchange(other.m_presentQueue, vk::Queue());
+        m_computeQueue = std::exchange(other.m_computeQueue, vk::Queue());
         m_commandPool = std::exchange(other.m_commandPool, vk::CommandPool());
+        m_vmaAllocator = std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE);
+        m_window = std::exchange(other.m_window, nullptr);
         m_swapchain = std::move(other.m_swapchain);
-        m_queueFamilyIndices = other.m_queueFamilyIndices;
-        m_initialized = other.m_initialized;
-        m_framebufferResized = other.m_framebufferResized;
-        m_elapsedTime = other.m_elapsedTime;
+        m_queueFamilyIndices = std::exchange(other.m_queueFamilyIndices, VulkanQueueFamilyIndices{});
+        m_apiVersion = std::exchange(other.m_apiVersion, VK_API_VERSION_1_3);
+        m_timestampPeriodNs = std::exchange(other.m_timestampPeriodNs, 0.0f);
+        m_graphicsTimestampValidBits = std::exchange(other.m_graphicsTimestampValidBits, 0u);
+        m_computeTimestampValidBits = std::exchange(other.m_computeTimestampValidBits, 0u);
+        m_initialized = std::exchange(other.m_initialized, false);
+        m_validationEnabled = std::exchange(other.m_validationEnabled, false);
+        m_hasDedicatedComputeQueue = std::exchange(other.m_hasDedicatedComputeQueue, false);
+        m_supportsRayTracing = std::exchange(other.m_supportsRayTracing, false);
+        m_supportsDynamicRendering = std::exchange(other.m_supportsDynamicRendering, false);
+        m_supportsBufferDeviceAddress = std::exchange(other.m_supportsBufferDeviceAddress, false);
+        m_supportsFillModeNonSolid = std::exchange(other.m_supportsFillModeNonSolid, false);
+        m_supportsDrawIndirectCount = std::exchange(other.m_supportsDrawIndirectCount, false);
+        m_supportsMultiDrawIndirect = std::exchange(other.m_supportsMultiDrawIndirect, false);
+        m_supportsDrawIndirectFirstInstance = std::exchange(other.m_supportsDrawIndirectFirstInstance, false);
+        m_supportsTimelineSemaphore = std::exchange(other.m_supportsTimelineSemaphore, false);
+        m_framebufferResized = std::exchange(other.m_framebufferResized, false);
+        m_elapsedTime = std::exchange(other.m_elapsedTime, 0.0f);
+        m_debugMessenger = std::exchange(other.m_debugMessenger, VK_NULL_HANDLE);
+        m_debugState = std::move(other.m_debugState);
 
-        other.m_queueFamilyIndices = VulkanQueueFamilyIndices();
-        other.m_initialized = false;
-        other.m_framebufferResized = false;
-        other.m_elapsedTime = 0.0f;
+        other.m_debugState = std::make_unique<DebugCallbackState>();
     }
     return *this;
+}
+
+uint32_t VulkanContext::getValidationErrorCount() const {
+    return m_debugState ? m_debugState->errorCount.load(std::memory_order_relaxed) : 0u;
+}
+
+void VulkanContext::resetValidationErrorCount() {
+    if (m_debugState) {
+        m_debugState->errorCount.store(0u, std::memory_order_relaxed);
+    }
+}
+
+void VulkanContext::waitIdle() const {
+    if (m_device) {
+        VkResult res = vkDeviceWaitIdle(static_cast<VkDevice>(m_device));
+        if (res != VK_SUCCESS) {
+            SPDLOG_WARN("VulkanContext::waitIdle failed with VkResult {}", static_cast<int>(res));
+        }
+    }
 }
 
 bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) {
@@ -68,11 +204,23 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
     }
 
     if (!window) {
+        SPDLOG_ERROR("VulkanContext::initialize: window is null");
         return false;
     }
 
+    if (!m_debugState) {
+        m_debugState = std::make_unique<DebugCallbackState>();
+    }
+    resetValidationErrorCount();
+    m_window = window;
+
     if (!createInstance(enableValidationLayers)) {
+        shutdown();
         return false;
+    }
+
+    if (m_validationEnabled && !setupDebugMessenger()) {
+        SPDLOG_WARN("VulkanContext: Failed to create VkDebugUtilsMessengerEXT");
     }
 
     if (!createSurface(window)) {
@@ -95,12 +243,23 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
         return false;
     }
 
-    // Get window size for swapchain
-    int width, height;
-    glfwGetWindowSize(window, &width, &height);
-    vk::Extent2D extent{static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+    if (!createVmaAllocator()) {
+        shutdown();
+        return false;
+    }
 
-    // Create swapchain
+    // Query actual framebuffer pixel dimensions (HiDPI-safe)
+    int fbWidth = 0;
+    int fbHeight = 0;
+    glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
+    if (fbWidth <= 0 || fbHeight <= 0) {
+        glfwGetWindowSize(window, &fbWidth, &fbHeight);
+    }
+    vk::Extent2D extent{
+        static_cast<uint32_t>(std::max(1, fbWidth)),
+        static_cast<uint32_t>(std::max(1, fbHeight))
+    };
+
     if (!m_swapchain.create(*this, extent)) {
         shutdown();
         return false;
@@ -111,15 +270,21 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
 }
 
 void VulkanContext::shutdown() {
-    // Destroy in reverse order of creation
     if (m_device) {
+        waitIdle();
+
+        // Destroy swapchain before VMA allocator (swapchain depth image uses VMA)
+        m_swapchain.cleanup(*this);
+
         if (m_commandPool) {
             m_device.destroyCommandPool(m_commandPool);
             m_commandPool = vk::CommandPool();
         }
 
-        // Destroy swapchain first
-        m_swapchain.cleanup(*this);
+        if (m_vmaAllocator != VK_NULL_HANDLE) {
+            vmaDestroyAllocator(m_vmaAllocator);
+            m_vmaAllocator = VK_NULL_HANDLE;
+        }
 
         m_device.destroy();
         m_device = vk::Device();
@@ -130,123 +295,451 @@ void VulkanContext::shutdown() {
         m_surface = vk::SurfaceKHR();
     }
 
-#ifdef USD_VULKAN_ENGINE_VALIDATION
-    if (m_debugMessenger && m_instance) {
-        m_instance.destroyDebugUtilsMessengerEXT(m_debugMessenger);
-        m_debugMessenger = vk::DebugUtilsMessengerEXT();
+    if (m_debugMessenger != VK_NULL_HANDLE && m_instance) {
+        auto destroyFn = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+            m_instance.getProcAddr("vkDestroyDebugUtilsMessengerEXT")
+        );
+        if (destroyFn) {
+            destroyFn(static_cast<VkInstance>(m_instance), m_debugMessenger, nullptr);
+        }
+        m_debugMessenger = VK_NULL_HANDLE;
     }
-#endif
 
     if (m_instance) {
         m_instance.destroy();
         m_instance = vk::Instance();
     }
 
-    // Reset queue family indices
-    m_queueFamilyIndices.graphicsFamily.reset();
-    m_queueFamilyIndices.presentFamily.reset();
-
+    m_physicalDevice = vk::PhysicalDevice();
+    m_graphicsQueue = vk::Queue();
+    m_presentQueue = vk::Queue();
+    m_computeQueue = vk::Queue();
+    m_queueFamilyIndices = VulkanQueueFamilyIndices{};
+    m_window = nullptr;
+    m_apiVersion = VK_API_VERSION_1_3;
+    m_timestampPeriodNs = 0.0f;
+    m_graphicsTimestampValidBits = 0u;
+    m_computeTimestampValidBits = 0u;
+    m_validationEnabled = false;
+    m_hasDedicatedComputeQueue = false;
+    m_supportsRayTracing = false;
+    m_supportsDynamicRendering = false;
+    m_supportsBufferDeviceAddress = false;
+    m_supportsFillModeNonSolid = false;
+    m_supportsDrawIndirectCount = false;
+    m_supportsMultiDrawIndirect = false;
+    m_supportsDrawIndirectFirstInstance = false;
+    m_supportsTimelineSemaphore = false;
+    m_framebufferResized = false;
     m_initialized = false;
 }
 
 bool VulkanContext::createInstance(bool enableValidationLayers) {
-    vk::ApplicationInfo appInfo{};
-    appInfo.setPApplicationName("USD Vulkan Engine");
-    appInfo.setApplicationVersion(VK_MAKE_VERSION(0, 1, 0));
-    appInfo.setPEngineName("No Engine");
-    appInfo.setEngineVersion(VK_MAKE_VERSION(1, 0, 0));
-    appInfo.setApiVersion(VK_API_VERSION_1_0);
+    // Query loader-supported instance API version
+    uint32_t loaderVersion = VK_API_VERSION_1_0;
+    vk::Result verRes = vk::enumerateInstanceVersion(&loaderVersion);
+    if (verRes != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: vkEnumerateInstanceVersion failed: {}", vk::to_string(verRes));
+        return false;
+    }
+
+    if (loaderVersion < VK_API_VERSION_1_3) {
+        SPDLOG_ERROR("VulkanContext: Vulkan 1.3+ required, loader only reports {}.{}.{}",
+                     VK_API_VERSION_MAJOR(loaderVersion),
+                     VK_API_VERSION_MINOR(loaderVersion),
+                     VK_API_VERSION_PATCH(loaderVersion));
+        return false;
+    }
+
+    // Negotiate up to Vulkan 1.4 if loader supports it, otherwise Vulkan 1.3
+    uint32_t targetApiVersion = (loaderVersion >= VK_API_VERSION_1_4)
+                                    ? VK_API_VERSION_1_4
+                                    : VK_API_VERSION_1_3;
+
+    // Gate validation layers on compile-time macro + runtime flag + layer/extension availability
+    bool wantValidation = false;
+#ifdef USD_VULKAN_ENGINE_VALIDATION
+    wantValidation = enableValidationLayers;
+#else
+    (void)enableValidationLayers;
+#endif
+
+    std::vector<const char*> layers;
+    std::vector<const char*> extensions;
 
     uint32_t glfwExtensionCount = 0;
-    const char** glfwExtensions;
-    glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
+    const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
+    if (!glfwExtensions || glfwExtensionCount == 0) {
+        SPDLOG_ERROR("VulkanContext: glfwGetRequiredInstanceExtensions failed");
+        return false;
+    }
+    extensions.assign(glfwExtensions, glfwExtensions + glfwExtensionCount);
 
-    std::vector<const char*> extensions(glfwExtensions, glfwExtensions + glfwExtensionCount);
+    // Query available instance extensions once (for debug_utils & macOS/MoltenVK portability)
+    std::set<std::string> availableInstanceExts;
+    {
+        uint32_t extCount = 0;
+        vk::Result extRes = vk::enumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
+        if (extRes == vk::Result::eSuccess && extCount > 0) {
+            std::vector<vk::ExtensionProperties> availableExts(extCount);
+            extRes = vk::enumerateInstanceExtensionProperties(nullptr, &extCount, availableExts.data());
+            if (extRes == vk::Result::eSuccess) {
+                for (const auto& ep : availableExts) {
+                    availableInstanceExts.emplace(ep.extensionName.data());
+                }
+            }
+        }
+    }
+
+#ifdef __APPLE__
+    bool enablePortabilityEnumeration = false;
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+    if (availableInstanceExts.count(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) > 0) {
+        extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        enablePortabilityEnumeration = true;
+    }
+#endif
+#ifdef VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME
+    if (availableInstanceExts.count(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) > 0) {
+        extensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+    }
+#endif
+#endif
+
+    m_validationEnabled = false;
+    if (wantValidation) {
+        // Query instance layers
+        uint32_t layerCount = 0;
+        vk::Result layerRes = vk::enumerateInstanceLayerProperties(&layerCount, nullptr);
+        std::vector<vk::LayerProperties> availableLayers(layerCount);
+        if (layerRes == vk::Result::eSuccess && layerCount > 0) {
+            layerRes = vk::enumerateInstanceLayerProperties(&layerCount, availableLayers.data());
+        }
+
+        bool hasValidationLayer = false;
+        uint32_t validationLayerSpecVersion = VK_API_VERSION_1_3;
+        if (layerRes == vk::Result::eSuccess) {
+            for (const auto& lp : availableLayers) {
+                if (std::strcmp(lp.layerName.data(), kValidationLayerName) == 0) {
+                    hasValidationLayer = true;
+                    validationLayerSpecVersion = lp.specVersion;
+                    break;
+                }
+            }
+        }
+
+        const bool hasDebugUtils = availableInstanceExts.count(VK_EXT_DEBUG_UTILS_EXTENSION_NAME) > 0;
+
+        if (hasValidationLayer) {
+            layers.push_back(kValidationLayerName);
+            m_validationEnabled = true;
+
+            // Clamp instance API version to validation layer's supported major.minor
+            // (e.g., Vulkan SDK 1.3.290 validation layer on Vulkan 1.4 loader)
+            uint32_t layerMajorMinor = stripPatchVersion(validationLayerSpecVersion);
+            if (layerMajorMinor >= VK_API_VERSION_1_3 && layerMajorMinor < targetApiVersion) {
+                SPDLOG_INFO("VulkanContext: Clamping instance API version from {}.{} to {}.{} "
+                            "to match {} ({}.{}.{})",
+                            VK_API_VERSION_MAJOR(targetApiVersion),
+                            VK_API_VERSION_MINOR(targetApiVersion),
+                            VK_API_VERSION_MAJOR(layerMajorMinor),
+                            VK_API_VERSION_MINOR(layerMajorMinor),
+                            kValidationLayerName,
+                            VK_API_VERSION_MAJOR(validationLayerSpecVersion),
+                            VK_API_VERSION_MINOR(validationLayerSpecVersion),
+                            VK_API_VERSION_PATCH(validationLayerSpecVersion));
+                targetApiVersion = layerMajorMinor;
+            }
+
+            if (hasDebugUtils) {
+                extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            }
+        } else {
+            SPDLOG_WARN("VulkanContext: {} requested but not installed; continuing without validation",
+                        kValidationLayerName);
+        }
+    }
+
+    m_apiVersion = targetApiVersion;
+
+    vk::ApplicationInfo appInfo{};
+    appInfo.setPApplicationName("USD Vulkan Engine");
+    appInfo.setApplicationVersion(VK_MAKE_API_VERSION(0, 0, 2, 0));
+    appInfo.setPEngineName("USD Vulkan Engine");
+    appInfo.setEngineVersion(VK_MAKE_API_VERSION(0, 0, 2, 0));
+    appInfo.setApiVersion(m_apiVersion);
 
     vk::InstanceCreateInfo createInfo{};
+#ifdef __APPLE__
+    if (enablePortabilityEnumeration) {
+        createInfo.flags |= vk::InstanceCreateFlagBits::eEnumeratePortabilityKHR;
+    }
+#endif
     createInfo.setPApplicationInfo(&appInfo);
+    createInfo.setEnabledLayerCount(static_cast<uint32_t>(layers.size()));
+    createInfo.setPpEnabledLayerNames(layers.empty() ? nullptr : layers.data());
     createInfo.setEnabledExtensionCount(static_cast<uint32_t>(extensions.size()));
     createInfo.setPpEnabledExtensionNames(extensions.data());
 
+    VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo{};
+    if (m_validationEnabled) {
+        debugCreateInfo = makeDebugMessengerCreateInfo(&m_debugState->errorCount);
+        createInfo.setPNext(&debugCreateInfo);
+    }
+
     vk::Result result = vk::createInstance(&createInfo, nullptr, &m_instance);
-    return result == vk::Result::eSuccess;
+    if (result != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: vkCreateInstance failed: {}", vk::to_string(result));
+        return false;
+    }
+
+    SPDLOG_INFO("VulkanContext: Created Vulkan {}.{} instance (validation={})",
+                VK_API_VERSION_MAJOR(m_apiVersion),
+                VK_API_VERSION_MINOR(m_apiVersion),
+                m_validationEnabled ? "ON" : "OFF");
+    return true;
+}
+
+bool VulkanContext::setupDebugMessenger() {
+    auto createFn = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+        m_instance.getProcAddr("vkCreateDebugUtilsMessengerEXT")
+    );
+    if (!createFn) {
+        return false;
+    }
+
+    VkDebugUtilsMessengerCreateInfoEXT info = makeDebugMessengerCreateInfo(&m_debugState->errorCount);
+    VkResult res = createFn(static_cast<VkInstance>(m_instance), &info, nullptr, &m_debugMessenger);
+    return res == VK_SUCCESS;
 }
 
 bool VulkanContext::createSurface(GLFWwindow* window) {
-    VkSurfaceKHR surface;
-    if (glfwCreateWindowSurface(m_instance, window, nullptr, &surface) != VK_SUCCESS) {
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkResult res = glfwCreateWindowSurface(static_cast<VkInstance>(m_instance), window, nullptr, &surface);
+    if (res != VK_SUCCESS) {
+        SPDLOG_ERROR("VulkanContext: glfwCreateWindowSurface failed: {}", static_cast<int>(res));
         return false;
     }
-    m_surface = surface;
+    m_surface = vk::SurfaceKHR(surface);
+    return true;
+}
+
+VulkanQueueFamilyIndices VulkanContext::findQueueFamilies(vk::PhysicalDevice device) const {
+    VulkanQueueFamilyIndices indices{};
+
+    uint32_t queueFamilyCount = 0;
+    device.getQueueFamilyProperties(&queueFamilyCount, nullptr);
+    if (queueFamilyCount == 0) {
+        return indices;
+    }
+
+    std::vector<vk::QueueFamilyProperties> queueFamilies(queueFamilyCount);
+    device.getQueueFamilyProperties(&queueFamilyCount, queueFamilies.data());
+
+    bool foundCombinedGraphicsPresent = false;
+    std::optional<uint32_t> dedicatedComputeFamily;
+    std::optional<uint32_t> fallbackComputeFamily;
+
+    for (uint32_t i = 0; i < queueFamilyCount; ++i) {
+        const vk::QueueFlags flags = queueFamilies[i].queueFlags;
+        const bool hasGraphics = static_cast<bool>(flags & vk::QueueFlagBits::eGraphics);
+        const bool hasCompute  = static_cast<bool>(flags & vk::QueueFlagBits::eCompute);
+
+        vk::Bool32 presentSupport = VK_FALSE;
+        vk::Result res = device.getSurfaceSupportKHR(i, m_surface, &presentSupport);
+        const bool hasPresent = (res == vk::Result::eSuccess) && (presentSupport == VK_TRUE);
+
+        // Prefer a single queue family that supports both graphics and present,
+        // but continue scanning all queue families to discover a dedicated async compute family.
+        if (hasGraphics && hasPresent && !foundCombinedGraphicsPresent) {
+            indices.graphicsFamily = i;
+            indices.presentFamily = i;
+            foundCombinedGraphicsPresent = true;
+        } else {
+            if (hasGraphics && !indices.graphicsFamily.has_value()) {
+                indices.graphicsFamily = i;
+            }
+            if (hasPresent && !indices.presentFamily.has_value()) {
+                indices.presentFamily = i;
+            }
+        }
+
+        // Dedicated async compute queue family: eCompute without eGraphics
+        if (hasCompute && !hasGraphics && !dedicatedComputeFamily.has_value()) {
+            dedicatedComputeFamily = i;
+        }
+        if (hasCompute && !fallbackComputeFamily.has_value()) {
+            fallbackComputeFamily = i;
+        }
+    }
+
+    if (dedicatedComputeFamily.has_value()) {
+        indices.computeFamily = dedicatedComputeFamily;
+        indices.hasDedicatedCompute = true;
+    } else if (indices.graphicsFamily.has_value() &&
+               static_cast<bool>(queueFamilies[indices.graphicsFamily.value()].queueFlags &
+                                 vk::QueueFlagBits::eCompute)) {
+        indices.computeFamily = indices.graphicsFamily;
+        indices.hasDedicatedCompute = false;
+    } else if (fallbackComputeFamily.has_value()) {
+        indices.computeFamily = fallbackComputeFamily;
+        indices.hasDedicatedCompute = false;
+    }
+
+    return indices;
+}
+
+bool VulkanContext::checkDeviceExtensionSupport(
+    vk::PhysicalDevice device,
+    const std::vector<const char*>& requiredExtensions) const
+{
+    std::set<std::string> availableExtensions;
+    if (!queryAvailableDeviceExtensions(device, availableExtensions)) {
+        return false;
+    }
+
+    for (const char* req : requiredExtensions) {
+        if (availableExtensions.find(req) == availableExtensions.end()) {
+            return false;
+        }
+    }
     return true;
 }
 
 bool VulkanContext::pickPhysicalDevice() {
     uint32_t deviceCount = 0;
-    m_instance.enumeratePhysicalDevices(&deviceCount, nullptr);
-
-    if (deviceCount == 0) {
+    vk::Result res = m_instance.enumeratePhysicalDevices(&deviceCount, nullptr);
+    if (res != vk::Result::eSuccess || deviceCount == 0) {
+        SPDLOG_ERROR("VulkanContext: No Vulkan physical devices found");
         return false;
     }
 
     std::vector<vk::PhysicalDevice> devices(deviceCount);
-    m_instance.enumeratePhysicalDevices(&deviceCount, devices.data());
+    res = m_instance.enumeratePhysicalDevices(&deviceCount, devices.data());
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: enumeratePhysicalDevices failed: {}", vk::to_string(res));
+        return false;
+    }
+
+    vk::PhysicalDevice bestDevice;
+    VulkanQueueFamilyIndices bestIndices{};
+    uint32_t bestApiVersion = VK_API_VERSION_1_3;
+    int64_t bestScore = -1;
 
     for (const auto& device : devices) {
-        m_physicalDevice = device;
-        // Find queue families
-        uint32_t queueFamilyCount = 0;
-        device.getQueueFamilyProperties(&queueFamilyCount, nullptr);
+        vk::PhysicalDeviceProperties props = device.getProperties();
 
-        std::vector<vk::QueueFamilyProperties> queueFamilies(queueFamilyCount);
-        device.getQueueFamilyProperties(&queueFamilyCount, queueFamilies.data());
-
-        int i = 0;
-        for (const auto& queueFamily : queueFamilies) {
-            if (queueFamily.queueFlags & vk::QueueFlagBits::eGraphics) {
-                if (!m_queueFamilyIndices.graphicsFamily.has_value()) {
-                    m_queueFamilyIndices.graphicsFamily = i;
-                }
-            }
-
-            VkBool32 presentSupport = false;
-            device.getSurfaceSupportKHR(i, m_surface, &presentSupport);
-
-            if (presentSupport) {
-                m_queueFamilyIndices.presentFamily = i;
-            }
-
-            if (m_queueFamilyIndices.isComplete()) {
-                break;
-            }
-            i++;
+        // Minimum Vulkan 1.3 device required
+        if (props.apiVersion < VK_API_VERSION_1_3) {
+            SPDLOG_DEBUG("VulkanContext: Skipping {} (Vulkan {}.{}.{} < 1.3)",
+                         props.deviceName.data(),
+                         VK_API_VERSION_MAJOR(props.apiVersion),
+                         VK_API_VERSION_MINOR(props.apiVersion),
+                         VK_API_VERSION_PATCH(props.apiVersion));
+            continue;
         }
 
-        // Check if device supports required extensions
-        if (m_queueFamilyIndices.isComplete()) {
-            if (checkDeviceExtensionSupport(device)) {
-                break;
-            }
+        // Fresh queue family lookup per candidate device
+        VulkanQueueFamilyIndices candidateIndices = findQueueFamilies(device);
+        if (!candidateIndices.isComplete()) {
+            continue;
+        }
+
+        if (!checkDeviceExtensionSupport(device, s_requiredDeviceExtensions)) {
+            continue;
+        }
+
+        // Verify swapchain surface adequacy
+        std::vector<vk::SurfaceFormatKHR> formats;
+        std::vector<vk::PresentModeKHR> presentModes;
+        try {
+            formats = device.getSurfaceFormatsKHR(m_surface);
+            presentModes = device.getSurfacePresentModesKHR(m_surface);
+        } catch (const vk::SystemError&) {
+            continue;
+        }
+        if (formats.empty() || presentModes.empty()) {
+            continue;
+        }
+
+        // Score candidate: discrete GPU (e.g. RTX 3080) strongly ranked above CPU llvmpipe
+        int64_t score = 0;
+        switch (props.deviceType) {
+            case vk::PhysicalDeviceType::eDiscreteGpu:   score += 10000; break;
+            case vk::PhysicalDeviceType::eIntegratedGpu: score += 2000;  break;
+            case vk::PhysicalDeviceType::eVirtualGpu:    score += 500;   break;
+            case vk::PhysicalDeviceType::eCpu:           score += 100;   break;
+            default:                                     score += 50;    break;
+        }
+
+        // Query extensions & features for ranking
+        std::set<std::string> availExts;
+        queryAvailableDeviceExtensions(device, availExts);
+
+        const bool hasAS = availExts.count(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) > 0;
+        const bool hasDHO = availExts.count(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) > 0;
+        const bool hasRQ = availExts.count(VK_KHR_RAY_QUERY_EXTENSION_NAME) > 0;
+
+        vk::PhysicalDeviceFeatures2 features2{};
+        vk::PhysicalDeviceVulkan12Features vk12{};
+        vk::PhysicalDeviceVulkan13Features vk13{};
+        vk::PhysicalDeviceAccelerationStructureFeaturesKHR asFeatures{};
+        vk::PhysicalDeviceRayQueryFeaturesKHR rqFeatures{};
+
+        features2.pNext = &vk12;
+        vk12.pNext = &vk13;
+        void** tail = &vk13.pNext;
+        if (hasAS) {
+            *tail = &asFeatures;
+            tail = &asFeatures.pNext;
+        }
+        if (hasRQ) {
+            *tail = &rqFeatures;
+            tail = &rqFeatures.pNext;
+        }
+
+        device.getFeatures2(&features2);
+
+        if (hasAS && hasDHO && hasRQ &&
+            vk12.bufferDeviceAddress &&
+            asFeatures.accelerationStructure &&
+            rqFeatures.rayQuery) {
+            score += 3000;
+        }
+        if (vk13.dynamicRendering && vk13.synchronization2) {
+            score += 500;
+        }
+        if (features2.features.fillModeNonSolid) {
+            score += 100;
+        }
+        score += static_cast<int64_t>(props.limits.maxImageDimension2D / 1024);
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestDevice = device;
+            bestIndices = candidateIndices;
+            bestApiVersion = std::min(m_apiVersion, stripPatchVersion(props.apiVersion));
         }
     }
 
-    return m_queueFamilyIndices.isComplete();
-}
-
-bool VulkanContext::checkDeviceExtensionSupport(vk::PhysicalDevice device) {
-    uint32_t extensionCount = 0;
-    device.enumerateDeviceExtensionProperties(nullptr, &extensionCount, nullptr);
-
-    std::vector<vk::ExtensionProperties> availableExtensions(extensionCount);
-    device.enumerateDeviceExtensionProperties(nullptr, &extensionCount, availableExtensions.data());
-
-    std::set<std::string> requiredExtensions(s_deviceExtensions.begin(), s_deviceExtensions.end());
-
-    for (const auto& extension : availableExtensions) {
-        requiredExtensions.erase(extension.extensionName);
+    if (!bestDevice || !bestIndices.isComplete()) {
+        SPDLOG_ERROR("VulkanContext: No suitable Vulkan 1.3+ GPU found");
+        return false;
     }
 
-    return requiredExtensions.empty();
+    m_physicalDevice = bestDevice;
+    m_queueFamilyIndices = bestIndices;
+    m_apiVersion = std::max(VK_API_VERSION_1_3, bestApiVersion);
+
+    vk::PhysicalDeviceProperties chosenProps = m_physicalDevice.getProperties();
+    SPDLOG_INFO("VulkanContext: Selected GPU '{}' (device Vulkan {}.{}.{}, active API {}.{})",
+                chosenProps.deviceName.data(),
+                VK_API_VERSION_MAJOR(chosenProps.apiVersion),
+                VK_API_VERSION_MINOR(chosenProps.apiVersion),
+                VK_API_VERSION_PATCH(chosenProps.apiVersion),
+                VK_API_VERSION_MAJOR(m_apiVersion),
+                VK_API_VERSION_MINOR(m_apiVersion));
+    return true;
 }
 
 bool VulkanContext::createLogicalDevice() {
@@ -255,6 +748,9 @@ bool VulkanContext::createLogicalDevice() {
         m_queueFamilyIndices.graphicsFamily.value(),
         m_queueFamilyIndices.presentFamily.value()
     };
+    if (m_queueFamilyIndices.computeFamily.has_value()) {
+        uniqueQueueFamilies.insert(m_queueFamilyIndices.computeFamily.value());
+    }
 
     float queuePriority = 1.0f;
     for (uint32_t queueFamily : uniqueQueueFamilies) {
@@ -265,24 +761,164 @@ bool VulkanContext::createLogicalDevice() {
         queueCreateInfos.push_back(queueCreateInfo);
     }
 
-    vk::PhysicalDeviceFeatures deviceFeatures{};
+    // Query supported extensions and features via vk::PhysicalDeviceFeatures2 chain
+    std::set<std::string> availExts;
+    if (!queryAvailableDeviceExtensions(m_physicalDevice, availExts)) {
+        SPDLOG_ERROR("VulkanContext: Failed to enumerate device extensions");
+        return false;
+    }
+
+    const bool hasAS = availExts.count(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) > 0;
+    const bool hasDHO = availExts.count(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) > 0;
+    const bool hasRQ = availExts.count(VK_KHR_RAY_QUERY_EXTENSION_NAME) > 0;
+
+    vk::PhysicalDeviceFeatures2 supportedFeatures2{};
+    vk::PhysicalDeviceVulkan12Features supportedVk12{};
+    vk::PhysicalDeviceVulkan13Features supportedVk13{};
+    vk::PhysicalDeviceAccelerationStructureFeaturesKHR supportedAS{};
+    vk::PhysicalDeviceRayQueryFeaturesKHR supportedRQ{};
+
+    supportedFeatures2.pNext = &supportedVk12;
+    supportedVk12.pNext = &supportedVk13;
+    void** queryTail = &supportedVk13.pNext;
+    if (hasAS) {
+        *queryTail = &supportedAS;
+        queryTail = &supportedAS.pNext;
+    }
+    if (hasRQ) {
+        *queryTail = &supportedRQ;
+        queryTail = &supportedRQ.pNext;
+    }
+
+    m_physicalDevice.getFeatures2(&supportedFeatures2);
+
+    // Build enabled features chain
+    vk::PhysicalDeviceFeatures2 enabledFeatures2{};
+    vk::PhysicalDeviceVulkan12Features enabledVk12{};
+    vk::PhysicalDeviceVulkan13Features enabledVk13{};
+    vk::PhysicalDeviceAccelerationStructureFeaturesKHR enabledAS{};
+    vk::PhysicalDeviceRayQueryFeaturesKHR enabledRQ{};
+
+    // Vulkan 1.0 core features
+    enabledFeatures2.features.fillModeNonSolid = supportedFeatures2.features.fillModeNonSolid;
+    enabledFeatures2.features.samplerAnisotropy = supportedFeatures2.features.samplerAnisotropy;
+    enabledFeatures2.features.shaderInt64 = supportedFeatures2.features.shaderInt64;
+    enabledFeatures2.features.multiDrawIndirect = supportedFeatures2.features.multiDrawIndirect;
+    enabledFeatures2.features.drawIndirectFirstInstance = supportedFeatures2.features.drawIndirectFirstInstance;
+    m_supportsFillModeNonSolid = (enabledFeatures2.features.fillModeNonSolid == VK_TRUE);
+    m_supportsMultiDrawIndirect = (enabledFeatures2.features.multiDrawIndirect == VK_TRUE);
+    m_supportsDrawIndirectFirstInstance = (enabledFeatures2.features.drawIndirectFirstInstance == VK_TRUE);
+
+    // Vulkan 1.2 core features (bindless descriptors, BDA, scalar block layout, timeline semaphores, drawIndirectCount)
+    enabledVk12.bufferDeviceAddress = supportedVk12.bufferDeviceAddress;
+    enabledVk12.descriptorIndexing = supportedVk12.descriptorIndexing;
+    enabledVk12.shaderSampledImageArrayNonUniformIndexing = supportedVk12.shaderSampledImageArrayNonUniformIndexing;
+    enabledVk12.shaderStorageBufferArrayNonUniformIndexing = supportedVk12.shaderStorageBufferArrayNonUniformIndexing;
+    enabledVk12.shaderStorageImageArrayNonUniformIndexing = supportedVk12.shaderStorageImageArrayNonUniformIndexing;
+    enabledVk12.descriptorBindingSampledImageUpdateAfterBind = supportedVk12.descriptorBindingSampledImageUpdateAfterBind;
+    enabledVk12.descriptorBindingStorageBufferUpdateAfterBind = supportedVk12.descriptorBindingStorageBufferUpdateAfterBind;
+    enabledVk12.descriptorBindingStorageImageUpdateAfterBind = supportedVk12.descriptorBindingStorageImageUpdateAfterBind;
+    enabledVk12.descriptorBindingPartiallyBound = supportedVk12.descriptorBindingPartiallyBound;
+    enabledVk12.descriptorBindingVariableDescriptorCount = supportedVk12.descriptorBindingVariableDescriptorCount;
+    enabledVk12.runtimeDescriptorArray = supportedVk12.runtimeDescriptorArray;
+    enabledVk12.scalarBlockLayout = supportedVk12.scalarBlockLayout;
+    enabledVk12.timelineSemaphore = supportedVk12.timelineSemaphore;
+    enabledVk12.drawIndirectCount = supportedVk12.drawIndirectCount;
+    m_supportsBufferDeviceAddress = (enabledVk12.bufferDeviceAddress == VK_TRUE);
+    m_supportsDrawIndirectCount = (enabledVk12.drawIndirectCount == VK_TRUE);
+    m_supportsTimelineSemaphore = (enabledVk12.timelineSemaphore == VK_TRUE);
+
+    // Vulkan 1.3 core features (dynamic rendering, synchronization2, maintenance4)
+    enabledVk13.dynamicRendering = supportedVk13.dynamicRendering;
+    enabledVk13.synchronization2 = supportedVk13.synchronization2;
+    enabledVk13.maintenance4 = supportedVk13.maintenance4;
+    m_supportsDynamicRendering = (enabledVk13.dynamicRendering == VK_TRUE);
+
+    enabledFeatures2.pNext = &enabledVk12;
+    enabledVk12.pNext = &enabledVk13;
+
+    // Device extensions
+    std::vector<const char*> enabledExtensions = s_requiredDeviceExtensions;
+
+    // Vulkan spec (VUID-VkDeviceCreateInfo-pProperties-04451): if VK_KHR_portability_subset
+    // is exposed by the physical device (e.g., MoltenVK on macOS), it MUST be enabled.
+    constexpr const char* kPortabilitySubsetExt = "VK_KHR_portability_subset";
+    if (availExts.count(kPortabilitySubsetExt) > 0) {
+        enabledExtensions.push_back(kPortabilitySubsetExt);
+    }
+
+    // Opportunistically enable hardware ray tracing (graceful non-RT fallback on CPU/non-RT GPUs)
+    const bool canEnableRT =
+        hasAS && hasDHO && hasRQ &&
+        (supportedVk12.bufferDeviceAddress == VK_TRUE) &&
+        (supportedAS.accelerationStructure == VK_TRUE) &&
+        (supportedRQ.rayQuery == VK_TRUE);
+
+    m_supportsRayTracing = false;
+    if (canEnableRT) {
+        enabledExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        enabledExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        enabledExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+
+        enabledAS.accelerationStructure = VK_TRUE;
+        enabledAS.descriptorBindingAccelerationStructureUpdateAfterBind =
+            supportedAS.descriptorBindingAccelerationStructureUpdateAfterBind;
+        enabledRQ.rayQuery = VK_TRUE;
+
+        enabledVk13.pNext = &enabledAS;
+        enabledAS.pNext = &enabledRQ;
+        m_supportsRayTracing = true;
+    }
+
     vk::DeviceCreateInfo createInfo{};
+    createInfo.setPNext(&enabledFeatures2);
     createInfo.setQueueCreateInfoCount(static_cast<uint32_t>(queueCreateInfos.size()));
     createInfo.setPQueueCreateInfos(queueCreateInfos.data());
-    createInfo.setPEnabledFeatures(&deviceFeatures);
-
-    // Enable required device extensions (VK_KHR_swapchain)
-    createInfo.setEnabledExtensionCount(static_cast<uint32_t>(s_deviceExtensions.size()));
-    createInfo.setPpEnabledExtensionNames(s_deviceExtensions.data());
+    createInfo.setPEnabledFeatures(nullptr);  // Must be null when pNext contains PhysicalDeviceFeatures2
+    createInfo.setEnabledExtensionCount(static_cast<uint32_t>(enabledExtensions.size()));
+    createInfo.setPpEnabledExtensionNames(enabledExtensions.data());
 
     vk::Result result = m_physicalDevice.createDevice(&createInfo, nullptr, &m_device);
     if (result != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: vkCreateDevice failed: {}", vk::to_string(result));
         return false;
     }
 
     m_device.getQueue(m_queueFamilyIndices.graphicsFamily.value(), 0, &m_graphicsQueue);
     m_device.getQueue(m_queueFamilyIndices.presentFamily.value(), 0, &m_presentQueue);
+    if (m_queueFamilyIndices.computeFamily.has_value()) {
+        m_device.getQueue(m_queueFamilyIndices.computeFamily.value(), 0, &m_computeQueue);
+        m_hasDedicatedComputeQueue = m_queueFamilyIndices.hasDedicatedCompute;
+    } else {
+        m_computeQueue = m_graphicsQueue;
+        m_hasDedicatedComputeQueue = false;
+    }
 
+    // Query GPU timestamp period and per-queue timestamp valid bit widths
+    const vk::PhysicalDeviceProperties deviceProps = m_physicalDevice.getProperties();
+    m_timestampPeriodNs = deviceProps.limits.timestampPeriod;
+
+    const std::vector<vk::QueueFamilyProperties> qfProps = m_physicalDevice.getQueueFamilyProperties();
+    if (m_queueFamilyIndices.graphicsFamily.has_value() &&
+        m_queueFamilyIndices.graphicsFamily.value() < qfProps.size()) {
+        m_graphicsTimestampValidBits = qfProps[m_queueFamilyIndices.graphicsFamily.value()].timestampValidBits;
+    }
+    if (m_queueFamilyIndices.computeFamily.has_value() &&
+        m_queueFamilyIndices.computeFamily.value() < qfProps.size()) {
+        m_computeTimestampValidBits = qfProps[m_queueFamilyIndices.computeFamily.value()].timestampValidBits;
+    }
+
+    SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={}, "
+                "AsyncCompute={} [family {}], MultiDrawIndirect={}, DrawIndirectCount={}, TimestampPeriod={}ns)",
+                m_supportsRayTracing ? "ON" : "OFF",
+                m_supportsDynamicRendering ? "ON" : "OFF",
+                m_supportsBufferDeviceAddress ? "ON" : "OFF",
+                m_supportsFillModeNonSolid ? "ON" : "OFF",
+                m_hasDedicatedComputeQueue ? "DEDICATED" : "SHARED",
+                getComputeQueueFamilyIndex(),
+                m_supportsMultiDrawIndirect ? "ON" : "OFF",
+                m_supportsDrawIndirectCount ? "ON" : "OFF",
+                m_timestampPeriodNs);
     return true;
 }
 
@@ -293,18 +929,124 @@ bool VulkanContext::createCommandPool() {
 
     vk::Result result = m_device.createCommandPool(&poolInfo, nullptr, &m_commandPool);
     if (result != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: createCommandPool failed: {}", vk::to_string(result));
+        return false;
+    }
+    return true;
+}
+
+bool VulkanContext::createVmaAllocator() {
+    VmaVulkanFunctions vulkanFunctions{};
+    vulkanFunctions.vkGetInstanceProcAddr = &vkGetInstanceProcAddr;
+    vulkanFunctions.vkGetDeviceProcAddr = &vkGetDeviceProcAddr;
+
+    VmaAllocatorCreateInfo allocatorInfo{};
+    allocatorInfo.vulkanApiVersion = m_apiVersion;
+    allocatorInfo.physicalDevice = static_cast<VkPhysicalDevice>(m_physicalDevice);
+    allocatorInfo.device = static_cast<VkDevice>(m_device);
+    allocatorInfo.instance = static_cast<VkInstance>(m_instance);
+    allocatorInfo.pVulkanFunctions = &vulkanFunctions;
+    if (m_supportsBufferDeviceAddress) {
+        allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    }
+
+    VkResult res = vmaCreateAllocator(&allocatorInfo, &m_vmaAllocator);
+    if (res != VK_SUCCESS) {
+        SPDLOG_ERROR("VulkanContext: vmaCreateAllocator failed: {}", static_cast<int>(res));
+        m_vmaAllocator = VK_NULL_HANDLE;
         return false;
     }
     return true;
 }
 
 uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) const {
-    vk::PhysicalDeviceMemoryProperties memProperties = m_physicalDevice.getMemoryProperties();
+    if (!m_physicalDevice) {
+        return UINT32_MAX;
+    }
 
-    for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
-        if ((typeFilter & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
+    vk::PhysicalDeviceMemoryProperties memProperties = m_physicalDevice.getMemoryProperties();
+    for (uint32_t i = 0; i < memProperties.memoryTypeCount; ++i) {
+        if ((typeFilter & (1u << i)) &&
+            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
             return i;
         }
     }
     return UINT32_MAX;
 }
+
+vk::CommandBuffer VulkanContext::beginSingleTimeCommands() const {
+    if (!m_device || !m_commandPool) {
+        return vk::CommandBuffer();
+    }
+
+    vk::CommandBufferAllocateInfo allocInfo{};
+    allocInfo.setLevel(vk::CommandBufferLevel::ePrimary);
+    allocInfo.setCommandPool(m_commandPool);
+    allocInfo.setCommandBufferCount(1);
+
+    vk::CommandBuffer cmdBuffer;
+    vk::Result res = m_device.allocateCommandBuffers(&allocInfo, &cmdBuffer);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: allocateCommandBuffers failed: {}", vk::to_string(res));
+        return vk::CommandBuffer();
+    }
+
+    vk::CommandBufferBeginInfo beginInfo{};
+    beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+    res = cmdBuffer.begin(&beginInfo);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: commandBuffer.begin failed: {}", vk::to_string(res));
+        m_device.freeCommandBuffers(m_commandPool, 1, &cmdBuffer);
+        return vk::CommandBuffer();
+    }
+
+    return cmdBuffer;
+}
+
+bool VulkanContext::endSingleTimeCommands(vk::CommandBuffer commandBuffer) const {
+    if (!m_device || !m_commandPool || !commandBuffer) {
+        return false;
+    }
+
+    try {
+        commandBuffer.end();
+    } catch (const vk::SystemError& e) {
+        SPDLOG_ERROR("VulkanContext: commandBuffer.end failed: {}", e.what());
+        m_device.freeCommandBuffers(m_commandPool, 1, &commandBuffer);
+        return false;
+    }
+
+    vk::Fence fence;
+    vk::FenceCreateInfo fenceInfo{};
+    vk::Result res = m_device.createFence(&fenceInfo, nullptr, &fence);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: createFence failed: {}", vk::to_string(res));
+        m_device.freeCommandBuffers(m_commandPool, 1, &commandBuffer);
+        return false;
+    }
+
+    vk::SubmitInfo submitInfo{};
+    submitInfo.setCommandBufferCount(1);
+    submitInfo.setPCommandBuffers(&commandBuffer);
+
+    res = m_graphicsQueue.submit(1, &submitInfo, fence);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: graphicsQueue.submit failed: {}", vk::to_string(res));
+        m_device.destroyFence(fence);
+        m_device.freeCommandBuffers(m_commandPool, 1, &commandBuffer);
+        return false;
+    }
+
+    res = m_device.waitForFences(1, &fence, VK_TRUE, UINT64_MAX);
+    m_device.destroyFence(fence);
+    m_device.freeCommandBuffers(m_commandPool, 1, &commandBuffer);
+
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: waitForFences failed: {}", vk::to_string(res));
+        return false;
+    }
+
+    return true;
+}
+
+} // namespace usd_vk

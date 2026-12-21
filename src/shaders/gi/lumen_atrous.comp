@@ -1,0 +1,223 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#include "gi/gi_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform FrameUBO { GpuFrameUniforms ubo; };
+layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer { GpuOpenPBRMaterial materials[]; };
+
+layout(set = 1, binding = 0) uniform sampler2D gWorldPosDepth;
+layout(set = 1, binding = 1) uniform sampler2D gNormalRough;
+layout(set = 1, binding = 2) uniform sampler2D gAlbedoMetal;
+layout(set = 1, binding = 3) uniform sampler2D gEmissiveMatId;
+layout(set = 1, binding = 4) uniform sampler2D gMotionGeoNorm;
+layout(set = 1, binding = 5) uniform sampler2D directEmissiveTex;
+layout(set = 1, binding = 6) uniform sampler2D srcDiffTex;
+layout(set = 1, binding = 7) uniform sampler2D srcSpecTex;
+layout(set = 1, binding = 8,  rgba16f) writeonly uniform image2D dstDiffImg;
+layout(set = 1, binding = 9,  rgba16f) writeonly uniform image2D dstSpecImg;
+layout(set = 1, binding = 10, rgba16f) writeonly uniform image2D outFinalHdrImg;
+layout(std430, set = 1, binding = 11) readonly buffer SurfaceCacheCells { GpuSurfaceCacheCell cacheCells[]; };
+layout(std430, set = 1, binding = 12) readonly buffer CacheTotalCurr    { vec4 cacheTotalCurr[]; };
+
+layout(push_constant) uniform AtrousPush {
+    ivec4 pc; // x = stepSize (1, 2, 4), y = isFinalPass (0 or 1), z = 0, w = 0
+} push;
+
+const float kKernel5[5] = float[5](0.0625, 0.25, 0.375, 0.25, 0.0625);
+const float kKernel3[3] = float[3](0.25, 0.5, 0.25);
+
+vec3 lookupSurfaceCacheTotalDebug(vec3 worldPos, vec3 geoN) {
+    uint key = packSurfaceCacheKey(worldPos, geoN, ubo.sceneCenterCell);
+    if (key == 0u) {
+        return vec3(0.0);
+    }
+    uint bucket = surfaceCacheBucket(key);
+    for (uint probe = 0u; probe < 8u; ++probe) {
+        uint slot = (bucket + probe) & SURFACE_CACHE_MASK;
+        uint existing = cacheCells[slot].keyAndMeta.x;
+        if (existing == key) {
+            return sanitizeColor(cacheTotalCurr[slot].rgb);
+        }
+        if (existing == 0u) {
+            break;
+        }
+    }
+    return vec3(0.0);
+}
+
+void main() {
+    ivec2 px  = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 res = ivec2(ubo.viewportParams.xy);
+    if (px.x >= res.x || px.y >= res.y) {
+        return;
+    }
+
+    vec4 wpDepth = texelFetch(gWorldPosDepth, px, 0);
+    vec4 nRough  = texelFetch(gNormalRough, px, 0);
+    vec4 albMet  = texelFetch(gAlbedoMetal, px, 0);
+    vec4 emMat   = texelFetch(gEmissiveMatId, px, 0);
+    vec4 motGeo  = texelFetch(gMotionGeoNorm, px, 0);
+
+    vec3 centerDiff = sanitizeColor(texelFetch(srcDiffTex, px, 0).rgb);
+    vec3 centerSpec = sanitizeColor(texelFetch(srcSpecTex, px, 0).rgb);
+
+    vec3 filteredDiff = centerDiff;
+    vec3 filteredSpec = centerSpec;
+
+    bool doFilter = ((ubo.flags.z & FRAME_FLAG_DENOISE_ENABLED) != 0u) &&
+                    (ubo.flags.x == RENDER_MODE_LUMEN_GI) &&
+                    (wpDepth.w > 0.0);
+
+    if (doFilter) {
+        int stepSize  = max(push.pc.x, 1);
+        float cDepth  = wpDepth.w;
+        vec3  cGeoN   = octDecodeNormal(motGeo.zw);
+        uint  cMatId  = floatBitsToUint(emMat.a);
+        float cRough  = nRough.w;
+        float cLumD   = openpbrLuminance(centerDiff);
+        float cLumS   = openpbrLuminance(centerSpec);
+
+        // Preserve razor-sharp reflections on mirror chrome (roughness < 0.08)
+        bool filterSpec = (cRough >= 0.08);
+
+        vec3  sumDiff = centerDiff * (kKernel5[2] * kKernel5[2]);
+        float wDiff   = kKernel5[2] * kKernel5[2];
+        vec3  sumSpec = centerSpec * (kKernel3[1] * kKernel3[1]);
+        float wSpec   = kKernel3[1] * kKernel3[1];
+
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                if (dx == 0 && dy == 0) {
+                    continue;
+                }
+                ivec2 sp = px + ivec2(dx, dy) * stepSize;
+                if (sp.x < 0 || sp.y < 0 || sp.x >= res.x || sp.y >= res.y) {
+                    continue;
+                }
+
+                vec4 sWpDepth = texelFetch(gWorldPosDepth, sp, 0);
+                if (sWpDepth.w <= 0.0) {
+                    continue;
+                }
+                vec4 sEmMat  = texelFetch(gEmissiveMatId, sp, 0);
+                vec4 sMotGeo = texelFetch(gMotionGeoNorm, sp, 0);
+
+                // Strict geometric edge-stopping: material ID + depth + geometric normal
+                if (floatBitsToUint(sEmMat.a) != cMatId) {
+                    continue;
+                }
+                float relD = abs(cDepth - sWpDepth.w) / max(cDepth, 0.05);
+                if (relD > 0.08) {
+                    continue;
+                }
+
+                vec3  sGeoN = octDecodeNormal(sMotGeo.zw);
+                float wNorm = pow(max(dot(cGeoN, sGeoN), 0.0), 48.0);
+                if (wNorm < 1e-3) {
+                    continue;
+                }
+
+                float wDepth = exp(-relD * 22.0);
+                float wGeom5 = kKernel5[dx + 2] * kKernel5[dy + 2] * wDepth * wNorm;
+
+                // Demodulated diffuse irradiance is smooth across flat surfaces; wide sigma eliminates fireflies
+                vec3  sDiff = sanitizeColor(texelFetch(srcDiffTex, sp, 0).rgb);
+                float lumDiff = abs(cLumD - openpbrLuminance(sDiff));
+                float wD = wGeom5 * exp(-lumDiff / max(1.4 + cLumD * 2.0, 0.35));
+                sumDiff += sDiff * wD;
+                wDiff   += wD;
+
+                if (filterSpec && abs(dx) <= 1 && abs(dy) <= 1) {
+                    float wGeom3 = kKernel3[dx + 1] * kKernel3[dy + 1] * wDepth * wNorm;
+                    vec3  sSpec = sanitizeColor(texelFetch(srcSpecTex, sp, 0).rgb);
+                    float lumSpec = abs(cLumS - openpbrLuminance(sSpec));
+                    float wS = wGeom3 * exp(-lumSpec / max(0.35 + cLumS * 0.75, 0.12)) * smoothstep(0.06, 0.30, cRough);
+                    sumSpec += sSpec * wS;
+                    wSpec   += wS;
+                }
+            }
+        }
+
+        filteredDiff = sumDiff / max(wDiff, 1e-4);
+        filteredSpec = filterSpec ? (sumSpec / max(wSpec, 1e-4)) : centerSpec;
+    }
+
+    imageStore(dstDiffImg, px, vec4(sanitizeColor(filteredDiff), 1.0));
+    imageStore(dstSpecImg, px, vec4(sanitizeColor(filteredSpec), 1.0));
+
+    if (push.pc.y == 0) {
+        return;
+    }
+
+    // ------------------------------------------------------------------------
+    // Final Pass: Re-modulate diffuse albedo + compose Final Linear HDR / Debug Views
+    // ------------------------------------------------------------------------
+    vec3 directEmissive = sanitizeColor(texelFetch(directEmissiveTex, px, 0).rgb);
+    uint debugView = ubo.flags.y;
+
+    if (wpDepth.w <= 0.0) {
+        vec3 bg = (debugView == DEBUG_VIEW_FINAL || debugView == DEBUG_VIEW_DIRECT) ? directEmissive : vec3(0.0);
+        imageStore(outFinalHdrImg, px, vec4(sanitizeColor(bg), 1.0));
+        return;
+    }
+
+    uint matIdRaw = floatBitsToUint(emMat.a);
+    uint matCount = max(ubo.counts.y, 1u);
+    uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
+    GpuOpenPBRMaterial mat = materials[matIdx];
+
+    float baseWeight  = clamp(mat.baseColorWeight.a, 0.0, 1.0);
+    float metalness   = clamp(albMet.a, 0.0, 1.0);
+    float transWeight = clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    float coatWeight  = clamp(mat.coatColorWeight.a, 0.0, 1.0);
+    float coatIor     = max(mat.coatRoughIorDarkAniso.y, 1.0);
+    float coatDark    = clamp(mat.coatRoughIorDarkAniso.z, 0.0, 1.0);
+    float fuzzWeight  = clamp(mat.fuzzColorWeight.a, 0.0, 1.0);
+    float fuzzRough   = clamp(mat.fuzzRoughThinFilm.x, 0.01, 1.0);
+
+    vec3 N = normalize(nRough.xyz);
+    vec3 V = normalize(ubo.cameraPosTime.xyz - wpDepth.xyz);
+    float NdotV = max(dot(N, V), 1e-4);
+
+    // Energy-conserving OpenPBR diffuse re-modulation matching openpbr_bsdf.glsl
+    float coatF0   = openpbrIorToF0(coatIor);
+    float kCoat    = 1.0 - (1.0 - coatF0) / max(coatIor * coatIor, 1.0);
+    vec3  baseDark = (1.0 - kCoat) / max(vec3(1.0) - albMet.rgb * kCoat, vec3(1e-4));
+    vec3  belowCoat = mix(vec3(1.0), baseDark * mat.coatColorWeight.rgb, coatWeight * coatDark);
+    float belowFuzz = max(1.0 - fuzzWeight * ((fuzzWeight > 0.0) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRough) : 0.0), 0.0);
+
+    vec3 diffWeight = belowFuzz * belowCoat * (1.0 - metalness) * (1.0 - transWeight) * baseWeight * albMet.rgb * OPENPBR_INV_PI;
+
+    float giIntensity = max(ubo.giParams0.x, 0.0);
+    vec3 indirectDiffContrib = diffWeight * filteredDiff * giIntensity;
+    vec3 indirectSpecContrib = filteredSpec * giIntensity;
+    vec3 totalIndirect       = indirectDiffContrib + indirectSpecContrib;
+
+    vec3 finalOut = vec3(0.0);
+    if (debugView == DEBUG_VIEW_FINAL) {
+        finalOut = (ubo.flags.x == RENDER_MODE_SOLID) ? directEmissive : (directEmissive + totalIndirect);
+    } else if (debugView == DEBUG_VIEW_ALBEDO) {
+        finalOut = albMet.rgb;
+    } else if (debugView == DEBUG_VIEW_NORMALS) {
+        finalOut = N * 0.5 + 0.5;
+    } else if (debugView == DEBUG_VIEW_ROUGHNESS_METALLIC) {
+        finalOut = vec3(nRough.w, metalness, 0.0);
+    } else if (debugView == DEBUG_VIEW_DIRECT) {
+        finalOut = directEmissive;
+    } else if (debugView == DEBUG_VIEW_INDIRECT_GI) {
+        finalOut = totalIndirect;
+    } else if (debugView == DEBUG_VIEW_REFLECTIONS) {
+        finalOut = indirectSpecContrib;
+    } else if (debugView == DEBUG_VIEW_SURFACE_CACHE) {
+        vec3 geoN = octDecodeNormal(motGeo.zw);
+        finalOut = lookupSurfaceCacheTotalDebug(wpDepth.xyz, geoN);
+    } else if (debugView == DEBUG_VIEW_MOTION_VECTORS) {
+        finalOut = vec3(abs(motGeo.xy) * 20.0, 0.0);
+    }
+
+    imageStore(outFinalHdrImg, px, vec4(sanitizeColor(finalOut), 1.0));
+}

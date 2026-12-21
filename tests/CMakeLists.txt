@@ -1,155 +1,263 @@
 #==============================================================================
-# Test CMakeLists.txt for USD Vulkan Engine
+# Test CMakeLists.txt for USD Vulkan Engine (Catch2 v3.16.1)
 #==============================================================================
-# Following TDD methodology with Catch2 v3
 
-# Shader test directory (relative to build directory)
 set(TEST_SHADER_DIR "${CMAKE_BINARY_DIR}/shaders")
-message(STATUS "Test shader directory: ${TEST_SHADER_DIR}")
+set(TEST_DATA_DIR "${CMAKE_SOURCE_DIR}/data")
 
-#==============================================================================
-# Catch2 Configuration
-#==============================================================================
-# Catch2 is provided by CPM.cmake in root CMakeLists.txt
-# CPM creates the Catch2::Catch2 alias automatically
-
-if(TARGET Catch2::Catch2)
-    message(STATUS "Catch2 v3 found via CPM.cmake")
-else()
-    message(FATAL_ERROR "Catch2 target not found. Check root CMakeLists.txt CPM configuration")
+if(NOT TARGET Catch2::Catch2WithMain)
+    message(FATAL_ERROR "Catch2::Catch2WithMain target not found. Check root CMakeLists.txt CPM configuration.")
 endif()
 
 #==============================================================================
-# Collect Test Files
-#==============================================================================
-# Collect all test files (excluding main.cpp which is provided by Catch2::Catch2WithMain)
-file(GLOB_RECURSE TEST_SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
-)
-
-# Exclude main.cpp since Catch2::Catch2WithMain provides main()
-list(FILTER TEST_SOURCES EXCLUDE REGEX ".*main.cpp$")
-
-#==============================================================================
-# Test Creation Functions
+# Test Executable Helper Functions
 #==============================================================================
 
-# Core tests (no USD, no render)
-function(add_usd_vk_test test_name)
+function(add_usd_vk_core_test test_name)
     add_executable(${test_name} ${ARGN})
     target_link_libraries(${test_name}
         PRIVATE
-        usd_vk_core
-        Catch2::Catch2WithMain
-        Vulkan::Vulkan
-        glm::glm
-        spdlog::spdlog
-        Threads::Threads
+            usd_vk_core
+            usd_vk_camera
+            Catch2::Catch2WithMain
+            Vulkan::Vulkan
+            glm::glm
+            spdlog::spdlog
+            Threads::Threads
     )
     target_include_directories(${test_name}
         PRIVATE
-        ${CMAKE_SOURCE_DIR}/src
-        ${CMAKE_SOURCE_DIR}/tests
+            "${CMAKE_SOURCE_DIR}/src"
+            "${CMAKE_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_DATA_DIR="${TEST_DATA_DIR}"
     )
-    # Set working directory to build root for shader path resolution
+    target_compile_options(${test_name} PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+    )
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
-    # Enable folder grouping in IDEs
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
-# USD tests (requires USD libraries)
 function(add_usd_vk_usd_test test_name)
     add_executable(${test_name} ${ARGN})
     target_link_libraries(${test_name}
         PRIVATE
-        usd_vk_core
-        usd_vk_usd
-        Catch2::Catch2WithMain
-        Threads::Threads
+            usd_vk_core
+            usd_vk_usd
+            usd_vk_scene
+            Catch2::Catch2WithMain
+            Threads::Threads
     )
     target_include_directories(${test_name}
         PRIVATE
-        ${CMAKE_SOURCE_DIR}/src
-        ${CMAKE_SOURCE_DIR}/tests
+            "${CMAKE_SOURCE_DIR}/src"
+            "${CMAKE_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_DATA_DIR="${TEST_DATA_DIR}"
+    )
+    target_compile_options(${test_name} PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
-# Render tests (requires Vulkan and render libraries)
+function(add_usd_vk_material_test test_name)
+    add_executable(${test_name} ${ARGN})
+    target_link_libraries(${test_name}
+        PRIVATE
+            usd_vk_core
+            usd_vk_render
+            usd_vk_material
+            usd_vk_usd
+            Catch2::Catch2WithMain
+            Threads::Threads
+    )
+    target_include_directories(${test_name}
+        PRIVATE
+            "${CMAKE_SOURCE_DIR}/src"
+            "${CMAKE_SOURCE_DIR}/tests"
+    )
+    target_compile_definitions(${test_name} PRIVATE
+        TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+        TEST_DATA_DIR="${TEST_DATA_DIR}"
+        TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+    )
+    target_compile_options(${test_name} PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+    )
+    add_dependencies(${test_name} shaders)
+    add_test(NAME ${test_name} COMMAND ${test_name}
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
+endfunction()
+
 function(add_usd_vk_render_test test_name)
     add_executable(${test_name} ${ARGN})
     target_link_libraries(${test_name}
         PRIVATE
-        usd_vk_core
-        usd_vk_render
-        Catch2::Catch2WithMain
-        Vulkan::Vulkan
-        Vulkan::Loader
-        glm::glm
-        spdlog::spdlog
-        Threads::Threads
-        glfw
+            usd_vk_core
+            usd_vk_render
+            Catch2::Catch2WithMain
+            Vulkan::Vulkan
+            Vulkan::Loader
+            glm::glm
+            spdlog::spdlog
+            Threads::Threads
+            glfw
     )
     target_include_directories(${test_name}
         PRIVATE
-        ${CMAKE_SOURCE_DIR}/src
-        ${CMAKE_SOURCE_DIR}/tests
+            "${CMAKE_SOURCE_DIR}/src"
+            "${CMAKE_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_DATA_DIR="${TEST_DATA_DIR}"
     )
-    # Set working directory to build root for shader path resolution
+    target_compile_options(${test_name} PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+    )
+    add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
+endfunction()
+
+function(add_usd_vk_lumen_gi_test test_name)
+    add_executable(${test_name} ${ARGN})
+    target_link_libraries(${test_name}
+        PRIVATE
+            usd_vk_core
+            usd_vk_render
+            usd_vk_ui
+            usd_vk_scene
+            usd_vk_camera
+            usd_vk_material
+            usd_vk_usd
+            tinyexr::tinyexr
+            Catch2::Catch2WithMain
+            Vulkan::Vulkan
+            Vulkan::Loader
+            glm::glm
+            spdlog::spdlog
+            Threads::Threads
+            glfw
+    )
+    target_include_directories(${test_name}
+        PRIVATE
+            "${CMAKE_SOURCE_DIR}/src"
+            "${CMAKE_SOURCE_DIR}/tests"
+    )
+    target_compile_definitions(${test_name} PRIVATE
+        TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+        TEST_DATA_DIR="${TEST_DATA_DIR}"
+        TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+    )
+    target_compile_options(${test_name} PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+    )
+    add_dependencies(${test_name} shaders)
+    add_test(NAME ${test_name} COMMAND ${test_name}
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
+endfunction()
+
+function(add_usd_vk_gui_test test_name)
+    add_executable(${test_name} ${ARGN})
+    target_link_libraries(${test_name}
+        PRIVATE
+            usd_vk_app
+            usd_vk_ui
+            usd_vk_render
+            usd_vk_scene
+            usd_vk_camera
+            usd_vk_animation
+            usd_vk_material
+            usd_vk_usd
+            usd_vk_core
+            Catch2::Catch2WithMain
+            Vulkan::Vulkan
+            Vulkan::Loader
+            glm::glm
+            spdlog::spdlog
+            Threads::Threads
+            glfw
+            imgui
+            ImGuiFileDialog
+    )
+    target_include_directories(${test_name}
+        PRIVATE
+            "${CMAKE_SOURCE_DIR}/src"
+            "${CMAKE_SOURCE_DIR}/tests"
+    )
+    target_compile_definitions(${test_name} PRIVATE
+        TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+        TEST_DATA_DIR="${TEST_DATA_DIR}"
+        TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+    )
+    target_compile_options(${test_name} PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+    )
+    add_dependencies(${test_name} shaders)
+    add_test(NAME ${test_name} COMMAND ${test_name}
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
 #==============================================================================
-# Group Test Files by Category
+# Discover & Register Test Suites
 #==============================================================================
-set(CORE_TEST_SOURCES)
-set(USD_TEST_SOURCES)
-set(RENDER_TEST_SOURCES)
 
-foreach(test_file ${TEST_SOURCES})
-    if(test_file MATCHES "tests/core/")
-        list(APPEND CORE_TEST_SOURCES ${test_file})
-    elseif(test_file MATCHES "tests/usd/")
-        list(APPEND USD_TEST_SOURCES ${test_file})
-    elseif(test_file MATCHES "tests/render/")
-        list(APPEND RENDER_TEST_SOURCES ${test_file})
-    endif()
-endforeach()
+file(GLOB CORE_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/core/*.cpp")
+file(GLOB USD_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/usd/*.cpp")
+file(GLOB MATERIAL_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/material/*.cpp")
+file(GLOB RENDER_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/render/*.cpp")
+file(GLOB GUI_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gui/*.cpp")
 
-#==============================================================================
-# Create Test Executables
-#==============================================================================
+set(LUMEN_GI_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/render/test_lumen_gi.cpp")
+list(REMOVE_ITEM RENDER_TEST_SOURCES "${LUMEN_GI_TEST_SOURCE}")
 
 if(CORE_TEST_SOURCES)
-    add_usd_vk_test(usd_vk_core_tests ${CORE_TEST_SOURCES})
+    add_usd_vk_core_test(usd_vk_core_tests ${CORE_TEST_SOURCES})
 endif()
 
 if(USD_TEST_SOURCES)
-    # USD is always available via cmake/UsdConfig.cmake
     add_usd_vk_usd_test(usd_vk_usd_tests ${USD_TEST_SOURCES})
+endif()
+
+if(MATERIAL_TEST_SOURCES)
+    add_usd_vk_material_test(usd_vk_material_tests
+        ${MATERIAL_TEST_SOURCES}
+    )
 endif()
 
 if(RENDER_TEST_SOURCES)
     add_usd_vk_render_test(usd_vk_render_tests ${RENDER_TEST_SOURCES})
 endif()
 
-#==============================================================================
-# Summary
-#==============================================================================
-message(STATUS "Core tests: ${CORE_TEST_SOURCES}")
-message(STATUS "USD tests: ${USD_TEST_SOURCES}")
-message(STATUS "Render tests: ${RENDER_TEST_SOURCES}")
+if(EXISTS "${LUMEN_GI_TEST_SOURCE}")
+    add_usd_vk_lumen_gi_test(usd_vk_lumen_gi_tests "${LUMEN_GI_TEST_SOURCE}")
+endif()
+
+if(GUI_TEST_SOURCES)
+    add_usd_vk_gui_test(usd_vk_gui_tests ${GUI_TEST_SOURCES})
+endif()
+
+message(STATUS "Registered test suites:")
+message(STATUS "  Core tests:     ${CORE_TEST_SOURCES}")
+message(STATUS "  USD tests:      ${USD_TEST_SOURCES}")
+message(STATUS "  Material tests: ${MATERIAL_TEST_SOURCES}")
+message(STATUS "  Render tests:   ${RENDER_TEST_SOURCES}")
+message(STATUS "  Lumen GI tests: ${LUMEN_GI_TEST_SOURCE}")
+message(STATUS "  GUI tests:      ${GUI_TEST_SOURCES}")

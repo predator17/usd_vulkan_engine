@@ -1,326 +1,598 @@
-cmake_minimum_required(VERSION 3.20)
-project(usd_vulkan_engine VERSION 0.1.0 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.27)
+project(usd_vulkan_engine VERSION 0.2.0 LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+#==============================================================================
+# Language Standard & Global Configuration
+#==============================================================================
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-#==============================================================================
-# Build Configuration
-#==============================================================================
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# Options
-option(USD_VULKAN_ENGINE_BUILD_TESTS "Build tests" ON)
+# Project Options
+option(USD_VULKAN_ENGINE_BUILD_TESTS "Build unit and integration tests" ON)
 option(USD_VULKAN_ENGINE_VALIDATION "Enable Vulkan validation layers" ON)
+option(USD_VK_ENABLE_WAYLAND "Enable native Linux Wayland WSI support" OFF)
+option(USD_VK_BUILD_SHADERC_FROM_SOURCE "Build shaderc from source via CPM instead of using local VULKAN_SDK" OFF)
+option(USD_VK_PREFETCH_DEPS_ONLY "Populate CPM dependency cache and return without configuring targets" OFF)
+option(USD_VK_REQUIRE_USD "Require local OpenUSD + MaterialX stack (set OFF for core-only builds when OpenUSD is absent)" ON)
 
-# Add our cmake module path
-set(CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake" ${CMAKE_MODULE_PATH})
+# Global math and validation compile definitions
+add_compile_definitions(
+    GLM_FORCE_DEPTH_ZERO_TO_ONE
+    GLM_FORCE_RADIANS
+)
+if(USD_VULKAN_ENGINE_VALIDATION)
+    add_compile_definitions(USD_VULKAN_ENGINE_VALIDATION=1)
+endif()
 
 #==============================================================================
-# CPM.cmake Configuration
+# Platform-Specific Compiler Flags, Definitions & SDK Discovery
+#==============================================================================
+if(WIN32)
+    add_compile_definitions(
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+    )
+    if(MSVC)
+        add_compile_options(
+            /utf-8
+            $<$<COMPILE_LANGUAGE:CXX>:/permissive->
+            $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
+        )
+    endif()
+    if(USD_VK_ENABLE_WAYLAND)
+        message(STATUS "USD_VK_ENABLE_WAYLAND=ON ignored on Windows (using Win32 WSI)")
+    endif()
+elseif(APPLE)
+    add_compile_definitions(USD_VK_APPLE_MOLTENVK=1)
+    if(USD_VK_ENABLE_WAYLAND)
+        message(STATUS "USD_VK_ENABLE_WAYLAND=ON ignored on macOS (using Cocoa / MoltenVK WSI)")
+    endif()
+
+    set(_APPLE_VULKAN_SDK_HINTS)
+    if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+        list(APPEND _APPLE_VULKAN_SDK_HINTS "$ENV{VULKAN_SDK}")
+    endif()
+    list(APPEND _APPLE_VULKAN_SDK_HINTS
+        "/opt/homebrew"
+        "/usr/local"
+    )
+
+    find_library(USD_VK_MOLTENVK_LIBRARY
+        NAMES MoltenVK
+        HINTS ${_APPLE_VULKAN_SDK_HINTS}
+        PATH_SUFFIXES lib
+    )
+    find_file(USD_VK_MOLTENVK_ICD_FILE
+        NAMES MoltenVK_icd.json
+        HINTS ${_APPLE_VULKAN_SDK_HINTS}
+        PATH_SUFFIXES share/vulkan/icd.d etc/vulkan/icd.d
+    )
+
+    if(USD_VK_MOLTENVK_LIBRARY)
+        get_filename_component(_MOLTENVK_LIB_DIR "${USD_VK_MOLTENVK_LIBRARY}" DIRECTORY)
+        list(APPEND CMAKE_BUILD_RPATH "${_MOLTENVK_LIB_DIR}")
+        list(REMOVE_DUPLICATES CMAKE_BUILD_RPATH)
+        message(STATUS "macOS MoltenVK library: ${USD_VK_MOLTENVK_LIBRARY}")
+    else()
+        message(STATUS "macOS MoltenVK library not found in VULKAN_SDK/Homebrew (relying on runtime ICD discovery)")
+    endif()
+    if(USD_VK_MOLTENVK_ICD_FILE)
+        message(STATUS "macOS MoltenVK ICD manifest: ${USD_VK_MOLTENVK_ICD_FILE}")
+    endif()
+else()
+    if(USD_VK_ENABLE_WAYLAND)
+        add_compile_definitions(USD_VK_ENABLE_WAYLAND=1)
+        message(STATUS "Linux WSI: X11/XCB + Wayland enabled (USD_VK_ENABLE_WAYLAND=ON)")
+    else()
+        message(STATUS "Linux WSI: X11/XCB only (USD_VK_ENABLE_WAYLAND=OFF)")
+    endif()
+endif()
+
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+
+#==============================================================================
+# CPM.cmake Configuration (v0.43.2)
 #==============================================================================
 set(CPM_SOURCE_CACHE "${CMAKE_SOURCE_DIR}/.cpm-cache" CACHE PATH "CPM cache directory")
-set(CPM_USE_NAMED_CACHE_DIRECTORIES TRUE)  # Better IDE readability
-set(CPM_DOWNLOAD_ALL ${DOWNLOAD_ALL} CACHE BOOL "Download all dependencies from internet" INTERNAL)
+set(CPM_USE_NAMED_CACHE_DIRECTORIES TRUE)
 
-# CPM.cmake is already downloaded to cmake/CPM.cmake
 if(EXISTS "${CMAKE_SOURCE_DIR}/cmake/CPM.cmake")
     include(${CMAKE_SOURCE_DIR}/cmake/CPM.cmake)
     message(STATUS "CPM.cmake loaded from cmake/CPM.cmake")
 else()
-    message(FATAL_ERROR "CPM.cmake not found. Please run: ./scripts/download_dependencies.sh")
+    message(FATAL_ERROR "cmake/CPM.cmake not found. Run: ./scripts/download_dependencies.sh")
 endif()
 
 #==============================================================================
-# Dependencies via CPM.cmake
+# Core & Testing Dependencies via CPM
 #==============================================================================
 
-# Catch2 v3.12.0 - Testing framework
-CPMAddPackage(
-    NAME catch2
-    VERSION 3.12.0
-    GITHUB_REPOSITORY catchorg/Catch2
-    OPTIONS "BUILD_TESTING OFF"
-)
-if(catch2_ADDED)
-    message(STATUS "Catch2 v${catch2_VERSION} via CPM")
+# Catch2 v3.16.1
+if(USD_VULKAN_ENGINE_BUILD_TESTS OR USD_VK_PREFETCH_DEPS_ONLY)
+    CPMAddPackage(
+        NAME Catch2
+        GITHUB_REPOSITORY catchorg/Catch2
+        VERSION 3.16.1
+        GIT_TAG v3.16.1
+        OPTIONS
+            "BUILD_TESTING OFF"
+            "CATCH_INSTALL_DOCS OFF"
+            "CATCH_INSTALL_EXTRAS OFF"
+    )
+    if(Catch2_ADDED)
+        message(STATUS "Catch2 v3.16.1 via CPM")
+    endif()
 endif()
 
-# GLM 1.0.2 - Header-only math library
-# Note: GLM tags don't use 'v' prefix, use GIT_TAG directly
+# GLM 1.0.3 (header-only math library; tag has no 'v' prefix)
 CPMAddPackage(
     NAME glm
     GITHUB_REPOSITORY g-truc/glm
-    GIT_TAG 1.0.2
+    VERSION 1.0.3
+    GIT_TAG 1.0.3
+    OPTIONS
+        "GLM_BUILD_TESTS OFF"
+        "GLM_BUILD_INSTALL OFF"
 )
 if(glm_ADDED)
-    message(STATUS "GLM v${glm_VERSION} via CPM")
+    message(STATUS "GLM 1.0.3 via CPM")
 endif()
 
-#==============================================================================
-# Vulkan Setup (headers only, no system Vulkan required)
-#==============================================================================
-
-# Vulkan-Headers v1.4.337 - Vulkan C API headers (via CPM)
-# Note: DOWNLOAD_ONLY prevents running Vulkan-Hpp's CMake which tries to find system Vulkan
-CPMAddPackage(
-    NAME vulkan-headers
-    GITHUB_REPOSITORY KhronosGroup/Vulkan-Headers
-    VERSION 1.4.337
-    OPTIONS "BUILD_TESTS OFF"
-)
-
-# Vulkan-Hpp v1.4.337 - Vulkan C++ bindings (via CPM)
-CPMAddPackage(
-    NAME vulkan-hpp
-    GITHUB_REPOSITORY KhronosGroup/Vulkan-Hpp
-    VERSION 1.4.337
-    DOWNLOAD_ONLY YES  # Don't run Vulkan-Hpp's CMake (it tries to find system Vulkan)
-)
-
-# Create Vulkan::Vulkan target from downloaded CPM sources
-# This is a header-only interface - no linking to system Vulkan libraries required
-if(vulkan-headers_ADDED)
-    add_library(Vulkan_Headers INTERFACE IMPORTED GLOBAL)
-    target_include_directories(Vulkan_Headers INTERFACE
-        ${vulkan-headers_SOURCE_DIR}/include
-    )
-
-    # Add Vulkan-Hpp to include path if downloaded
-    if(vulkan-hpp_ADDED)
-        target_include_directories(Vulkan_Headers INTERFACE
-            ${vulkan-hpp_SOURCE_DIR}
-        )
-    endif()
-
-    # Disable constexpr to_string functions for GCC 11 compatibility
-    # GCC 11 doesn't support constexpr std::string even in C++20 mode
-    # This disables the problematic to_string functions in vulkan_to_string.hpp
-    target_compile_definitions(Vulkan_Headers INTERFACE
-        VULKAN_HPP_NO_TO_STRING
-    )
-
-    # Create Vulkan::Vulkan as an alias to our header-only interface
-    add_library(Vulkan::Vulkan ALIAS Vulkan_Headers)
-    # Create Vulkan::Headers alias only if it doesn't already exist
-    if(NOT TARGET Vulkan::Headers)
-        add_library(Vulkan::Headers ALIAS Vulkan_Headers)
-    endif()
-
-    message(STATUS "Vulkan v${vulkan-headers_VERSION} (headers only) via CPM")
-    message(STATUS "  Vulkan-Headers: ${vulkan-headers_SOURCE_DIR}/include")
-    if(vulkan-hpp_ADDED)
-        message(STATUS "  Vulkan-Hpp: ${vulkan-hpp_SOURCE_DIR}")
-    endif()
-else()
-    message(FATAL_ERROR "Vulkan headers not found via CPM. Please run: ./scripts/download_dependencies.sh")
-endif()
-
-# Vulkan-Loader - Needed for linking C API functions (ImGui backend uses raw Vulkan C)
-# Note: This is the loader library, not headers. We build it from source for self-contained builds.
-CPMAddPackage(
-    NAME vulkan-loader
-    GITHUB_REPOSITORY KhronosGroup/Vulkan-Loader
-    VERSION 1.4.337
-    OPTIONS "BUILD_TESTS OFF" "BUILD_WSI_XCB_SUPPORT ON" "BUILD_WSI_XLIB_SUPPORT ON" "BUILD_WSI_WAYLAND_SUPPORT OFF"
-)
-
-if(vulkan-loader_ADDED)
-    # Vulkan-Loader creates a 'vulkan' target when built
-    message(STATUS "Vulkan-Loader v${vulkan-loader_VERSION} via CPM")
-    # Create an alias for consistent naming
-    if(TARGET vulkan AND NOT TARGET Vulkan::Loader)
-        add_library(Vulkan::Loader ALIAS vulkan)
-    endif()
-endif()
-
-#==============================================================================
-# Windowing (GLFW)
-#==============================================================================
-
-# GLFW v3.4 - Window/input library (via CPM for self-contained builds)
-# Note: GLFW tags don't use 'v' prefix, use GIT_TAG directly
-CPMAddPackage(
-    NAME glfw
-    GITHUB_REPOSITORY glfw/glfw
-    GIT_TAG 3.4
-    OPTIONS "GLFW_BUILD_TESTS OFF" "GLFW_BUILD_DOCS OFF" "GLFW_BUILD_EXAMPLES OFF" "GLFW_BUILD_WAYLAND OFF" "GLFW_USE_OSMESA OFF"
-)
-if(glfw_ADDED)
-    message(STATUS "GLFW v${glfw_VERSION} via CPM")
-endif()
-
-#==============================================================================
-# UI Libraries (depend on Vulkan + GLFW)
-#==============================================================================
-
-# Dear ImGui v1.92.2 - Immediate mode GUI (stable release)
-CPMAddPackage(
-    NAME imgui
-    GITHUB_REPOSITORY ocornut/imgui
-    VERSION 1.92.2
-)
-if(imgui_ADDED)
-    # Create static library target for Dear ImGui with backends
-    if(NOT TARGET imgui)
-        add_library(imgui STATIC
-            ${imgui_SOURCE_DIR}/imgui.cpp
-            ${imgui_SOURCE_DIR}/imgui_demo.cpp
-            ${imgui_SOURCE_DIR}/imgui_draw.cpp
-            ${imgui_SOURCE_DIR}/imgui_tables.cpp
-            ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-            ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
-            ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
-        )
-        target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-        target_link_libraries(imgui PUBLIC glfw Vulkan::Vulkan)
-        # Prevent GLFW from including OpenGL headers (Vulkan-only build)
-        target_compile_definitions(imgui PUBLIC GLFW_INCLUDE_NONE)
-        message(STATUS "Dear ImGui v${imgui_VERSION} via CPM")
-    endif()
-    # Export imgui source directory for ImGuiFileDialog
-    set(IMGUI_ROOT_DIR ${imgui_SOURCE_DIR} CACHE PATH "ImGui root directory" FORCE)
-endif()
-
-# ImGuiFileDialog v0.6.7 - File dialog for ImGui
-CPMAddPackage(
-    NAME ImGuiFileDialog
-    GITHUB_REPOSITORY aiekick/ImGuiFileDialog
-    VERSION 0.6.7
-)
-if(ImGuiFileDialog_ADDED)
-    message(STATUS "ImGuiFileDialog v${ImGuiFileDialog_VERSION} via CPM")
-    # ImGuiFileDialog needs to find imgui.h - add include directory
-    if(TARGET ImGuiFileDialog)
-        if(imgui_ADDED)
-            target_include_directories(ImGuiFileDialog PRIVATE ${imgui_SOURCE_DIR})
-            message(STATUS "  Added imgui include dir to ImGuiFileDialog")
-        endif()
-    endif()
-endif()
-
-# spdlog v1.16.0 - Logging library
+# spdlog v1.17.0 (bundled {fmt} 12.1.0)
 CPMAddPackage(
     NAME spdlog
     GITHUB_REPOSITORY gabime/spdlog
-    VERSION 1.16.0
-    OPTIONS "SPDLOG_BUILD_SHARED OFF" "SPDLOG_BUILD_TESTS OFF" "SPDLOG_INSTALL OFF"
+    VERSION 1.17.0
+    GIT_TAG v1.17.0
+    OPTIONS
+        "SPDLOG_BUILD_SHARED OFF"
+        "SPDLOG_BUILD_TESTS OFF"
+        "SPDLOG_INSTALL OFF"
+        "SPDLOG_FMT_EXTERNAL OFF"
 )
 if(spdlog_ADDED)
-    message(STATUS "spdlog v${spdlog_VERSION} via CPM")
+    message(STATUS "spdlog v1.17.0 via CPM")
+endif()
+
+#==============================================================================
+# Vulkan 1.4.370 Stack (Headers + Hpp + Loader) & VMA v3.5.0 via CPM
+#==============================================================================
+
+CPMAddPackage(
+    NAME Vulkan-Headers
+    GITHUB_REPOSITORY KhronosGroup/Vulkan-Headers
+    VERSION 1.4.370
+    GIT_TAG v1.4.370
+    OPTIONS
+        "VULKAN_HEADERS_ENABLE_TESTS OFF"
+        "VULKAN_HEADERS_ENABLE_INSTALL OFF"
+)
+
+CPMAddPackage(
+    NAME Vulkan-Hpp
+    GITHUB_REPOSITORY KhronosGroup/Vulkan-Hpp
+    VERSION 1.4.370
+    GIT_TAG v1.4.370
+    GIT_SUBMODULES ""
+    DOWNLOAD_ONLY YES
+)
+
+if(Vulkan-Headers_ADDED AND Vulkan-Hpp_ADDED)
+    add_library(Vulkan_Headers INTERFACE)
+    target_include_directories(Vulkan_Headers SYSTEM INTERFACE
+        "${Vulkan-Headers_SOURCE_DIR}/include"
+        "${Vulkan-Hpp_SOURCE_DIR}"
+    )
+    add_library(Vulkan::Vulkan ALIAS Vulkan_Headers)
+    if(NOT TARGET Vulkan::Headers)
+        add_library(Vulkan::Headers ALIAS Vulkan_Headers)
+    endif()
+    message(STATUS "Vulkan-Headers + Vulkan-Hpp v1.4.370 via CPM")
+else()
+    message(FATAL_ERROR "Failed to fetch Vulkan-Headers / Vulkan-Hpp v1.4.370 via CPM")
+endif()
+
+set(_VULKAN_LOADER_OPTIONS
+    "BUILD_TESTS OFF"
+)
+if(WIN32)
+    if(MSVC)
+        list(APPEND _VULKAN_LOADER_OPTIONS
+            "DYNAMIC_LINK_MSVC_RUNTIME_LIBRARY ON"
+        )
+    endif()
+elseif(APPLE)
+    list(APPEND _VULKAN_LOADER_OPTIONS
+        "BUILD_WSI_XCB_SUPPORT OFF"
+        "BUILD_WSI_XLIB_SUPPORT OFF"
+        "BUILD_WSI_WAYLAND_SUPPORT OFF"
+    )
+else()
+    if(USD_VK_ENABLE_WAYLAND)
+        set(_VULKAN_LOADER_WAYLAND_OPT "ON")
+    else()
+        set(_VULKAN_LOADER_WAYLAND_OPT "OFF")
+    endif()
+    list(APPEND _VULKAN_LOADER_OPTIONS
+        "BUILD_WSI_XCB_SUPPORT ON"
+        "BUILD_WSI_XLIB_SUPPORT ON"
+        "BUILD_WSI_WAYLAND_SUPPORT ${_VULKAN_LOADER_WAYLAND_OPT}"
+    )
+endif()
+
+CPMAddPackage(
+    NAME Vulkan-Loader
+    GITHUB_REPOSITORY KhronosGroup/Vulkan-Loader
+    VERSION 1.4.370
+    GIT_TAG v1.4.370
+    OPTIONS ${_VULKAN_LOADER_OPTIONS}
+)
+if(Vulkan-Loader_ADDED)
+    if(TARGET vulkan AND NOT TARGET Vulkan::Loader)
+        add_library(Vulkan::Loader ALIAS vulkan)
+    endif()
+    message(STATUS "Vulkan-Loader v1.4.370 via CPM")
+endif()
+
+# VulkanMemoryAllocator v3.5.0 (header-only; VMA_IMPLEMENTATION lives in src/render/vma_impl.cpp)
+CPMAddPackage(
+    NAME VulkanMemoryAllocator
+    GITHUB_REPOSITORY GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+    VERSION 3.5.0
+    GIT_TAG v3.5.0
+    DOWNLOAD_ONLY YES
+)
+if(VulkanMemoryAllocator_ADDED)
+    add_library(VulkanMemoryAllocator INTERFACE)
+    target_include_directories(VulkanMemoryAllocator SYSTEM INTERFACE
+        "${VulkanMemoryAllocator_SOURCE_DIR}/include"
+    )
+    target_link_libraries(VulkanMemoryAllocator INTERFACE Vulkan::Vulkan)
+    add_library(GPUOpen::VulkanMemoryAllocator ALIAS VulkanMemoryAllocator)
+    message(STATUS "VulkanMemoryAllocator v3.5.0 via CPM")
+endif()
+
+#==============================================================================
+# Windowing & UI Stack (GLFW 3.5.1, Dear ImGui v1.93.1, ImGuiFileDialog v0.6.8)
+#==============================================================================
+
+set(_GLFW_OPTIONS
+    "GLFW_BUILD_TESTS OFF"
+    "GLFW_BUILD_DOCS OFF"
+    "GLFW_BUILD_EXAMPLES OFF"
+    "GLFW_USE_OSMESA OFF"
+    "GLFW_INSTALL OFF"
+)
+if(WIN32)
+    list(APPEND _GLFW_OPTIONS
+        "GLFW_BUILD_WIN32 ON"
+    )
+elseif(APPLE)
+    list(APPEND _GLFW_OPTIONS
+        "GLFW_BUILD_COCOA ON"
+    )
+else()
+    if(USD_VK_ENABLE_WAYLAND)
+        set(_GLFW_WAYLAND_OPT "ON")
+    else()
+        set(_GLFW_WAYLAND_OPT "OFF")
+    endif()
+    list(APPEND _GLFW_OPTIONS
+        "GLFW_BUILD_X11 ON"
+        "GLFW_BUILD_WAYLAND ${_GLFW_WAYLAND_OPT}"
+    )
+endif()
+
+CPMAddPackage(
+    NAME glfw
+    GITHUB_REPOSITORY glfw/glfw
+    VERSION 3.5.1
+    GIT_TAG 3.5.1
+    OPTIONS ${_GLFW_OPTIONS}
+)
+if(glfw_ADDED)
+    message(STATUS "GLFW 3.5.1 via CPM")
+endif()
+
+CPMAddPackage(
+    NAME imgui
+    GITHUB_REPOSITORY ocornut/imgui
+    VERSION 1.93.1
+    GIT_TAG v1.93.1
+    DOWNLOAD_ONLY YES
+)
+if(imgui_ADDED)
+    if(NOT TARGET imgui)
+        add_library(imgui STATIC
+            "${imgui_SOURCE_DIR}/imgui.cpp"
+            "${imgui_SOURCE_DIR}/imgui_demo.cpp"
+            "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+            "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+            "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+            "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
+            "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp"
+        )
+        target_include_directories(imgui SYSTEM PUBLIC
+            "${imgui_SOURCE_DIR}"
+            "${imgui_SOURCE_DIR}/backends"
+        )
+        target_link_libraries(imgui PUBLIC glfw Vulkan::Vulkan Vulkan::Loader)
+        target_compile_definitions(imgui PUBLIC GLFW_INCLUDE_NONE)
+        message(STATUS "Dear ImGui v1.93.1 via CPM")
+    endif()
+    set(IMGUI_ROOT_DIR "${imgui_SOURCE_DIR}" CACHE PATH "ImGui root directory" FORCE)
+endif()
+
+CPMAddPackage(
+    NAME ImGuiFileDialog
+    GITHUB_REPOSITORY aiekick/ImGuiFileDialog
+    VERSION 0.6.8
+    GIT_TAG v0.6.8
+)
+if(ImGuiFileDialog_ADDED AND TARGET ImGuiFileDialog)
+    target_include_directories(ImGuiFileDialog SYSTEM PUBLIC "${ImGuiFileDialog_SOURCE_DIR}")
+    if(imgui_ADDED)
+        target_include_directories(ImGuiFileDialog PRIVATE "${imgui_SOURCE_DIR}")
+        target_link_libraries(ImGuiFileDialog PUBLIC imgui)
+    endif()
+    message(STATUS "ImGuiFileDialog v0.6.8 via CPM")
+endif()
+
+#==============================================================================
+# Image & HDRI Loading Dependencies (stb_image v2.34 & tinyexr v1.0.13)
+#==============================================================================
+
+# nothings/stb has no Git tags; pin verified commit 21866938dc82 (stb_image v2.34)
+CPMAddPackage(
+    NAME stb
+    GITHUB_REPOSITORY nothings/stb
+    GIT_TAG 21866938dc82
+    DOWNLOAD_ONLY YES
+)
+if(stb_ADDED)
+    add_library(stb INTERFACE)
+    target_include_directories(stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+    add_library(stb::stb ALIAS stb)
+    message(STATUS "stb (commit 21866938dc82 / stb_image v2.34) via CPM")
+endif()
+
+# syoyo/tinyexr v1.0.13 (compile bundled deps/miniz/miniz.c at -std=gnu17)
+CPMAddPackage(
+    NAME tinyexr
+    GITHUB_REPOSITORY syoyo/tinyexr
+    VERSION 1.0.13
+    GIT_TAG v1.0.13
+    GIT_SUBMODULES ""
+    DOWNLOAD_ONLY YES
+)
+if(tinyexr_ADDED)
+    add_library(tinyexr STATIC
+        "${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c"
+    )
+    if(MSVC)
+        set_source_files_properties("${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c" PROPERTIES
+            COMPILE_OPTIONS "/W0"
+        )
+    else()
+        set_source_files_properties("${tinyexr_SOURCE_DIR}/deps/miniz/miniz.c" PROPERTIES
+            COMPILE_OPTIONS "-std=gnu17;-w"
+        )
+    endif()
+    target_include_directories(tinyexr SYSTEM PUBLIC
+        "${tinyexr_SOURCE_DIR}"
+        "${tinyexr_SOURCE_DIR}/deps/miniz"
+    )
+    add_library(tinyexr::tinyexr ALIAS tinyexr)
+    message(STATUS "tinyexr v1.0.13 (miniz.c) via CPM")
+endif()
+
+#==============================================================================
+# Runtime GLSL -> SPIR-V Compiler (shaderc_shared)
+#==============================================================================
+# Primary: Local $VULKAN_SDK shaderc_shared (pure C ABI, zero build overhead)
+# Fallback: -DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON via exact lockstep CPM pins
+
+set(_SHADERC_FOUND_LOCAL FALSE)
+
+if(NOT USD_VK_BUILD_SHADERC_FROM_SOURCE)
+    set(_VULKAN_SDK_HINTS)
+    if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+        list(APPEND _VULKAN_SDK_HINTS "$ENV{VULKAN_SDK}")
+    endif()
+    if(WIN32)
+        if(DEFINED ENV{ProgramFiles} AND NOT "$ENV{ProgramFiles}" STREQUAL "")
+            list(APPEND _VULKAN_SDK_HINTS "$ENV{ProgramFiles}/VulkanSDK")
+        endif()
+    elseif(APPLE)
+        list(APPEND _VULKAN_SDK_HINTS
+            "/opt/homebrew"
+            "/usr/local"
+        )
+        if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+            list(APPEND _VULKAN_SDK_HINTS "$ENV{HOME}/VulkanSDK")
+        endif()
+    elseif(UNIX)
+        list(APPEND _VULKAN_SDK_HINTS
+            "/usr"
+            "/usr/local"
+            "/opt/vulkan"
+        )
+    endif()
+
+    find_path(SHADERC_INCLUDE_DIR
+        NAMES shaderc/shaderc.hpp
+        HINTS ${_VULKAN_SDK_HINTS}
+        PATH_SUFFIXES include Include
+        NO_DEFAULT_PATH
+    )
+    find_library(SHADERC_SHARED_LIBRARY
+        NAMES shaderc_shared
+        HINTS ${_VULKAN_SDK_HINTS}
+        PATH_SUFFIXES lib lib64 Lib
+        NO_DEFAULT_PATH
+    )
+    if(WIN32)
+        find_file(SHADERC_SHARED_DLL
+            NAMES shaderc_shared.dll
+            HINTS ${_VULKAN_SDK_HINTS}
+            PATH_SUFFIXES Bin bin
+            NO_DEFAULT_PATH
+        )
+    endif()
+
+    if(SHADERC_INCLUDE_DIR AND SHADERC_SHARED_LIBRARY)
+        if(WIN32)
+            if(SHADERC_SHARED_DLL)
+                add_library(shaderc_shared SHARED IMPORTED GLOBAL)
+                set_target_properties(shaderc_shared PROPERTIES
+                    IMPORTED_IMPLIB "${SHADERC_SHARED_LIBRARY}"
+                    IMPORTED_LOCATION "${SHADERC_SHARED_DLL}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                )
+            else()
+                add_library(shaderc_shared UNKNOWN IMPORTED GLOBAL)
+                set_target_properties(shaderc_shared PROPERTIES
+                    IMPORTED_LOCATION "${SHADERC_SHARED_LIBRARY}"
+                    INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                )
+            endif()
+        else()
+            add_library(shaderc_shared SHARED IMPORTED GLOBAL)
+            set_target_properties(shaderc_shared PROPERTIES
+                IMPORTED_LOCATION "${SHADERC_SHARED_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
+            )
+            get_filename_component(_SHADERC_LIB_DIR "${SHADERC_SHARED_LIBRARY}" DIRECTORY)
+            list(APPEND CMAKE_BUILD_RPATH "${_SHADERC_LIB_DIR}")
+            list(REMOVE_DUPLICATES CMAKE_BUILD_RPATH)
+        endif()
+        set(_SHADERC_FOUND_LOCAL TRUE)
+        message(STATUS "shaderc_shared (local Vulkan SDK): ${SHADERC_SHARED_LIBRARY}")
+        message(STATUS "  shaderc include: ${SHADERC_INCLUDE_DIR}")
+    endif()
+endif()
+
+if(USD_VK_BUILD_SHADERC_FROM_SOURCE OR NOT _SHADERC_FOUND_LOCAL)
+    message(STATUS "Building shaderc v2026.5 from source via CPM lockstep pins...")
+    CPMAddPackage(
+        NAME SPIRV-Headers
+        GITHUB_REPOSITORY KhronosGroup/SPIRV-Headers
+        GIT_TAG vulkan-sdk-1.4.370.0
+        DOWNLOAD_ONLY YES
+    )
+    CPMAddPackage(
+        NAME SPIRV-Tools
+        GITHUB_REPOSITORY KhronosGroup/SPIRV-Tools
+        GIT_TAG bae21b0eccf2959ae63addd37723403a30eb1070
+        DOWNLOAD_ONLY YES
+    )
+    CPMAddPackage(
+        NAME glslang
+        GITHUB_REPOSITORY KhronosGroup/glslang
+        VERSION 16.7.0
+        GIT_TAG 16.7.0
+        DOWNLOAD_ONLY YES
+    )
+    CPMAddPackage(
+        NAME shaderc
+        GITHUB_REPOSITORY google/shaderc
+        VERSION 2026.5
+        GIT_TAG v2026.5
+        OPTIONS
+            "SHADERC_SKIP_TESTS ON"
+            "SHADERC_SKIP_EXAMPLES ON"
+            "SHADERC_SKIP_COPYRIGHT_CHECK ON"
+            "SHADERC_ENABLE_WERROR_COMPILE OFF"
+            "SHADERC_SPIRV_HEADERS_DIR ${SPIRV-Headers_SOURCE_DIR}"
+            "SHADERC_SPIRV_TOOLS_DIR ${SPIRV-Tools_SOURCE_DIR}"
+            "SHADERC_GLSLANG_DIR ${glslang_SOURCE_DIR}"
+            "SPIRV_SKIP_TESTS ON"
+            "SPIRV_SKIP_EXECUTABLES ON"
+            "ENABLE_GLSLANG_BINARIES OFF"
+            "ENABLE_CTEST OFF"
+            "SKIP_GLSLANG_INSTALL ON"
+            "SKIP_SPIRV_TOOLS_INSTALL ON"
+    )
+endif()
+
+if(USD_VK_PREFETCH_DEPS_ONLY)
+    message(STATUS "USD_VK_PREFETCH_DEPS_ONLY=ON: CPM dependency cache populated cleanly.")
+    return()
 endif()
 
 # Threads (always required)
 find_package(Threads REQUIRED)
 
 #==============================================================================
-# USD - Local Build (Not managed by CPM)
+# OpenUSD v26.11.1 + MaterialX v1.39.6 + oneTBB v2023.2.0 (Local Native Stack)
 #==============================================================================
-include(${CMAKE_SOURCE_DIR}/cmake/UsdConfig.cmake)
-
-#==============================================================================
-# Project Subdirectories
-#==============================================================================
-add_subdirectory(src)
-
-if(USD_VULKAN_ENGINE_BUILD_TESTS)
-    enable_testing()
-    add_subdirectory(tests)
+set(_USD_STACK_AVAILABLE FALSE)
+if(DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "" AND EXISTS "$ENV{USD_ROOT}/pxrConfig.cmake")
+    set(_USD_STACK_AVAILABLE TRUE)
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/install/26.11.1/pxrConfig.cmake")
+    set(_USD_STACK_AVAILABLE TRUE)
 endif()
 
-#==============================================================================
-# Cleanup Targets
-#==============================================================================
+if(USD_VK_REQUIRE_USD OR _USD_STACK_AVAILABLE)
+    include(${CMAKE_SOURCE_DIR}/cmake/UsdConfig.cmake)
 
-# Custom project-clean target - removes build artifacts but keeps build directory
-add_custom_target(project-clean
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_BINARY_DIR}/CMakeFiles
-    COMMAND ${CMAKE_COMMAND} -E remove
-        ${CMAKE_BINARY_DIR}/CMakeCache.txt
-        ${CMAKE_BINARY_DIR}/cmake_install.cmake
-        ${CMAKE_BINARY_DIR}/Makefile
-        ${CMAKE_BINARY_DIR}/CTestTestfile.cmake
-        ${CMAKE_BINARY_DIR}/_deps
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_BINARY_DIR}/src/*/CMakeFiles
-        ${CMAKE_BINARY_DIR}/tests/CMakeFiles
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_SOURCE_DIR}/build/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/build/src/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/build/tests/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/build/external/CMakeFiles
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_SOURCE_DIR}/src/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/src/*/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/tests/CMakeFiles
-    COMMENT "Cleaning build artifacts..."
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
+    #==========================================================================
+    # Project Subdirectories (Full Engine + All Test Suites)
+    #==========================================================================
+    add_subdirectory(src)
 
-# distclean target - removes entire build directory
-add_custom_target(distclean
-    COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_BINARY_DIR}
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_SOURCE_DIR}/build
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_SOURCE_DIR}/src/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/src/*/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/tests/CMakeFiles
-    COMMAND ${CMAKE_COMMAND} -E remove
-        ${CMAKE_SOURCE_DIR}/CMakeCache.txt
-        ${CMAKE_SOURCE_DIR}/cmake_install.cmake
-        ${CMAKE_SOURCE_DIR}/Makefile
-    COMMENT "Performing distclean..."
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
+    if(USD_VULKAN_ENGINE_BUILD_TESTS)
+        enable_testing()
+        add_subdirectory(tests)
+    endif()
+else()
+    message(STATUS "OpenUSD not found and USD_VK_REQUIRE_USD=OFF: configuring core, camera, animation, and core tests only.")
+    add_subdirectory(src/core)
+    add_subdirectory(src/camera)
+    add_subdirectory(src/animation)
 
-# tidy target - removes intermediate files but keeps compiled binaries
-add_custom_target(tidy
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_BINARY_DIR}/CMakeFiles
-        ${CMAKE_BINARY_DIR}/_deps
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_SOURCE_DIR}/build/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/build/src/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/build/tests/CMakeFiles
-    COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_SOURCE_DIR}/.cmake
-    COMMENT "Tidying up project..."
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# help-cleanup target - show available targets
-add_custom_target(help-cleanup
-    COMMAND ${CMAKE_COMMAND} -E echo ""
-    COMMAND ${CMAKE_COMMAND} -E echo "Cleanup Targets:"
-    COMMAND ${CMAKE_COMMAND} -E echo "  make project-clean - Remove build artifacts, keep build dir"
-    COMMAND ${CMAKE_COMMAND} -E echo "  make tidy         - Remove intermediate files, keep binaries"
-    COMMAND ${CMAKE_COMMAND} -E echo "  make distclean    - Remove entire build directory"
-    COMMAND ${CMAKE_COMMAND} -E echo "  make help-cleanup - Show this help message"
-    COMMAND ${CMAKE_COMMAND} -E echo ""
-    COMMENT "Cleanup help"
-)
-
-# Post-build cleanup - run automatically after build
-add_custom_target(postbuild_cleanup
-    COMMAND ${CMAKE_COMMAND} -E remove_directory
-        ${CMAKE_SOURCE_DIR}/src/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/src/*/CMakeFiles
-        ${CMAKE_SOURCE_DIR}/tests/CMakeFiles
-    COMMAND ${CMAKE_COMMAND} -E remove
-        ${CMAKE_SOURCE_DIR}/CMakeCache.txt
-        ${CMAKE_SOURCE_DIR}/cmake_install.cmake
-        ${CMAKE_SOURCE_DIR}/Makefile
-    COMMAND find ${CMAKE_SOURCE_DIR}/src -name "cmake_install.cmake" -delete
-    COMMAND find ${CMAKE_SOURCE_DIR}/src -name "Makefile" -delete
-    COMMAND find ${CMAKE_SOURCE_DIR}/tests -name "cmake_install.cmake" -delete
-    COMMAND find ${CMAKE_SOURCE_DIR}/tests -name "Makefile" -delete
-    COMMENT "Post-build cleanup: removing source dir artifacts..."
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# Add postbuild_cleanup as dependency to the main executable
-add_dependencies(usd_vulkan_engine postbuild_cleanup)
+    if(USD_VULKAN_ENGINE_BUILD_TESTS)
+        enable_testing()
+        file(GLOB _CORE_ONLY_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/core/*.cpp")
+        if(_CORE_ONLY_TEST_SOURCES)
+            add_executable(usd_vk_core_tests ${_CORE_ONLY_TEST_SOURCES})
+            target_link_libraries(usd_vk_core_tests
+                PRIVATE
+                    usd_vk_core
+                    usd_vk_camera
+                    Catch2::Catch2WithMain
+                    Vulkan::Vulkan
+                    glm::glm
+                    spdlog::spdlog
+                    Threads::Threads
+            )
+            target_include_directories(usd_vk_core_tests
+                PRIVATE
+                    "${CMAKE_SOURCE_DIR}/src"
+                    "${CMAKE_SOURCE_DIR}/tests"
+            )
+            target_compile_definitions(usd_vk_core_tests PRIVATE
+                TEST_SHADER_DIR="${CMAKE_BINARY_DIR}/shaders"
+                TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/data"
+            )
+            if(MSVC)
+                target_compile_options(usd_vk_core_tests PRIVATE /W4)
+            else()
+                target_compile_options(usd_vk_core_tests PRIVATE -Wall -Wextra)
+            endif()
+            add_test(NAME usd_vk_core_tests COMMAND usd_vk_core_tests
+                WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+            set_target_properties(usd_vk_core_tests PROPERTIES FOLDER "Tests")
+            message(STATUS "Registered core-only test suite: usd_vk_core_tests")
+        endif()
+    endif()
+endif()

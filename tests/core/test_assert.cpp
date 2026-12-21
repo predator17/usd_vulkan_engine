@@ -1,309 +1,127 @@
 #include <catch2/catch_all.hpp>
-using Catch::Approx;  // Catch2 v3
+
 #include <core/assert.hpp>
-#include <sstream>
-#include <cstring>
-#include <cmath>
-#include <limits>
 
-using Catch::Approx;  // Catch2 v3 requires explicit namespace for Approx
+#include <stdexcept>
+#include <string>
 
-TEST_CASE("Assert: USD_TRUE passes with true condition", "[core][assert]") {
-    // This should not throw
-    bool executed = false;
-    if (true) {
-        executed = true;
-    }
-    REQUIRE(executed);
-}
-
-TEST_CASE("Assert: Basic boolean evaluation", "[core][assert]") {
-    SECTION("True boolean") {
-        bool value = true;
-        REQUIRE(value);
+TEST_CASE("Assert: USD_TRUE passes for truthy expressions", "[core][assert]") {
+    SECTION("Literal true") {
+        REQUIRE_NOTHROW(USD_TRUE(true));
     }
 
-    SECTION("False boolean") {
-        bool value = false;
-        REQUIRE_FALSE(value);
+    SECTION("True comparison expression") {
+        const int a = 5;
+        const int b = 10;
+        REQUIRE_NOTHROW(USD_TRUE(a < b));
+        REQUIRE_NOTHROW(USD_TRUE(a + b == 15));
     }
 
-    SECTION("Negated true") {
-        bool value = true;
-        REQUIRE_FALSE(!value);
-    }
-}
-
-TEST_CASE("Assert: Comparison operations", "[core][assert]") {
-    int a = 5;
-    int b = 10;
-
-    SECTION("Less than") {
-        REQUIRE(a < b);
-        REQUIRE_FALSE(b < a);
-    }
-
-    SECTION("Greater than") {
-        REQUIRE(b > a);
-        REQUIRE_FALSE(a > b);
-    }
-
-    SECTION("Less than or equal") {
-        REQUIRE(a <= b);
-        REQUIRE(a <= a);
-    }
-
-    SECTION("Greater than or equal") {
-        REQUIRE(b >= a);
-        REQUIRE(b >= b);
-    }
-
-    SECTION("Equal") {
-        REQUIRE(a == a);
-        REQUIRE_FALSE(a == b);
-    }
-
-    SECTION("Not equal") {
-        REQUIRE(a != b);
-        REQUIRE_FALSE(a != a);
-    }
-}
-
-TEST_CASE("Assert: Floating point comparisons", "[core][assert]") {
-    SECTION("Float equality") {
-        float a = 1.0f;
-        float b = 1.0f;
-        REQUIRE(a == b);
-    }
-
-    SECTION("Float approx with margin") {
-        float a = 1.0f;
-        float b = 1.001f;
-        REQUIRE(a == Approx(b).margin(0.01f));
-    }
-
-    SECTION("Double approx") {
-        double a = 3.14159;
-        double b = 3.14160;
-        REQUIRE(a == Approx(b).margin(0.0001));
-    }
-
-    SECTION("NaN check") {
-        float nan = std::numeric_limits<float>::quiet_NaN();
-        REQUIRE_FALSE(nan == nan);
-        REQUIRE(nan != nan);
-    }
-
-    SECTION("Infinity check") {
-        float inf = std::numeric_limits<float>::infinity();
-        REQUIRE(inf > 1000000.0f);
-        REQUIRE(-inf < -1000000.0f);
-    }
-}
-
-TEST_CASE("Assert: String comparisons", "[core][assert]") {
-    SECTION("C string equality") {
-        const char* str1 = "hello";
-        const char* str2 = "hello";
-        const char* str3 = "world";
-
-        REQUIRE(strcmp(str1, str2) == 0);
-        REQUIRE(strcmp(str1, str3) != 0);
-    }
-
-    SECTION("C string comparison") {
-        const char* str1 = "apple";
-        const char* str2 = "banana";
-
-        REQUIRE(strcmp(str1, str2) < 0);
-        REQUIRE(strcmp(str2, str1) > 0);
-    }
-
-    SECTION("String length") {
-        const char* str = "hello";
-        REQUIRE(strlen(str) == 5);
-    }
-}
-
-TEST_CASE("Assert: Pointer operations", "[core][assert]") {
-    SECTION("Null pointer") {
-        int* ptr = nullptr;
-        REQUIRE(ptr == nullptr);
-        REQUIRE_FALSE(ptr != nullptr);
-    }
-
-    SECTION("Valid pointer") {
+    SECTION("Non-null pointer") {
         int value = 42;
         int* ptr = &value;
-        REQUIRE(ptr != nullptr);
-        REQUIRE(*ptr == 42);
-    }
-
-    SECTION("Pointer comparison") {
-        int arr[3];
-        REQUIRE(arr == &arr[0]);
-        REQUIRE(&arr[1] > &arr[0]);
-        REQUIRE(&arr[2] > &arr[1]);
+        REQUIRE_NOTHROW(USD_TRUE(ptr != nullptr));
+        REQUIRE_NOTHROW(USD_TRUE(ptr));
     }
 }
 
-TEST_CASE("Assert: Array operations", "[core][assert]") {
-    SECTION("Array indexing") {
-        int arr[] = {1, 2, 3, 4, 5};
-        REQUIRE(arr[0] == 1);
-        REQUIRE(arr[4] == 5);
+TEST_CASE("Assert: USD_TRUE throws std::runtime_error on failure", "[core][assert]") {
+    SECTION("Literal false throws with expression and location") {
+        try {
+            USD_TRUE(false);
+            FAIL("Expected USD_TRUE(false) to throw std::runtime_error");
+        } catch (const std::runtime_error& ex) {
+            const std::string msg = ex.what();
+            REQUIRE(msg.find("Assertion failed:") != std::string::npos);
+            REQUIRE(msg.find("false") != std::string::npos);
+            REQUIRE(msg.find("test_assert.cpp") != std::string::npos);
+        }
     }
 
-    SECTION("Array size via sizeof") {
-        int arr[] = {1, 2, 3, 4, 5};
-        size_t size = sizeof(arr) / sizeof(arr[0]);
-        REQUIRE(size == 5);
-    }
-}
-
-TEST_CASE("Assert: Bitwise operations", "[core][assert]") {
-    unsigned char a = 0b1100;  // 12
-    unsigned char b = 0b1010;  // 10
-
-    SECTION("AND") {
-        REQUIRE((a & b) == 0b1000);  // 8
+    SECTION("Failing comparison includes stringified expression") {
+        const int x = 3;
+        const int y = 7;
+        try {
+            USD_TRUE(x > y);
+            FAIL("Expected USD_TRUE(x > y) to throw std::runtime_error");
+        } catch (const std::runtime_error& ex) {
+            const std::string msg = ex.what();
+            REQUIRE(msg.find("x > y") != std::string::npos);
+            REQUIRE(msg.find("test_assert.cpp") != std::string::npos);
+        }
     }
 
-    SECTION("OR") {
-        REQUIRE((a | b) == 0b1110);  // 14
-    }
-
-    SECTION("XOR") {
-        REQUIRE((a ^ b) == 0b0110);  // 6
-    }
-
-    SECTION("NOT") {
-        REQUIRE((~a & 0b1111) == 0b0011);  // 3 (only 4 bits)
-    }
-
-    SECTION("Left shift") {
-        REQUIRE((a << 1) == 0b11000);  // 24
-    }
-
-    SECTION("Right shift") {
-        REQUIRE((a >> 2) == 0b11);  // 3
+    SECTION("Null pointer throws") {
+        int* ptr = nullptr;
+        REQUIRE_THROWS_AS(USD_TRUE(ptr != nullptr), std::runtime_error);
+        REQUIRE_THROWS_AS(USD_TRUE(ptr), std::runtime_error);
     }
 }
 
-TEST_CASE("Assert: Logical operations", "[core][assert]") {
-    bool a = true;
-    bool b = false;
-
-    SECTION("Logical AND") {
-        REQUIRE((a && b) == false);
-        REQUIRE((a && a) == true);
-        REQUIRE((b && b) == false);
+TEST_CASE("Assert: USD_FALSE passes for falsy expressions", "[core][assert]") {
+    SECTION("Literal false") {
+        REQUIRE_NOTHROW(USD_FALSE(false));
     }
 
-    SECTION("Logical OR") {
-        REQUIRE((a || b) == true);
-        REQUIRE((a || a) == true);
-        REQUIRE((b || b) == false);
+    SECTION("False comparison expression") {
+        const int a = 5;
+        const int b = 10;
+        REQUIRE_NOTHROW(USD_FALSE(a > b));
+        REQUIRE_NOTHROW(USD_FALSE(a == b));
     }
 
-    SECTION("Logical NOT") {
-        REQUIRE(!a == false);
-        REQUIRE(!b == true);
-    }
-
-    SECTION("Short-circuit evaluation") {
-        int counter = 0;
-        bool result = false && (++counter > 0);
-        REQUIRE(counter == 0);
-        REQUIRE(result == false);
-
-        result = true || (++counter > 0);
-        REQUIRE(counter == 0);
-        REQUIRE(result == true);
+    SECTION("Null pointer") {
+        int* ptr = nullptr;
+        REQUIRE_NOTHROW(USD_FALSE(ptr != nullptr));
+        REQUIRE_NOTHROW(USD_FALSE(ptr));
     }
 }
 
-TEST_CASE("Assert: Arithmetic operations", "[core][assert]") {
-    int a = 10;
-    int b = 3;
-
-    SECTION("Addition") {
-        REQUIRE(a + b == 13);
+TEST_CASE("Assert: USD_FALSE throws std::runtime_error on failure", "[core][assert]") {
+    SECTION("Literal true throws with expression and location") {
+        try {
+            USD_FALSE(true);
+            FAIL("Expected USD_FALSE(true) to throw std::runtime_error");
+        } catch (const std::runtime_error& ex) {
+            const std::string msg = ex.what();
+            REQUIRE(msg.find("Assertion failed:") != std::string::npos);
+            REQUIRE(msg.find("true") != std::string::npos);
+            REQUIRE(msg.find("test_assert.cpp") != std::string::npos);
+        }
     }
 
-    SECTION("Subtraction") {
-        REQUIRE(a - b == 7);
-    }
-
-    SECTION("Multiplication") {
-        REQUIRE(a * b == 30);
-    }
-
-    SECTION("Integer division") {
-        REQUIRE(a / b == 3);
-    }
-
-    SECTION("Modulo") {
-        REQUIRE(a % b == 1);
-    }
-
-    SECTION("Unary minus") {
-        REQUIRE(-a == -10);
-    }
-
-    SECTION("Increment") {
-        int c = a++;
-        REQUIRE(c == 10);
-        REQUIRE(a == 11);
-    }
-
-    SECTION("Decrement") {
-        int c = --b;
-        REQUIRE(c == 2);
-        REQUIRE(b == 2);
+    SECTION("Truthy expression includes stringified expression") {
+        const int count = 4;
+        try {
+            USD_FALSE(count == 4);
+            FAIL("Expected USD_FALSE(count == 4) to throw std::runtime_error");
+        } catch (const std::runtime_error& ex) {
+            const std::string msg = ex.what();
+            REQUIRE(msg.find("count == 4") != std::string::npos);
+            REQUIRE(msg.find("test_assert.cpp") != std::string::npos);
+        }
     }
 }
 
-TEST_CASE("Assert: Compound assignment", "[core][assert]") {
-    int a = 10;
+TEST_CASE("Assert: Direct usd_vk::Assert::assertTrue and usd_vk::Assert::assertFalse calls", "[core][assert]") {
+    REQUIRE_NOTHROW(usd_vk::Assert::assertTrue(true, "ok", "file.cpp", 10));
+    REQUIRE_NOTHROW(usd_vk::Assert::assertFalse(false, "ok", "file.cpp", 20));
 
-    SECTION("+=") {
-        a += 5;
-        REQUIRE(a == 15);
+    try {
+        usd_vk::Assert::assertTrue(false, "custom_expr", "custom_file.cpp", 123);
+        FAIL("Expected usd_vk::Assert::assertTrue to throw");
+    } catch (const std::runtime_error& ex) {
+        const std::string msg = ex.what();
+        REQUIRE(msg.find("custom_expr") != std::string::npos);
+        REQUIRE(msg.find("custom_file.cpp:123") != std::string::npos);
     }
 
-    SECTION("-=") {
-        a -= 3;
-        REQUIRE(a == 7);
-    }
-
-    SECTION("*=") {
-        a *= 2;
-        REQUIRE(a == 20);
-    }
-
-    SECTION("/=") {
-        a /= 2;
-        REQUIRE(a == 5);
-    }
-
-    SECTION("%=") {
-        a %= 3;
-        REQUIRE(a == 1);
-    }
-}
-
-TEST_CASE("Assert: Conditional operator", "[core][assert]") {
-    int a = 5;
-    int b = 10;
-
-    SECTION("True condition") {
-        int result = (a < b) ? 100 : 200;
-        REQUIRE(result == 100);
-    }
-
-    SECTION("False condition") {
-        int result = (a > b) ? 100 : 200;
-        REQUIRE(result == 200);
+    try {
+        usd_vk::Assert::assertFalse(true, "bad_flag", "other.cpp", 456);
+        FAIL("Expected usd_vk::Assert::assertFalse to throw");
+    } catch (const std::runtime_error& ex) {
+        const std::string msg = ex.what();
+        REQUIRE(msg.find("bad_flag") != std::string::npos);
+        REQUIRE(msg.find("other.cpp:456") != std::string::npos);
     }
 }

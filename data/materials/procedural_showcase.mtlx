@@ -1,0 +1,220 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <!-- ==================================================================== -->
+  <!-- 1. Mtlx_ProceduralChecker: UV 8x8 checker driving color + roughness  -->
+  <!-- ==================================================================== -->
+  <nodegraph name="NG_ProceduralChecker">
+    <texcoord name="uv" type="vector2">
+      <input name="index" type="integer" value="0" />
+    </texcoord>
+    <multiply name="uv_scaled" type="vector2">
+      <input name="in1" type="vector2" nodename="uv" />
+      <input name="in2" type="vector2" value="8.0, 8.0" />
+    </multiply>
+    <floor name="uv_cell" type="vector2">
+      <input name="in" type="vector2" nodename="uv_scaled" />
+    </floor>
+    <separate2 name="uv_sep" type="multioutput" nodedef="ND_separate2_vector2">
+      <input name="in" type="vector2" nodename="uv_cell" />
+    </separate2>
+    <add name="cell_sum" type="float">
+      <input name="in1" type="float" nodename="uv_sep" output="outx" />
+      <input name="in2" type="float" nodename="uv_sep" output="outy" />
+    </add>
+    <modulo name="parity" type="float">
+      <input name="in1" type="float" nodename="cell_sum" />
+      <input name="in2" type="float" value="2.0" />
+    </modulo>
+    <mix name="albedo" type="color3">
+      <input name="fg" type="color3" value="0.90, 0.88, 0.82" />
+      <input name="bg" type="color3" value="0.08, 0.12, 0.22" />
+      <input name="mix" type="float" nodename="parity" />
+    </mix>
+    <mix name="rough" type="float">
+      <input name="fg" type="float" value="0.75" />
+      <input name="bg" type="float" value="0.12" />
+      <input name="mix" type="float" nodename="parity" />
+    </mix>
+    <output name="out_color" type="color3" nodename="albedo" />
+    <output name="out_rough" type="float" nodename="rough" />
+  </nodegraph>
+
+  <open_pbr_surface name="SR_ProceduralChecker" type="surfaceshader">
+    <input name="base_weight" type="float" value="1.0" />
+    <input name="base_color" type="color3" nodegraph="NG_ProceduralChecker" output="out_color" />
+    <input name="base_metalness" type="float" value="0.0" />
+    <input name="specular_weight" type="float" value="1.0" />
+    <input name="specular_roughness" type="float" nodegraph="NG_ProceduralChecker" output="out_rough" />
+    <input name="specular_ior" type="float" value="1.5" />
+  </open_pbr_surface>
+
+  <surfacematerial name="Mtlx_ProceduralChecker" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="SR_ProceduralChecker" />
+  </surfacematerial>
+
+  <!-- ==================================================================== -->
+  <!-- 2. Mtlx_FractalNoiseMarble: 3D object-space fractal + Worley marble  -->
+  <!-- ==================================================================== -->
+  <nodegraph name="NG_FractalNoiseMarble">
+    <position name="pos" type="vector3">
+      <input name="space" type="string" value="object" />
+    </position>
+    <multiply name="pos_scaled" type="vector3">
+      <input name="in1" type="vector3" nodename="pos" />
+      <input name="in2" type="float" value="3.5" />
+    </multiply>
+    <fractal3d name="f_noise" type="float">
+      <input name="position" type="vector3" nodename="pos_scaled" />
+      <input name="amplitude" type="float" value="1.0" />
+      <input name="octaves" type="integer" value="4" />
+      <input name="lacunarity" type="float" value="2.0" />
+      <input name="diminish" type="float" value="0.5" />
+    </fractal3d>
+    <worleynoise3d name="w_noise" type="float">
+      <input name="position" type="vector3" nodename="pos_scaled" />
+      <input name="jitter" type="float" value="0.85" />
+      <input name="style" type="integer" value="0" />
+    </worleynoise3d>
+    <add name="combined_noise" type="float">
+      <input name="in1" type="float" nodename="f_noise" />
+      <input name="in2" type="float" nodename="w_noise" />
+    </add>
+    <remap name="vein_mask" type="float">
+      <input name="in" type="float" nodename="combined_noise" />
+      <input name="inlow" type="float" value="0.15" />
+      <input name="inhigh" type="float" value="0.85" />
+      <input name="outlow" type="float" value="0.0" />
+      <input name="outhigh" type="float" value="1.0" />
+    </remap>
+    <smoothstep name="vein_smooth" type="float">
+      <input name="in" type="float" nodename="vein_mask" />
+      <input name="low" type="float" value="0.0" />
+      <input name="high" type="float" value="1.0" />
+    </smoothstep>
+    <mix name="marble_color" type="color3">
+      <input name="fg" type="color3" value="0.88, 0.86, 0.82" />
+      <input name="bg" type="color3" value="0.14, 0.15, 0.18" />
+      <input name="mix" type="float" nodename="vein_smooth" />
+    </mix>
+    <output name="out_color" type="color3" nodename="marble_color" />
+  </nodegraph>
+
+  <open_pbr_surface name="SR_FractalNoiseMarble" type="surfaceshader">
+    <input name="base_weight" type="float" value="1.0" />
+    <input name="base_color" type="color3" nodegraph="NG_FractalNoiseMarble" output="out_color" />
+    <input name="base_metalness" type="float" value="0.0" />
+    <input name="specular_roughness" type="float" value="0.25" />
+    <input name="coat_weight" type="float" value="0.65" />
+    <input name="coat_roughness" type="float" value="0.08" />
+    <input name="coat_ior" type="float" value="1.55" />
+  </open_pbr_surface>
+
+  <surfacematerial name="Mtlx_FractalNoiseMarble" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="SR_FractalNoiseMarble" />
+  </surfacematerial>
+
+  <!-- ==================================================================== -->
+  <!-- 3. Mtlx_NormalPerturbedBrushed: bumped base normal + smooth coat     -->
+  <!--    Note: ND_normalmap_float in MaterialX 1.39.6 has NO 'space' input -->
+  <!-- ==================================================================== -->
+  <nodegraph name="NG_NormalPerturbedBrushed">
+    <texcoord name="uv" type="vector2">
+      <input name="index" type="integer" value="0" />
+    </texcoord>
+    <multiply name="uv_scaled" type="vector2">
+      <input name="in1" type="vector2" nodename="uv" />
+      <input name="in2" type="vector2" value="12.0, 12.0" />
+    </multiply>
+    <noise2d name="height_noise" type="float">
+      <input name="amplitude" type="float" value="1.0" />
+      <input name="pivot" type="float" value="0.5" />
+      <input name="texcoord" type="vector2" nodename="uv_scaled" />
+    </noise2d>
+    <heighttonormal name="ts_normal" type="vector3">
+      <input name="in" type="float" nodename="height_noise" />
+      <input name="scale" type="float" value="1.5" />
+    </heighttonormal>
+    <normalmap name="ws_normal" type="vector3">
+      <input name="in" type="vector3" nodename="ts_normal" />
+      <input name="scale" type="float" value="1.0" />
+    </normalmap>
+    <output name="out_normal" type="vector3" nodename="ws_normal" />
+  </nodegraph>
+
+  <open_pbr_surface name="SR_NormalPerturbedBrushed" type="surfaceshader">
+    <input name="base_weight" type="float" value="1.0" />
+    <input name="base_color" type="color3" value="0.62, 0.65, 0.70" />
+    <input name="base_metalness" type="float" value="0.85" />
+    <input name="specular_roughness" type="float" value="0.35" />
+    <input name="coat_weight" type="float" value="0.80" />
+    <input name="coat_roughness" type="float" value="0.05" />
+    <input name="coat_ior" type="float" value="1.60" />
+    <input name="geometry_normal" type="vector3" nodegraph="NG_NormalPerturbedBrushed" output="out_normal" />
+  </open_pbr_surface>
+
+  <surfacematerial name="Mtlx_NormalPerturbedBrushed" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="SR_NormalPerturbedBrushed" />
+  </surfacematerial>
+
+  <!-- ==================================================================== -->
+  <!-- 4. Mtlx_LayeredPatinaCopper: multi-output conductor/dielectric blend -->
+  <!-- ==================================================================== -->
+  <nodegraph name="NG_LayeredPatinaCopper">
+    <position name="pos" type="vector3">
+      <input name="space" type="string" value="object" />
+    </position>
+    <multiply name="pos_scaled" type="vector3">
+      <input name="in1" type="vector3" nodename="pos" />
+      <input name="in2" type="float" value="4.0" />
+    </multiply>
+    <fractal3d name="n_patina" type="float">
+      <input name="position" type="vector3" nodename="pos_scaled" />
+      <input name="amplitude" type="float" value="1.0" />
+      <input name="octaves" type="integer" value="4" />
+      <input name="lacunarity" type="float" value="2.0" />
+      <input name="diminish" type="float" value="0.5" />
+    </fractal3d>
+    <smoothstep name="mask" type="float">
+      <input name="in" type="float" nodename="n_patina" />
+      <input name="low" type="float" value="-0.15" />
+      <input name="high" type="float" value="0.25" />
+    </smoothstep>
+    <mix name="albedo" type="color3">
+      <input name="fg" type="color3" value="0.22, 0.52, 0.44" />
+      <input name="bg" type="color3" value="0.95, 0.64, 0.54" />
+      <input name="mix" type="float" nodename="mask" />
+    </mix>
+    <mix name="metal" type="float">
+      <input name="fg" type="float" value="0.0" />
+      <input name="bg" type="float" value="1.0" />
+      <input name="mix" type="float" nodename="mask" />
+    </mix>
+    <mix name="rough" type="float">
+      <input name="fg" type="float" value="0.82" />
+      <input name="bg" type="float" value="0.18" />
+      <input name="mix" type="float" nodename="mask" />
+    </mix>
+    <multiply name="fuzz" type="float">
+      <input name="in1" type="float" nodename="mask" />
+      <input name="in2" type="float" value="0.35" />
+    </multiply>
+    <output name="out_color" type="color3" nodename="albedo" />
+    <output name="out_metal" type="float" nodename="metal" />
+    <output name="out_rough" type="float" nodename="rough" />
+    <output name="out_fuzz" type="float" nodename="fuzz" />
+  </nodegraph>
+
+  <open_pbr_surface name="SR_LayeredPatinaCopper" type="surfaceshader">
+    <input name="base_weight" type="float" value="1.0" />
+    <input name="base_color" type="color3" nodegraph="NG_LayeredPatinaCopper" output="out_color" />
+    <input name="base_metalness" type="float" nodegraph="NG_LayeredPatinaCopper" output="out_metal" />
+    <input name="specular_roughness" type="float" nodegraph="NG_LayeredPatinaCopper" output="out_rough" />
+    <input name="fuzz_weight" type="float" nodegraph="NG_LayeredPatinaCopper" output="out_fuzz" />
+    <input name="fuzz_color" type="color3" value="0.45, 0.72, 0.65" />
+    <input name="fuzz_roughness" type="float" value="0.70" />
+  </open_pbr_surface>
+
+  <surfacematerial name="Mtlx_LayeredPatinaCopper" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="SR_LayeredPatinaCopper" />
+  </surfacematerial>
+</materialx>

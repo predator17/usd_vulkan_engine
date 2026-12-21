@@ -1,114 +1,298 @@
 #pragma once
 
-#include <string>
-#include <functional>
-#include <imgui.h>
-#include <vulkan/vulkan.hpp>
+#include "core/bounds.hpp"
+#include "render/gi/gi_types.hpp"
+#include "render/gi/gpu_culling.hpp"
+#include "render/gi/gpu_profiler.hpp"
+#include "render/gi/temporal_upscaler.hpp"
+#include "render/texture_manager.hpp"
+#include "scene/scene.hpp"
 
-class VulkanContext;
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
 
 namespace usd_vk {
 
+struct VariantSetUIInfo {
+    std::string primPath;
+    std::string variantSetName;
+    std::vector<std::string> variants;
+    std::string currentSelection;
+};
+
+struct GpuTelemetryUIInfo {
+    std::vector<GpuPassTiming> passTimings;
+    double                     totalGpuMs            = 0.0;
+    bool                       profilerSupported     = false;
+    GpuCullStats               cullStats{};
+    TextureResidencyStats      textureResidency{};
+    bool                       dedicatedAsyncCompute = false;
+    uint32_t                   recorderWorkerCount   = 0u;
+    uint32_t                   renderWidth           = 0u;
+    uint32_t                   renderHeight          = 0u;
+    uint32_t                   displayWidth          = 0u;
+    uint32_t                   displayHeight         = 0u;
+    uint32_t                   volumeCount           = 0u;
+    uint32_t                   shaderReloadCount     = 0u;
+    std::string                shaderReloadStatus    = "Idle";
+};
+
 /**
- * @brief Main UI for USD Vulkan Engine
+ * @brief Main UI for USD Vulkan Engine.
  *
- * Provides:
- * - Menu bar with File menu
- * - USD file loader dialog
- * - Playback controls (play/pause, frame stepping)
- * - Status information display
+ * Provides menu bar, USD/MaterialX file loader, playback controls,
+ * Scene Outliner / Hierarchy panel, Skeleton Joint Inspector panel,
+ * GPU Timestamp Profiler & Telemetry overlay, and Lumen GI / Upscaling /
+ * Wave 2 GPU feature & Shader Hot-Reload controls.
  */
 class ImGuiUI {
 public:
-    // Callback types
-    using LoadFileCallback = std::function<void(const std::string&)>;
-    using PlayPauseCallback = std::function<void()>;
-    using StepFrameCallback = std::function<void(int)>;
-    using WireframeCallback = std::function<void(bool)>;  // bool = new wireframe state
+    using LoadFileCallback               = std::function<void(const std::string&)>;
+    using ExitCallback                   = std::function<void()>;
+    using PlayPauseCallback              = std::function<void()>;
+    using StepFrameCallback              = std::function<void(int)>;
+    using SeekFrameCallback              = std::function<void(float)>;
+    using PlaybackSpeedCallback          = std::function<void(float)>;
+    using LoopCallback                   = std::function<void(bool)>;
+    using WireframeCallback              = std::function<void(bool)>;
+    using RenderModeCallback             = std::function<void(RenderMode)>;
+    using DebugViewCallback              = std::function<void(DebugView)>;
+    using TonemapModeCallback            = std::function<void(TonemapMode)>;
+    using GISettingsCallback             = std::function<void(const LumenGISettings&)>;
+    using CameraSelectCallback           = std::function<void(int)>;
+    using VariantSelectCallback          = std::function<void(const std::string&, const std::string&, const std::string&)>;
+    using ResetCameraCallback            = std::function<void()>;
+    using PrimVisibilityCallback         = std::function<void(const std::string&, bool)>;
+    using PrimSelectCallback             = std::function<void(const std::string&)>;
+    using FrameBoundsCallback            = std::function<void(const Bounds&)>;
+    using GpuSkinningCallback            = std::function<void(bool)>;
+    using GpuCullingCallback             = std::function<void(bool)>;
+    using MaterialXLiveShadersCallback   = std::function<void(bool)>;
+    using VolumetricsCallback            = std::function<void(bool)>;
+    using UpscalerConfigCallback         = std::function<void(const UpscalerConfig&)>;
+    using AsyncComputeCallback           = std::function<void(bool)>;
+    using MultithreadedRecordingCallback = std::function<void(bool)>;
+    using ShaderHotReloadCallback        = std::function<void(bool)>;
+    using ManualShaderReloadCallback     = std::function<void()>;
 
     ImGuiUI();
     ~ImGuiUI() = default;
 
-    /**
-     * @brief Set callbacks for UI actions
-     */
-    void setLoadFileCallback(LoadFileCallback cb) { m_loadFileCallback = cb; }
-    void setPlayPauseCallback(PlayPauseCallback cb) { m_playPauseCallback = cb; }
-    void setStepFrameCallback(StepFrameCallback cb) { m_stepFrameCallback = cb; }
-    void setWireframeCallback(WireframeCallback cb) { m_wireframeCallback = cb; }
+    // Callbacks
+    void setLoadFileCallback(LoadFileCallback cb) { m_loadFileCallback = std::move(cb); }
+    void setExitCallback(ExitCallback cb) { m_exitCallback = std::move(cb); }
+    void setPlayPauseCallback(PlayPauseCallback cb) { m_playPauseCallback = std::move(cb); }
+    void setStepFrameCallback(StepFrameCallback cb) { m_stepFrameCallback = std::move(cb); }
+    void setSeekFrameCallback(SeekFrameCallback cb) { m_seekFrameCallback = std::move(cb); }
+    void setPlaybackSpeedCallback(PlaybackSpeedCallback cb) { m_playbackSpeedCallback = std::move(cb); }
+    void setLoopCallback(LoopCallback cb) { m_loopCallback = std::move(cb); }
+    void setWireframeCallback(WireframeCallback cb) { m_wireframeCallback = std::move(cb); }
+    void setRenderModeCallback(RenderModeCallback cb) { m_renderModeCallback = std::move(cb); }
+    void setDebugViewCallback(DebugViewCallback cb) { m_debugViewCallback = std::move(cb); }
+    void setTonemapModeCallback(TonemapModeCallback cb) { m_tonemapModeCallback = std::move(cb); }
+    void setGISettingsCallback(GISettingsCallback cb) { m_giSettingsCallback = std::move(cb); }
+    void setCameraSelectCallback(CameraSelectCallback cb) { m_cameraSelectCallback = std::move(cb); }
+    void setVariantSelectCallback(VariantSelectCallback cb) { m_variantSelectCallback = std::move(cb); }
+    void setResetCameraCallback(ResetCameraCallback cb) { m_resetCameraCallback = std::move(cb); }
+    void setPrimVisibilityCallback(PrimVisibilityCallback cb) { m_primVisibilityCallback = std::move(cb); }
+    void setPrimSelectCallback(PrimSelectCallback cb) { m_primSelectCallback = std::move(cb); }
+    void setFrameBoundsCallback(FrameBoundsCallback cb) { m_frameBoundsCallback = std::move(cb); }
+    void setGpuSkinningCallback(GpuSkinningCallback cb) { m_gpuSkinningCallback = std::move(cb); }
+    void setGpuCullingCallback(GpuCullingCallback cb) { m_gpuCullingCallback = std::move(cb); }
+    void setMaterialXLiveShadersCallback(MaterialXLiveShadersCallback cb) { m_mtlxLiveShadersCallback = std::move(cb); }
+    void setVolumetricsCallback(VolumetricsCallback cb) { m_volumetricsCallback = std::move(cb); }
+    void setUpscalerConfigCallback(UpscalerConfigCallback cb) { m_upscalerConfigCallback = std::move(cb); }
+    void setAsyncComputeCallback(AsyncComputeCallback cb) { m_asyncComputeCallback = std::move(cb); }
+    void setMultithreadedRecordingCallback(MultithreadedRecordingCallback cb) { m_mtRecordingCallback = std::move(cb); }
+    void setShaderHotReloadCallback(ShaderHotReloadCallback cb) { m_shaderHotReloadCallback = std::move(cb); }
+    void setManualShaderReloadCallback(ManualShaderReloadCallback cb) { m_manualShaderReloadCallback = std::move(cb); }
 
-    /**
-     * @brief Set wireframe mode state (for UI display)
-     */
-    void setWireframeMode(bool wireframe) { m_wireframeMode = wireframe; }
+    // Rendering / GI state
+    void setWireframeMode(bool wireframe);
     bool isWireframeMode() const { return m_wireframeMode; }
 
-    /**
-     * @brief Set current playback state
-     */
+    void setRenderMode(RenderMode mode);
+    RenderMode getRenderMode() const { return m_giSettings.renderMode; }
+
+    void setDebugView(DebugView view) { m_giSettings.debugView = view; }
+    DebugView getDebugView() const { return m_giSettings.debugView; }
+
+    void setTonemapMode(TonemapMode mode) { m_giSettings.tonemapMode = mode; }
+    TonemapMode getTonemapMode() const { return m_giSettings.tonemapMode; }
+
+    void setGISettings(const LumenGISettings& settings);
+    const LumenGISettings& getGISettings() const { return m_giSettings; }
+
+    void setGIStats(const LumenGIStats& stats) { m_giStats = stats; }
+    void setGpuTelemetry(const GpuTelemetryUIInfo& telemetry) { m_telemetry = telemetry; }
+
+    void setRayTracingSupported(bool supported) { m_rayTracingSupported = supported; }
+    bool isRayTracingSupported() const { return m_rayTracingSupported; }
+
+    // Wave 2 GPU feature toggles synced from Renderer/Application
+    void setGpuSkinningEnabled(bool enabled) { m_gpuSkinningEnabled = enabled; }
+    bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
+
+    void setGpuCullingEnabled(bool enabled) { m_gpuCullingEnabled = enabled; }
+    bool isGpuCullingEnabled() const { return m_gpuCullingEnabled; }
+
+    void setMaterialXLiveShadersEnabled(bool enabled) { m_mtlxLiveShadersEnabled = enabled; }
+    bool isMaterialXLiveShadersEnabled() const { return m_mtlxLiveShadersEnabled; }
+
+    void setVolumetricsEnabled(bool enabled) { m_volumetricsEnabled = enabled; }
+    bool isVolumetricsEnabled() const { return m_volumetricsEnabled; }
+
+    void setUpscalerConfig(const UpscalerConfig& config) { m_upscalerConfig = config; }
+    const UpscalerConfig& getUpscalerConfig() const { return m_upscalerConfig; }
+
+    void setAsyncComputeEnabled(bool enabled) { m_asyncComputeEnabled = enabled; }
+    bool isAsyncComputeEnabled() const { return m_asyncComputeEnabled; }
+
+    void setMultithreadedRecording(bool enabled) { m_mtRecordingEnabled = enabled; }
+    bool isMultithreadedRecording() const { return m_mtRecordingEnabled; }
+
+    void setShaderHotReloadEnabled(bool enabled) { m_shaderHotReloadEnabled = enabled; }
+    bool isShaderHotReloadEnabled() const { return m_shaderHotReloadEnabled; }
+
+    // Scene cameras, USD variants, Hierarchy Outliner & Skeleton Inspector
+    void setSceneCameras(const std::vector<std::string>& cameraNames, int activeIndex);
+    void setVariantSets(const std::vector<VariantSetUIInfo>& variantSets);
+    void setHierarchy(const std::vector<SceneHierarchyNode>& hierarchy);
+    void setSkeletonInspectors(const std::vector<SkeletonInspectorData>& skeletons);
+    void setSelectedPrimPath(const std::string& primPath) { m_selectedPrimPath = primPath; }
+    const std::string& getSelectedPrimPath() const { return m_selectedPrimPath; }
+
+    // Playback state
     void setPlaying(bool playing) { m_playing = playing; }
     bool isPlaying() const { return m_playing; }
 
-    /**
-     * @brief Set current frame number
-     */
     void setCurrentFrame(float frame) { m_currentFrame = frame; }
     float getCurrentFrame() const { return m_currentFrame; }
 
-    /**
-     * @brief Set frame range
-     */
+    void setPlaybackSpeed(float speed) { m_playbackSpeed = speed; }
+    float getPlaybackSpeed() const { return m_playbackSpeed; }
+
+    void setLoop(bool loop) { m_loop = loop; }
+    bool isLoop() const { return m_loop; }
+
     void setFrameRange(float start, float end) {
         m_startFrame = start;
         m_endFrame = end;
     }
 
-    /**
-     * @brief Set current USD file path
-     */
-    void setCurrentFile(const std::string& file) { m_currentFile = file; }
+    // Current file
+    void setCurrentFile(const std::string& file);
     const std::string& getCurrentFile() const { return m_currentFile; }
 
     /**
-     * @brief Render the main UI
-     * Call this each frame after ImGui::NewFrame()
+     * @brief Build all UI widgets for the current frame.
+     * Call after ImGui::NewFrame() and before ImGui::Render().
      */
     void render();
 
-    /**
-     * @brief Render ImGui windows
-     */
     void renderMainMenuBar();
     void renderFileLoader();
     void renderPlaybackControls();
+    void renderGIControls();
     void renderStats();
+    void renderSceneOutliner();
+    void renderSkeletonInspector();
+    void renderGpuProfiler();
 
-    /**
-     * @brief Show/hide windows
-     */
     void showFileLoader() { m_showFileLoader = true; }
     void showStats(bool show) { m_showStats = show; }
+    void showGIControls(bool show) { m_showGIControls = show; }
+    void showSceneOutliner(bool show) { m_showOutliner = show; }
+    void showSkeletonInspector(bool show) { m_showSkeletonInspector = show; }
+    void showGpuProfiler(bool show) { m_showGpuProfiler = show; }
+
+    bool isFileLoaderVisible() const { return m_showFileLoader; }
+    bool isSceneOutlinerVisible() const { return m_showOutliner; }
+    bool isSkeletonInspectorVisible() const { return m_showSkeletonInspector; }
+    bool isGpuProfilerVisible() const { return m_showGpuProfiler; }
+    bool isGIControlsVisible() const { return m_showGIControls; }
 
 private:
-    // Callbacks
-    LoadFileCallback m_loadFileCallback;
-    PlayPauseCallback m_playPauseCallback;
-    StepFrameCallback m_stepFrameCallback;
-    WireframeCallback m_wireframeCallback;
+    void copyPathToBuffer(const std::string& path);
+    void renderHierarchyNodeRecursive(int32_t nodeIdx);
+    void renderJointNodeRecursive(const SkeletonInspectorData& skel,
+                                  const std::vector<std::vector<uint32_t>>& children,
+                                  uint32_t jointIdx);
 
-    // State
+    // Callbacks
+    LoadFileCallback               m_loadFileCallback;
+    ExitCallback                   m_exitCallback;
+    PlayPauseCallback              m_playPauseCallback;
+    StepFrameCallback              m_stepFrameCallback;
+    SeekFrameCallback              m_seekFrameCallback;
+    PlaybackSpeedCallback          m_playbackSpeedCallback;
+    LoopCallback                   m_loopCallback;
+    WireframeCallback              m_wireframeCallback;
+    RenderModeCallback             m_renderModeCallback;
+    DebugViewCallback              m_debugViewCallback;
+    TonemapModeCallback            m_tonemapModeCallback;
+    GISettingsCallback             m_giSettingsCallback;
+    CameraSelectCallback           m_cameraSelectCallback;
+    VariantSelectCallback          m_variantSelectCallback;
+    ResetCameraCallback            m_resetCameraCallback;
+    PrimVisibilityCallback         m_primVisibilityCallback;
+    PrimSelectCallback             m_primSelectCallback;
+    FrameBoundsCallback            m_frameBoundsCallback;
+    GpuSkinningCallback            m_gpuSkinningCallback;
+    GpuCullingCallback             m_gpuCullingCallback;
+    MaterialXLiveShadersCallback   m_mtlxLiveShadersCallback;
+    VolumetricsCallback            m_volumetricsCallback;
+    UpscalerConfigCallback         m_upscalerConfigCallback;
+    AsyncComputeCallback           m_asyncComputeCallback;
+    MultithreadedRecordingCallback m_mtRecordingCallback;
+    ShaderHotReloadCallback        m_shaderHotReloadCallback;
+    ManualShaderReloadCallback     m_manualShaderReloadCallback;
+
+    // Playback & display state
     bool m_playing = false;
+    bool m_loop = true;
+    float m_playbackSpeed = 1.0f;
     bool m_wireframeMode = false;
+    LumenGISettings m_giSettings{};
+    LumenGIStats m_giStats{};
+    GpuTelemetryUIInfo m_telemetry{};
+    RenderMode m_prevNonWireframeMode = RenderMode::LumenGI;
+    bool m_rayTracingSupported = false;
     float m_currentFrame = 0.0f;
     float m_startFrame = 0.0f;
     float m_endFrame = 100.0f;
     std::string m_currentFile;
+    std::vector<std::string> m_recentFiles;
+
+    // Wave 2 GPU controls state
+    UpscalerConfig m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
+    bool m_gpuSkinningEnabled     = false;
+    bool m_gpuCullingEnabled      = true;
+    bool m_mtlxLiveShadersEnabled = false;
+    bool m_volumetricsEnabled     = true;
+    bool m_asyncComputeEnabled    = false;
+    bool m_mtRecordingEnabled     = false;
+    bool m_shaderHotReloadEnabled = false;
+
+    // Scene cameras, USD variant sets, hierarchy & skeletons
+    std::vector<std::string>           m_cameraNames;
+    int                                m_activeCameraIndex = -1;
+    std::vector<VariantSetUIInfo>      m_variantSets;
+    std::vector<SceneHierarchyNode>    m_hierarchy;
+    std::vector<SkeletonInspectorData> m_skeletons;
+    std::string                        m_selectedPrimPath;
 
     // Window visibility
-    bool m_showFileLoader = false;
-    bool m_showStats = true;
+    bool m_showFileLoader        = false;
+    bool m_showStats             = true;
+    bool m_showGIControls        = false;
+    bool m_showOutliner          = false;
+    bool m_showSkeletonInspector = false;
+    bool m_showGpuProfiler       = false;
 
-    // File dialog state
+    // File path input buffer (always null-terminated)
     char m_filePathBuffer[512] = "";
 };
 

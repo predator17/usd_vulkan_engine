@@ -2,12 +2,17 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/color_space.hpp>
-#include <string>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <string>
 
 namespace usd_vk {
 
+/**
+ * @brief Linear / HDR RGBA color supporting unclamped emissive and radiance values.
+ */
 class Color {
 public:
     Color() = default;
@@ -36,6 +41,7 @@ public:
     float luminance() const;
     Color toLinear() const;
     Color toSRGB() const;
+    Color clamped() const;
 
     static Color lerp(const Color& a, const Color& b, float t);
     static Color clamp(const Color& c);
@@ -44,7 +50,10 @@ public:
     friend Color operator*(const Color& c, float s);
 
 private:
-    float m_r = 0.0f, m_g = 0.0f, m_b = 0.0f, m_a = 1.0f;
+    float m_r = 0.0f;
+    float m_g = 0.0f;
+    float m_b = 0.0f;
+    float m_a = 1.0f;
 };
 
 inline Color operator+(const Color& a, const Color& b) {

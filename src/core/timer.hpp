@@ -17,8 +17,8 @@ public:
     double elapsedMs() const;
 
 private:
-    std::chrono::high_resolution_clock::time_point m_start;
-    std::chrono::high_resolution_clock::time_point m_end;
+    std::chrono::steady_clock::time_point m_start;
+    std::chrono::steady_clock::time_point m_end;
     bool m_running = false;
 };
 

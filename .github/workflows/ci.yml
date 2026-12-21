@@ -1,0 +1,388 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  #============================================================================
+  # Job 1: Linux (Ubuntu 24.04) — GCC + Ninja + Vulkan SDK + Full Build + Tests
+  #        + Shader Compilation Check + Headless llvmpipe Vulkan Render Check
+  #============================================================================
+  linux-build-and-test:
+    name: Linux (Ubuntu 24.04, GCC + Ninja + llvmpipe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux toolchain, X11/XCB, Mesa llvmpipe & Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            curl \
+            tar \
+            unzip \
+            python3 \
+            libx11-dev \
+            libxext-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxi-dev \
+            libxrender-dev \
+            libxkbcommon-dev \
+            libxcb1-dev \
+            mesa-vulkan-drivers \
+            vulkan-tools \
+            xvfb
+
+      - name: Install LunarG Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+
+      - name: Verify Vulkan SDK & shader compiler
+        run: |
+          echo "VULKAN_SDK=${VULKAN_SDK:-<unset>}"
+          command -v glslc
+          glslc --version
+
+      - name: Restore CPM dependency cache
+        uses: actions/cache@v4
+        with:
+          path: .cpm-cache
+          key: cpm-linux-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
+          restore-keys: |
+            cpm-linux-
+
+      - name: Restore OpenUSD + MaterialX + oneTBB native stack cache
+        id: cache-openusd
+        uses: actions/cache@v4
+        with:
+          path: |
+            OpenUSD/install/26.11.1
+            OpenUSD/deps/onetbb/2023.2.0
+            OpenUSD/deps/materialx/1.39.6
+          key: openusd-26.11.1-mtlx-1.39.6-tbb-2023.2.0-ubuntu2404-gcc-${{ hashFiles('scripts/setup_usd.sh') }}
+
+      - name: Build OpenUSD + MaterialX + oneTBB (cache miss)
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        run: |
+          CMAKE_BIN="$(command -v cmake)" \
+          NINJA_BIN="$(command -v ninja)" \
+          CC="$(command -v gcc)" \
+          CXX="$(command -v g++)" \
+          ./scripts/setup_usd.sh --no-proxy
+          rm -rf OpenUSD/src OpenUSD/build OpenUSD/deps/src OpenUSD/deps/build
+
+      - name: Configure (linux-gcc-release)
+        run: cmake --preset linux-gcc-release
+
+      - name: Build engine, shaders, and test suites
+        run: cmake --build --preset linux-gcc-release --parallel
+
+      - name: Verify GLSL -> SPIR-V shader compilation
+        run: |
+          cmake --build --preset linux-gcc-release --target shaders
+          python3 - <<'PY'
+          import glob, os, struct, sys
+
+          shader_root = "src/shaders"
+          spv_root = "build/linux-gcc-release/shaders"
+          exts = ("*.vert", "*.frag", "*.comp")
+          sources = []
+          for ext in exts:
+              sources.extend(glob.glob(os.path.join(shader_root, "**", ext), recursive=True))
+          sources.sort()
+          assert sources, "No GLSL shader entrypoints discovered under src/shaders/"
+
+          for src in sources:
+              rel = os.path.relpath(src, shader_root)
+              spv = os.path.join(spv_root, rel + ".spv")
+              assert os.path.isfile(spv), f"Missing compiled SPIR-V binary: {spv}"
+              data = open(spv, "rb").read()
+              assert len(data) >= 20 and len(data) % 4 == 0, f"Invalid SPIR-V size for {spv}: {len(data)}"
+              magic = struct.unpack("<I", data[:4])[0]
+              assert magic == 0x07230203, f"Invalid SPIR-V magic in {spv}: {hex(magic)}"
+
+          print(f"Verified {len(sources)} compiled SPIR-V shaders cleanly.")
+          PY
+
+      - name: Run core & OpenUSD unit tests (CTest)
+        run: ctest --preset linux-gcc-release -R "^(usd_vk_core_tests|usd_vk_usd_tests)$" --output-on-failure
+
+      - name: Headless llvmpipe Vulkan render test check
+        run: |
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n 1)"
+          test -f "${LVP_ICD}"
+          echo "Using Mesa llvmpipe ICD: ${LVP_ICD}"
+          export VK_DRIVER_FILES="${LVP_ICD}"
+          export VK_ICD_FILENAMES="${LVP_ICD}"
+          vulkaninfo --summary
+          xvfb-run -a ctest --preset linux-gcc-release -R "^usd_vk_render_tests$" --output-on-failure
+          xvfb-run -a ./build/linux-gcc-release/tests/usd_vk_gui_tests "[cli]"
+          xvfb-run -a ./build/linux-gcc-release/src/app/usd_vulkan_engine \
+            --headless --frames 2 --no-rt data/scenes/01_cornell_box_gi.usda
+          xvfb-run -a ./build/linux-gcc-release/src/app/usd_vulkan_engine \
+            --headless --frames 2 --no-rt data/scenes/06_curves_points_volumes.usda
+
+  #============================================================================
+  # Job 2: Windows 11 (MSVC 2022 + Ninja + Vulkan SDK + usd_vk_core_tests)
+  #============================================================================
+  windows-msvc-build:
+    name: Windows (MSVC 2022 + Ninja + C++23)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure MSVC 2022 x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure Ninja is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          ninja --version
+          cmake --version
+
+      - name: Install LunarG Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+
+      - name: Restore CPM dependency cache
+        uses: actions/cache@v4
+        with:
+          path: .cpm-cache
+          key: cpm-windows-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
+          restore-keys: |
+            cpm-windows-
+
+      - name: Configure (msvc-release)
+        shell: pwsh
+        run: cmake --preset msvc-release -DUSD_VK_REQUIRE_USD=OFF
+
+      - name: Build (msvc-release)
+        shell: pwsh
+        run: cmake --build --preset msvc-release --parallel
+
+      - name: Run usd_vk_core_tests (CTest)
+        shell: pwsh
+        run: ctest --preset msvc-release -R "^usd_vk_core_tests$" --output-on-failure
+
+  #============================================================================
+  # Job 3: macOS 15 (AppleClang + Ninja + Vulkan SDK / MoltenVK + core tests)
+  #============================================================================
+  macos-appleclang-build:
+    name: macOS 15 (AppleClang + Ninja + MoltenVK)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja via Homebrew
+        run: |
+          brew install ninja
+          ninja --version
+          cmake --version
+          clang++ --version
+
+      - name: Install LunarG Vulkan SDK (with MoltenVK)
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+
+      - name: Verify Vulkan SDK & MoltenVK presence
+        run: |
+          echo "VULKAN_SDK=${VULKAN_SDK:-<unset>}"
+          ls -la "${VULKAN_SDK}/lib" | grep -iE "MoltenVK|shaderc" || true
+          ls -la "${VULKAN_SDK}/share/vulkan/icd.d" || true
+
+      - name: Restore CPM dependency cache
+        uses: actions/cache@v4
+        with:
+          path: .cpm-cache
+          key: cpm-macos-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
+          restore-keys: |
+            cpm-macos-
+
+      - name: Configure (macos-release)
+        run: cmake --preset macos-release -DUSD_VK_REQUIRE_USD=OFF
+
+      - name: Build (macos-release)
+        run: cmake --build --preset macos-release --parallel
+
+      - name: Run usd_vk_core_tests (CTest)
+        run: ctest --preset macos-release -R "^usd_vk_core_tests$" --output-on-failure
+
+  #============================================================================
+  # Job 4: Documentation, Presets, Scripts & Tier-1 USD Assets Lint
+  #============================================================================
+  docs-and-assets-lint:
+    name: Docs, CMakePresets, Scripts & Tier-1 Assets Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate CMakePresets.json schema & required presets
+        run: |
+          python3 - <<'PY'
+          import json
+
+          with open("CMakePresets.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          assert data.get("version") >= 6, f"Expected CMakePresets version >= 6, got {data.get('version')}"
+          expected = {
+              "gcc15-release",
+              "gcc15-debug",
+              "linux-gcc-release",
+              "msvc-release",
+              "msvc-debug",
+              "macos-release",
+          }
+          for section in ("configurePresets", "buildPresets", "testPresets"):
+              names = {entry["name"] for entry in data.get(section, [])}
+              missing = expected - names
+              assert not missing, f"Missing presets in {section}: {sorted(missing)}"
+
+          print(f"CMakePresets.json validated: all {len(expected)} platform presets present across configure/build/test.")
+          PY
+          cmake --list-presets=all
+
+      - name: Check all relative Markdown links
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, sys
+
+          md_files = [
+              "README.md",
+              "CONTRIBUTING.md",
+              "THIRD_PARTY_LICENSES.md",
+              "data/external/README.md",
+          ] + sorted(glob.glob("doc/**/*.md", recursive=True))
+
+          link_re = re.compile(r'!?\[[^\]]*\]\(([^)]+)\)')
+          broken = []
+          total_links = 0
+
+          for md in md_files:
+              if not os.path.isfile(md):
+                  broken.append((md, "<missing markdown file>", md))
+                  continue
+              text = open(md, encoding="utf-8").read()
+              text = re.sub(r'```.*?```', '', text, flags=re.S)
+              text = re.sub(r'`[^`]+`', '', text)
+              base_dir = os.path.dirname(os.path.abspath(md))
+
+              for match in link_re.finditer(text):
+                  raw = match.group(1).strip()
+                  if not raw or raw.startswith(("http://", "https://", "mailto:", "#")):
+                      continue
+                  target = raw.split("#", 1)[0].split("?", 1)[0].strip()
+                  if not target:
+                      continue
+                  total_links += 1
+                  resolved = os.path.normpath(os.path.join(base_dir, target))
+                  if not os.path.exists(resolved):
+                      broken.append((md, raw, os.path.relpath(resolved)))
+
+          if broken:
+              for src, raw, rel in broken:
+                  print(f"BROKEN LINK in {src}: ({raw}) -> {rel}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Verified {total_links} relative Markdown links across {len(md_files)} files (0 broken).")
+          PY
+
+      - name: Validate shell scripts syntax (bash -n)
+        run: |
+          for script in scripts/*.sh; do
+            echo "Checking syntax: ${script}"
+            bash -n "${script}"
+          done
+
+      - name: Verify Tier-1 USD & MaterialX assets exist and stay under size budget
+        run: |
+          python3 - <<'PY'
+          import os, sys
+
+          tier1_usda = [
+              "data/spinning_cube.usda",
+              "data/walk_cycle.usda",
+              "data/scenes/01_cornell_box_gi.usda",
+              "data/scenes/02_openpbr_calibration_matrix.usda",
+              "data/scenes/03_materialx_nodegraph_showcase.usda",
+              "data/scenes/04_usd_composition_instancing.usda",
+              "data/scenes/05_lumen_gi_alcove_corridor.usda",
+              "data/scenes/06_curves_points_volumes.usda",
+              "data/scenes/lib/prop_unit.usda",
+              "data/scenes/lib/material_variants.usda",
+          ]
+          tier1_mtlx = [
+              "data/materials/procedural_showcase.mtlx",
+          ]
+          budget_bytes = 500 * 1024  # 500 KiB Tier-1 repo size budget
+
+          total_bytes = 0
+          for path in tier1_usda + tier1_mtlx:
+              if not os.path.isfile(path):
+                  print(f"MISSING Tier-1 asset: {path}", file=sys.stderr)
+                  sys.exit(1)
+              size = os.path.getsize(path)
+              if size == 0:
+                  print(f"EMPTY Tier-1 asset: {path}", file=sys.stderr)
+                  sys.exit(1)
+              total_bytes += size
+              if path.endswith(".usda"):
+                  first_line = open(path, encoding="utf-8").readline().strip()
+                  if not first_line.startswith("#usda 1.0"):
+                      print(f"INVALID USDA header in {path}: {first_line!r}", file=sys.stderr)
+                      sys.exit(1)
+
+          if total_bytes > budget_bytes:
+              print(
+                  f"Tier-1 assets exceed 500 KiB budget: {total_bytes} bytes > {budget_bytes} bytes",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(
+              f"Verified {len(tier1_usda)} Tier-1 .usda files + {len(tier1_mtlx)} .mtlx file "
+              f"({total_bytes} bytes / {total_bytes / 1024:.1f} KiB <= 500.0 KiB budget)."
+          )
+          PY

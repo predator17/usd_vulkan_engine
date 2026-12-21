@@ -4,68 +4,72 @@
 #include "imgui_impl_vulkan.h"
 
 #include "render/vulkan_context.hpp"
-#include "render/vulkan_swapchain.hpp"
 
 #include <spdlog/spdlog.h>
-#include <glm/glm.hpp>
+
+#include <algorithm>
+#include <array>
 
 namespace usd_vk {
 
 ImGuiRenderer::ImGuiRenderer() = default;
 
 ImGuiRenderer::~ImGuiRenderer() {
-    // Shutdown should be called explicitly
+    shutdown();
 }
 
-bool ImGuiRenderer::initialize(VulkanContext& context, vk::RenderPass renderPass) {
+bool ImGuiRenderer::initialize(VulkanContext& context,
+                               vk::RenderPass renderPass,
+                               uint32_t minImageCount,
+                               uint32_t imageCount,
+                               uint32_t subpass) {
     if (m_initialized) {
         SPDLOG_WARN("ImGuiRenderer already initialized");
         return true;
     }
 
-    vk::Device device = context.getDevice();
-    vk::PhysicalDevice physicalDevice = context.getPhysicalDevice();
-    vk::Instance instance = context.getInstance();
-    vk::Queue queue = context.getGraphicsQueue();
-    VulkanQueueFamilyIndices indices = context.getQueueFamilyIndices();
-    VulkanSwapchain& swapchain = context.getSwapchain();
-
-    m_imageCount = static_cast<uint32_t>(swapchain.getImageViews().size());
-
-    // Create descriptor pool for ImGui
-    if (!createDescriptorPool(device)) {
-        SPDLOG_ERROR("Failed to create ImGui descriptor pool");
+    if (!renderPass) {
+        SPDLOG_ERROR("ImGuiRenderer::initialize requires a valid vk::RenderPass");
         return false;
     }
 
-    // If no render pass provided, create one
-    if (!renderPass) {
-        if (!createRenderPass(context)) {
-            SPDLOG_ERROR("Failed to create ImGui render pass");
-            cleanup(context);
-            return false;
-        }
-        renderPass = m_renderPass;
-        m_ownsRenderPass = true;
-    } else {
-        m_renderPass = renderPass;
-        m_ownsRenderPass = false;
+    const vk::Instance instance = context.getInstance();
+    const vk::PhysicalDevice physicalDevice = context.getPhysicalDevice();
+    const vk::Device device = context.getDevice();
+    const vk::Queue queue = context.getGraphicsQueue();
+
+    if (!instance || !physicalDevice || !device || !queue) {
+        SPDLOG_ERROR("ImGuiRenderer::initialize called with an uninitialized VulkanContext");
+        return false;
     }
 
-    // Initialize ImGui Vulkan backend
-    ImGui_ImplVulkan_InitInfo initInfo = {};
-    initInfo.ApiVersion = VK_API_VERSION_1_3;
+    m_device = device;
+    m_renderPass = renderPass;
+    m_minImageCount = std::max(minImageCount, 2u);
+    m_imageCount = std::max(imageCount, m_minImageCount);
+    m_subpass = subpass;
+
+    if (!createDescriptorPool(m_device)) {
+        SPDLOG_ERROR("Failed to create ImGui descriptor pool");
+        m_device = vk::Device{};
+        m_renderPass = vk::RenderPass{};
+        return false;
+    }
+
+    // Dear ImGui v1.93.1 Vulkan initialization using PipelineInfoMain
+    ImGui_ImplVulkan_InitInfo initInfo{};
+    initInfo.ApiVersion = context.getApiVersion();
     initInfo.Instance = static_cast<VkInstance>(instance);
     initInfo.PhysicalDevice = static_cast<VkPhysicalDevice>(physicalDevice);
-    initInfo.Device = static_cast<VkDevice>(device);
-    initInfo.QueueFamily = indices.graphicsFamily.value();
+    initInfo.Device = static_cast<VkDevice>(m_device);
+    initInfo.QueueFamily = context.getGraphicsQueueFamilyIndex();
     initInfo.Queue = static_cast<VkQueue>(queue);
     initInfo.DescriptorPool = static_cast<VkDescriptorPool>(m_descriptorPool);
-    initInfo.MinImageCount = MIN_IMAGE_COUNT;
+    initInfo.MinImageCount = m_minImageCount;
     initInfo.ImageCount = m_imageCount;
-    initInfo.RenderPass = static_cast<VkRenderPass>(renderPass);
-    initInfo.Subpass = 0;
-    initInfo.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    initInfo.PipelineInfoMain.RenderPass = static_cast<VkRenderPass>(m_renderPass);
+    initInfo.PipelineInfoMain.Subpass = m_subpass;
+    initInfo.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     initInfo.CheckVkResultFn = [](VkResult err) {
         if (err != VK_SUCCESS) {
             SPDLOG_ERROR("ImGui Vulkan error: {}", static_cast<int>(err));
@@ -74,176 +78,20 @@ bool ImGuiRenderer::initialize(VulkanContext& context, vk::RenderPass renderPass
 
     if (!ImGui_ImplVulkan_Init(&initInfo)) {
         SPDLOG_ERROR("Failed to initialize ImGui Vulkan backend");
-        cleanup(context);
+        destroyDescriptorPool();
+        m_device = vk::Device{};
+        m_renderPass = vk::RenderPass{};
         return false;
-    }
-
-    // Note: Font texture is automatically uploaded on first frame in new ImGui versions
-
-    // Create framebuffers if we own the render pass
-    if (m_ownsRenderPass) {
-        if (!createFrameBuffers(context)) {
-            SPDLOG_ERROR("Failed to create ImGui framebuffers");
-            cleanup(context);
-            return false;
-        }
     }
 
     m_initialized = true;
-    SPDLOG_INFO("ImGuiRenderer initialized");
+    SPDLOG_INFO("ImGuiRenderer initialized (API {}.{}.{}, images {}/{})",
+                VK_API_VERSION_MAJOR(initInfo.ApiVersion),
+                VK_API_VERSION_MINOR(initInfo.ApiVersion),
+                VK_API_VERSION_PATCH(initInfo.ApiVersion),
+                m_minImageCount,
+                m_imageCount);
     return true;
-}
-
-void ImGuiRenderer::shutdown(VulkanContext& context) {
-    if (!m_initialized) {
-        return;
-    }
-
-    vk::Device device = context.getDevice();
-
-    // Wait for device to be idle
-    device.waitIdle();
-
-    ImGui_ImplVulkan_Shutdown();
-
-    cleanup(context);
-
-    m_initialized = false;
-    SPDLOG_INFO("ImGuiRenderer shutdown");
-}
-
-void ImGuiRenderer::cleanup(VulkanContext& context) {
-    vk::Device device = context.getDevice();
-
-    cleanupFrameBuffers(device);
-    cleanupDescriptorPool(device);
-    cleanupRenderPass(device);
-}
-
-bool ImGuiRenderer::createDescriptorPool(vk::Device device) {
-    // ImGui requires a descriptor pool with combined image samplers
-    std::array<vk::DescriptorPoolSize, 1> poolSizes = {
-        vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, 1000)
-    };
-
-    vk::DescriptorPoolCreateInfo poolInfo = {};
-    poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
-    poolInfo.maxSets = 1000;
-    poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
-    poolInfo.pPoolSizes = poolSizes.data();
-
-    vk::Result result = device.createDescriptorPool(&poolInfo, nullptr, &m_descriptorPool);
-    if (result != vk::Result::eSuccess) {
-        SPDLOG_ERROR("Failed to create descriptor pool: {}", static_cast<int>(result));
-        return false;
-    }
-
-    return true;
-}
-
-bool ImGuiRenderer::createRenderPass(VulkanContext& context) {
-    vk::Device device = context.getDevice();
-    VulkanSwapchain& swapchain = context.getSwapchain();
-    vk::Format colorFormat = swapchain.getImageFormat();
-
-    // Color attachment
-    vk::AttachmentDescription colorAttachment = {};
-    colorAttachment.format = colorFormat;
-    colorAttachment.samples = vk::SampleCountFlagBits::e1;
-    colorAttachment.loadOp = vk::AttachmentLoadOp::eLoad;
-    colorAttachment.storeOp = vk::AttachmentStoreOp::eStore;
-    colorAttachment.stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
-    colorAttachment.stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
-    colorAttachment.initialLayout = vk::ImageLayout::eColorAttachmentOptimal;
-    colorAttachment.finalLayout = vk::ImageLayout::ePresentSrcKHR;
-
-    vk::AttachmentReference colorRef = {};
-    colorRef.attachment = 0;
-    colorRef.layout = vk::ImageLayout::eColorAttachmentOptimal;
-
-    vk::SubpassDescription subpass = {};
-    subpass.pipelineBindPoint = vk::PipelineBindPoint::eGraphics;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &colorRef;
-
-    vk::SubpassDependency dependency = {};
-    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dependency.dstSubpass = 0;
-    dependency.srcStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput |
-                               vk::PipelineStageFlagBits::eEarlyFragmentTests;
-    dependency.srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite |
-                                vk::AccessFlagBits::eDepthStencilAttachmentWrite;
-    dependency.dstStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput |
-                               vk::PipelineStageFlagBits::eEarlyFragmentTests |
-                               vk::PipelineStageFlagBits::eLateFragmentTests;
-    dependency.dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead |
-                                vk::AccessFlagBits::eColorAttachmentWrite;
-
-    vk::RenderPassCreateInfo renderPassInfo = {};
-    renderPassInfo.attachmentCount = 1;
-    renderPassInfo.pAttachments = &colorAttachment;
-    renderPassInfo.subpassCount = 1;
-    renderPassInfo.pSubpasses = &subpass;
-    renderPassInfo.dependencyCount = 1;
-    renderPassInfo.pDependencies = &dependency;
-
-    vk::Result result = device.createRenderPass(&renderPassInfo, nullptr, &m_renderPass);
-    if (result != vk::Result::eSuccess) {
-        SPDLOG_ERROR("Failed to create render pass: {}", static_cast<int>(result));
-        return false;
-    }
-
-    return true;
-}
-
-bool ImGuiRenderer::createFrameBuffers(VulkanContext& context) {
-    vk::Device device = context.getDevice();
-    VulkanSwapchain& swapchain = context.getSwapchain();
-    const std::vector<vk::ImageView>& imageViews = swapchain.getImageViews();
-    vk::Extent2D extent = swapchain.getExtent();
-
-    m_framebuffers.resize(imageViews.size());
-
-    for (size_t i = 0; i < imageViews.size(); i++) {
-        vk::FramebufferCreateInfo framebufferInfo = {};
-        framebufferInfo.renderPass = m_renderPass;
-        framebufferInfo.attachmentCount = 1;
-        framebufferInfo.pAttachments = &imageViews[i];
-        framebufferInfo.width = extent.width;
-        framebufferInfo.height = extent.height;
-        framebufferInfo.layers = 1;
-
-        vk::Result result = device.createFramebuffer(&framebufferInfo, nullptr, &m_framebuffers[i]);
-        if (result != vk::Result::eSuccess) {
-            SPDLOG_ERROR("Failed to create framebuffer {}: {}", i, static_cast<int>(result));
-            return false;
-        }
-    }
-
-    return true;
-}
-
-void ImGuiRenderer::cleanupRenderPass(vk::Device device) {
-    if (m_renderPass && m_ownsRenderPass) {
-        device.destroyRenderPass(m_renderPass);
-        m_renderPass = nullptr;
-    }
-}
-
-void ImGuiRenderer::cleanupFrameBuffers(vk::Device device) {
-    for (auto& fb : m_framebuffers) {
-        if (fb) {
-            device.destroyFramebuffer(fb);
-        }
-    }
-    m_framebuffers.clear();
-}
-
-void ImGuiRenderer::cleanupDescriptorPool(vk::Device device) {
-    if (m_descriptorPool) {
-        device.destroyDescriptorPool(m_descriptorPool);
-        m_descriptorPool = nullptr;
-    }
 }
 
 void ImGuiRenderer::newFrame() {
@@ -254,14 +102,100 @@ void ImGuiRenderer::newFrame() {
     ImGui_ImplVulkan_NewFrame();
 }
 
-void ImGuiRenderer::renderDrawData(vk::CommandBuffer cmdBuffer) {
+void ImGuiRenderer::renderDrawData(vk::CommandBuffer cmdBuffer, ImDrawData* drawData) {
+    if (!m_initialized || !cmdBuffer) {
+        return;
+    }
+
+    if (!drawData) {
+        drawData = ImGui::GetDrawData();
+    }
+
+    if (drawData && drawData->DisplaySize.x > 0.0f && drawData->DisplaySize.y > 0.0f) {
+        ImGui_ImplVulkan_RenderDrawData(drawData, static_cast<VkCommandBuffer>(cmdBuffer));
+    }
+}
+
+void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass,
+                                         uint32_t minImageCount,
+                                         uint32_t imageCount) {
     if (!m_initialized) {
         return;
     }
 
-    ImDrawData* drawData = ImGui::GetDrawData();
-    if (drawData && drawData->DisplaySize.x > 0 && drawData->DisplaySize.y > 0) {
-        ImGui_ImplVulkan_RenderDrawData(drawData, cmdBuffer);
+    const uint32_t clampedMin = std::max(minImageCount, 2u);
+    const uint32_t clampedCount = std::max(imageCount, clampedMin);
+
+    if (clampedMin != m_minImageCount) {
+        ImGui_ImplVulkan_SetMinImageCount(clampedMin);
+        m_minImageCount = clampedMin;
+    }
+    m_imageCount = clampedCount;
+
+    if (renderPass) {
+        if (m_device) {
+            static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
+        }
+
+        // Always rebuild the main ImGui pipeline on swapchain recreation because
+        // Vulkan drivers may recycle the exact numeric VkRenderPass handle address.
+        m_renderPass = renderPass;
+
+        ImGui_ImplVulkan_PipelineInfo pipelineInfo{};
+        pipelineInfo.RenderPass = static_cast<VkRenderPass>(m_renderPass);
+        pipelineInfo.Subpass = m_subpass;
+        pipelineInfo.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+        ImGui_ImplVulkan_CreateMainPipeline(&pipelineInfo);
+    }
+}
+
+void ImGuiRenderer::shutdown() {
+    if (!m_initialized) {
+        return;
+    }
+
+    if (m_device) {
+        static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
+    }
+
+    ImGui_ImplVulkan_Shutdown();
+    destroyDescriptorPool();
+
+    m_renderPass = vk::RenderPass{};
+    m_device = vk::Device{};
+    m_initialized = false;
+
+    SPDLOG_INFO("ImGuiRenderer shutdown");
+}
+
+bool ImGuiRenderer::createDescriptorPool(vk::Device device) {
+    // Dear ImGui v1.93.1 uses separate SAMPLED_IMAGE + SAMPLER descriptor sets;
+    // also reserve COMBINED_IMAGE_SAMPLER for compatibility with any custom widgets.
+    const std::array<vk::DescriptorPoolSize, 3> poolSizes = {
+        vk::DescriptorPoolSize(vk::DescriptorType::eSampledImage, 128),
+        vk::DescriptorPoolSize(vk::DescriptorType::eSampler, 16),
+        vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, 128),
+    };
+
+    vk::DescriptorPoolCreateInfo poolInfo{};
+    poolInfo.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet;
+    poolInfo.maxSets = 272;
+    poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
+    poolInfo.pPoolSizes = poolSizes.data();
+
+    const vk::Result result = device.createDescriptorPool(&poolInfo, nullptr, &m_descriptorPool);
+    if (result != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Failed to create ImGui descriptor pool: {}", static_cast<int>(result));
+        return false;
+    }
+
+    return true;
+}
+
+void ImGuiRenderer::destroyDescriptorPool() {
+    if (m_descriptorPool && m_device) {
+        m_device.destroyDescriptorPool(m_descriptorPool);
+        m_descriptorPool = vk::DescriptorPool{};
     }
 }
 

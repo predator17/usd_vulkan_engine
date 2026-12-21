@@ -1,4 +1,5 @@
 #include "timer.hpp"
+
 #include <cstdio>
 
 namespace usd_vk {
@@ -8,17 +9,17 @@ Timer::Timer() {
 }
 
 void Timer::start() {
-    m_start = std::chrono::high_resolution_clock::now();
+    m_start = std::chrono::steady_clock::now();
     m_running = true;
 }
 
 void Timer::stop() {
-    m_end = std::chrono::high_resolution_clock::now();
+    m_end = std::chrono::steady_clock::now();
     m_running = false;
 }
 
 void Timer::reset() {
-    m_start = std::chrono::high_resolution_clock::now();
+    m_start = std::chrono::steady_clock::now();
     m_running = true;
 }
 
@@ -27,7 +28,7 @@ void Timer::restart() {
 }
 
 double Timer::elapsed() const {
-    auto end = m_running ? std::chrono::high_resolution_clock::now() : m_end;
+    const auto end = m_running ? std::chrono::steady_clock::now() : m_end;
     return std::chrono::duration<double>(end - m_start).count();
 }
 

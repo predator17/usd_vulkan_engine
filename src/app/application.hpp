@@ -1,25 +1,46 @@
 #pragma once
 
-#include <string>
-#include <memory>
 #include <GLFW/glfw3.h>
 #include <spdlog/spdlog.h>
+
+#include "animation/player.hpp"
+#include "core/bounds.hpp"
+#include "render/gi/gi_types.hpp"
+#include "render/gi/temporal_upscaler.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+
+namespace usd_vk {
 
 class VulkanContext;
 class Renderer;
 class Scene;
 class Camera;
-
-namespace usd_vk {
-    class ImGuiContext;
-    class ImGuiRenderer;
-    class ImGuiUI;
-}
+class ImGuiContext;
+class ImGuiRenderer;
+class ImGuiUI;
 
 /**
- * @brief Main application class for USD Vulkan Engine
+ * @brief Active viewport mouse navigation mode (Autodesk Maya standard).
+ */
+enum class ViewportDragMode {
+    None = 0,
+    Tumble, // Alt+LMB or LMB: orbit around target
+    Track,  // Alt+MMB or MMB: 1:1 screen-space pan
+    Dolly   // Alt+RMB or RMB: exponential zoom along view ray
+};
+
+/**
+ * @brief Main application class for USD Vulkan Engine.
  *
- * Manages window creation, main loop, and application lifecycle.
+ * Manages GLFW window lifecycle, real-time dynamic resize adaptation,
+ * Autodesk Maya viewport navigation, Vulkan context/renderer ownership,
+ * authored USD camera selection, AnimationPlayer playback clock,
+ * Dear ImGui panels, deterministic input injection, headless capture, and shutdown.
  */
 class Application {
 public:
@@ -31,113 +52,183 @@ public:
     Application& operator=(const Application&) = delete;
 
     /**
-     * @brief Initialize the application
-     * @param windowTitle Title for the window
-     * @param width Window width
-     * @param height Window height
-     * @return true if successful
+     * @brief Initialize window, Vulkan context, renderer, scene, camera, and UI.
      */
-    bool initialize(const std::string& windowTitle, int width, int height);
+    bool initialize(const std::string& windowTitle,
+                    int width,
+                    int height,
+                    bool enableValidationLayers = true,
+                    bool headless = false);
 
     /**
-     * @brief Load a USD scene from file
-     * @param filePath Path to .usda/.usdc/.usd file
-     * @return true if successful
+     * @brief Explicitly shut down all subsystems in deterministic reverse dependency order.
+     */
+    void shutdown();
+
+    /**
+     * @brief Load a USD / MaterialX scene from file.
      */
     bool loadScene(const std::string& filePath);
 
     /**
-     * @brief Run the main render loop
+     * @brief Run the main render loop.
      */
     void run();
 
     /**
-     * @brief Request application shutdown
+     * @brief Render a single deterministic frame (polls events, updates animation/UI, renders).
+     * @param fixedDeltaTime Optional fixed timestep in seconds (>0 overrides wall clock).
+     * @return false if shutdown was requested or application is not initialized; true otherwise
+     *         (including when skipped cleanly due to a minimized 0x0 framebuffer).
      */
-    void requestShutdown() { m_running = false; }
+    bool stepSingleFrame(float fixedDeltaTime = 0.0f);
 
     /**
-     * @brief Check if application is running
+     * @brief Request application shutdown (thread-safe & async-signal-safe).
      */
-    bool isRunning() const { return m_running; }
+    void requestShutdown() noexcept { m_running.store(false, std::memory_order_relaxed); }
 
     /**
-     * @brief Get the GLFW window
+     * @brief Async-signal-safe global shutdown trigger for POSIX/Win32 signal handlers.
      */
+    static void requestGlobalShutdown() noexcept {
+        s_globalShutdownRequested.store(true, std::memory_order_relaxed);
+    }
+
+    static bool isGlobalShutdownRequested() noexcept {
+        return s_globalShutdownRequested.load(std::memory_order_relaxed);
+    }
+
+    static void clearGlobalShutdown() noexcept {
+        s_globalShutdownRequested.store(false, std::memory_order_relaxed);
+    }
+
+    bool isRunning() const noexcept { return m_running.load(std::memory_order_relaxed); }
+    bool isInitialized() const noexcept { return m_initialized; }
+
+    // Subsystem accessors
     GLFWwindow* getWindow() const { return m_window; }
-
-    /**
-     * @brief Get the Vulkan context
-     */
     VulkanContext* getContext() const { return m_context.get(); }
-
-    /**
-     * @brief Get the renderer
-     */
+    VulkanContext* getVulkanContext() const { return m_context.get(); }
     Renderer* getRenderer() const { return m_renderer.get(); }
-
-    /**
-     * @brief Get the current scene
-     */
     Scene* getScene() const { return m_scene.get(); }
+    Camera* getCamera() const { return m_camera.get(); }
+    ImGuiUI* getUI() const { return m_imguiUI.get(); }
+    ImGuiContext* getImGuiContext() const { return m_imguiContext.get(); }
+    ImGuiRenderer* getImGuiRenderer() const { return m_imguiRenderer.get(); }
+    AnimationPlayer& getAnimationPlayer() { return m_animPlayer; }
+    const AnimationPlayer& getAnimationPlayer() const { return m_animPlayer; }
 
-    /**
-     * @brief Get current frame time
-     */
+    int getWindowWidth() const { return m_windowWidth; }
+    int getWindowHeight() const { return m_windowHeight; }
+    uint64_t getRenderedFrameCount() const { return m_renderedFrames; }
+
+    // Frame cap (0 = unlimited; useful for automated/headless runs)
+    void setMaxFrames(uint64_t maxFrames) { m_maxFrames = maxFrames; }
+    uint64_t getMaxFrames() const { return m_maxFrames; }
+
+    // Headless / CLI Capture Outputs
+    void setScreenshotPath(const std::filesystem::path& path) { m_screenshotPath = path; }
+    void setExrOutputPath(const std::filesystem::path& path) { m_exrOutputPath = path; }
+    void setIniPersistenceEnabled(bool enabled) { m_iniPersistenceEnabled = enabled; }
+
+    // Render / GI / Wave 2 GPU / Camera Configuration (callable before or after initialize/loadScene)
+    void setRenderMode(RenderMode mode);
+    void setDebugView(DebugView view);
+    void setTonemapMode(TonemapMode mode);
+    void setForceDisableRT(bool disable);
+    void setExposure(float exposure);
+    void setUpscalerConfig(const UpscalerConfig& config);
+    const UpscalerConfig& getUpscalerConfig() const { return m_upscalerConfig; }
+    void setGpuSkinningEnabled(bool enabled);
+    bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
+    void setGpuCullingEnabled(bool enabled);
+    bool isGpuCullingEnabled() const { return m_gpuCullingEnabled; }
+    void setMaterialXLiveShadersEnabled(bool enabled);
+    bool isMaterialXLiveShadersEnabled() const { return m_mtlxLiveShadersEnabled; }
+    void setVolumetricsEnabled(bool enabled);
+    bool isVolumetricsEnabled() const { return m_volumetricsEnabled; }
+    void setAsyncComputeEnabled(bool enabled);
+    bool isAsyncComputeEnabled() const { return m_asyncComputeEnabled; }
+    void setMultithreadedRecording(bool enabled);
+    bool isMultithreadedRecording() const { return m_mtRecordingEnabled; }
+    void setShaderHotReloadEnabled(bool enabled);
+    bool isShaderHotReloadEnabled() const { return m_shaderHotReloadEnabled; }
+
+    void setRequestedCameraIndex(int index);
+    bool selectSceneCamera(int index);
+    void frameBounds(const Bounds& bounds);
+    void frameSceneBounds();
+    void resetCameraToSceneDefault();
+
+    // Timing
     float getDeltaTime() const { return m_deltaTime; }
-
-    /**
-     * @brief Get total elapsed time
-     */
     float getElapsedTime() const { return m_elapsedTime; }
 
     /**
-     * @brief Get current time in seconds for USD animation
+     * @brief Single coherent animation time in seconds backed by usd_vk::AnimationPlayer.
      */
     double getCurrentTime() const;
 
-    /**
-     * @brief Get the camera
-     */
-    Camera* getCamera() const { return m_camera.get(); }
+    // Animation controls (unified onto usd_vk::AnimationPlayer)
+    void setPlaybackSpeed(float speed);
+    float getPlaybackSpeed() const { return static_cast<float>(m_animPlayer.getSpeed()); }
 
-    /**
-     * @brief Set animation playback speed
-     * @param speed Multiplier (1.0 = normal speed)
-     */
-    void setPlaybackSpeed(float speed) { m_playbackSpeed = speed; }
+    void setLoop(bool loop) { m_animPlayer.setLooping(loop); }
+    bool isLoop() const { return m_animPlayer.isLooping(); }
 
-    /**
-     * @brief Get animation playback speed
-     */
-    float getPlaybackSpeed() const { return m_playbackSpeed; }
+    void setPlaying(bool playing);
+    bool isPlaying() const { return m_animPlayer.isPlaying(); }
 
-    /**
-     * @brief Toggle animation playback
-     */
-    void togglePlayback() { m_playing = !m_playing; SPDLOG_INFO("Animation {}", m_playing ? "playing" : "paused"); }
+    void togglePlayback();
+    void seekFrame(float frame);
+    void stepFrames(int delta);
+    void previousFrame();
+    void nextFrame();
 
-    /**
-     * @brief Step to previous frame
-     */
-    void previousFrame() { m_currentFrame = std::max(m_startFrame, m_currentFrame - 1.0f); m_playing = false; SPDLOG_INFO("Frame: {}", m_currentFrame); }
+    // UI helpers
+    void openFileDialog();
+    void setWireframeMode(bool enabled);
 
-    /**
-     * @brief Step to next frame
-     */
-    void nextFrame() { m_currentFrame = std::min(m_endFrame, m_currentFrame + 1.0f); m_playing = false; SPDLOG_INFO("Frame: {}", m_currentFrame); }
-
-    // Mouse input handling for orbit controls (public for GLFW callbacks)
+    // Input & window event handlers (called from GLFW callbacks)
+    void handleFramebufferResize(uint32_t width, uint32_t height);
+    void handleWindowRefresh();
+    void handleKey(int key, int scancode, int action, int mods);
     void handleMouseButton(int button, int action, int mods);
     void handleMouseMotion(double xpos, double ypos);
     void handleMouseScroll(double yoffset);
+    void handleCursorEnter(bool entered);
+    void syncCursorPositionFromWindow();
+    void clearMouseDragState();
+
+    bool isMouseDragging() const {
+        return m_mouseLeftPressed || m_mouseMiddlePressed || m_mouseRightPressed;
+    }
+    ViewportDragMode getActiveDragMode() const { return m_activeDragMode; }
+
+    // Deterministic input-injection helpers for automated GUI & viewport testing
+    void simulateMouseButton(int button, int action, int mods = 0);
+    void simulateCursorPos(double xpos, double ypos);
+    void simulateScroll(double xoffset, double yoffset);
+    void simulateScroll(double yoffset);
+    void simulateKey(int key, int action, int mods = 0, int scancode = 0);
+    void simulateFramebufferResize(uint32_t width, uint32_t height);
 
 private:
-    bool createWindow(const std::string& title, int width, int height);
+    bool createWindow(const std::string& title, int width, int height, bool headless);
     void destroyWindow();
     void mainLoop();
+    bool renderFrameInternal(float fixedDeltaTime, bool pollEvents, bool* outSkippedMinimized = nullptr);
     void handleInput();
     void setupUICallbacks();
+    void refreshSceneUIState();
+    void pushTelemetryToUI();
+    void updateActiveDragMode();
+    float getViewportHeightForTrack() const;
+
+    static_assert(std::atomic<bool>::is_always_lock_free,
+                  "std::atomic<bool> must be lock-free for async-signal-safe shutdown");
+    static std::atomic<bool> s_globalShutdownRequested;
 
     std::unique_ptr<VulkanContext> m_context;
     std::unique_ptr<Renderer> m_renderer;
@@ -145,36 +236,61 @@ private:
     std::unique_ptr<Camera> m_camera;
 
     // ImGui components
-    std::unique_ptr<usd_vk::ImGuiContext> m_imguiContext;
-    std::unique_ptr<usd_vk::ImGuiRenderer> m_imguiRenderer;
-    std::unique_ptr<usd_vk::ImGuiUI> m_imguiUI;
+    std::unique_ptr<ImGuiContext> m_imguiContext;
+    std::unique_ptr<ImGuiRenderer> m_imguiRenderer;
+    std::unique_ptr<ImGuiUI> m_imguiUI;
 
     GLFWwindow* m_window = nullptr;
+    bool m_glfwInitialized = false;
+    bool m_headless = false;
+    bool m_iniPersistenceEnabled = true;
     int m_windowWidth = 1280;
     int m_windowHeight = 720;
 
-    bool m_running = false;
+    std::atomic<bool> m_running{false};
     bool m_initialized = false;
+    bool m_inFrameRender = false;
+    bool m_simulatedMinimized = false;
 
-    // Timing
+    // Pending / active GI, Wave 2 GPU settings & camera selection
+    LumenGISettings m_initialGISettings{};
+    UpscalerConfig  m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
+    bool            m_gpuSkinningEnabled     = false;
+    bool            m_gpuCullingEnabled      = true;
+    bool            m_gpuCullingOverridden   = false;
+    bool            m_mtlxLiveShadersEnabled = false;
+    bool            m_volumetricsEnabled     = true;
+    bool            m_asyncComputeEnabled    = false;
+    bool            m_mtRecordingEnabled     = false;
+    bool            m_shaderHotReloadEnabled = false;
+    int             m_requestedCameraIndex   = 0;
+    int             m_activeCameraIndex      = -1;
+    std::string     m_selectedPrimPath;
+
+    // Output capture paths
+    std::filesystem::path m_screenshotPath;
+    std::filesystem::path m_exrOutputPath;
+
+    // Timing & unified AnimationPlayer playback clock
     float m_deltaTime = 0.0f;
     float m_elapsedTime = 0.0f;
     float m_lastFrameTime = 0.0f;
-    float m_playbackSpeed = 1.0f;
+    AnimationPlayer m_animPlayer{0.0, 100.0, 24.0};
 
-    // Animation control
-    bool m_playing = true;
-    float m_currentFrame = 0.0f;
-    float m_startFrame = 0.0f;
-    float m_endFrame = 100.0f;
-    bool m_loop = true;
+    uint64_t m_maxFrames = 0;
+    uint64_t m_renderedFrames = 0;
 
-    // Mouse input state for orbit controls
+    // Maya viewport mouse drag state (Tumble / Track / Dolly)
     bool m_mouseLeftPressed = false;
+    bool m_mouseMiddlePressed = false;
     bool m_mouseRightPressed = false;
+    ViewportDragMode m_activeDragMode = ViewportDragMode::None;
+    bool m_hasLastMousePos = false;
     double m_lastMouseX = 0.0;
     double m_lastMouseY = 0.0;
 };
 
-// Global application pointer for GLFW callbacks
+// Global application pointer (kept for backward compatibility; callbacks prefer glfwGetWindowUserPointer)
 extern Application* g_application;
+
+} // namespace usd_vk

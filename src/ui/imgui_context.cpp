@@ -13,34 +13,41 @@ ImGuiContext::~ImGuiContext() {
     shutdown();
 }
 
-bool ImGuiContext::initialize(GLFWwindow* window) {
+bool ImGuiContext::initialize(GLFWwindow* window, bool enableIniPersistence) {
     if (m_initialized) {
         SPDLOG_WARN("ImGuiContext already initialized");
         return true;
     }
 
-    // Create Dear ImGui Context
+    if (!window) {
+        SPDLOG_ERROR("ImGuiContext::initialize called with null GLFWwindow");
+        return false;
+    }
+
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
 
     m_io = &ImGui::GetIO();
     m_style = &ImGui::GetStyle();
 
-    // Enable keyboard and gamepad controls
+    if (!enableIniPersistence) {
+        m_io->IniFilename = nullptr;
+        m_io->LogFilename = nullptr;
+    }
+
     m_io->ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     m_io->ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
 
-    // Setup ImGui style
     setDarkTheme();
 
-    // Setup Platform/Renderer backends
     if (!ImGui_ImplGlfw_InitForVulkan(window, true)) {
         SPDLOG_ERROR("Failed to initialize ImGui GLFW backend");
         ImGui::DestroyContext();
+        m_io = nullptr;
+        m_style = nullptr;
         return false;
     }
 
-    // Load default font
     m_io->Fonts->AddFontDefault();
 
     m_initialized = true;
@@ -58,19 +65,37 @@ void ImGuiContext::shutdown() {
 
     m_io = nullptr;
     m_style = nullptr;
+    m_hasSimulatedMousePos = false;
     m_initialized = false;
 
     SPDLOG_INFO("ImGuiContext shutdown");
 }
 
 void ImGuiContext::setDarkTheme() {
-    if (!m_style) return;
+    if (!m_style) {
+        return;
+    }
     ImGui::StyleColorsDark();
 }
 
 void ImGuiContext::setLightTheme() {
-    if (!m_style) return;
+    if (!m_style) {
+        return;
+    }
     ImGui::StyleColorsLight();
+}
+
+void ImGuiContext::setSimulatedMousePos(float x, float y) {
+    m_hasSimulatedMousePos = true;
+    m_simulatedMouseX = x;
+    m_simulatedMouseY = y;
+    if (m_initialized && m_io) {
+        m_io->AddMousePosEvent(x, y);
+    }
+}
+
+void ImGuiContext::clearSimulatedMousePos() {
+    m_hasSimulatedMousePos = false;
 }
 
 void ImGuiContext::newFrame() {
@@ -80,6 +105,9 @@ void ImGuiContext::newFrame() {
     }
 
     ImGui_ImplGlfw_NewFrame();
+    if (m_hasSimulatedMousePos && m_io) {
+        m_io->AddMousePosEvent(m_simulatedMouseX, m_simulatedMouseY);
+    }
     ImGui::NewFrame();
 }
 

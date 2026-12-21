@@ -1,0 +1,135 @@
+#pragma once
+
+#include "render/vulkan_buffer.hpp"
+
+#include <vulkan/vulkan.hpp>
+#include <glm/glm.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <vector>
+
+namespace usd_vk {
+
+class VulkanContext;
+
+inline constexpr uint32_t kCullFlagAlwaysVisible = 1u;
+
+/**
+ * @brief Per-draw world-space bounding box and indirect draw metadata uploaded to GPU.
+ *
+ * Exact std430 layout matching `src/shaders/gi/frustum_cull.comp` (48 bytes).
+ */
+struct alignas(16) GpuCullInstance {
+    glm::vec3 aabbMin{0.0f};
+    uint32_t  indexCount    = 0u;
+    glm::vec3 aabbMax{0.0f};
+    uint32_t  firstIndex    = 0u;
+    int32_t   vertexOffset  = 0;
+    uint32_t  instanceIndex = 0u; // Compacted into VkDrawIndexedIndirectCommand::firstInstance
+    uint32_t  instanceCount = 1u; // Compacted into VkDrawIndexedIndirectCommand::instanceCount
+    uint32_t  flags         = 0u; // Bit 0 = kCullFlagAlwaysVisible
+};
+
+static_assert(std::is_trivially_copyable_v<GpuCullInstance>);
+static_assert(sizeof(GpuCullInstance) == 48);
+static_assert(offsetof(GpuCullInstance, aabbMin)       == 0);
+static_assert(offsetof(GpuCullInstance, indexCount)    == 12);
+static_assert(offsetof(GpuCullInstance, aabbMax)       == 16);
+static_assert(offsetof(GpuCullInstance, firstIndex)    == 28);
+static_assert(offsetof(GpuCullInstance, vertexOffset)  == 32);
+static_assert(offsetof(GpuCullInstance, instanceIndex) == 36);
+static_assert(offsetof(GpuCullInstance, instanceCount) == 40);
+static_assert(offsetof(GpuCullInstance, flags)         == 44);
+
+struct GpuCullStats {
+    uint32_t totalInstances   = 0u;
+    uint32_t visibleInstances = 0u;
+    uint32_t culledInstances  = 0u;
+};
+
+/**
+ * @brief GPU compute frustum culler with atomic draw-command stream compaction.
+ *
+ * Dispatches `src/shaders/gi/frustum_cull.comp` against 6 Gribb-Hartmann frustum planes
+ * (Vulkan [0, 1] depth clip space) and compacts surviving draws into a `VkDrawIndexedIndirectCommand`
+ * SSBO + atomic `uint32_t` count buffer ready for `vkCmdDrawIndexedIndirectCount`.
+ */
+class GpuFrustumCuller {
+public:
+    GpuFrustumCuller() = default;
+    ~GpuFrustumCuller();
+
+    GpuFrustumCuller(const GpuFrustumCuller&) = delete;
+    GpuFrustumCuller& operator=(const GpuFrustumCuller&) = delete;
+    GpuFrustumCuller(GpuFrustumCuller&&) = delete;
+    GpuFrustumCuller& operator=(GpuFrustumCuller&&) = delete;
+
+    bool initialize(VulkanContext& context, uint32_t initialCapacity = 1024u);
+    void cleanup(VulkanContext& context);
+
+    bool isInitialized() const { return m_initialized; }
+
+    /**
+     * @brief Upload candidate draw instances (resizes GPU buffers automatically when needed).
+     */
+    bool uploadInstances(VulkanContext& context, const std::vector<GpuCullInstance>& instances);
+
+    /**
+     * @brief Record count reset, compute culling dispatch, and indirect-draw/transfer memory barrier.
+     */
+    void recordCull(vk::CommandBuffer cmd, const glm::mat4& viewProj, bool enableCulling = true);
+
+    vk::Buffer getIndirectBuffer() const { return m_indirectBuffer.getBuffer(); }
+    vk::Buffer getDrawCountBuffer() const { return m_countBuffer.getBuffer(); }
+    uint32_t   getMaxDrawCount() const { return m_instanceCount; }
+    uint32_t   getInstanceCount() const { return m_instanceCount; }
+    uint32_t   getCapacity() const { return m_capacity; }
+
+    /**
+     * @brief Synchronously read back the visible draw count from GPU for telemetry/testing.
+     */
+    GpuCullStats readbackStats(VulkanContext& context) const;
+
+    /**
+     * @brief Synchronously read back the compacted `VkDrawIndexedIndirectCommand` entries.
+     */
+    std::vector<VkDrawIndexedIndirectCommand> readbackIndirectCommands(VulkanContext& context) const;
+
+    /**
+     * @brief Extract 6 normalized inward-pointing frustum planes from `proj * view`
+     *        using Gribb-Hartmann extraction for Vulkan [0, 1] Z clip space.
+     */
+    static std::array<glm::vec4, 6> extractFrustumPlanes(const glm::mat4& viewProj);
+
+    /**
+     * @brief Analytical CPU AABB-vs-frustum test matching `frustum_cull.comp`.
+     */
+    static bool isAabbVisible(const std::array<glm::vec4, 6>& planes,
+                              const glm::vec3& aabbMin,
+                              const glm::vec3& aabbMax);
+
+private:
+    bool ensureBufferCapacity(VulkanContext& context, uint32_t requiredCount);
+    bool createPipeline(VulkanContext& context);
+    void updateDescriptors();
+
+    vk::Device              m_device;
+    vk::DescriptorSetLayout m_descriptorSetLayout;
+    vk::DescriptorPool      m_descriptorPool;
+    vk::DescriptorSet       m_descriptorSet;
+    vk::PipelineLayout      m_pipelineLayout;
+    vk::Pipeline            m_pipeline;
+
+    VulkanBuffer m_instanceBuffer;
+    VulkanBuffer m_indirectBuffer;
+    VulkanBuffer m_countBuffer;
+
+    uint32_t m_capacity      = 0u;
+    uint32_t m_instanceCount = 0u;
+    bool     m_initialized   = false;
+};
+
+} // namespace usd_vk

@@ -1,21 +1,31 @@
 #include <catch2/catch_all.hpp>
-using Catch::Approx;  // Catch2 v3
-using Catch::Approx;  // Catch2 v3 requires explicit namespace for Approx
+
 #include <core/bounds.hpp>
 #include <glm/glm.hpp>
+
+#include <cmath>
 #include <vector>
 
+using Catch::Approx;
 using namespace usd_vk;
 
 TEST_CASE("Bounds: Default construction", "[core][bounds]") {
     Bounds bounds;
 
     SECTION("Initial bounds are not valid") {
-        REQUIRE(bounds.isValid() == false);
+        REQUIRE_FALSE(bounds.isValid());
     }
 
     SECTION("Initial center is zero for invalid bounds") {
         REQUIRE(bounds.getCenter() == glm::vec3(0.0f));
+    }
+
+    SECTION("Initial size is zero (not -inf) for invalid bounds") {
+        const glm::vec3 size = bounds.getSize();
+        REQUIRE(size == glm::vec3(0.0f));
+        REQUIRE(std::isfinite(size.x));
+        REQUIRE(std::isfinite(size.y));
+        REQUIRE(std::isfinite(size.z));
     }
 
     SECTION("Initial radius is zero for invalid bounds") {
@@ -30,9 +40,11 @@ TEST_CASE("Bounds: Compute from vertices", "[core][bounds]") {
         std::vector<glm::vec3> vertices = {{1.0f, 2.0f, 3.0f}};
         bounds.computeFromVertices(vertices);
 
+        REQUIRE(bounds.isValid());
         REQUIRE(bounds.getMin() == glm::vec3(1.0f, 2.0f, 3.0f));
         REQUIRE(bounds.getMax() == glm::vec3(1.0f, 2.0f, 3.0f));
         REQUIRE(bounds.getCenter() == glm::vec3(1.0f, 2.0f, 3.0f));
+        REQUIRE(bounds.getSize() == glm::vec3(0.0f));
         REQUIRE(bounds.getRadius() == 0.0f);
     }
 
@@ -52,7 +64,8 @@ TEST_CASE("Bounds: Compute from vertices", "[core][bounds]") {
         REQUIRE(bounds.getMin() == glm::vec3(-1.0f, -1.0f, -1.0f));
         REQUIRE(bounds.getMax() == glm::vec3(1.0f, 1.0f, 1.0f));
         REQUIRE(bounds.getCenter() == glm::vec3(0.0f, 0.0f, 0.0f));
-        REQUIRE(bounds.getRadius() == Approx(std::sqrt(3.0f)));  // Distance from center to corner
+        REQUIRE(bounds.getSize() == glm::vec3(2.0f, 2.0f, 2.0f));
+        REQUIRE(bounds.getRadius() == Approx(std::sqrt(3.0f)));
     }
 
     SECTION("Asymmetric bounds") {
@@ -67,15 +80,18 @@ TEST_CASE("Bounds: Compute from vertices", "[core][bounds]") {
         REQUIRE(bounds.getMin() == glm::vec3(0.0f, 0.0f, 0.0f));
         REQUIRE(bounds.getMax() == glm::vec3(5.0f, 3.0f, 2.0f));
         REQUIRE(bounds.getCenter() == glm::vec3(2.5f, 1.5f, 1.0f));
+        REQUIRE(bounds.getSize() == glm::vec3(5.0f, 3.0f, 2.0f));
     }
 
     SECTION("Empty vertex list") {
         std::vector<glm::vec3> vertices;
         bounds.computeFromVertices(vertices);
 
-        // Should remain unchanged (zero bounds)
+        REQUIRE_FALSE(bounds.isValid());
         REQUIRE(bounds.getMin() == glm::vec3(0.0f));
         REQUIRE(bounds.getMax() == glm::vec3(0.0f));
+        REQUIRE(bounds.getSize() == glm::vec3(0.0f));
+        REQUIRE(bounds.getCenter() == glm::vec3(0.0f));
     }
 }
 
@@ -173,14 +189,13 @@ TEST_CASE("Bounds: Intersects other bounds", "[core][bounds]") {
     SECTION("Separated on one axis don't intersect") {
         Bounds bounds2;
         std::vector<glm::vec3> vertices2 = {
-            {-1.0f, -1.0f, -1.0f},
-            { 1.0f,  1.0f,  3.0f}  // Z-axis starts at 2.0 (after gap)
+            {-1.0f, -1.0f, 2.0f},
+            { 1.0f,  1.0f, 3.0f}  // Overlaps X/Y, separated on Z ([2, 3] vs [-1, 1])
         };
         bounds2.computeFromVertices(vertices2);
 
-        // bounds1 z range: [-1, 1], bounds2 z range: [-1, 3]
-        // They should overlap
-        REQUIRE(bounds1.intersects(bounds2));
+        REQUIRE_FALSE(bounds1.intersects(bounds2));
+        REQUIRE_FALSE(bounds2.intersects(bounds1));
     }
 }
 
@@ -194,9 +209,7 @@ TEST_CASE("Bounds: Radius calculation", "[core][bounds]") {
         };
         bounds.computeFromVertices(vertices);
 
-        // Center is (0.5, 0.5, 0.5)
-        // Distance to corner (0, 0, 0) is sqrt(0.75)
-        float expectedRadius = std::sqrt(0.75f);
+        const float expectedRadius = std::sqrt(0.75f);
         REQUIRE(bounds.getRadius() == Approx(expectedRadius));
     }
 
@@ -209,9 +222,7 @@ TEST_CASE("Bounds: Radius calculation", "[core][bounds]") {
         };
         bounds.computeFromVertices(vertices);
 
-        // Center is (1, 1, 1)
-        // Distance to (0, 0, 0) is sqrt(3)
-        float expectedRadius = std::sqrt(3.0f);
+        const float expectedRadius = std::sqrt(3.0f);
         REQUIRE(bounds.getRadius() == Approx(expectedRadius));
     }
 }
@@ -227,11 +238,7 @@ TEST_CASE("Bounds: Negative coordinates", "[core][bounds]") {
     REQUIRE(bounds.getMin() == glm::vec3(-5.0f, -3.0f, -2.0f));
     REQUIRE(bounds.getMax() == glm::vec3(-1.0f, -1.0f, -1.0f));
     REQUIRE(bounds.getCenter() == glm::vec3(-3.0f, -2.0f, -1.5f));
-
-    // Point inside
     REQUIRE(bounds.contains(glm::vec3(-3.0f, -2.0f, -1.5f)));
-
-    // Point outside (too positive)
     REQUIRE_FALSE(bounds.contains(glm::vec3(0.0f, 0.0f, 0.0f)));
 }
 
@@ -244,7 +251,7 @@ TEST_CASE("Bounds: Large values", "[core][bounds]") {
     bounds.computeFromVertices(vertices);
 
     REQUIRE(bounds.getCenter() == glm::vec3(0.0f, 0.0f, 0.0f));
-    REQUIRE(bounds.getRadius() == Approx(std::sqrt(1000.0f*1000.0f + 2000.0f*2000.0f + 3000.0f*3000.0f)));
+    REQUIRE(bounds.getRadius() == Approx(std::sqrt(1000.0f * 1000.0f + 2000.0f * 2000.0f + 3000.0f * 3000.0f)));
 }
 
 TEST_CASE("Bounds: Single dimension", "[core][bounds]") {

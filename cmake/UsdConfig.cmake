@@ -1,126 +1,182 @@
 #==============================================================================
-# USD Configuration for USD Vulkan Engine
+# OpenUSD + MaterialX + oneTBB Configuration for USD Vulkan Engine
 #==============================================================================
 #
-# This module configures OpenUSD (Universal Scene Description) for the project.
-#
-# USD Directory Structure:
+# Expected local layout produced by ./scripts/setup_usd.sh:
 #   OpenUSD/
-#   ├── src/       # Source tarballs (e.g., OpenUSD-25.11.tar.gz)
-#   ├── build/     # Extracted and built sources (e.g., 25.11/)
-#   └── install/   # Installed binaries (e.g., 25.11/)
-#
-# Usage:
-#   include(${CMAKE_SOURCE_DIR}/cmake/UsdConfig.cmake)
+#   ├── deps/
+#   │   ├── onetbb/2023.2.0/
+#   │   └── materialx/1.39.6/
+#   └── install/
+#       └── 26.11.1/
 #
 # Provides:
-#   - PXR_INCLUDE_DIRS - USD include directories
-#   - PXR_LIBRARIES     - List of all USD library targets
-#   - pxr::usd, pxr::usdGeom, etc. - Individual USD library targets
+#   - OpenUSD targets: usd, usdGeom, usdShade, usdLux, usdSkel, usdMtlx,
+#                      gf, vt, sdf, tf, arch, etc.
+#   - MaterialX targets: MaterialXCore, MaterialXFormat, MaterialXGenShader,
+#                        MaterialXGenGlsl
+#   - PXR_INCLUDE_DIRS, MATERIALX_INCLUDE_DIRS, MATERIALX_STDLIB_DIR
+#   - USD_FOUND, MATERIALX_FOUND
 #
 #==============================================================================
 
+set(USD_VERSION "26.11.1" CACHE STRING "OpenUSD version")
+set(ONETBB_VERSION "2023.2.0" CACHE STRING "oneTBB version")
+set(MATERIALX_VERSION "1.39.6" CACHE STRING "MaterialX version")
+
 #==============================================================================
-# USD Root Configuration
+# Locate OpenUSD, oneTBB, and MaterialX Roots
 #==============================================================================
 
-# Get USD version from CPM or default to 25.11
-if(DEFINED OpenUSD_VERSION)
-    set(USD_VERSION "${OpenUSD_VERSION}")
-else()
-    set(USD_VERSION "25.11")
-endif()
-
-# Set USD root directory
-if(DEFINED ENV{USD_ROOT})
-    # Allow override via environment variable
+if(DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "")
     set(USD_ROOT "$ENV{USD_ROOT}")
     message(STATUS "USD_ROOT from environment: ${USD_ROOT}")
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}")
-    # Standard project location
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}/pxrConfig.cmake")
     set(USD_ROOT "${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}")
     message(STATUS "USD_ROOT from project: ${USD_ROOT}")
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/external/USD/install")
-    # Legacy location (for backward compatibility during migration)
-    set(USD_ROOT "${CMAKE_SOURCE_DIR}/external/USD/install")
-    message(WARNING "Using legacy USD location: ${USD_ROOT}")
 else()
-    message(FATAL_ERROR "USD not found at OpenUSD/install/${USD_VERSION} or external/USD/install. "
-                        "Please build USD first or set USD_ROOT environment variable.")
+    message(FATAL_ERROR
+        "OpenUSD ${USD_VERSION} not found at ${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}.\n"
+        "Run ./scripts/setup_usd.sh to build oneTBB, MaterialX, and OpenUSD ${USD_VERSION}, "
+        "or set USD_ROOT in the environment.")
+endif()
+
+if(DEFINED ENV{ONETBB_ROOT} AND NOT "$ENV{ONETBB_ROOT}" STREQUAL "")
+    set(ONETBB_ROOT "$ENV{ONETBB_ROOT}")
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
+    set(ONETBB_ROOT "${CMAKE_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
+endif()
+
+if(DEFINED ENV{MATERIALX_ROOT} AND NOT "$ENV{MATERIALX_ROOT}" STREQUAL "")
+    set(MATERIALX_ROOT "$ENV{MATERIALX_ROOT}")
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
+    set(MATERIALX_ROOT "${CMAKE_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
 endif()
 
 #==============================================================================
-# Include Native USD Configuration
+# Prepend oneTBB & MaterialX BEFORE find_package(pxr)
 #==============================================================================
+# CRITICAL: OpenUSD v26.11.1 pxrConfig.cmake calls find_dependency(TBB ...)
+# without saving TBB_DIR. Prepending our local oneTBB and MaterialX prefixes
+# prevents falling back to system tbb-2020.3 or failing to locate MaterialX.
 
-# USD provides its own CMake config file (pxrConfig.cmake)
-# pxrConfig.cmake is located in the USD root install directory
+if(DEFINED ONETBB_ROOT AND EXISTS "${ONETBB_ROOT}")
+    list(PREPEND CMAKE_PREFIX_PATH "${ONETBB_ROOT}")
+    if(EXISTS "${ONETBB_ROOT}/lib/cmake/TBB")
+        set(TBB_DIR "${ONETBB_ROOT}/lib/cmake/TBB" CACHE PATH "oneTBB CMake config dir" FORCE)
+    elseif(EXISTS "${ONETBB_ROOT}/lib64/cmake/TBB")
+        set(TBB_DIR "${ONETBB_ROOT}/lib64/cmake/TBB" CACHE PATH "oneTBB CMake config dir" FORCE)
+    endif()
+    set(TBB_ROOT "${ONETBB_ROOT}" CACHE PATH "oneTBB root" FORCE)
+    message(STATUS "oneTBB root: ${ONETBB_ROOT} (TBB_DIR=${TBB_DIR})")
+endif()
 
-if(EXISTS "${USD_ROOT}/pxrConfig.cmake")
-    # Include USD's native configuration which provides all pxr:: targets
-    include("${USD_ROOT}/pxrConfig.cmake")
-
-    message(STATUS "USD v${PXR_VERSION} found at ${USD_ROOT}")
-    message(STATUS "  Include dirs: ${PXR_INCLUDE_DIRS}")
-else()
-    message(FATAL_ERROR "USD cmake config not found at ${USD_ROOT}/pxrConfig.cmake. "
-                        "Please ensure USD is built and installed correctly.")
+if(DEFINED MATERIALX_ROOT AND EXISTS "${MATERIALX_ROOT}")
+    list(PREPEND CMAKE_PREFIX_PATH "${MATERIALX_ROOT}")
+    if(EXISTS "${MATERIALX_ROOT}/lib/cmake/MaterialX")
+        set(MaterialX_DIR "${MATERIALX_ROOT}/lib/cmake/MaterialX" CACHE PATH "MaterialX CMake config dir" FORCE)
+    elseif(EXISTS "${MATERIALX_ROOT}/lib64/cmake/MaterialX")
+        set(MaterialX_DIR "${MATERIALX_ROOT}/lib64/cmake/MaterialX" CACHE PATH "MaterialX CMake config dir" FORCE)
+    endif()
+    message(STATUS "MaterialX root: ${MATERIALX_ROOT} (MaterialX_DIR=${MaterialX_DIR})")
 endif()
 
 #==============================================================================
-# USD Library Loading Configuration
+# Find OpenUSD (pxr) and MaterialX Packages
 #==============================================================================
 
-# For proper runtime loading of USD shared libraries, we need to set RPATH
-# This is especially important on Linux where USD libraries have dependencies
+find_package(pxr CONFIG REQUIRED PATHS "${USD_ROOT}" NO_DEFAULT_PATH)
+set(USD_FOUND TRUE)
+
+if(NOT TARGET MaterialXGenGlsl)
+    if(DEFINED MATERIALX_ROOT AND EXISTS "${MATERIALX_ROOT}")
+        find_package(MaterialX CONFIG REQUIRED PATHS "${MATERIALX_ROOT}" NO_DEFAULT_PATH)
+    else()
+        find_package(MaterialX CONFIG REQUIRED)
+    endif()
+endif()
+set(MATERIALX_FOUND TRUE)
+
+# Verify required MaterialX targets are exposed
+foreach(_mx_target MaterialXCore MaterialXFormat MaterialXGenShader MaterialXGenGlsl)
+    if(NOT TARGET ${_mx_target})
+        message(FATAL_ERROR "Required MaterialX target '${_mx_target}' not found. "
+                            "Ensure MaterialX ${MATERIALX_VERSION} was built with -DMATERIALX_BUILD_GEN_GLSL=ON.")
+    endif()
+endforeach()
+
+#==============================================================================
+# Mark OpenUSD & MaterialX Includes as SYSTEM (Clean GCC 15 C++23 Builds)
+#==============================================================================
+
+if(DEFINED MATERIALX_ROOT AND EXISTS "${MATERIALX_ROOT}/include")
+    set(MATERIALX_INCLUDE_DIRS "${MATERIALX_ROOT}/include")
+else()
+    get_target_property(MATERIALX_INCLUDE_DIRS MaterialXCore INTERFACE_INCLUDE_DIRECTORIES)
+endif()
+
+if(DEFINED MATERIALX_ROOT AND EXISTS "${MATERIALX_ROOT}/libraries")
+    set(MATERIALX_STDLIB_DIR "${MATERIALX_ROOT}/libraries" CACHE PATH "MaterialX standard library dir")
+elseif(EXISTS "${USD_ROOT}/lib/usd/usdMtlx/resources/libraries")
+    set(MATERIALX_STDLIB_DIR "${USD_ROOT}/lib/usd/usdMtlx/resources/libraries" CACHE PATH "MaterialX standard library dir")
+endif()
+
+foreach(_sys_target ${PXR_LIBRARIES} MaterialXCore MaterialXFormat MaterialXGenShader MaterialXGenGlsl TBB::tbb)
+    if(TARGET ${_sys_target})
+        get_target_property(_inc_dirs ${_sys_target} INTERFACE_INCLUDE_DIRECTORIES)
+        if(_inc_dirs)
+            set_target_properties(${_sys_target} PROPERTIES
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_inc_dirs}"
+            )
+        endif()
+    endif()
+endforeach()
+
+#==============================================================================
+# Runtime RPATH Configuration (Clean CMake list; NO leading colon)
+#==============================================================================
 
 if(NOT WIN32)
-    # Get USD library directory
     set(USD_LIB_DIR "${USD_ROOT}/lib")
-
-    # Add USD lib directory to build RPATH for proper runtime loading
-    # This ensures that USD plugins and libraries can be found at runtime
-    set(CMAKE_BUILD_RPATH "${CMAKE_BUILD_RPATH}:${USD_LIB_DIR}")
-
-    # For installation, we may want to copy USD libraries or use a different RPATH
-    # This is handled by setting INSTALL_RPATH later if needed
-
-    message(STATUS "USD RPATH configured: ${USD_LIB_DIR}")
-endif()
-
-#==============================================================================
-# Optional: Create Convenience Target for USD Vulkan Engine
-#==============================================================================
-
-# Create an alias target for easier linking
-# This allows using USD::Usd instead of the individual pxr:: targets
-if(TARGET usd)
-    if(NOT TARGET USD::Usd)
-        add_library(USD::Usd ALIAS usd)
-        message(STATUS "Created USD::Usd alias target")
+    if(EXISTS "${USD_LIB_DIR}")
+        list(APPEND CMAKE_BUILD_RPATH "${USD_LIB_DIR}")
     endif()
-endif()
 
-#==============================================================================
-# USD Plugin Path Configuration
-#==============================================================================
-
-# Set USD plugin path so USD can find its plugins at runtime
-if(NOT DEFINED ENV{PXR_PLUGINPATH})
-    # Set plugin path to USD's usd directory
-    set(USD_PLUGIN_DIR "${USD_ROOT}/lib/usd")
-
-    if(EXISTS "${USD_PLUGIN_DIR}")
-        set(ENV{PXR_PLUGINPATH} "${USD_PLUGIN_DIR}")
-        message(STATUS "USD Plugin Path: ${USD_PLUGIN_DIR}")
+    if(DEFINED ONETBB_ROOT)
+        foreach(_tbb_lib_sub lib lib64)
+            if(EXISTS "${ONETBB_ROOT}/${_tbb_lib_sub}")
+                list(APPEND CMAKE_BUILD_RPATH "${ONETBB_ROOT}/${_tbb_lib_sub}")
+            endif()
+        endforeach()
     endif()
+
+    if(DEFINED MATERIALX_ROOT)
+        foreach(_mx_lib_sub lib lib64)
+            if(EXISTS "${MATERIALX_ROOT}/${_mx_lib_sub}")
+                list(APPEND CMAKE_BUILD_RPATH "${MATERIALX_ROOT}/${_mx_lib_sub}")
+            endif()
+        endforeach()
+    endif()
+
+    if(CMAKE_BUILD_RPATH)
+        list(REMOVE_DUPLICATES CMAKE_BUILD_RPATH)
+    endif()
+    message(STATUS "Native stack CMAKE_BUILD_RPATH: ${CMAKE_BUILD_RPATH}")
 endif()
 
 #==============================================================================
-# Summary
+# Convenience Alias & Summary
 #==============================================================================
 
-message(STATUS "USD Configuration Summary:")
-message(STATUS "  USD Version: ${PXR_VERSION}")
-message(STATUS "  USD Root: ${USD_ROOT}")
-message(STATUS "  USD Libraries: ${PXR_LIBRARIES}")
+if(TARGET usd AND NOT TARGET USD::Usd)
+    add_library(USD::Usd ALIAS usd)
+endif()
+
+set(USD_PLUGIN_DIR "${USD_ROOT}/lib/usd" CACHE PATH "OpenUSD plugin directory")
+
+message(STATUS "OpenUSD Configuration Summary:")
+message(STATUS "  OpenUSD Version:      ${PXR_VERSION} (${USD_ROOT})")
+message(STATUS "  OpenUSD Include:      ${PXR_INCLUDE_DIRS}")
+message(STATUS "  OpenUSD Plugins:      ${USD_PLUGIN_DIR}")
+message(STATUS "  MaterialX Include:    ${MATERIALX_INCLUDE_DIRS}")
+message(STATUS "  MaterialX Stdlib:     ${MATERIALX_STDLIB_DIR}")

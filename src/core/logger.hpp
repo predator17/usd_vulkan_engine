@@ -2,8 +2,11 @@
 
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
+
 #include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 
 namespace usd_vk {
 
@@ -12,46 +15,81 @@ public:
     static void init();
     static void shutdown();
 
+    static bool isInitialized();
     static std::shared_ptr<spdlog::logger>& get();
+
     static void setLevel(spdlog::level::level_enum level);
+    static spdlog::level::level_enum getLevel();
 
-    // Direct wrappers that avoid template format string issues
-    static void trace(const std::string& msg) { get()->trace(msg); }
-    static void debug(const std::string& msg) { get()->debug(msg); }
-    static void info(const std::string& msg) { get()->info(msg); }
-    static void warn(const std::string& msg) { get()->warn(msg); }
-    static void error(const std::string& msg) { get()->error(msg); }
-    static void critical(const std::string& msg) { get()->critical(msg); }
+    // Plain message logging (no format parsing; safe with literal braces and null guard)
+    static void trace(std::string_view msg) { logMessage(spdlog::level::trace, msg); }
+    static void debug(std::string_view msg) { logMessage(spdlog::level::debug, msg); }
+    static void info(std::string_view msg) { logMessage(spdlog::level::info, msg); }
+    static void warn(std::string_view msg) { logMessage(spdlog::level::warn, msg); }
+    static void error(std::string_view msg) { logMessage(spdlog::level::err, msg); }
+    static void critical(std::string_view msg) { logMessage(spdlog::level::critical, msg); }
 
-    // Template versions for formatted logging
-    template<typename... Args>
-    static void trace(const char* fmt, Args&&... args) {
-        get()->trace(fmt, std::forward<Args>(args)...);
+    static void trace(const char* msg) { if (msg) logMessage(spdlog::level::trace, msg); }
+    static void debug(const char* msg) { if (msg) logMessage(spdlog::level::debug, msg); }
+    static void info(const char* msg) { if (msg) logMessage(spdlog::level::info, msg); }
+    static void warn(const char* msg) { if (msg) logMessage(spdlog::level::warn, msg); }
+    static void error(const char* msg) { if (msg) logMessage(spdlog::level::err, msg); }
+    static void critical(const char* msg) { if (msg) logMessage(spdlog::level::critical, msg); }
+
+    // Compile-time checked formatted logging for spdlog v1.17.0 / {fmt} 12.1.0 under C++23
+    template <typename... Args>
+        requires(sizeof...(Args) > 0)
+    static void trace(fmt::format_string<Args...> fmtStr, Args&&... args) {
+        if (auto& logger = get()) {
+            logger->trace(fmtStr, std::forward<Args>(args)...);
+        }
     }
 
-    template<typename... Args>
-    static void debug(const char* fmt, Args&&... args) {
-        get()->debug(fmt, std::forward<Args>(args)...);
+    template <typename... Args>
+        requires(sizeof...(Args) > 0)
+    static void debug(fmt::format_string<Args...> fmtStr, Args&&... args) {
+        if (auto& logger = get()) {
+            logger->debug(fmtStr, std::forward<Args>(args)...);
+        }
     }
 
-    template<typename... Args>
-    static void info(const char* fmt, Args&&... args) {
-        get()->info(fmt, std::forward<Args>(args)...);
+    template <typename... Args>
+        requires(sizeof...(Args) > 0)
+    static void info(fmt::format_string<Args...> fmtStr, Args&&... args) {
+        if (auto& logger = get()) {
+            logger->info(fmtStr, std::forward<Args>(args)...);
+        }
     }
 
-    template<typename... Args>
-    static void warn(const char* fmt, Args&&... args) {
-        get()->warn(fmt, std::forward<Args>(args)...);
+    template <typename... Args>
+        requires(sizeof...(Args) > 0)
+    static void warn(fmt::format_string<Args...> fmtStr, Args&&... args) {
+        if (auto& logger = get()) {
+            logger->warn(fmtStr, std::forward<Args>(args)...);
+        }
     }
 
-    template<typename... Args>
-    static void error(const char* fmt, Args&&... args) {
-        get()->error(fmt, std::forward<Args>(args)...);
+    template <typename... Args>
+        requires(sizeof...(Args) > 0)
+    static void error(fmt::format_string<Args...> fmtStr, Args&&... args) {
+        if (auto& logger = get()) {
+            logger->error(fmtStr, std::forward<Args>(args)...);
+        }
     }
 
-    template<typename... Args>
-    static void critical(const char* fmt, Args&&... args) {
-        get()->critical(fmt, std::forward<Args>(args)...);
+    template <typename... Args>
+        requires(sizeof...(Args) > 0)
+    static void critical(fmt::format_string<Args...> fmtStr, Args&&... args) {
+        if (auto& logger = get()) {
+            logger->critical(fmtStr, std::forward<Args>(args)...);
+        }
+    }
+
+private:
+    static void logMessage(spdlog::level::level_enum level, std::string_view msg) {
+        if (auto& logger = get()) {
+            logger->log(level, msg);
+        }
     }
 };
 

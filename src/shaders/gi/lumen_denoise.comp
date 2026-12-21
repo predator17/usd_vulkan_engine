@@ -1,0 +1,157 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#include "gi/gi_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform FrameUBO { GpuFrameUniforms ubo; };
+
+layout(set = 1, binding = 0) uniform sampler2D gWorldPosDepth;
+layout(set = 1, binding = 1) uniform sampler2D gEmissiveMatId;
+layout(set = 1, binding = 2) uniform sampler2D gMotionGeoNorm;
+layout(set = 1, binding = 3) uniform sampler2D rawIndirectDiff;
+layout(set = 1, binding = 4) uniform sampler2D rawIndirectSpec;
+layout(set = 1, binding = 5) uniform sampler2D prevAccumDiff;
+layout(set = 1, binding = 6) uniform sampler2D prevAccumSpec;
+layout(set = 1, binding = 7) uniform sampler2D prevHistoryGeo; // xy=octGeoN, z=linearDepth, w=matIdRaw
+layout(set = 1, binding = 8,  rgba16f) writeonly uniform image2D outAccumDiff;
+layout(set = 1, binding = 9,  rgba16f) writeonly uniform image2D outAccumSpec;
+layout(set = 1, binding = 10, rgba32f) writeonly uniform image2D outHistoryGeo;
+
+void main() {
+    ivec2 px  = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 res = ivec2(ubo.viewportParams.xy);
+    if (px.x >= res.x || px.y >= res.y) {
+        return;
+    }
+
+    vec4 wpDepth = texelFetch(gWorldPosDepth, px, 0);
+    vec4 emMat   = texelFetch(gEmissiveMatId, px, 0);
+    vec4 motGeo  = texelFetch(gMotionGeoNorm, px, 0);
+
+    vec3 currDiff = sanitizeColor(texelFetch(rawIndirectDiff, px, 0).rgb);
+    vec3 currSpec = sanitizeColor(texelFetch(rawIndirectSpec, px, 0).rgb);
+
+    // Store current frame geometry metadata for next frame's disocclusion rejection
+    imageStore(outHistoryGeo, px, vec4(motGeo.zw, wpDepth.w, emMat.a));
+
+    bool resetHistory = ((ubo.flags.z & FRAME_FLAG_RESET_HISTORY) != 0u) ||
+                        ((ubo.flags.z & FRAME_FLAG_DENOISE_ENABLED) == 0u) ||
+                        (ubo.counts.w == 0u) ||
+                        (wpDepth.w <= 0.0);
+
+    if (resetHistory) {
+        imageStore(outAccumDiff, px, vec4(currDiff, 1.0));
+        imageStore(outAccumSpec, px, vec4(currSpec, 1.0));
+        return;
+    }
+
+    vec2 currUV = (vec2(px) + 0.5) * ubo.viewportParams.zw;
+    vec2 prevUV = currUV - motGeo.xy;
+
+    bool validHistory = all(greaterThanEqual(prevUV, vec2(0.0))) &&
+                        all(lessThanEqual(prevUV, vec2(1.0)));
+
+    vec4 histDiff = vec4(0.0);
+    vec4 histSpec = vec4(0.0);
+
+    if (validHistory) {
+        ivec2 prevPx = clamp(ivec2(prevUV * ubo.viewportParams.xy), ivec2(0), res - ivec2(1));
+        vec4 prevGeo = texelFetch(prevHistoryGeo, prevPx, 0);
+
+        float prevDepth = prevGeo.z;
+        uint currMatId  = floatBitsToUint(emMat.a);
+        uint prevMatId  = floatBitsToUint(prevGeo.w);
+
+        vec3 currGeoN = octDecodeNormal(motGeo.zw);
+        vec3 prevGeoN = octDecodeNormal(prevGeo.xy);
+
+        float relDepthDiff = abs(wpDepth.w - prevDepth) / max(wpDepth.w, 0.05);
+        float normalDot    = dot(currGeoN, prevGeoN);
+
+        if (prevDepth <= 0.0 || currMatId != prevMatId || relDepthDiff > 0.06 || normalDot < 0.85) {
+            validHistory = false;
+        } else {
+            histDiff = textureLod(prevAccumDiff, prevUV, 0.0);
+            histSpec = textureLod(prevAccumSpec, prevUV, 0.0);
+            histDiff.rgb = sanitizeColor(histDiff.rgb);
+            histSpec.rgb = sanitizeColor(histSpec.rgb);
+            if (histDiff.a < 0.5) {
+                validHistory = false;
+            }
+        }
+    }
+
+    if (!validHistory) {
+        imageStore(outAccumDiff, px, vec4(currDiff, 1.0));
+        imageStore(outAccumSpec, px, vec4(currSpec, 1.0));
+        return;
+    }
+
+    // 5x5 neighborhood statistics (averages out Monte Carlo variance while detecting true lighting shifts!)
+    vec3 m1Diff = vec3(0.0), m2Diff = vec3(0.0);
+    vec3 m1Spec = vec3(0.0), m2Spec = vec3(0.0);
+    float nDiffCount = 0.0;
+    float nSpecCount = 0.0;
+    uint currMatId = floatBitsToUint(emMat.a);
+    vec3 currGeoN  = octDecodeNormal(motGeo.zw);
+
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            ivec2 sp = clamp(px + ivec2(dx, dy), ivec2(0), res - ivec2(1));
+            vec4 sWp = texelFetch(gWorldPosDepth, sp, 0);
+            if (sWp.w <= 0.0) {
+                continue;
+            }
+            uint sMat = floatBitsToUint(texelFetch(gEmissiveMatId, sp, 0).a);
+            if (sMat != currMatId) {
+                continue;
+            }
+            vec3 sGeoN = octDecodeNormal(texelFetch(gMotionGeoNorm, sp, 0).zw);
+            if (dot(currGeoN, sGeoN) < 0.85) {
+                continue;
+            }
+            vec3 dS = sanitizeColor(texelFetch(rawIndirectDiff, sp, 0).rgb);
+            m1Diff += dS; m2Diff += dS * dS;
+            nDiffCount += 1.0;
+
+            if (abs(dx) <= 1 && abs(dy) <= 1) {
+                vec3 sS = sanitizeColor(texelFetch(rawIndirectSpec, sp, 0).rgb);
+                m1Spec += sS; m2Spec += sS * sS;
+                nSpecCount += 1.0;
+            }
+        }
+    }
+    m1Diff /= max(nDiffCount, 1.0);
+    m2Diff /= max(nDiffCount, 1.0);
+    m1Spec /= max(nSpecCount, 1.0);
+    m2Spec /= max(nSpecCount, 1.0);
+    vec3 sigmaDiff = sqrt(max(m2Diff - m1Diff * m1Diff, vec3(0.0)));
+    vec3 sigmaSpec = sqrt(max(m2Spec - m1Spec * m1Spec, vec3(0.0)));
+
+    // Wide clamp box preserves smooth converged GI on static scenes while capping stale outliers
+    vec3 clampedHistDiff = clamp(histDiff.rgb, max(m1Diff - sigmaDiff * 4.5, vec3(0.0)), m1Diff + sigmaDiff * 4.5 + vec3(0.08));
+    vec3 clampedHistSpec = clamp(histSpec.rgb, max(m1Spec - sigmaSpec * 3.0, vec3(0.0)), m1Spec + sigmaSpec * 3.0 + vec3(0.04));
+
+    float historyLen = min(histDiff.a + 1.0, 48.0);
+    float minAlpha   = clamp(ubo.giParams0.z, 0.025, 0.5);
+    float alphaDiff  = max(1.0 / historyLen, minAlpha);
+    float alphaSpec  = max(1.0 / historyLen, minAlpha * 1.4);
+
+    // Increase temporal responsiveness when mean 5x5 neighborhood luminance shifts sharply (moving beacon / shutter)
+    float histLum = openpbrLuminance(histDiff.rgb);
+    float meanLum = openpbrLuminance(m1Diff);
+    float relShift = abs(meanLum - histLum) / max(max(histLum, meanLum), 0.08);
+    if (relShift > 0.40) {
+        alphaDiff = max(alphaDiff, 0.28);
+        alphaSpec = max(alphaSpec, 0.32);
+    }
+
+    vec3 outDiff = mix(clampedHistDiff, currDiff, alphaDiff);
+    vec3 outSpec = mix(clampedHistSpec, currSpec, alphaSpec);
+
+    imageStore(outAccumDiff, px, vec4(sanitizeColor(outDiff), historyLen));
+    imageStore(outAccumSpec, px, vec4(sanitizeColor(outSpec), historyLen));
+}

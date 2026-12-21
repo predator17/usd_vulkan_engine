@@ -1,0 +1,254 @@
+#pragma once
+
+#include "material/materialx_compiler.hpp"
+#include "material/openpbr_material.hpp"
+#include "render/gi/accel_structure.hpp"
+#include "render/gi/gi_types.hpp"
+#include "render/gi/gpu_culling.hpp"
+#include "render/gi/gpu_skinning.hpp"
+#include "render/gi/volumetric_pass.hpp"
+#include "render/material_pipeline_cache.hpp"
+#include "render/texture_manager.hpp"
+#include "render/vulkan_buffer.hpp"
+#include "scene/scene.hpp"
+
+#include <vulkan/vulkan.hpp>
+#include <glm/glm.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace usd_vk {
+
+class VulkanContext;
+
+struct GpuPrototypeMesh {
+    VulkanBuffer         vertexBuffer;
+    VulkanBuffer         indexBuffer;
+    vk::DeviceAddress    vertexBDA          = 0;
+    vk::DeviceAddress    indexBDA           = 0;
+    uint32_t             vertexCount        = 0;
+    uint32_t             indexCount         = 0;
+    uint32_t             mergedVertexOffset = 0;
+    uint32_t             mergedIndexOffset  = 0;
+    std::vector<SubMesh> subMeshes;
+    bool                 valid              = false;
+};
+
+struct DrawSubMeshCommand {
+    uint32_t  prototypeId     = 0;
+    uint32_t  instanceId      = 0;
+    uint32_t  subMeshRefIndex = 0;
+    uint32_t  indexOffset     = 0;
+    uint32_t  indexCount      = 0;
+    uint32_t  materialIndex   = 0;
+    glm::vec3 worldBoundsMin{0.0f};
+    glm::vec3 worldBoundsMax{0.0f};
+    bool      hasValidBounds  = false;
+    bool      isSkinned       = false;
+};
+
+struct SceneSyncFlags {
+    bool geometryRebuilt    = false;
+    bool transformsUpdated  = false;
+    bool descriptorsDirty   = false;
+    bool cullInstancesDirty = false;
+    bool clearSurfaceCache  = false;
+    bool resetHistory       = false;
+};
+
+/**
+ * @brief Bridges OpenUSD `Scene` data into GPU SSBOs, bindless textures, MaterialX pipelines,
+ *        baked procedural MaterialX surface maps, GPU compute skinning, 3D volumes, and
+ *        hardware-RT BLAS/TLAS structures.
+ */
+class SceneGpuBridge {
+public:
+    SceneGpuBridge() = default;
+    ~SceneGpuBridge();
+
+    SceneGpuBridge(const SceneGpuBridge&) = delete;
+    SceneGpuBridge& operator=(const SceneGpuBridge&) = delete;
+
+    bool initialize(VulkanContext& context, bool enableRT = true);
+    void cleanup(VulkanContext& context);
+
+    bool setRayTracingEnabled(VulkanContext& context, bool enableRT);
+    bool isRayTracingActive() const { return m_accelStructures.isRayTracingActive(); }
+
+    // GPU Compute Skinning + In-Place BLAS Refit controls
+    void setGpuSkinningEnabled(bool enabled);
+    bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
+    bool hasGpuSkinnedMeshes() const { return m_gpuSkinner.getRegisteredMeshCount() > 0u; }
+    bool hasPendingGpuSkinning() const { return m_pendingGpuSkinning && m_gpuSkinner.getRegisteredMeshCount() > 0u; }
+    void recordGpuSkinningAndRefit(vk::CommandBuffer cmd);
+
+    // MaterialX Custom Procedural G-Buffer Shader Specialization controls
+    void setMaterialXLiveShadersEnabled(bool enabled);
+    bool isMaterialXLiveShadersEnabled() const { return m_materialXLiveShadersEnabled; }
+    bool hasLiveMaterialXShader(uint32_t materialIndex) const;
+    vk::Pipeline getMaterialGBufferPipeline(VulkanContext& context,
+                                            uint32_t materialIndex,
+                                            vk::RenderPass renderPass,
+                                            vk::PipelineLayout pipelineLayout);
+    void clearMaterialGBufferPipelines(VulkanContext& context);
+
+    // Volumetric 3D Raymarching accessors & dispatcher
+    bool hasActiveVolumes() const;
+    uint32_t getVolumeCount() const { return static_cast<uint32_t>(m_volumes.size()); }
+    void recordVolumetrics(vk::CommandBuffer cmd,
+                           vk::ImageView hdrStorageView,
+                           vk::ImageView depthView,
+                           const glm::mat4& invViewProj,
+                           const glm::vec3& cameraPos,
+                           uint32_t width,
+                           uint32_t height,
+                           uint32_t frameIndex);
+
+    /**
+     * @brief Force full GPU resynchronization on the next `syncScene()` call
+     *        (e.g. when switching to a newly constructed Scene at a reused address).
+     */
+    void invalidate() { m_forceFullRebuild = true; }
+
+    /**
+     * @brief Synchronize GPU scene state against `scene`'s geometry/transform revisions.
+     */
+    SceneSyncFlags syncScene(VulkanContext& context, const Scene* scene);
+
+    // GPU Buffer & Resource Accessors
+    const std::vector<GpuPrototypeMesh>& getPrototypes() const { return m_prototypes; }
+    const std::vector<DrawSubMeshCommand>& getDrawCommands() const { return m_drawCommands; }
+
+    /**
+     * @brief Build `GpuCullInstance` entries for standard-pipeline indirect multi-draw.
+     *
+     * When `excludeLiveMaterialX` is true, submeshes that use a live specialized MaterialX
+     * G-Buffer pipeline are excluded from the standard indirect batch (so they can be drawn
+     * cleanly with their specialized pipeline bound).
+     */
+    std::vector<GpuCullInstance> buildStandardCullInstances(bool excludeLiveMaterialX) const;
+
+    vk::Buffer getMergedVertexBuffer() const { return m_mergedVertexBuffer.getBuffer(); }
+    vk::Buffer getMergedIndexBuffer() const { return m_mergedIndexBuffer.getBuffer(); }
+    bool hasMergedGeometry() const {
+        return m_mergedVertexCount > 0u && m_mergedIndexCount > 0u &&
+               m_mergedVertexBuffer.isInitialized() && m_mergedIndexBuffer.isInitialized();
+    }
+
+    vk::Buffer getMaterialBuffer() const { return m_materialBuffer.getBuffer(); }
+    vk::Buffer getLightBuffer() const { return m_lightBuffer.getBuffer(); }
+    vk::Buffer getInstanceBuffer() const { return m_instanceBuffer.getBuffer(); }
+    vk::Buffer getSubMeshRefBuffer() const { return m_subMeshRefBuffer.getBuffer(); }
+
+    const TextureManager& getTextureManager() const { return m_textureManager; }
+    TextureManager& getTextureManager() { return m_textureManager; }
+
+    const AccelStructureManager& getAccelStructures() const { return m_accelStructures; }
+    AccelStructureManager& getAccelStructures() { return m_accelStructures; }
+    const MaterialPipelineCache& getMaterialPipelineCache() const { return m_materialCache; }
+    const GpuSkinner& getGpuSkinner() const { return m_gpuSkinner; }
+
+    uint32_t getMaterialCount() const { return m_materialCount; }
+    uint32_t getProceduralMaterialCount() const { return m_proceduralMaterialCount; }
+    uint32_t getLightCount() const { return m_lightCount; }
+    uint32_t getInstanceCount() const { return m_instanceCount; }
+    uint32_t getPrototypeCount() const { return static_cast<uint32_t>(m_prototypes.size()); }
+
+    const glm::vec3& getSceneCenter() const { return m_sceneCenter; }
+    float getSceneExtent() const { return m_sceneExtent; }
+    float getSurfaceCacheCellSize() const { return m_surfaceCacheCellSize; }
+    int32_t getDomeLightEnvTexSlot() const { return m_domeEnvTexSlot; }
+
+    bool isInitialized() const { return m_initialized; }
+
+private:
+    struct MaterialGBufferShaderEntry {
+        std::string           mtlxPath;
+        std::string           mtlxMatName;
+        bool                  hasProceduralGraph = false;
+        bool                  attemptedCompile   = false;
+        uint64_t              contentHash        = 0;
+        std::vector<uint32_t> vertSpirv;
+        std::vector<uint32_t> fragSpirv;
+
+        bool hasValidSpirv() const {
+            return !vertSpirv.empty() && !fragSpirv.empty();
+        }
+    };
+
+    struct GpuVolumeEntry {
+        std::unique_ptr<VolumetricPass> pass;
+        std::string                     primPath;
+        bool                            visible = true;
+    };
+
+    bool uploadDummyBuffers(VulkanContext& context);
+    bool rebuildPrototypesAndBLAS(VulkanContext& context, const Scene& scene);
+    bool rebuildMaterials(VulkanContext& context, const Scene& scene);
+    bool rebuildLights(VulkanContext& context, const Scene& scene);
+    bool rebuildInstancesAndTLAS(VulkanContext& context, const Scene& scene);
+    bool rebuildVolumes(VulkanContext& context, const Scene& scene);
+    void updateVolumeTransforms(const Scene& scene);
+    void ensureMaterialXLiveShadersCompiled();
+    void destroyPrototypes(VulkanContext& context);
+    void destroyVolumes(VulkanContext& context);
+
+    bool bakeProceduralMaterialX(VulkanContext& context,
+                                 const std::string& mtlxPath,
+                                 const std::string& mtlxMatName,
+                                 OpenPBRParams& inOutParams,
+                                 OpenPBRTextureSlots& inOutSlots);
+
+    void updateSceneBoundsMetrics(const Scene& scene);
+
+    TextureManager        m_textureManager;
+    MaterialXCompiler     m_mtlxCompiler;
+    MaterialPipelineCache m_materialCache;
+    AccelStructureManager m_accelStructures;
+    GpuSkinner            m_gpuSkinner;
+
+    std::vector<GpuPrototypeMesh>           m_prototypes;
+    std::vector<DrawSubMeshCommand>         m_drawCommands;
+    std::vector<MaterialGBufferShaderEntry> m_materialGBufferShaders;
+    std::vector<GpuVolumeEntry>             m_volumes;
+
+    VulkanBuffer m_mergedVertexBuffer;
+    VulkanBuffer m_mergedIndexBuffer;
+    uint32_t     m_mergedVertexCount = 0;
+    uint32_t     m_mergedIndexCount  = 0;
+
+    VulkanBuffer m_materialBuffer;
+    VulkanBuffer m_lightBuffer;
+    VulkanBuffer m_instanceBuffer;
+    VulkanBuffer m_subMeshRefBuffer;
+
+    uint32_t m_materialCount           = 0;
+    uint32_t m_defaultMaterialIndex    = 0;
+    uint32_t m_proceduralMaterialCount = 0;
+    uint32_t m_lightCount              = 0;
+    uint32_t m_instanceCount           = 0;
+    int32_t  m_domeEnvTexSlot          = -1;
+
+    glm::vec3 m_sceneCenter{0.0f, 0.0f, 0.0f};
+    float     m_sceneExtent          = 1.0f;
+    float     m_surfaceCacheCellSize = 0.075f;
+
+    glm::vec3 m_primaryLightToDir{0.55f, 0.78f, 0.42f};
+    glm::vec3 m_primaryLightColor{3.0f, 2.88f, 2.64f};
+
+    const Scene* m_lastScenePtr                 = nullptr;
+    uint64_t     m_lastGeometryRevision         = UINT64_MAX;
+    uint64_t     m_lastTransformRevision        = UINT64_MAX;
+    bool         m_gpuSkinningEnabled           = false;
+    bool         m_lastEffectiveGpuSkinning     = false;
+    bool         m_pendingGpuSkinning           = false;
+    bool         m_materialXLiveShadersEnabled  = false;
+    bool         m_materialXLiveShadersDirty    = false;
+    bool         m_forceFullRebuild             = true;
+    bool         m_initialized                  = false;
+};
+
+} // namespace usd_vk

@@ -1,0 +1,96 @@
+#version 460
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// Matches usd_vk::GpuCullInstance (48 bytes, std430)
+struct GpuCullInstance {
+    vec3 aabbMin;
+    uint indexCount;
+    vec3 aabbMax;
+    uint firstIndex;
+    int  vertexOffset;
+    uint instanceIndex;
+    uint instanceCount;
+    uint flags;
+};
+
+// Matches VkDrawIndexedIndirectCommand (20 bytes, std430)
+struct DrawIndexedIndirectCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer CullInstanceBuffer {
+    GpuCullInstance instances[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer IndirectCommandBuffer {
+    DrawIndexedIndirectCommand draws[];
+};
+
+layout(std430, set = 0, binding = 2) buffer DrawCountBuffer {
+    uint drawCount;
+};
+
+// 112 bytes total (<= 128-byte minimum push constant guarantee)
+layout(push_constant) uniform FrustumCullPush {
+    vec4 planes[6];     // Inward-pointing normalized Gribb-Hartmann frustum planes
+    uint instanceCount; // Total candidate instances
+    uint enableCulling; // 1 = test frustum planes, 0 = pass all valid draws through
+    uint maxDrawCount;  // Capacity of IndirectCommandBuffer
+    uint pad0;
+} push;
+
+const uint CULL_FLAG_ALWAYS_VISIBLE = 1u;
+
+bool isAabbInsideFrustum(vec3 aabbMin, vec3 aabbMax) {
+    vec3 center = 0.5 * (aabbMin + aabbMax);
+    vec3 extent = max(0.5 * (aabbMax - aabbMin), vec3(0.0));
+
+    for (int i = 0; i < 6; ++i) {
+        vec4 plane = push.planes[i];
+        float signedDist = dot(plane.xyz, center) + plane.w;
+        float radius     = dot(abs(plane.xyz), extent);
+        if (signedDist + radius < 0.0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= push.instanceCount) {
+        return;
+    }
+
+    GpuCullInstance inst = instances[idx];
+    if (inst.indexCount == 0u || inst.instanceCount == 0u) {
+        return;
+    }
+
+    bool visible = true;
+    if (push.enableCulling != 0u && ((inst.flags & CULL_FLAG_ALWAYS_VISIBLE) == 0u)) {
+        visible = isAabbInsideFrustum(inst.aabbMin, inst.aabbMax);
+    }
+
+    if (!visible) {
+        return;
+    }
+
+    uint dstSlot = atomicAdd(drawCount, 1u);
+    if (dstSlot >= push.maxDrawCount) {
+        return;
+    }
+
+    DrawIndexedIndirectCommand cmd;
+    cmd.indexCount    = inst.indexCount;
+    cmd.instanceCount = inst.instanceCount;
+    cmd.firstIndex    = inst.firstIndex;
+    cmd.vertexOffset  = inst.vertexOffset;
+    cmd.firstInstance = inst.instanceIndex;
+    draws[dstSlot]    = cmd;
+}

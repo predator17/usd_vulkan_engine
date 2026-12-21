@@ -2,17 +2,22 @@
 
 #include <vulkan/vulkan.hpp>
 #include <vector>
-#include <memory>
+
+namespace usd_vk {
 
 class VulkanContext;
 class Shader;
 
 struct PipelineConfig {
     vk::RenderPass renderPass;
-    vk::Extent2D extent;
-    vk::VertexInputBindingDescription vertexBinding;
+    vk::Extent2D extent{0, 0};
+    vk::VertexInputBindingDescription vertexBinding{};
     std::vector<vk::VertexInputAttributeDescription> vertexAttributes;
-    vk::PolygonMode polygonMode = vk::PolygonMode::eFill;  // eFill (solid), eLine (wireframe), ePoint
+    vk::PolygonMode polygonMode = vk::PolygonMode::eFill;
+    vk::CullModeFlags cullMode = vk::CullModeFlagBits::eBack;
+    vk::FrontFace frontFace = vk::FrontFace::eCounterClockwise;
+    bool depthTestEnable = true;
+    bool depthWriteEnable = true;
 };
 
 class VulkanPipeline {
@@ -24,25 +29,31 @@ public:
     VulkanPipeline(const VulkanPipeline&) = delete;
     VulkanPipeline& operator=(const VulkanPipeline&) = delete;
 
-    // Movable
+    // Movable (destroys existing handles before taking ownership)
     VulkanPipeline(VulkanPipeline&& other) noexcept;
     VulkanPipeline& operator=(VulkanPipeline&& other) noexcept;
 
-    // Shader integration - attach Shader objects
+    // Shader integration - attach Shader objects (non-owning)
     bool attachVertexShader(VulkanContext& context, Shader& shader);
     bool attachFragmentShader(VulkanContext& context, Shader& shader);
     bool attachShader(VulkanContext& context, Shader& shader);
 
-    // Legacy methods for backward compatibility
+    // Legacy direct SPIR-V module creation
     bool createShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode);
     bool createVertexShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode);
     bool createFragmentShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode);
 
     bool createDescriptorSetLayout(VulkanContext& context,
-                                    const std::vector<vk::DescriptorSetLayoutBinding>& bindings);
+                                   const std::vector<vk::DescriptorSetLayoutBinding>& bindings);
     bool createPipelineLayout(VulkanContext& context);
-    bool createPipelineLayout(VulkanContext& context, const std::vector<vk::PushConstantRange>& pushConstantRanges);
+    bool createPipelineLayout(VulkanContext& context,
+                              const std::vector<vk::PushConstantRange>& pushConstantRanges);
+    bool createPipelineLayout(VulkanContext& context,
+                              const std::vector<vk::DescriptorSetLayout>& externalSetLayouts,
+                              const std::vector<vk::PushConstantRange>& pushConstantRanges);
+
     bool createGraphicsPipeline(VulkanContext& context, const PipelineConfig& config);
+    bool rebuildGraphicsPipeline(VulkanContext& context, const PipelineConfig& config);
 
     vk::Pipeline getPipeline() const { return m_pipeline; }
     vk::PipelineLayout getPipelineLayout() const { return m_pipelineLayout; }
@@ -50,17 +61,21 @@ public:
     vk::ShaderModule getVertexShaderModule() const;
     vk::ShaderModule getFragmentShaderModule() const;
 
-    // Check for hot-reload and update pipeline if needed
+    // Check for hot-reload and safely rebuild pipeline after waiting idle
     bool checkForShaderReload(VulkanContext& context, const PipelineConfig& config);
 
     void cleanup(VulkanContext& context);
 
 private:
+    void destroyResources(vk::Device device);
+
+    vk::Device m_device;
+
     // Shader references (non-owning)
     Shader* m_vertexShader = nullptr;
     Shader* m_fragmentShader = nullptr;
 
-    // Legacy direct shader module management
+    // Legacy owned shader modules
     vk::ShaderModule m_vertexShaderModule;
     vk::ShaderModule m_fragmentShaderModule;
 
@@ -73,5 +88,7 @@ private:
     bool m_hasDescriptorSetLayout = false;
     bool m_hasPipelineLayout = false;
     bool m_hasPipeline = false;
-    bool m_usesShaderObjects = false;  // True if using Shader objects
+    bool m_usesShaderObjects = false;
 };
+
+} // namespace usd_vk

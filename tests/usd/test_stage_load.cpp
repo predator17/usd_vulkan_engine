@@ -1,378 +1,273 @@
 #include <catch2/catch_all.hpp>
-#include <usd/stage.hpp>
-#include <pxr/pxr.h>
-#include <pxr/usd/usd/stage.h>
-#include <pxr/usd/usd/prim.h>
-#include <fstream>
-#include <cstdio>
 
-// USDStage is not in a namespace - it's a global class
+#include "scene/scene.hpp"
+#include "usd/stage.hpp"
+
+#include <glm/gtc/epsilon.hpp>
+#include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/stage.h>
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+using Catch::Approx;
+using usd_vk::USDStage;
+
+namespace {
+
+std::string dataPath(const std::string& relative) {
+    return std::string(TEST_DATA_DIR) + "/" + relative;
+}
+
+struct TempFile {
+    std::string path;
+    TempFile(const std::string& filename, const std::string& content)
+        : path((std::filesystem::temp_directory_path() / filename).string()) {
+        std::ofstream ofs(path);
+        ofs << content;
+    }
+    ~TempFile() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+};
+
+} // namespace
 
 TEST_CASE("USDStage: Default construction", "[usd][stage]") {
     USDStage stage;
 
-    SECTION("Stage is initially not loaded") {
+    REQUIRE_FALSE(stage.isValid());
+    REQUIRE(stage.getRawStage() == nullptr);
+    REQUIRE(stage.getFilePath().empty());
+    REQUIRE(stage.getPath().empty());
+    REQUIRE(stage.getRootPrimPath().empty());
+    REQUIRE(stage.getStartTimeCode() == Approx(0.0));
+    REQUIRE(stage.getEndTimeCode() == Approx(0.0));
+    REQUIRE(stage.getTimeCodesPerSecond() == Approx(24.0));
+    REQUIRE(stage.getUpAxis() == "Y");
+}
+
+TEST_CASE("USDStage: Failure on nonexistent and invalid files", "[usd][stage]") {
+    USDStage stage;
+
+    SECTION("Nonexistent file returns false and leaves stage invalid") {
+        REQUIRE_FALSE(stage.load("/path/that/does/not/exist.usda"));
+        REQUIRE_FALSE(stage.isValid());
+        REQUIRE(stage.getRawStage() == nullptr);
+    }
+
+    SECTION("Empty path returns false") {
+        REQUIRE_FALSE(stage.load(""));
         REQUIRE_FALSE(stage.isValid());
     }
 
-    SECTION("Get stage returns nullptr when not loaded") {
-        // getStage() was removed, use isValid() instead
+    SECTION("Malformed non-USD file fails cleanly") {
+        TempFile bad("usd_vk_test_invalid.usda", "This is definitely not a valid USD file\n");
+        REQUIRE_FALSE(stage.load(bad.path));
         REQUIRE_FALSE(stage.isValid());
+        REQUIRE(stage.getRawStage() == nullptr);
     }
 
-    SECTION("Get root prim returns empty path") {
-        // TODO: getRootPrimPath() not implemented
-    // REQUIRE(stage.getRootPrimPath() == "");
-    }
-}
+    SECTION("Failed load clears previously valid stage") {
+        TempFile good("usd_vk_test_good_then_bad.usda",
+                      "#usda 1.0\n(\n    defaultPrim = \"World\"\n)\ndef Xform \"World\" {}\n");
+        REQUIRE(stage.load(good.path));
+        REQUIRE(stage.isValid());
 
-TEST_CASE("USDStage: Load non-existent file", "[usd][stage]") {
-    USDStage stage;
-
-    SECTION("Load returns false for non-existent file") {
-        bool result = stage.load("/path/that/does/not/exist.usda");
-        REQUIRE_FALSE(result);
-    }
-
-    SECTION("Stage remains not loaded after failed load") {
-        stage.load("/nonexistent/file.usda");
+        REQUIRE_FALSE(stage.load("/nonexistent/should_fail.usda"));
         REQUIRE_FALSE(stage.isValid());
+        REQUIRE(stage.getRawStage() == nullptr);
     }
 }
 
-TEST_CASE("USDStage: Create simple in-memory stage", "[usd][stage]") {
-    // Create a simple USD file programmatically
-    std::string tempFile = "/tmp/test_stage.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "(\n";
-    file << "    defaultPrim = \"World\"\n";
-    file << ")\n";
-    file << "def Xform \"World\" {\n";
-    file << "}\n";
-    file.close();
+TEST_CASE("USDStage: Basic stage lifecycle, metadata, and unload", "[usd][stage]") {
+    TempFile stageFile(
+        "usd_vk_test_metadata.usda",
+        "#usda 1.0\n"
+        "(\n"
+        "    defaultPrim = \"MyRoot\"\n"
+        "    startTimeCode = 100\n"
+        "    endTimeCode = 200\n"
+        "    timeCodesPerSecond = 30\n"
+        "    metersPerUnit = 0.01\n"
+        "    upAxis = \"Z\"\n"
+        ")\n"
+        "def Xform \"MyRoot\" {\n"
+        "    def Xform \"Child\" {}\n"
+        "}\n"
+    );
 
     USDStage stage;
+    REQUIRE(stage.load(stageFile.path));
+    REQUIRE(stage.isValid());
+    REQUIRE(stage.getRawStage() != nullptr);
+    REQUIRE(stage.getFilePath() == stageFile.path);
+    REQUIRE(stage.getRootPrimPath() == "/MyRoot");
+    REQUIRE(stage.getStartTimeCode() == Approx(100.0));
+    REQUIRE(stage.getEndTimeCode() == Approx(200.0));
+    REQUIRE(stage.getTimeCodesPerSecond() == Approx(30.0));
+    REQUIRE(stage.hasAuthoredMetersPerUnit());
+    REQUIRE(stage.getMetersPerUnit() == Approx(0.01));
+    REQUIRE(stage.getUpAxis() == "Z");
 
-    SECTION("Load returns true for valid file") {
-        bool result = stage.load(tempFile);
-        REQUIRE(result);
-    }
+    // Verify canonical Z-up + cm -> Y-up + m stage root transform
+    const glm::mat4 rootXf = stage.getStageRootTransform();
+    const glm::vec3 converted = glm::vec3(rootXf * glm::vec4(100.0f, 200.0f, 300.0f, 1.0f));
+    REQUIRE(converted.x == Approx(1.0f).margin(1e-5f));
+    REQUIRE(converted.y == Approx(3.0f).margin(1e-5f));
+    REQUIRE(converted.z == Approx(-2.0f).margin(1e-5f));
 
-    SECTION("Stage is loaded after successful load") {
-        stage.load(tempFile);
-        REQUIRE(stage.isValid());
-    }
-
-    SECTION("Get stage returns valid pointer") {
-        stage.load(tempFile);
-        REQUIRE(stage.isValid());
-    }
-
-    // Cleanup
-    std::remove(tempFile.c_str());
+    // Unload clears all state
+    stage.unload();
+    REQUIRE_FALSE(stage.isValid());
+    REQUIRE(stage.getRawStage() == nullptr);
+    REQUIRE(stage.getRootPrimPath().empty());
 }
 
-TEST_CASE("USDStage: Get root prim path", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_root_prim.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "(\n";
-    file << "    defaultPrim = \"MyRoot\"\n";
-    file << ")\n";
-    file << "def Xform \"MyRoot\" {\n";
-    file << "}\n";
-    file.close();
+TEST_CASE("USDStage: Reloading different files and fallback root prim", "[usd][stage]") {
+    TempFile file1("usd_vk_test_file1.usda",
+                   "#usda 1.0\ndef Xform \"Root1\" {}\n");
+    TempFile file2("usd_vk_test_file2.usda",
+                   "#usda 1.0\ndef Xform \"Root2\" {}\n");
 
     USDStage stage;
-    stage.load(tempFile);
+    REQUIRE(stage.load(file1.path));
+    REQUIRE(stage.getRootPrimPath() == "/Root1");
 
-    SECTION("Returns default prim path") {
-        // TODO: getRootPrimPath() not implemented
-    // REQUIRE(stage.getRootPrimPath() == "/MyRoot");
-    }
+    REQUIRE(stage.load(file2.path));
+    REQUIRE(stage.getRootPrimPath() == "/Root2");
 
-    // Cleanup
-    std::remove(tempFile.c_str());
+    // Reload same file cleanly
+    REQUIRE(stage.load(file2.path));
+    REQUIRE(stage.isValid());
 }
 
-TEST_CASE("USDStage: Get start and end time codes", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_time_codes.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "(\n";
-    file << "    startTimeCode = 100\n";
-    file << "    endTimeCode = 200\n";
-    file << "    defaultPrim = \"Root\"\n";
-    file << ")\n";
-    file << "def Xform \"Root\" {\n";
-    file << "}\n";
-    file.close();
+TEST_CASE("USDStage: Valid USDA variants and external references", "[usd][stage]") {
+    TempFile varFile(
+        "usd_vk_test_variants.usda",
+        "#usda 1.0\n"
+        "(\n"
+        "    defaultPrim = \"Root\"\n"
+        "    metersPerUnit = 1.0\n"
+        "    upAxis = \"Y\"\n"
+        ")\n"
+        "def Xform \"Root\" (\n"
+        "    variants = {\n"
+        "        string shading = \"default\"\n"
+        "    }\n"
+        "    prepend variantSets = \"shading\"\n"
+        ")\n"
+        "{\n"
+        "    variantSet \"shading\" = {\n"
+        "        \"default\" {\n"
+        "            def Xform \"DefaultChild\" {}\n"
+        "        }\n"
+        "        \"metal\" {\n"
+        "            def Xform \"MetalChild\" {}\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    );
 
     USDStage stage;
-    stage.load(tempFile);
+    REQUIRE(stage.load(varFile.path));
+    REQUIRE(stage.getVariantSelection("/Root", "shading") == "default");
+    REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/Root/DefaultChild")).IsValid());
+    REQUIRE_FALSE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/Root/MetalChild")).IsValid());
 
-    SECTION("Returns start time code") {
-        REQUIRE(stage.getStartTimeCode() == 100.0);
-    }
+    REQUIRE(stage.setVariantSelection("/Root", "shading", "metal"));
+    REQUIRE(stage.getVariantSelection("/Root", "shading") == "metal");
+    REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/Root/MetalChild")).IsValid());
+    REQUIRE_FALSE(stage.setVariantSelection("/Root", "shading", "nonexistent_variant"));
 
-    SECTION("Returns end time code") {
-        REQUIRE(stage.getEndTimeCode() == 200.0);
-    }
+    // Valid USDA reference syntax
+    TempFile refFile("usd_vk_test_ref_target.usda",
+                     "#usda 1.0\n(\n    defaultPrim = \"Referenced\"\n)\n"
+                     "def Xform \"Referenced\" {\n    def Xform \"Nested\" {}\n}\n");
+    TempFile mainFile("usd_vk_test_ref_main.usda",
+                      "#usda 1.0\n(\n    defaultPrim = \"Root\"\n)\n"
+                      "def Xform \"Root\" (\n"
+                      "    prepend references = @./usd_vk_test_ref_target.usda@</Referenced>\n"
+                      ") {}\n");
 
-    SECTION("Calculates duration") {
-        double duration = stage.getEndTimeCode() - stage.getStartTimeCode();
-        REQUIRE(duration == 100.0);
-    }
-
-    // Cleanup
-    std::remove(tempFile.c_str());
+    REQUIRE(stage.load(mainFile.path));
+    REQUIRE(stage.isValid());
+    REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/Root/Nested")).IsValid());
 }
 
-TEST_CASE("USDStage: Time codes default values", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_default_time.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "(\n";
-    file << "    defaultPrim = \"Root\"\n";
-    file << ")\n";
-    file << "def Xform \"Root\" {\n";
-    file << "}\n";
-    file.close();
-
-    USDStage stage;
-    stage.load(tempFile);
-
-    SECTION("Default start time code") {
-        // USD default is 0
-        REQUIRE(stage.getStartTimeCode() == 0.0);
-    }
-
-    SECTION("Default end time code") {
-        REQUIRE(stage.getEndTimeCode() == 0.0);
-    }
-
-    // Cleanup
-    std::remove(tempFile.c_str());
-}
-
-TEST_CASE("USDStage: Reload stage", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_reload.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "def Xform \"Root\" {\n";
-    file << "}\n";
-    file.close();
-
+TEST_CASE("USDStage: Load all production & Tier-1 scenes with real metadata", "[usd][stage][tier1]") {
     USDStage stage;
 
-    SECTION("Load same file twice") {
-        REQUIRE(stage.load(tempFile));
-        REQUIRE(stage.isValid());
-        REQUIRE(stage.load(tempFile));
-        REQUIRE(stage.isValid());
+    SECTION("spinning_cube.usda") {
+        REQUIRE(stage.load(dataPath("spinning_cube.usda")));
+        REQUIRE(stage.getRootPrimPath() == "/Root");
+        REQUIRE(stage.getStartTimeCode() == Approx(0.0));
+        REQUIRE(stage.getEndTimeCode() == Approx(100.0));
+        REQUIRE(stage.getTimeCodesPerSecond() == Approx(24.0));
+        REQUIRE(stage.getMetersPerUnit() == Approx(1.0));
+        REQUIRE(stage.getUpAxis() == "Y");
     }
 
-    // Cleanup
-    std::remove(tempFile.c_str());
-}
-
-TEST_CASE("USDStage: Load different files", "[usd][stage]") {
-    std::string tempFile1 = "/tmp/test_file1.usda";
-    std::string tempFile2 = "/tmp/test_file2.usda";
-
-    std::ofstream file1(tempFile1);
-    file1 << "#usda 1.0\n";
-    file1 << "def Xform \"Root1\" {}\n";
-    file1.close();
-
-    std::ofstream file2(tempFile2);
-    file2 << "#usda 1.0\n";
-    file2 << "def Xform \"Root2\" {}\n";
-    file2.close();
-
-    USDStage stage;
-
-    SECTION("Load first file then second") {
-        REQUIRE(stage.load(tempFile1));
-        // TODO: getRootPrimPath() not implemented yet
-        // // TODO: getRootPrimPath() not implemented
-    // REQUIRE(stage.getRootPrimPath() == "/Root1");
-        REQUIRE(stage.load(tempFile2));
-        // // TODO: getRootPrimPath() not implemented
-    // REQUIRE(stage.getRootPrimPath() == "/Root2");
+    SECTION("walk_cycle.usda") {
+        REQUIRE(stage.load(dataPath("walk_cycle.usda")));
+        REQUIRE(stage.getRootPrimPath() == "/WalkCharacter");
+        REQUIRE(stage.getStartTimeCode() == Approx(0.0));
+        REQUIRE(stage.getEndTimeCode() == Approx(24.0));
+        REQUIRE(stage.getTimeCodesPerSecond() == Approx(24.0));
     }
 
-    // Cleanup
-    std::remove(tempFile1.c_str());
-    std::remove(tempFile2.c_str());
-}
-
-TEST_CASE("USDStage: Empty file", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_empty.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file.close();
-
-    USDStage stage;
-
-    SECTION("Can load empty file") {
-        REQUIRE(stage.load(tempFile));
-        REQUIRE(stage.isValid());
+    SECTION("01_cornell_box_gi.usda") {
+        REQUIRE(stage.load(dataPath("scenes/01_cornell_box_gi.usda")));
+        REQUIRE(stage.getRootPrimPath() == "/World");
+        REQUIRE(stage.getMetersPerUnit() == Approx(1.0));
+        REQUIRE(stage.getUpAxis() == "Y");
     }
 
-    // Cleanup
-    std::remove(tempFile.c_str());
-}
-
-TEST_CASE("USDStage: File with hierarchy", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_hierarchy.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "(\n";
-    file << "    defaultPrim = \"World\"\n";
-    file << ")\n";
-    file << "def Xform \"World\" {\n";
-    file << "    def Xform \"Character\" {\n";
-    file << "        def Mesh \"Body\" {\n";
-    file << "        }\n";
-    file << "    }\n";
-    file << "}\n";
-    file.close();
-
-    USDStage stage;
-    stage.load(tempFile);
-
-    SECTION("Root prim is default") {
-        // TODO: getRootPrimPath() not implemented
-    // REQUIRE(stage.getRootPrimPath() == "/World");
+    SECTION("02_openpbr_calibration_matrix.usda") {
+        REQUIRE(stage.load(dataPath("scenes/02_openpbr_calibration_matrix.usda")));
+        REQUIRE(stage.getRootPrimPath() == "/World");
+        REQUIRE(stage.getMetersPerUnit() == Approx(1.0));
     }
 
-    // Cleanup
-    std::remove(tempFile.c_str());
-}
-
-TEST_CASE("USDStage: File with multiple prims", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_multiple_prims.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "(\n";
-    file << "    defaultPrim = \"Prim1\"\n";
-    file << ")\n";
-    file << "def Xform \"Prim1\" {\n";
-    file << "}\n";
-    file << "def Xform \"Prim2\" {\n";
-    file << "}\n";
-    file << "def Xform \"Prim3\" {\n";
-    file << "}\n";
-    file.close();
-
-    USDStage stage;
-    stage.load(tempFile);
-
-    SECTION("Loads file with multiple root prims") {
-        REQUIRE(stage.isValid());
-        // TODO: getRootPrimPath() not implemented yet
-        // // TODO: getRootPrimPath() not implemented
-    // REQUIRE(stage.getRootPrimPath() == "/Prim1");
+    SECTION("03_materialx_nodegraph_showcase.usda") {
+        REQUIRE(stage.load(dataPath("scenes/03_materialx_nodegraph_showcase.usda")));
+        REQUIRE(stage.getRootPrimPath() == "/World");
+        REQUIRE(stage.getVariantSelection("/World", "mtlxBindingMode") == "external_mtlx");
+        REQUIRE(stage.setVariantSelection("/World", "mtlxBindingMode", "inline_usdshade"));
+        REQUIRE(stage.getVariantSelection("/World", "mtlxBindingMode") == "inline_usdshade");
     }
 
-    // Cleanup
-    std::remove(tempFile.c_str());
-}
+    SECTION("04_usd_composition_instancing.usda payload load & unload") {
+        // Open with LoadNone -> PayloadedHero children should NOT be composed yet
+        REQUIRE(stage.load(dataPath("scenes/04_usd_composition_instancing.usda"), false));
+        REQUIRE_FALSE(stage.arePayloadsLoaded());
+        REQUIRE(stage.getStartTimeCode() == Approx(0.0));
+        REQUIRE(stage.getEndTimeCode() == Approx(120.0));
+        REQUIRE(stage.getTimeCodesPerSecond() == Approx(24.0));
 
-TEST_CASE("USDStage: Unload stage", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_unload.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "def Xform \"Root\" {}\n";
-    file.close();
+        REQUIRE_FALSE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
+        // ReferencedHero uses a reference (not payload), so it IS always present
+        REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/ReferencedHero/Ornament")).IsValid());
 
-    USDStage stage;
-    stage.load(tempFile);
+        // Load payloads -> PayloadedHero children appear
+        REQUIRE(stage.loadPayloads());
+        REQUIRE(stage.arePayloadsLoaded());
+        REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
 
-    SECTION("Unload clears the stage") {
-        REQUIRE(stage.isValid());
-        // TODO: unload() not implemented yet
-        // stage.unload();
-        // REQUIRE_FALSE(stage.isValid());
+        // Unload payloads -> PayloadedHero children disappear again
+        REQUIRE(stage.unloadPayloads());
+        REQUIRE_FALSE(stage.arePayloadsLoaded());
+        REQUIRE_FALSE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
     }
 
-    // Cleanup
-    std::remove(tempFile.c_str());
-}
-
-TEST_CASE("USDStage: File with variants", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_variants.usda";
-    std::ofstream file(tempFile);
-    file << "#usda 1.0\n";
-    file << "def Xform \"Root\" {\n";
-    file << "    def VariantSet \"shading\" {\n";
-    file << "        variant \"default\" {\n";
-    file << "        }\n";
-    file << "        variant \"metal\" {\n";
-    file << "        }\n";
-    file << "    }\n";
-    file << "}\n";
-    file.close();
-
-    USDStage stage;
-
-    SECTION("Can load file with variants") {
-        REQUIRE(stage.load(tempFile));
-        REQUIRE(stage.isValid());
+    SECTION("05_lumen_gi_alcove_corridor.usda") {
+        REQUIRE(stage.load(dataPath("scenes/05_lumen_gi_alcove_corridor.usda")));
+        REQUIRE(stage.getRootPrimPath() == "/World");
+        REQUIRE(stage.getStartTimeCode() == Approx(0.0));
+        REQUIRE(stage.getEndTimeCode() == Approx(120.0));
+        REQUIRE(stage.getTimeCodesPerSecond() == Approx(24.0));
     }
-
-    // Cleanup
-    std::remove(tempFile.c_str());
-}
-
-TEST_CASE("USDStage: File with references", "[usd][stage]") {
-    std::string refFile = "/tmp/test_ref.usda";
-    std::string mainFile = "/tmp/test_main.usda";
-
-    std::ofstream ref(refFile);
-    ref << "#usda 1.0\n";
-    ref << "def Xform \"Referenced\" {}\n";
-    ref.close();
-
-    std::ofstream main(mainFile);
-    main << "#usda 1.0\n";
-    main << "def Xform \"Root\" {\n";
-    main << "    ref Xform = @./test_ref.usda@</Referenced>\n";
-    main << "}\n";
-    main.close();
-
-    USDStage stage;
-
-    SECTION("Can load file with references") {
-        // Note: This might not work without proper path resolution
-        // Testing that the load doesn't crash
-        stage.load(mainFile);
-        // Just verify no crash
-        REQUIRE(true);
-    }
-
-    // Cleanup
-    std::remove(refFile.c_str());
-    std::remove(mainFile.c_str());
-}
-
-TEST_CASE("USDStage: Invalid USD file", "[usd][stage]") {
-    std::string tempFile = "/tmp/test_invalid.usda";
-    std::ofstream file(tempFile);
-    file << "This is not a valid USD file\n";
-    file.close();
-
-    USDStage stage;
-
-    SECTION("Invalid file fails to load") {
-        bool result = stage.load(tempFile);
-        // USD might still create a stage for invalid files
-        // Just verify no crash
-        REQUIRE(true);
-    }
-
-    // Cleanup
-    std::remove(tempFile.c_str());
 }

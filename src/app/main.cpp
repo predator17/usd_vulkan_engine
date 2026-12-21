@@ -1,69 +1,139 @@
 #include "application.hpp"
+#include "cli_options.hpp"
+#include "core/logger.hpp"
+
 #include <spdlog/spdlog.h>
-#include <iostream>
+
 #include <csignal>
+#include <iostream>
+#include <string>
 
-// Global signal handler for safe shutdown
-Application* g_app = nullptr;
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
 
-void signalHandler(int signal) {
-    SPDLOG_INFO("Received signal {}, shutting down...", signal);
-    if (g_app) {
-        g_app->requestShutdown();
-    }
+namespace {
+
+volatile std::sig_atomic_t g_receivedSignal = 0;
+
+// Strictly async-signal-safe: touches only sig_atomic_t and a lock-free std::atomic<bool>.
+void signalHandler(int sig) noexcept {
+    g_receivedSignal = sig;
+    usd_vk::Application::requestGlobalShutdown();
 }
 
+#if defined(_WIN32)
+BOOL WINAPI win32ConsoleCtrlHandler(DWORD ctrlType) {
+    switch (ctrlType) {
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+        case CTRL_CLOSE_EVENT:
+        case CTRL_SHUTDOWN_EVENT:
+            g_receivedSignal = static_cast<std::sig_atomic_t>(SIGINT);
+            usd_vk::Application::requestGlobalShutdown();
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+#endif
+
+struct LoggerScopeGuard {
+    LoggerScopeGuard() { usd_vk::Logger::init(); }
+    ~LoggerScopeGuard() { usd_vk::Logger::shutdown(); }
+};
+
+} // namespace
+
 int main(int argc, char* argv[]) {
-    // Setup logging
-    spdlog::set_level(spdlog::level::info);
-    spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l] %v");
-
-    SPDLOG_INFO("USD Vulkan Engine starting...");
-
-    // Parse command line arguments
-    std::string usdFile;
-    if (argc > 1) {
-        usdFile = argv[1];
-    } else {
-        // Use default test file
-        usdFile = "tests/spinning_cube.usda";
+    usd_vk::CliOptions opts;
+    if (!usd_vk::parseCommandLineArgs(argc, argv, opts)) {
+        usd_vk::printCliUsage(argv[0], std::cout);
+        return 1;
+    }
+    if (opts.showHelp) {
+        usd_vk::printCliUsage(argv[0], std::cout);
+        return 0;
     }
 
-    // Create application
-    Application app;
-    g_app = &app;
+    LoggerScopeGuard loggerGuard;
+    SPDLOG_INFO("USD Vulkan Engine starting...");
 
-    // Setup signal handlers
+    usd_vk::Application::clearGlobalShutdown();
+    g_receivedSignal = 0;
+
     std::signal(SIGINT, signalHandler);
+#ifdef SIGTERM
     std::signal(SIGTERM, signalHandler);
+#endif
+#if defined(_WIN32)
+    SetConsoleCtrlHandler(win32ConsoleCtrlHandler, TRUE);
+#endif
 
-    // Initialize
-    if (!app.initialize("USD Vulkan Engine", 1280, 720)) {
+    const std::string usdFile = usd_vk::resolveAssetPath(opts.assetPath, argv[0]);
+
+    usd_vk::Application app;
+    app.setMaxFrames(opts.maxFrames);
+    app.setRenderMode(opts.renderMode);
+    app.setDebugView(opts.debugView);
+    app.setTonemapMode(opts.tonemapMode);
+    app.setForceDisableRT(opts.forceDisableRT);
+    app.setExposure(opts.exposure);
+    app.setUpscalerConfig(opts.upscalerConfig);
+    app.setGpuSkinningEnabled(opts.gpuSkinning);
+    if (opts.disableGpuCulling) {
+        app.setGpuCullingEnabled(false);
+    }
+    app.setMaterialXLiveShadersEnabled(opts.mtlxLiveShaders);
+    app.setAsyncComputeEnabled(opts.asyncCompute);
+    app.setMultithreadedRecording(opts.mtRecording);
+    app.setShaderHotReloadEnabled(opts.shaderHotReload);
+    app.setRequestedCameraIndex(opts.cameraIndex);
+    if (!opts.screenshotPath.empty()) {
+        app.setScreenshotPath(opts.screenshotPath);
+    }
+    if (!opts.exrOutPath.empty()) {
+        app.setExrOutputPath(opts.exrOutPath);
+    }
+
+    if (!app.initialize("USD Vulkan Engine",
+                        opts.width,
+                        opts.height,
+                        opts.enableValidation,
+                        opts.headless)) {
         SPDLOG_ERROR("Failed to initialize application");
         return 1;
     }
 
-    // Load USD scene
     if (!app.loadScene(usdFile)) {
-        SPDLOG_ERROR("Failed to load USD file: {}", usdFile);
-        SPDLOG_INFO("You can specify a USD file as command line argument");
-        SPDLOG_INFO("Usage: {} <path/to/file.usda>", argv[0]);
-        // Continue anyway - we can still render nothing
+        SPDLOG_WARN("Failed to load USD file: {}", usdFile);
+        SPDLOG_INFO("Usage: {} [options] <path/to/file.usda>", argv[0]);
     }
 
-    // Run main loop
-    SPDLOG_INFO("Starting render loop...");
-    SPDLOG_INFO("Controls:");
-    SPDLOG_INFO("  ESC      - Exit");
-    SPDLOG_INFO("  SPACE    - Pause/Play animation");
-    SPDLOG_INFO("  LEFT     - Previous frame");
-    SPDLOG_INFO("  RIGHT    - Next frame");
+    if (opts.startFrame >= 0.0f) {
+        app.seekFrame(opts.startFrame);
+        if (!opts.pauseAnimation) {
+            app.setPlaying(true);
+        }
+    } else if (opts.pauseAnimation) {
+        app.setPlaying(false);
+    }
 
+    SPDLOG_INFO("Starting render loop...");
     app.run();
 
-    // Cleanup
+    if (g_receivedSignal != 0) {
+        SPDLOG_INFO("Shutdown triggered by signal {}", static_cast<int>(g_receivedSignal));
+    }
+
     SPDLOG_INFO("Shutting down...");
-    g_app = nullptr;
+    app.shutdown();
 
     return 0;
 }

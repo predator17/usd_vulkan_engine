@@ -1,70 +1,57 @@
 #include "vulkan_pipeline.hpp"
 #include "vulkan_context.hpp"
 #include "shader.hpp"
+
 #include <spdlog/spdlog.h>
+#include <array>
+#include <utility>
+
+namespace usd_vk {
 
 VulkanPipeline::~VulkanPipeline() {
+    if (m_device) {
+        destroyResources(m_device);
+        m_device = vk::Device();
+    }
 }
 
 VulkanPipeline::VulkanPipeline(VulkanPipeline&& other) noexcept
-    : m_vertexShader(other.m_vertexShader)
-    , m_fragmentShader(other.m_fragmentShader)
-    , m_vertexShaderModule(other.m_vertexShaderModule)
-    , m_fragmentShaderModule(other.m_fragmentShaderModule)
-    , m_descriptorSetLayout(other.m_descriptorSetLayout)
-    , m_pipelineLayout(other.m_pipelineLayout)
-    , m_pipeline(other.m_pipeline)
-    , m_hasVertexShader(other.m_hasVertexShader)
-    , m_hasFragmentShader(other.m_hasFragmentShader)
-    , m_hasDescriptorSetLayout(other.m_hasDescriptorSetLayout)
-    , m_hasPipelineLayout(other.m_hasPipelineLayout)
-    , m_hasPipeline(other.m_hasPipeline)
-    , m_usesShaderObjects(other.m_usesShaderObjects)
-{
-    other.m_vertexShader = nullptr;
-    other.m_fragmentShader = nullptr;
-    other.m_vertexShaderModule = vk::ShaderModule();
-    other.m_fragmentShaderModule = vk::ShaderModule();
-    other.m_descriptorSetLayout = vk::DescriptorSetLayout();
-    other.m_pipelineLayout = vk::PipelineLayout();
-    other.m_pipeline = vk::Pipeline();
-    other.m_hasVertexShader = false;
-    other.m_hasFragmentShader = false;
-    other.m_hasDescriptorSetLayout = false;
-    other.m_hasPipelineLayout = false;
-    other.m_hasPipeline = false;
-    other.m_usesShaderObjects = false;
-}
+    : m_device(std::exchange(other.m_device, vk::Device()))
+    , m_vertexShader(std::exchange(other.m_vertexShader, nullptr))
+    , m_fragmentShader(std::exchange(other.m_fragmentShader, nullptr))
+    , m_vertexShaderModule(std::exchange(other.m_vertexShaderModule, vk::ShaderModule()))
+    , m_fragmentShaderModule(std::exchange(other.m_fragmentShaderModule, vk::ShaderModule()))
+    , m_descriptorSetLayout(std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout()))
+    , m_pipelineLayout(std::exchange(other.m_pipelineLayout, vk::PipelineLayout()))
+    , m_pipeline(std::exchange(other.m_pipeline, vk::Pipeline()))
+    , m_hasVertexShader(std::exchange(other.m_hasVertexShader, false))
+    , m_hasFragmentShader(std::exchange(other.m_hasFragmentShader, false))
+    , m_hasDescriptorSetLayout(std::exchange(other.m_hasDescriptorSetLayout, false))
+    , m_hasPipelineLayout(std::exchange(other.m_hasPipelineLayout, false))
+    , m_hasPipeline(std::exchange(other.m_hasPipeline, false))
+    , m_usesShaderObjects(std::exchange(other.m_usesShaderObjects, false))
+{}
 
 VulkanPipeline& VulkanPipeline::operator=(VulkanPipeline&& other) noexcept {
     if (this != &other) {
-        m_vertexShader = other.m_vertexShader;
-        m_fragmentShader = other.m_fragmentShader;
-        m_vertexShaderModule = other.m_vertexShaderModule;
-        m_fragmentShaderModule = other.m_fragmentShaderModule;
-        m_descriptorSetLayout = other.m_descriptorSetLayout;
-        m_pipelineLayout = other.m_pipelineLayout;
-        m_pipeline = other.m_pipeline;
-        m_hasVertexShader = other.m_hasVertexShader;
-        m_hasFragmentShader = other.m_hasFragmentShader;
-        m_hasDescriptorSetLayout = other.m_hasDescriptorSetLayout;
-        m_hasPipelineLayout = other.m_hasPipelineLayout;
-        m_hasPipeline = other.m_hasPipeline;
-        m_usesShaderObjects = other.m_usesShaderObjects;
+        if (m_device) {
+            destroyResources(m_device);
+        }
 
-        other.m_vertexShader = nullptr;
-        other.m_fragmentShader = nullptr;
-        other.m_vertexShaderModule = vk::ShaderModule();
-        other.m_fragmentShaderModule = vk::ShaderModule();
-        other.m_descriptorSetLayout = vk::DescriptorSetLayout();
-        other.m_pipelineLayout = vk::PipelineLayout();
-        other.m_pipeline = vk::Pipeline();
-        other.m_hasVertexShader = false;
-        other.m_hasFragmentShader = false;
-        other.m_hasDescriptorSetLayout = false;
-        other.m_hasPipelineLayout = false;
-        other.m_hasPipeline = false;
-        other.m_usesShaderObjects = false;
+        m_device = std::exchange(other.m_device, vk::Device());
+        m_vertexShader = std::exchange(other.m_vertexShader, nullptr);
+        m_fragmentShader = std::exchange(other.m_fragmentShader, nullptr);
+        m_vertexShaderModule = std::exchange(other.m_vertexShaderModule, vk::ShaderModule());
+        m_fragmentShaderModule = std::exchange(other.m_fragmentShaderModule, vk::ShaderModule());
+        m_descriptorSetLayout = std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout());
+        m_pipelineLayout = std::exchange(other.m_pipelineLayout, vk::PipelineLayout());
+        m_pipeline = std::exchange(other.m_pipeline, vk::Pipeline());
+        m_hasVertexShader = std::exchange(other.m_hasVertexShader, false);
+        m_hasFragmentShader = std::exchange(other.m_hasFragmentShader, false);
+        m_hasDescriptorSetLayout = std::exchange(other.m_hasDescriptorSetLayout, false);
+        m_hasPipelineLayout = std::exchange(other.m_hasPipelineLayout, false);
+        m_hasPipeline = std::exchange(other.m_hasPipeline, false);
+        m_usesShaderObjects = std::exchange(other.m_usesShaderObjects, false);
     }
     return *this;
 }
@@ -74,6 +61,11 @@ bool VulkanPipeline::attachVertexShader(VulkanContext& context, Shader& shader) 
         SPDLOG_ERROR("VulkanPipeline: Invalid vertex shader");
         return false;
     }
+    if (m_hasVertexShader && !m_usesShaderObjects) {
+        SPDLOG_ERROR("VulkanPipeline: Vertex shader already set via legacy SPIR-V module");
+        return false;
+    }
+    m_device = context.getDevice();
     m_vertexShader = &shader;
     m_hasVertexShader = true;
     m_usesShaderObjects = true;
@@ -85,6 +77,11 @@ bool VulkanPipeline::attachFragmentShader(VulkanContext& context, Shader& shader
         SPDLOG_ERROR("VulkanPipeline: Invalid fragment shader");
         return false;
     }
+    if (m_hasFragmentShader && !m_usesShaderObjects) {
+        SPDLOG_ERROR("VulkanPipeline: Fragment shader already set via legacy SPIR-V module");
+        return false;
+    }
+    m_device = context.getDevice();
     m_fragmentShader = &shader;
     m_hasFragmentShader = true;
     m_usesShaderObjects = true;
@@ -103,7 +100,7 @@ bool VulkanPipeline::attachShader(VulkanContext& context, Shader& shader) {
         case Shader::Stage::Fragment:
             return attachFragmentShader(context, shader);
         default:
-            SPDLOG_ERROR("VulkanPipeline: Unsupported shader stage for pipeline");
+            SPDLOG_ERROR("VulkanPipeline: Unsupported shader stage for graphics pipeline");
             return false;
     }
 }
@@ -122,6 +119,23 @@ vk::ShaderModule VulkanPipeline::getFragmentShaderModule() const {
     return m_fragmentShaderModule;
 }
 
+bool VulkanPipeline::rebuildGraphicsPipeline(VulkanContext& context, const PipelineConfig& config) {
+    if (!m_hasVertexShader || !m_hasFragmentShader || !m_hasPipelineLayout) {
+        return false;
+    }
+
+    context.waitIdle();
+
+    vk::Device device = context.getDevice();
+    if (m_pipeline && device) {
+        device.destroyPipeline(m_pipeline);
+        m_pipeline = vk::Pipeline();
+        m_hasPipeline = false;
+    }
+
+    return createGraphicsPipeline(context, config);
+}
+
 bool VulkanPipeline::checkForShaderReload(VulkanContext& context, const PipelineConfig& config) {
     if (!m_usesShaderObjects || !m_hasPipeline) {
         return false;
@@ -135,68 +149,87 @@ bool VulkanPipeline::checkForShaderReload(VulkanContext& context, const Pipeline
         reloaded = true;
     }
 
-    // If shaders were reloaded, recreate the pipeline
     if (reloaded) {
-        SPDLOG_INFO("VulkanPipeline: Shaders reloaded, recreating pipeline");
-        vk::Device device = context.getDevice();
-        if (m_pipeline) {
-            device.destroyPipeline(m_pipeline);
-            m_pipeline = vk::Pipeline();
-            m_hasPipeline = false;
-        }
-        return createGraphicsPipeline(context, config);
+        SPDLOG_INFO("VulkanPipeline: Shaders reloaded, rebuilding graphics pipeline");
+        return rebuildGraphicsPipeline(context, config);
     }
 
     return false;
 }
 
-bool VulkanPipeline::createVertexShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode) {
-    if (spirvCode.empty() || m_hasVertexShader) return false;
+bool VulkanPipeline::createVertexShaderModule(VulkanContext& context,
+                                              const std::vector<uint32_t>& spirvCode) {
+    if (spirvCode.empty() || m_hasVertexShader) {
+        return false;
+    }
 
     vk::Device device = context.getDevice();
+    if (!device) {
+        return false;
+    }
+
     vk::ShaderModuleCreateInfo createInfo{};
     createInfo.setCodeSize(spirvCode.size() * sizeof(uint32_t));
     createInfo.setPCode(spirvCode.data());
 
     vk::Result result = device.createShaderModule(&createInfo, nullptr, &m_vertexShaderModule);
     if (result == vk::Result::eSuccess) {
+        m_device = device;
         m_hasVertexShader = true;
         return true;
     }
     return false;
 }
 
-bool VulkanPipeline::createFragmentShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode) {
-    if (spirvCode.empty() || m_hasFragmentShader) return false;
+bool VulkanPipeline::createFragmentShaderModule(VulkanContext& context,
+                                                const std::vector<uint32_t>& spirvCode) {
+    if (spirvCode.empty() || m_hasFragmentShader) {
+        return false;
+    }
 
     vk::Device device = context.getDevice();
+    if (!device) {
+        return false;
+    }
+
     vk::ShaderModuleCreateInfo createInfo{};
     createInfo.setCodeSize(spirvCode.size() * sizeof(uint32_t));
     createInfo.setPCode(spirvCode.data());
 
     vk::Result result = device.createShaderModule(&createInfo, nullptr, &m_fragmentShaderModule);
     if (result == vk::Result::eSuccess) {
+        m_device = device;
         m_hasFragmentShader = true;
         return true;
     }
     return false;
 }
 
-bool VulkanPipeline::createShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode) {
+bool VulkanPipeline::createShaderModule(VulkanContext& context,
+                                        const std::vector<uint32_t>& spirvCode) {
     return createVertexShaderModule(context, spirvCode);
 }
 
-bool VulkanPipeline::createDescriptorSetLayout(VulkanContext& context,
-                                               const std::vector<vk::DescriptorSetLayoutBinding>& bindings) {
-    if (bindings.empty() || m_hasDescriptorSetLayout) return false;
+bool VulkanPipeline::createDescriptorSetLayout(
+    VulkanContext& context,
+    const std::vector<vk::DescriptorSetLayoutBinding>& bindings)
+{
+    if (bindings.empty() || m_hasDescriptorSetLayout) {
+        return false;
+    }
 
     vk::Device device = context.getDevice();
+    if (!device) {
+        return false;
+    }
+
     vk::DescriptorSetLayoutCreateInfo createInfo{};
     createInfo.setBindingCount(static_cast<uint32_t>(bindings.size()));
     createInfo.setPBindings(bindings.data());
 
     vk::Result result = device.createDescriptorSetLayout(&createInfo, nullptr, &m_descriptorSetLayout);
     if (result == vk::Result::eSuccess) {
+        m_device = device;
         m_hasDescriptorSetLayout = true;
         return true;
     }
@@ -204,56 +237,69 @@ bool VulkanPipeline::createDescriptorSetLayout(VulkanContext& context,
 }
 
 bool VulkanPipeline::createPipelineLayout(VulkanContext& context) {
-    if (m_hasPipelineLayout) return false;
-
-    vk::Device device = context.getDevice();
-    vk::PipelineLayoutCreateInfo createInfo{};
-
-    if (m_hasDescriptorSetLayout) {
-        createInfo.setSetLayoutCount(1);
-        createInfo.setPSetLayouts(&m_descriptorSetLayout);
-    }
-
-    vk::Result result = device.createPipelineLayout(&createInfo, nullptr, &m_pipelineLayout);
-    if (result == vk::Result::eSuccess) {
-        m_hasPipelineLayout = true;
-        return true;
-    }
-    return false;
+    return createPipelineLayout(context, std::vector<vk::PushConstantRange>{});
 }
 
-bool VulkanPipeline::createPipelineLayout(VulkanContext& context, const std::vector<vk::PushConstantRange>& pushConstantRanges) {
-    if (m_hasPipelineLayout) return false;
+bool VulkanPipeline::createPipelineLayout(
+    VulkanContext& context,
+    const std::vector<vk::PushConstantRange>& pushConstantRanges)
+{
+    std::vector<vk::DescriptorSetLayout> setLayouts;
+    if (m_hasDescriptorSetLayout && m_descriptorSetLayout) {
+        setLayouts.push_back(m_descriptorSetLayout);
+    }
+    return createPipelineLayout(context, setLayouts, pushConstantRanges);
+}
 
-    vk::Device device = context.getDevice();
-    vk::PipelineLayoutCreateInfo createInfo{};
-
-    if (m_hasDescriptorSetLayout) {
-        createInfo.setSetLayoutCount(1);
-        createInfo.setPSetLayouts(&m_descriptorSetLayout);
+bool VulkanPipeline::createPipelineLayout(
+    VulkanContext& context,
+    const std::vector<vk::DescriptorSetLayout>& externalSetLayouts,
+    const std::vector<vk::PushConstantRange>& pushConstantRanges)
+{
+    if (m_hasPipelineLayout) {
+        return false;
     }
 
-    createInfo.setPushConstantRangeCount(static_cast<uint32_t>(pushConstantRanges.size()));
-    createInfo.setPPushConstantRanges(pushConstantRanges.data());
+    vk::Device device = context.getDevice();
+    if (!device) {
+        return false;
+    }
+
+    vk::PipelineLayoutCreateInfo createInfo{};
+    if (!externalSetLayouts.empty()) {
+        createInfo.setSetLayoutCount(static_cast<uint32_t>(externalSetLayouts.size()));
+        createInfo.setPSetLayouts(externalSetLayouts.data());
+    }
+    if (!pushConstantRanges.empty()) {
+        createInfo.setPushConstantRangeCount(static_cast<uint32_t>(pushConstantRanges.size()));
+        createInfo.setPPushConstantRanges(pushConstantRanges.data());
+    }
 
     vk::Result result = device.createPipelineLayout(&createInfo, nullptr, &m_pipelineLayout);
     if (result == vk::Result::eSuccess) {
+        m_device = device;
         m_hasPipelineLayout = true;
         return true;
     }
+    SPDLOG_ERROR("VulkanPipeline: createPipelineLayout failed: {}", vk::to_string(result));
     return false;
 }
 
 bool VulkanPipeline::createGraphicsPipeline(VulkanContext& context, const PipelineConfig& config) {
-    if (m_hasPipeline) return false;
-    if (!m_hasVertexShader || !m_hasFragmentShader || !m_hasPipelineLayout) return false;
+    if (m_hasPipeline) {
+        return false;
+    }
+    if (!m_hasVertexShader || !m_hasFragmentShader || !m_hasPipelineLayout || !config.renderPass) {
+        return false;
+    }
 
     vk::Device device = context.getDevice();
+    if (!device) {
+        return false;
+    }
 
-    // Get shader modules (from Shader objects or direct modules)
     vk::ShaderModule vertModule = getVertexShaderModule();
     vk::ShaderModule fragModule = getFragmentShaderModule();
-
     if (!vertModule || !fragModule) {
         SPDLOG_ERROR("VulkanPipeline: Invalid shader modules");
         return false;
@@ -269,66 +315,79 @@ bool VulkanPipeline::createGraphicsPipeline(VulkanContext& context, const Pipeli
     fragmentInfo.setModule(fragModule);
     fragmentInfo.setPName("main");
 
-    vk::PipelineShaderStageCreateInfo shaderStages[] = {vertexInfo, fragmentInfo};
+    std::array<vk::PipelineShaderStageCreateInfo, 2> shaderStages = {vertexInfo, fragmentInfo};
 
     vk::PipelineVertexInputStateCreateInfo vertexInputInfo{};
-    vertexInputInfo.vertexBindingDescriptionCount = 1;
-    vertexInputInfo.pVertexBindingDescriptions = &config.vertexBinding;
-    vertexInputInfo.vertexAttributeDescriptionCount = static_cast<uint32_t>(config.vertexAttributes.size());
-    vertexInputInfo.pVertexAttributeDescriptions = config.vertexAttributes.data();
+    if (!config.vertexAttributes.empty() || config.vertexBinding.stride > 0) {
+        vertexInputInfo.setVertexBindingDescriptionCount(1);
+        vertexInputInfo.setPVertexBindingDescriptions(&config.vertexBinding);
+        vertexInputInfo.setVertexAttributeDescriptionCount(static_cast<uint32_t>(config.vertexAttributes.size()));
+        vertexInputInfo.setPVertexAttributeDescriptions(
+            config.vertexAttributes.empty() ? nullptr : config.vertexAttributes.data()
+        );
+    }
 
     vk::PipelineInputAssemblyStateCreateInfo inputAssembly{};
-    inputAssembly.topology = vk::PrimitiveTopology::eTriangleList;
+    inputAssembly.setTopology(vk::PrimitiveTopology::eTriangleList);
+    inputAssembly.setPrimitiveRestartEnable(VK_FALSE);
 
-    vk::Viewport viewport{};
-    viewport.setX(0.0f);
-    viewport.setY(0.0f);
-    viewport.setWidth(static_cast<float>(config.extent.width));
-    viewport.setHeight(static_cast<float>(config.extent.height));
-    viewport.setMinDepth(0.0f);
-    viewport.setMaxDepth(1.0f);
+    // Dynamic viewport and scissor state (100% spec-compliant with cmdBuffer.setViewport/setScissor)
+    std::array<vk::DynamicState, 2> dynamicStates = {
+        vk::DynamicState::eViewport,
+        vk::DynamicState::eScissor
+    };
 
-    vk::Rect2D scissor{};
-    scissor.setOffset({0, 0});
-    scissor.setExtent(config.extent);
+    vk::PipelineDynamicStateCreateInfo dynamicState{};
+    dynamicState.setDynamicStateCount(static_cast<uint32_t>(dynamicStates.size()));
+    dynamicState.setPDynamicStates(dynamicStates.data());
 
     vk::PipelineViewportStateCreateInfo viewportState{};
     viewportState.setViewportCount(1);
-    viewportState.setPViewports(&viewport);
+    viewportState.setPViewports(nullptr);
     viewportState.setScissorCount(1);
-    viewportState.setPScissors(&scissor);
+    viewportState.setPScissors(nullptr);
+
+    vk::PolygonMode effectivePolygonMode = config.polygonMode;
+    if (effectivePolygonMode != vk::PolygonMode::eFill && !context.supportsFillModeNonSolid()) {
+        SPDLOG_WARN("VulkanPipeline: GPU does not support fillModeNonSolid; falling back to eFill");
+        effectivePolygonMode = vk::PolygonMode::eFill;
+    }
 
     vk::PipelineRasterizationStateCreateInfo rasterizer{};
-    rasterizer.setPolygonMode(config.polygonMode);
+    rasterizer.setDepthClampEnable(VK_FALSE);
+    rasterizer.setRasterizerDiscardEnable(VK_FALSE);
+    rasterizer.setPolygonMode(effectivePolygonMode);
     rasterizer.setLineWidth(1.0f);
-    rasterizer.setCullMode(vk::CullModeFlagBits::eBack);
-    rasterizer.setFrontFace(vk::FrontFace::eCounterClockwise);
+    rasterizer.setCullMode(config.cullMode);
+    rasterizer.setFrontFace(config.frontFace);
+    rasterizer.setDepthBiasEnable(VK_FALSE);
 
     vk::PipelineMultisampleStateCreateInfo multisampling{};
+    multisampling.setSampleShadingEnable(VK_FALSE);
     multisampling.setRasterizationSamples(vk::SampleCountFlagBits::e1);
 
-    // Depth stencil state - critical for proper rendering
     vk::PipelineDepthStencilStateCreateInfo depthStencil{};
-    depthStencil.setDepthTestEnable(true);
-    depthStencil.setDepthWriteEnable(true);
+    depthStencil.setDepthTestEnable(config.depthTestEnable ? VK_TRUE : VK_FALSE);
+    depthStencil.setDepthWriteEnable(config.depthWriteEnable ? VK_TRUE : VK_FALSE);
     depthStencil.setDepthCompareOp(vk::CompareOp::eLessOrEqual);
-    depthStencil.setDepthBoundsTestEnable(false);
-    depthStencil.setStencilTestEnable(false);
+    depthStencil.setDepthBoundsTestEnable(VK_FALSE);
+    depthStencil.setStencilTestEnable(VK_FALSE);
 
     vk::PipelineColorBlendAttachmentState colorBlendAttachment{};
     colorBlendAttachment.setColorWriteMask(
         vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
         vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
     );
-    colorBlendAttachment.setBlendEnable(false);
+    colorBlendAttachment.setBlendEnable(VK_FALSE);
 
     vk::PipelineColorBlendStateCreateInfo colorBlending{};
+    colorBlending.setLogicOpEnable(VK_FALSE);
     colorBlending.setAttachmentCount(1);
     colorBlending.setPAttachments(&colorBlendAttachment);
 
     vk::GraphicsPipelineCreateInfo pipelineInfo{};
-    pipelineInfo.setStageCount(2);
-    pipelineInfo.setPStages(shaderStages);
+    pipelineInfo.setStageCount(static_cast<uint32_t>(shaderStages.size()));
+    pipelineInfo.setPStages(shaderStages.data());
     pipelineInfo.setPVertexInputState(&vertexInputInfo);
     pipelineInfo.setPInputAssemblyState(&inputAssembly);
     pipelineInfo.setPViewportState(&viewportState);
@@ -336,6 +395,7 @@ bool VulkanPipeline::createGraphicsPipeline(VulkanContext& context, const Pipeli
     pipelineInfo.setPMultisampleState(&multisampling);
     pipelineInfo.setPDepthStencilState(&depthStencil);
     pipelineInfo.setPColorBlendState(&colorBlending);
+    pipelineInfo.setPDynamicState(&dynamicState);
     pipelineInfo.setLayout(m_pipelineLayout);
     pipelineInfo.setRenderPass(config.renderPass);
     pipelineInfo.setSubpass(0);
@@ -343,50 +403,59 @@ bool VulkanPipeline::createGraphicsPipeline(VulkanContext& context, const Pipeli
     try {
         auto [result, createdPipeline] = device.createGraphicsPipeline(nullptr, pipelineInfo);
         if (result == vk::Result::eSuccess) {
+            m_device = device;
             m_pipeline = createdPipeline;
             m_hasPipeline = true;
             return true;
         }
-    } catch (const vk::SystemError&) {
-        // Pipeline creation failed
+        SPDLOG_ERROR("VulkanPipeline: createGraphicsPipeline returned {}", vk::to_string(result));
+    } catch (const vk::SystemError& e) {
+        SPDLOG_ERROR("VulkanPipeline: createGraphicsPipeline threw: {}", e.what());
     }
 
     return false;
 }
 
-void VulkanPipeline::cleanup(VulkanContext& context) {
-    vk::Device device = context.getDevice();
+void VulkanPipeline::destroyResources(vk::Device device) {
+    if (device) {
+        if (m_pipeline) {
+            device.destroyPipeline(m_pipeline);
+        }
+        if (m_pipelineLayout) {
+            device.destroyPipelineLayout(m_pipelineLayout);
+        }
+        if (m_descriptorSetLayout) {
+            device.destroyDescriptorSetLayout(m_descriptorSetLayout);
+        }
+        if (!m_usesShaderObjects) {
+            if (m_vertexShaderModule) {
+                device.destroyShaderModule(m_vertexShaderModule);
+            }
+            if (m_fragmentShaderModule) {
+                device.destroyShaderModule(m_fragmentShaderModule);
+            }
+        }
+    }
 
-    if (m_pipeline) {
-        device.destroyPipeline(m_pipeline);
-        m_pipeline = vk::Pipeline();
-        m_hasPipeline = false;
-    }
-    if (m_pipelineLayout) {
-        device.destroyPipelineLayout(m_pipelineLayout);
-        m_pipelineLayout = vk::PipelineLayout();
-        m_hasPipelineLayout = false;
-    }
-    if (m_descriptorSetLayout) {
-        device.destroyDescriptorSetLayout(m_descriptorSetLayout);
-        m_descriptorSetLayout = vk::DescriptorSetLayout();
-        m_hasDescriptorSetLayout = false;
-    }
-    // Only destroy shader modules if they're not owned by Shader objects
-    if (!m_usesShaderObjects) {
-        if (m_vertexShaderModule) {
-            device.destroyShaderModule(m_vertexShaderModule);
-            m_vertexShaderModule = vk::ShaderModule();
-        }
-        if (m_fragmentShaderModule) {
-            device.destroyShaderModule(m_fragmentShaderModule);
-            m_fragmentShaderModule = vk::ShaderModule();
-        }
-    }
-    // Reset shader references but don't destroy the Shader objects
+    m_pipeline = vk::Pipeline();
+    m_pipelineLayout = vk::PipelineLayout();
+    m_descriptorSetLayout = vk::DescriptorSetLayout();
+    m_vertexShaderModule = vk::ShaderModule();
+    m_fragmentShaderModule = vk::ShaderModule();
     m_vertexShader = nullptr;
     m_fragmentShader = nullptr;
     m_hasVertexShader = false;
     m_hasFragmentShader = false;
+    m_hasDescriptorSetLayout = false;
+    m_hasPipelineLayout = false;
+    m_hasPipeline = false;
     m_usesShaderObjects = false;
 }
+
+void VulkanPipeline::cleanup(VulkanContext& context) {
+    vk::Device device = context.getDevice() ? context.getDevice() : m_device;
+    destroyResources(device);
+    m_device = vk::Device();
+}
+
+} // namespace usd_vk

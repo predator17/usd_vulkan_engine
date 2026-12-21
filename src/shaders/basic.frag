@@ -5,89 +5,109 @@ layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec3 fragNormal;
 layout(location = 2) in vec3 fragWorldPos;
 
-// Output
+// Per-frame uniforms (set 0, binding 0)
+layout(set = 0, binding = 0) uniform FrameUBO {
+    mat4 view;
+    mat4 proj;
+    vec4 cameraPosTime; // xyz = camera world position, w = elapsed time
+} ubo;
+
+// Output (linear HDR->LDR color; B8G8R8A8_SRGB swapchain applies hardware sRGB OETF)
 layout(location = 0) out vec4 outColor;
 
-// Blue metal material - cleaner look
-const vec3 BASE_COLOR = vec3(0.2, 0.35, 0.6);   // Muted blue base
-const vec3 METAL_COLOR = vec3(0.4, 0.6, 0.9);    // Bright blue highlights
-const float METALNESS = 0.9;                      // Metallic
-const float ROUGHNESS = 0.35;                      // Semi-matte
-const float SPECULAR_STRENGTH = 2.2;              // Strong highlights
+const float PI = 3.14159265359;
+const float DEFAULT_METALLIC = 0.25;
+const float DEFAULT_ROUGHNESS = 0.35;
 
-// Light positions
 const vec3 LIGHT_DIRECTIONS[3] = vec3[3](
-    normalize(vec3(1.0, 1.0, 1.0)),    // Top-right-front
-    normalize(vec3(-1.0, 0.5, 0.5)),   // Top-left-front
-    normalize(vec3(0.0, -1.0, 0.5))    // Bottom-front
+    normalize(vec3(1.0, 1.2, 0.8)),   // Key light
+    normalize(vec3(-1.0, 0.5, 0.6)),  // Cool fill light
+    normalize(vec3(0.0, -0.6, -1.0))  // Back rim light
 );
 
 const vec3 LIGHT_COLORS[3] = vec3[3](
-    vec3(1.0, 1.0, 1.0),              // White main light
-    vec3(0.8, 0.9, 1.0),              // Cool fill light
-    vec3(0.6, 0.7, 0.9)               // Blue-ish accent
+    vec3(2.4, 2.35, 2.25),            // Warm key radiance
+    vec3(0.7, 0.85, 1.1),             // Cool fill radiance
+    vec3(0.5, 0.65, 0.9)              // Subtle rim radiance
 );
 
-// Blinn-Phong specular calculation
-vec3 specularBlinnPhong(vec3 normal, vec3 lightDir, vec3 viewDir, float shininess) {
-    vec3 halfDir = normalize(lightDir + viewDir);
-    float spec = pow(max(dot(normal, halfDir), 0.0), shininess);
-    return vec3(spec);
-}
-
-// Fresnel-Schlick approximation for metallic edge effect
 vec3 fresnelSchlick(float cosTheta, vec3 F0) {
-    float x = 1.0 - cosTheta;
+    float x = clamp(1.0 - cosTheta, 0.0, 1.0);
     float x2 = x * x;
     float x5 = x2 * x2 * x;
     return F0 + (1.0 - F0) * x5;
 }
 
+float distributionGGX(vec3 N, vec3 H, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+    float denom = NdotH2 * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * denom * denom, 1e-6);
+}
+
+float geometrySchlickGGX(float NdotV, float roughness) {
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return NdotV / max(NdotV * (1.0 - k) + k, 1e-6);
+}
+
+float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
+    float NdotV = max(dot(N, V), 0.0);
+    float NdotL = max(dot(N, L), 0.0);
+    return geometrySchlickGGX(NdotV, roughness) * geometrySchlickGGX(NdotL, roughness);
+}
+
+vec3 tonemapACES(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
 void main() {
-    vec3 normal = normalize(fragNormal);
+    vec3 N = normalize(fragNormal);
+    vec3 V = normalize(ubo.cameraPosTime.xyz - fragWorldPos);
+    float NdotV = max(dot(N, V), 0.0);
 
-    // Camera/view direction
-    vec3 viewDir = normalize(vec3(0.0, 0.0, 5.0) - fragWorldPos);
+    vec3 albedo = max(fragColor, vec3(0.0));
+    float metallic = DEFAULT_METALLIC;
+    float roughness = clamp(DEFAULT_ROUGHNESS, 0.04, 1.0);
 
-    // Fresnel base reflectivity for metals
-    vec3 F0 = mix(vec3(0.04), METAL_COLOR, METALNESS);
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
-    // Calculate fresnel effect
-    float NdotV = max(dot(normal, viewDir), 0.0);
-    vec3 fresnel = fresnelSchlick(NdotV, F0);
+    vec3 Lo = vec3(0.0);
+    for (int i = 0; i < 3; ++i) {
+        vec3 L = LIGHT_DIRECTIONS[i];
+        vec3 H = normalize(V + L);
+        float NdotL = max(dot(N, L), 0.0);
+        if (NdotL <= 0.0) {
+            continue;
+        }
 
-    // Accumulate lighting from all sources
-    vec3 diffuse = vec3(0.0);
-    vec3 specular = vec3(0.0);
+        float D = distributionGGX(N, H, roughness);
+        float G = geometrySmith(N, V, L, roughness);
+        vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
 
-    for (int i = 0; i < 3; i++) {
-        vec3 lightDir = LIGHT_DIRECTIONS[i];
-        vec3 lightColor = LIGHT_COLORS[i];
+        vec3 specular = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
+        vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+        vec3 diffuse = kD * albedo / PI;
 
-        // Diffuse (Lambertian)
-        float NdotL = max(dot(normal, lightDir), 0.0);
-        diffuse += (1.0 - METALNESS) * BASE_COLOR * NdotL * lightColor;
-
-        // Specular (Blinn-Phong)
-        float shininess = mix(2.0, 256.0, 1.0 - ROUGHNESS);
-        vec3 spec = specularBlinnPhong(normal, lightDir, viewDir, shininess);
-        specular += spec * METAL_COLOR * lightColor * SPECULAR_STRENGTH;
+        Lo += (diffuse + specular) * LIGHT_COLORS[i] * NdotL;
     }
 
-    // Rim lighting for metallic edge glow
-    float rim = 1.0 - max(dot(viewDir, normal), 0.0);
-    rim = pow(rim, 4.0) * 0.4;
-    vec3 rimColor = METAL_COLOR * rim * vec3(0.5, 0.7, 1.0);
+    // Hemisphere ambient + Fresnel grazing reflection in linear space
+    vec3 viewFresnel = fresnelSchlick(NdotV, F0);
+    vec3 skyColor = vec3(0.14, 0.18, 0.25);
+    vec3 groundColor = vec3(0.05, 0.05, 0.06);
+    vec3 hemi = mix(groundColor, skyColor, N.y * 0.5 + 0.5);
+    vec3 ambient = hemi * albedo * (1.0 - metallic) + hemi * viewFresnel * 0.6;
 
-    // Combine all components
-    vec3 ambient = BASE_COLOR * 0.15;
-    vec3 color = ambient + diffuse * 0.35 + specular + rimColor;
+    vec3 linearColor = tonemapACES(ambient + Lo);
 
-    // Tone mapping (simple Reinhard)
-    color = color / (color + vec3(1.0));
-
-    // Gamma correction
-    color = pow(color, vec3(1.0 / 2.2));
-
-    outColor = vec4(color, 1.0);
+    // Output linear color directly — NO manual pow(1/2.2) (swapchain is B8G8R8A8_SRGB)
+    outColor = vec4(linearColor, 1.0);
 }
