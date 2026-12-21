@@ -702,18 +702,22 @@ void SceneGpuBridge::destroyPrototypes(VulkanContext& context) {
 }
 
 void SceneGpuBridge::updateSceneBoundsMetrics(const Scene& scene) {
-    const glm::vec3 bMin = scene.getMinBounds();
-    const glm::vec3 bMax = scene.getMaxBounds();
-    const glm::vec3 ext  = glm::max(bMax - bMin, glm::vec3(1.0f));
-    m_sceneCenter        = 0.5f * (bMin + bMax);
+    const glm::vec3 bMin   = scene.getMinBounds();
+    const glm::vec3 bMax   = scene.getMaxBounds();
+    const glm::vec3 rawExt = glm::max(bMax - bMin, glm::vec3(1e-4f));
+    m_sceneCenter          = 0.5f * (bMin + bMax);
 
-    const float maxSpan = std::max({ext.x, ext.y, ext.z});
-    // Keep cellSize <= 0.075m for scenes up to ~30m (strictly < 0.10m thin-wall partition),
-    // while guaranteeing all occupied coordinates stay inside 9-bit [-256..255] signed range.
-    if (maxSpan <= 32.0f) {
-        m_surfaceCacheCellSize = std::clamp(maxSpan / 220.0f, 0.05f, 0.075f);
+    const float rawSpan = std::max({rawExt.x, rawExt.y, rawExt.z});
+    m_sceneExtent       = rawSpan;
+
+    // Keep cellSize <= 0.075m for standard scenes up to ~30m (strictly < 0.10m thin-wall partition),
+    // while scaling cleanly for miniature (millimeter-scale) and large (>32m) scenes.
+    if (rawSpan < 0.5f) {
+        m_surfaceCacheCellSize = std::max(rawSpan / 64.0f, 1e-5f);
+    } else if (rawSpan <= 32.0f) {
+        m_surfaceCacheCellSize = std::clamp(rawSpan / 220.0f, 0.05f, 0.075f);
     } else {
-        m_surfaceCacheCellSize = maxSpan / 440.0f;
+        m_surfaceCacheCellSize = rawSpan / 440.0f;
     }
 }
 
@@ -998,7 +1002,14 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         TextureCreateParams tp{};
         tp.colorSpace      = cs;
         tp.generateMipmaps = true;
-        const uint32_t slot = m_textureManager.loadTexture(context, path, tp);
+        tp.flipVertically  = true; // OpenUSD UsdUVTexture uses bottom-left (0,0) UV origin
+        uint32_t slot = TextureManager::kInvalidSlot;
+        if (const auto* mem = scene.findEmbeddedAsset(path)) {
+            slot = m_textureManager.loadTextureFromMemory(
+                context, path, mem->data(), mem->size(), tp);
+        } else {
+            slot = m_textureManager.loadTexture(context, path, tp);
+        }
         if (slot == TextureManager::kInvalidSlot || slot >= kMaxBindlessTextures) {
             return kUnboundTextureSlot;
         }
@@ -1115,9 +1126,24 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
 
         int32_t envSlot = -1;
         if (!light.texturePath.empty()) {
-            const uint32_t loadedSlot = (light.type == LightType::Dome)
-                                            ? m_textureManager.loadEnvironmentHDR(context, light.texturePath)
-                                            : m_textureManager.loadTexture(context, light.texturePath);
+            uint32_t loadedSlot = TextureManager::kInvalidSlot;
+            if (const auto* mem = scene.findEmbeddedAsset(light.texturePath)) {
+                TextureCreateParams tp{};
+                tp.colorSpace      = (light.type == LightType::Dome) ? TextureColorSpace::Linear : TextureColorSpace::SRGB;
+                tp.generateMipmaps = true;
+                tp.clampToEdgeV    = (light.type == LightType::Dome);
+                tp.flipVertically  = (light.type != LightType::Dome);
+                tp.addressModeU    = vk::SamplerAddressMode::eRepeat;
+                tp.addressModeV    = (light.type == LightType::Dome)
+                                         ? vk::SamplerAddressMode::eClampToEdge
+                                         : vk::SamplerAddressMode::eRepeat;
+                loadedSlot = m_textureManager.loadTextureFromMemory(
+                    context, light.texturePath, mem->data(), mem->size(), tp);
+            } else {
+                loadedSlot = (light.type == LightType::Dome)
+                                 ? m_textureManager.loadEnvironmentHDR(context, light.texturePath)
+                                 : m_textureManager.loadTexture(context, light.texturePath);
+            }
             if (loadedSlot != TextureManager::kInvalidSlot && loadedSlot < kMaxBindlessTextures) {
                 envSlot = static_cast<int32_t>(loadedSlot);
                 if (light.type == LightType::Dome) {

@@ -436,6 +436,24 @@ void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
     readBoolInput(shader, "geometry_thin_walled", timeCode, data.geometryThinWalled);
 
     inspectConnectedInputs(shader, timeCode, data);
+
+    // When a scalar/color input is driven by a bound image texture, reset the scalar multiplier
+    // to neutral 1.0 so the texture is used directly rather than attenuated by a fallback default.
+    if (!data.baseColorTexture.empty() && data.isInputConnected("base_color")) {
+        data.baseColor = glm::vec3(1.0f);
+    }
+    if (!data.metallicTexture.empty() && data.isInputConnected("base_metalness")) {
+        data.baseMetalness = 1.0f;
+    }
+    if (!data.roughnessTexture.empty() && data.isInputConnected("specular_roughness")) {
+        data.specularRoughness = 1.0f;
+    }
+    if (!data.emissionTexture.empty() && data.isInputConnected("emission_color")) {
+        data.emissionColor = glm::vec3(1.0f);
+    }
+    if (!data.opacityTexture.empty() && data.isInputConnected("geometry_opacity")) {
+        data.geometryOpacity = 1.0f;
+    }
 }
 
 void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
@@ -525,6 +543,25 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
     }
 
     inspectConnectedInputs(shader, timeCode, data);
+
+    // Connected UsdUVTexture channels replace the fallback defaults in UsdPreviewSurface;
+    // keep scalar multipliers at 1.0 so shaders sample the texture unattenuated.
+    if (!data.baseColorTexture.empty() && data.isInputConnected("diffuseColor")) {
+        data.baseColor = glm::vec3(1.0f);
+    }
+    if (!data.metallicTexture.empty() && data.isInputConnected("metallic")) {
+        data.baseMetalness = 1.0f;
+    }
+    if (!data.roughnessTexture.empty() && data.isInputConnected("roughness")) {
+        data.specularRoughness = 1.0f;
+    }
+    if (!data.opacityTexture.empty() && data.isInputConnected("opacity")) {
+        data.geometryOpacity = 1.0f;
+    }
+    if (!data.emissionTexture.empty() && data.isInputConnected("emissiveColor")) {
+        data.emissionColor = glm::vec3(1.0f);
+        data.emissionLuminance = 1.0f;
+    }
 }
 
 } // namespace

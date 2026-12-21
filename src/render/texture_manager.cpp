@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -33,14 +34,31 @@ bool isExrFile(const std::filesystem::path& path) {
     return IsEXR(path.string().c_str()) == TINYEXR_SUCCESS;
 }
 
-std::string buildCacheKey(const std::filesystem::path& canonicalPath,
+std::string buildCacheKey(const std::string& keyBase,
                           const TextureCreateParams& params)
 {
-    return canonicalPath.string() +
+    return keyBase +
            "|cs=" + std::to_string(static_cast<uint32_t>(params.colorSpace)) +
            "|mips=" + (params.generateMipmaps ? "1" : "0") +
            "|f32=" + (params.preferFloat32 ? "1" : "0") +
-           "|clampV=" + (params.clampToEdgeV ? "1" : "0");
+           "|clampV=" + (params.clampToEdgeV ? "1" : "0") +
+           "|flipV=" + (params.flipVertically ? "1" : "0");
+}
+
+void flipImageRowsInPlace(void* pixelData, uint32_t width, uint32_t height, size_t bytesPerPixel) {
+    if (!pixelData || width == 0 || height < 2u || bytesPerPixel == 0) {
+        return;
+    }
+    const size_t rowBytes = static_cast<size_t>(width) * bytesPerPixel;
+    auto* bytes = static_cast<uint8_t*>(pixelData);
+    std::vector<uint8_t> tmpRow(rowBytes);
+    for (uint32_t y = 0; y < height / 2u; ++y) {
+        uint8_t* topRow = bytes + static_cast<size_t>(y) * rowBytes;
+        uint8_t* botRow = bytes + static_cast<size_t>(height - 1u - y) * rowBytes;
+        std::memcpy(tmpRow.data(), topRow, rowBytes);
+        std::memcpy(topRow, botRow, rowBytes);
+        std::memcpy(botRow, tmpRow.data(), rowBytes);
+    }
 }
 
 void transitionImageLayout(
@@ -705,7 +723,7 @@ uint32_t TextureManager::loadTexture(
         canonical = path;
     }
 
-    const std::string cacheKey = buildCacheKey(canonical, params);
+    const std::string cacheKey = buildCacheKey(canonical.string(), params);
     if (auto it = m_pathCache.find(cacheKey); it != m_pathCache.end()) {
         return it->second;
     }
@@ -734,6 +752,10 @@ uint32_t TextureManager::loadTexture(
                 std::free(exrRgba);
             }
             return kInvalidSlot;
+        }
+
+        if (effectiveParams.flipVertically) {
+            flipImageRowsInPlace(exrRgba, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 4u * sizeof(float));
         }
 
         const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
@@ -771,6 +793,10 @@ uint32_t TextureManager::loadTexture(
             return kInvalidSlot;
         }
 
+        if (effectiveParams.flipVertically) {
+            flipImageRowsInPlace(hdrPixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 4u * sizeof(float));
+        }
+
         const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
         if (effectiveParams.preferFloat32) {
             std::vector<float> sanitized = sanitizeRgbaFloat(hdrPixels, pixelCount);
@@ -805,6 +831,10 @@ uint32_t TextureManager::loadTexture(
             return kInvalidSlot;
         }
 
+        if (effectiveParams.flipVertically) {
+            flipImageRowsInPlace(ldrPixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 4u);
+        }
+
         const bool isSRGB = (effectiveParams.colorSpace == TextureColorSpace::SRGB);
         const vk::Format format = isSRGB ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
         const vk::DeviceSize byteSize =
@@ -819,6 +849,129 @@ uint32_t TextureManager::loadTexture(
             byteSize,
             false, isSRGB, effectiveParams, canonical.string());
         stbi_image_free(ldrPixels);
+    }
+
+    if (slot != kInvalidSlot) {
+        m_pathCache[cacheKey] = slot;
+    }
+    return slot;
+}
+
+uint32_t TextureManager::loadTextureFromMemory(
+    VulkanContext& context,
+    const std::string& cacheKeyName,
+    const uint8_t* data,
+    size_t byteSize,
+    const TextureCreateParams& params)
+{
+    if (!m_initialized || !data || byteSize == 0) {
+        SPDLOG_ERROR("TextureManager::loadTextureFromMemory: Invalid arguments for '{}'", cacheKeyName);
+        return kInvalidSlot;
+    }
+
+    const std::string cacheKey = buildCacheKey(cacheKeyName, params);
+    if (auto it = m_pathCache.find(cacheKey); it != m_pathCache.end()) {
+        return it->second;
+    }
+
+    TextureCreateParams effectiveParams = params;
+    if (effectiveParams.debugName.empty()) {
+        effectiveParams.debugName = cacheKeyName;
+    }
+
+    uint32_t slot = kInvalidSlot;
+
+    // 1. OpenEXR from memory
+    if (IsEXRFromMemory(data, byteSize) == TINYEXR_SUCCESS) {
+        float* exrRgba = nullptr;
+        int width = 0, height = 0;
+        const char* err = nullptr;
+        const int ret = LoadEXRFromMemory(&exrRgba, &width, &height, data, byteSize, &err);
+        if (ret != TINYEXR_SUCCESS || !exrRgba || width <= 0 || height <= 0) {
+            SPDLOG_ERROR("TextureManager: LoadEXRFromMemory failed for '{}': {}",
+                         cacheKeyName, err ? err : "unknown error");
+            if (err) FreeEXRErrorMessage(err);
+            if (exrRgba) std::free(exrRgba);
+            return kInvalidSlot;
+        }
+        if (effectiveParams.flipVertically) {
+            flipImageRowsInPlace(exrRgba, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 4u * sizeof(float));
+        }
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        if (effectiveParams.preferFloat32) {
+            std::vector<float> sanitized = sanitizeRgbaFloat(exrRgba, pixelCount);
+            slot = uploadImageInternal(
+                context, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+                vk::Format::eR32G32B32A32Sfloat, sanitized.data(),
+                static_cast<vk::DeviceSize>(sanitized.size()) * sizeof(float),
+                true, false, effectiveParams, cacheKeyName);
+        } else {
+            std::vector<uint16_t> halfData = convertRgbaFloatToHalf(exrRgba, pixelCount);
+            slot = uploadImageInternal(
+                context, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+                vk::Format::eR16G16B16A16Sfloat, halfData.data(),
+                static_cast<vk::DeviceSize>(halfData.size()) * sizeof(uint16_t),
+                true, false, effectiveParams, cacheKeyName);
+        }
+        std::free(exrRgba);
+    }
+    // 2. Radiance HDR from memory
+    else if (byteSize <= static_cast<size_t>(INT_MAX) &&
+             stbi_is_hdr_from_memory(data, static_cast<int>(byteSize)) != 0) {
+        int width = 0, height = 0, channels = 0;
+        float* hdrPixels = stbi_loadf_from_memory(
+            data, static_cast<int>(byteSize), &width, &height, &channels, STBI_rgb_alpha);
+        if (!hdrPixels || width <= 0 || height <= 0) {
+            SPDLOG_ERROR("TextureManager: stbi_loadf_from_memory failed for '{}': {}",
+                         cacheKeyName, stbi_failure_reason() ? stbi_failure_reason() : "unknown");
+            return kInvalidSlot;
+        }
+        if (effectiveParams.flipVertically) {
+            flipImageRowsInPlace(hdrPixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 4u * sizeof(float));
+        }
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        if (effectiveParams.preferFloat32) {
+            std::vector<float> sanitized = sanitizeRgbaFloat(hdrPixels, pixelCount);
+            slot = uploadImageInternal(
+                context, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+                vk::Format::eR32G32B32A32Sfloat, sanitized.data(),
+                static_cast<vk::DeviceSize>(sanitized.size()) * sizeof(float),
+                true, false, effectiveParams, cacheKeyName);
+        } else {
+            std::vector<uint16_t> halfData = convertRgbaFloatToHalf(hdrPixels, pixelCount);
+            slot = uploadImageInternal(
+                context, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+                vk::Format::eR16G16B16A16Sfloat, halfData.data(),
+                static_cast<vk::DeviceSize>(halfData.size()) * sizeof(uint16_t),
+                true, false, effectiveParams, cacheKeyName);
+        }
+        stbi_image_free(hdrPixels);
+    }
+    // 3. LDR PNG/JPG/TGA/BMP from memory
+    else if (byteSize <= static_cast<size_t>(INT_MAX)) {
+        int width = 0, height = 0, channels = 0;
+        stbi_uc* ldrPixels = stbi_load_from_memory(
+            data, static_cast<int>(byteSize), &width, &height, &channels, STBI_rgb_alpha);
+        if (!ldrPixels || width <= 0 || height <= 0) {
+            SPDLOG_ERROR("TextureManager: stbi_load_from_memory failed for '{}': {}",
+                         cacheKeyName, stbi_failure_reason() ? stbi_failure_reason() : "unknown");
+            return kInvalidSlot;
+        }
+        if (effectiveParams.flipVertically) {
+            flipImageRowsInPlace(ldrPixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 4u);
+        }
+        const bool isSRGB = (effectiveParams.colorSpace == TextureColorSpace::SRGB);
+        const vk::Format format = isSRGB ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
+        const vk::DeviceSize imgBytes =
+            static_cast<vk::DeviceSize>(width) * static_cast<vk::DeviceSize>(height) * 4u;
+        slot = uploadImageInternal(
+            context, static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+            format, ldrPixels, imgBytes, false, isSRGB, effectiveParams, cacheKeyName);
+        stbi_image_free(ldrPixels);
+    } else {
+        SPDLOG_ERROR("TextureManager::loadTextureFromMemory: Buffer exceeds stbi limit ({} bytes) for '{}'",
+                     byteSize, cacheKeyName);
+        return kInvalidSlot;
     }
 
     if (slot != kInvalidSlot) {

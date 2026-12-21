@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class USDStage;
@@ -194,6 +195,15 @@ public:
     const std::vector<SkelInfo>& getSkeletons() const { return m_skeletons; }
     size_t getSkeletonCount() const { return m_skeletons.size(); }
 
+    /**
+     * @brief Look up raw bytes for an embedded USD asset (e.g., textures packaged inside `.usdz`).
+     * @return Pointer to raw asset bytes if cached, or nullptr for regular filesystem paths.
+     */
+    const std::vector<uint8_t>* findEmbeddedAsset(const std::string& resolvedPath) const {
+        const auto it = m_embeddedAssets.find(resolvedPath);
+        return (it != m_embeddedAssets.end() && !it->second.empty()) ? &it->second : nullptr;
+    }
+
     // Underlying USD stage access
     const USDStage* getStage() const { return m_stage.get(); }
     USDStage* getStage() { return m_stage.get(); }
@@ -254,6 +264,7 @@ private:
     std::vector<SceneLight> m_lights;
     std::vector<SceneCamera> m_cameras;
     std::vector<SkelInfo> m_skeletons;
+    std::unordered_map<std::string, std::vector<uint8_t>> m_embeddedAssets;
 
     usd_vk::Bounds m_bounds;
     glm::vec3 m_minBounds{0.0f};

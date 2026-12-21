@@ -23,6 +23,7 @@ struct TextureCreateParams {
     bool generateMipmaps         = true;
     bool preferFloat32           = false; // For HDR/EXR: true -> R32G32B32A32_SFLOAT, false -> R16G16B16A16_SFLOAT
     bool clampToEdgeV            = false; // True for equirectangular latlong environment HDRIs
+    bool flipVertically          = false; // True for OpenUSD UsdUVTexture bottom-left (0,0) UV convention
     vk::SamplerAddressMode addressModeU = vk::SamplerAddressMode::eRepeat;
     vk::SamplerAddressMode addressModeV = vk::SamplerAddressMode::eRepeat;
     std::string debugName;
@@ -99,6 +100,18 @@ public:
     uint32_t loadTexture(
         VulkanContext& context,
         const std::filesystem::path& path,
+        const TextureCreateParams& params = {});
+
+    /**
+     * @brief Decode and upload an image or HDRI directly from an in-memory byte buffer
+     *        (e.g. textures embedded inside `.usdz` archives read via OpenUSD ArResolver).
+     * @return Bindless texture slot index, or `kInvalidSlot` on failure.
+     */
+    uint32_t loadTextureFromMemory(
+        VulkanContext& context,
+        const std::string& cacheKeyName,
+        const uint8_t* data,
+        size_t byteSize,
         const TextureCreateParams& params = {});
 
     /**

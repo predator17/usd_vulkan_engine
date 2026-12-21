@@ -65,6 +65,12 @@ public:
     bool isRayTracingActive() const { return m_accelStructures.isRayTracingActive(); }
 
     /**
+     * @brief Force full GPU resynchronization on the next `syncScene()` call
+     *        (e.g. when switching to a newly constructed Scene at a reused address).
+     */
+    void invalidate() { m_forceFullRebuild = true; }
+
+    /**
      * @brief Synchronize GPU scene state against `scene`'s geometry/transform revisions.
      */
     SceneSyncFlags syncScene(VulkanContext& context, const Scene* scene);
@@ -91,6 +97,7 @@ public:
     uint32_t getPrototypeCount() const { return static_cast<uint32_t>(m_prototypes.size()); }
 
     const glm::vec3& getSceneCenter() const { return m_sceneCenter; }
+    float getSceneExtent() const { return m_sceneExtent; }
     float getSurfaceCacheCellSize() const { return m_surfaceCacheCellSize; }
     int32_t getDomeLightEnvTexSlot() const { return m_domeEnvTexSlot; }
 
@@ -133,6 +140,7 @@ private:
     int32_t  m_domeEnvTexSlot          = -1;
 
     glm::vec3 m_sceneCenter{0.0f, 0.0f, 0.0f};
+    float     m_sceneExtent          = 1.0f;
     float     m_surfaceCacheCellSize = 0.075f;
 
     const Scene* m_lastScenePtr          = nullptr;

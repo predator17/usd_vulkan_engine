@@ -320,11 +320,16 @@ bool Application::loadScene(const std::string& filePath) {
         selectSceneCamera(camIdx);
     } else {
         m_activeCameraIndex = -1;
+        const glm::vec3 bMin = m_scene->getMinBounds();
+        const glm::vec3 bMax = m_scene->getMaxBounds();
+        const float boundRadius = glm::length(bMax - bMin) * 0.5f;
         if (m_camera) {
-            m_camera->frameBounds(m_scene->getMinBounds(), m_scene->getMaxBounds(), 45.0f);
+            m_camera->frameBounds(bMin, bMax, 45.0f);
         }
         if (m_renderer) {
-            m_renderer->setCameraLens(45.0f, 0.05f, 500.0f);
+            const float nearClip = std::clamp(boundRadius * 0.01f, 0.0001f, 0.05f);
+            const float farClip  = std::max(boundRadius * 100.0f, 500.0f);
+            m_renderer->setCameraLens(45.0f, nearClip, farClip);
         }
     }
 
@@ -376,9 +381,14 @@ void Application::resetCameraToSceneDefault() {
     if (m_scene && !m_scene->getCameras().empty()) {
         selectSceneCamera(m_activeCameraIndex >= 0 ? m_activeCameraIndex : 0);
     } else if (m_scene && m_scene->isLoaded() && m_camera) {
-        m_camera->frameBounds(m_scene->getMinBounds(), m_scene->getMaxBounds(), 45.0f);
+        const glm::vec3 bMin = m_scene->getMinBounds();
+        const glm::vec3 bMax = m_scene->getMaxBounds();
+        const float boundRadius = glm::length(bMax - bMin) * 0.5f;
+        m_camera->frameBounds(bMin, bMax, 45.0f);
         if (m_renderer) {
-            m_renderer->setCameraLens(45.0f, 0.05f, 500.0f);
+            const float nearClip = std::clamp(boundRadius * 0.01f, 0.0001f, 0.05f);
+            const float farClip  = std::max(boundRadius * 100.0f, 500.0f);
+            m_renderer->setCameraLens(45.0f, nearClip, farClip);
             m_renderer->resetTemporalHistory();
         }
     } else if (m_camera) {

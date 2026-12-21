@@ -13,6 +13,7 @@ layout(location = 4) in vec3 inVertColor;
 layout(location = 5) in vec4 inCurrClip;
 layout(location = 6) in vec4 inPrevClip;
 layout(location = 7) in flat uint inMaterialId;
+layout(location = 8) in flat float inDetSign;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     GpuFrameUniforms ubo;
@@ -36,15 +37,26 @@ void main() {
     uint matIdx   = min(inMaterialId, matCount - 1u);
     GpuOpenPBRMaterial mat = materials[matIdx];
 
-    // Geometric normal (flip for backfaces so thin surfaces shade properly)
-    vec3 geoN = normalize(inWorldNormal);
-    if (!gl_FrontFacing) {
+    // Geometric normal: flip for true backfaces (accounting for mirrored/negative-det instance transforms
+    // where screen-space winding reverses even though normalMat already points outward)
+    float nLen = length(inWorldNormal);
+    vec3 geoN = (nLen > 1e-6) ? (inWorldNormal / nLen) : vec3(0.0, 1.0, 0.0);
+    bool isFront = (inDetSign >= 0.0) ? gl_FrontFacing : !gl_FrontFacing;
+    if (!isFront) {
         geoN = -geoN;
     }
 
-    vec3 T = normalize(inWorldTangent.xyz - geoN * dot(geoN, inWorldTangent.xyz));
-    float handedness = (inWorldTangent.w >= 0.0) ? 1.0 : -1.0;
-    vec3 B = normalize(cross(geoN, T) * handedness);
+    vec3 orthoT = inWorldTangent.xyz - geoN * dot(geoN, inWorldTangent.xyz);
+    float orthoLen = length(orthoT);
+    vec3 T;
+    vec3 B;
+    if (orthoLen > 1e-5) {
+        T = orthoT / orthoLen;
+        float handedness = ((inWorldTangent.w >= 0.0) ? 1.0 : -1.0) * inDetSign;
+        B = normalize(cross(geoN, T) * handedness);
+    } else {
+        openpbrBuildONB(geoN, T, B);
+    }
     vec3 N = geoN;
 
     // Optional alpha cutout

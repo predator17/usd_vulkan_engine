@@ -32,6 +32,7 @@ layout(location = 4) out vec3 outVertColor;
 layout(location = 5) out vec4 outCurrClip;
 layout(location = 6) out vec4 outPrevClip;
 layout(location = 7) out flat uint outMaterialId;
+layout(location = 8) out flat float outDetSign;
 
 void main() {
     GpuInstanceData inst = instances[push.instanceId];
@@ -40,15 +41,25 @@ void main() {
     vec4 prevWorldPos = inst.prevModel * vec4(inPosU.xyz, 1.0);
 
     mat3 model3 = mat3(inst.model);
+    float detSign = (determinant(model3) < 0.0) ? -1.0 : 1.0;
     mat3 normalMat = transpose(inverse(model3));
 
-    vec3 worldN = normalize(normalMat * inNormalV.xyz);
+    vec3 rawN = normalMat * inNormalV.xyz;
+    float nLen = length(rawN);
+    vec3 worldN = (nLen > 1e-6) ? (rawN / nLen) : vec3(0.0, 1.0, 0.0);
     vec3 worldT = model3 * inTangent.xyz;
     float tLen = length(worldT);
     if (tLen > 1e-5) {
         worldT /= tLen;
         // Re-orthogonalize tangent against normal
-        worldT = normalize(worldT - worldN * dot(worldN, worldT));
+        vec3 orthoT = worldT - worldN * dot(worldN, worldT);
+        float orthoLen = length(orthoT);
+        if (orthoLen > 1e-5) {
+            worldT = orthoT / orthoLen;
+        } else {
+            vec3 tmpB;
+            openpbrBuildONB(worldN, worldT, tmpB);
+        }
     } else {
         vec3 tmpB;
         openpbrBuildONB(worldN, worldT, tmpB);
@@ -66,4 +77,5 @@ void main() {
     outCurrClip     = currClip;
     outPrevClip     = prevClip;
     outMaterialId   = push.materialId;
+    outDetSign      = detSign;
 }

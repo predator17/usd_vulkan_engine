@@ -232,6 +232,9 @@ void Renderer::setScene(const Scene* scene) {
     m_sceneDirty = true;
     m_wireframeSceneDirty = true;
     m_hasPrevViewProj = false;
+    if (m_sceneBridge) {
+        m_sceneBridge->invalidate();
+    }
     if (m_giPipeline) {
         m_giPipeline->resetTemporalHistory();
         m_giPipeline->requestClearSurfaceCache();
@@ -345,10 +348,10 @@ void Renderer::resetTemporalHistory() {
 
 void Renderer::setCameraLens(float fovYDegrees, float nearClip, float farClip) {
     const float clampedFov = std::clamp(fovYDegrees, 10.0f, 150.0f);
-    const float clampedNear = std::max(nearClip, 0.005f);
+    const float clampedNear = std::max(nearClip, 1e-4f);
     const float clampedFar = std::max(farClip, clampedNear + 1.0f);
     if (std::abs(m_cameraFovY - clampedFov) > 1e-3f ||
-        std::abs(m_cameraNearClip - clampedNear) > 1e-4f ||
+        std::abs(m_cameraNearClip - clampedNear) > 1e-5f ||
         std::abs(m_cameraFarClip - clampedFar) > 1e-2f) {
         m_cameraFovY = clampedFov;
         m_cameraNearClip = clampedNear;
@@ -454,11 +457,18 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D extent, flo
         ubo.counts = glm::uvec4(0u, 0u, 0u, 0u);
     }
 
+    float effectiveNormalBias = std::clamp(m_giSettings.normalBias, 0.0005f, 0.05f);
+    if (m_sceneBridge && m_sceneBridge->getSceneExtent() < 0.5f) {
+        effectiveNormalBias = std::min(
+            effectiveNormalBias,
+            std::max(m_sceneBridge->getSceneExtent() * 0.002f, 1e-5f));
+    }
+
     ubo.giParams0 = glm::vec4(
         std::clamp(m_giSettings.giIntensity, 0.0f, 8.0f),
         std::clamp(m_giSettings.maxTraceDistance, 1.0f, 500.0f),
         std::clamp(m_giSettings.temporalBlendAlpha, 0.01f, 1.0f),
-        std::clamp(m_giSettings.normalBias, 0.0005f, 0.05f)
+        effectiveNormalBias
     );
     ubo.giParams1 = glm::vec4(
         std::clamp(m_giSettings.exposure, 0.05f, 16.0f),

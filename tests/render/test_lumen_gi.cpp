@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -564,5 +565,164 @@ TEST_CASE("Lumen GI Non-RT Fallback: Clean SSGI + analytical OpenPBR with zero v
                 full.mean.r, full.mean.g, full.mean.b, full.meanLuminance, full.nonFiniteCount);
     REQUIRE(full.nonFiniteCount == 0);
     REQUIRE(full.meanLuminance > 0.03f);
+    REQUIRE(h.context.getValidationErrorCount() == 0);
+}
+
+// ============================================================================
+// Test 6: Outward Front Normals, Negative-Scale Winding, UsdSkel Normals & USDZ Textures
+// ============================================================================
+
+TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdSkel normals & USDZ textures", "[lumen_gi][normals][regression]") {
+    HeadlessHarness h;
+    REQUIRE(h.init(/*forceDisableRT=*/false));
+
+    // --- Part A: Closed sphere outward normal directions (catches Y-flip / frontFace / winding bugs) ---
+    {
+        Scene scene;
+        REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Normals);
+        h.applySceneCamera(scene, 0);
+        h.renderFrames(4, 0.0f);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrNormals;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrNormals));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+        // DiffuseSphere sits at (0.35, 0.86, 0.25) with radius 0.26
+        auto decodeN = [](const glm::vec3& rgb) { return rgb * 2.0f - glm::vec3(1.0f); };
+        const glm::vec3 nFront = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 0.86f, 0.51f), 4).mean);
+        const glm::vec3 nTop   = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 1.09f, 0.35f), 4).mean);
+        const glm::vec3 nRight = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.58f, 0.86f, 0.35f), 4).mean);
+        const glm::vec3 nLeft  = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.12f, 0.86f, 0.35f), 4).mean);
+        const glm::vec3 nBot   = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 0.63f, 0.35f), 4).mean);
+
+        SPDLOG_INFO("Normals Regression Sphere: front=({:.2f},{:.2f},{:.2f}) top=({:.2f},{:.2f},{:.2f}) right=({:.2f},{:.2f},{:.2f}) left=({:.2f},{:.2f},{:.2f})",
+                    nFront.x, nFront.y, nFront.z, nTop.x, nTop.y, nTop.z,
+                    nRight.x, nRight.y, nRight.z, nLeft.x, nLeft.y, nLeft.z);
+
+        CHECK(nFront.z > 0.85f);
+        CHECK(nTop.y   > 0.55f);
+        CHECK(nRight.x > 0.55f);
+        CHECK(nLeft.x  < -0.55f);
+        CHECK(nBot.y   < -0.55f);
+    }
+
+    // --- Part B: Negative-determinant mirrored closed cube must still output outward +Z front normal ---
+    {
+        const std::filesystem::path tmpUsda = getScreenshotDir() / "test_mirrored_box.usda";
+        {
+            std::ofstream ofs(tmpUsda);
+            ofs << "#usda 1.0\n"
+                   "(\n"
+                   "    defaultPrim = \"World\"\n"
+                   "    metersPerUnit = 1.0\n"
+                   "    upAxis = \"Y\"\n"
+                   ")\n"
+                   "def Xform \"World\" {\n"
+                   "    def Mesh \"MirroredBox\" {\n"
+                   "        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, 20,21,22,23]\n"
+                   "        point3f[] points = [(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1), (1,-1,-1),(-1,-1,-1),(-1,1,-1),(1,1,-1), (-1,1,1),(1,1,1),(1,1,-1),(-1,1,-1), (-1,-1,-1),(1,-1,-1),(1,-1,1),(-1,-1,1), (1,-1,1),(1,-1,-1),(1,1,-1),(1,1,1), (-1,-1,-1),(-1,-1,1),(-1,1,1),(-1,1,-1)]\n"
+                   "        normal3f[] normals = [(0,0,1),(0,0,1),(0,0,1),(0,0,1), (0,0,-1),(0,0,-1),(0,0,-1),(0,0,-1), (0,1,0),(0,1,0),(0,1,0),(0,1,0), (0,-1,0),(0,-1,0),(0,-1,0),(0,-1,0), (1,0,0),(1,0,0),(1,0,0),(1,0,0), (-1,0,0),(-1,0,0),(-1,0,0),(-1,0,0)] (interpolation = \"vertex\")\n"
+                   "        float3 xformOp:scale = (-1, 1, 1)\n"
+                   "        uniform token[] xformOpOrder = [\"xformOp:scale\"]\n"
+                   "    }\n"
+                   "}\n";
+        }
+
+        Scene scene;
+        REQUIRE(scene.load(tmpUsda.string()));
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Normals);
+        h.camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        h.camera.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+        h.camera.setPosition(glm::vec3(0.0f, 0.0f, 4.0f));
+        h.activeFovY = 45.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+        h.renderFrames(4, 0.0f);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrNormals;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrNormals));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const glm::vec3 nFront = sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.0f, 0.0f, 1.0f), 10).mean * 2.0f - glm::vec3(1.0f);
+        SPDLOG_INFO("Normals Regression MirroredBox front=({:.3f},{:.3f},{:.3f})", nFront.x, nFront.y, nFront.z);
+        CHECK(nFront.z > 0.95f);
+
+        std::error_code ec;
+        std::filesystem::remove(tmpUsda, ec);
+    }
+
+    // --- Part C: UsdSkel primvars:normals skinning & USDZ embedded texture loading ---
+    const std::filesystem::path brainstemPath =
+        std::filesystem::path(TEST_DATA_DIR) / "external/usd-wg-assets/test_assets/USDZ/BrainStem/BrainStem.usdz";
+    if (std::filesystem::exists(brainstemPath)) {
+        Scene scene;
+        REQUIRE(scene.load(brainstemPath.string()));
+        size_t alignedTris = 0;
+        size_t totalTris   = 0;
+        for (const auto& mesh : scene.getMeshes()) {
+            const auto& v = mesh.vertices;
+            const auto& n = mesh.normals;
+            const auto& idx = mesh.indices;
+            for (size_t t = 0; t + 2 < idx.size(); t += 3) {
+                const uint32_t i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+                if (i0 >= v.size() || i1 >= v.size() || i2 >= v.size()) continue;
+                const glm::vec3 faceN = glm::cross(v[i1] - v[i0], v[i2] - v[i0]);
+                if (glm::dot(faceN, faceN) < 1e-12f) continue;
+                const glm::vec3 avgN = n[i0] + n[i1] + n[i2];
+                ++totalTris;
+                if (glm::dot(faceN, avgN) > 0.0f) {
+                    ++alignedTris;
+                }
+            }
+        }
+        REQUIRE(totalTris > 1000u);
+        const double alignRatio = static_cast<double>(alignedTris) / static_cast<double>(totalTris);
+        SPDLOG_INFO("BrainStem Skinned Normal Alignment: {}/{} ({:.2f}%)", alignedTris, totalTris, alignRatio * 100.0);
+        CHECK(alignRatio > 0.97);
+    }
+
+    const std::filesystem::path cesiumPath =
+        std::filesystem::path(TEST_DATA_DIR) / "external/usd-wg-assets/test_assets/USDZ/CesiumMan/CesiumMan.usdz";
+    if (std::filesystem::exists(cesiumPath)) {
+        Scene scene;
+        REQUIRE(scene.load(cesiumPath.string()));
+        REQUIRE(scene.getMaterialCount() >= 1u);
+        REQUIRE_FALSE(scene.getMaterials()[0].baseColorTexture.empty());
+        REQUIRE(scene.findEmbeddedAsset(scene.getMaterials()[0].baseColorTexture) != nullptr);
+
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+        h.applySceneCamera(scene, 0);
+        h.renderFrames(4, 0.0f);
+
+        const usd_vk::LumenGIStats stats = h.renderer.getGIStats();
+        CHECK(stats.textureCount >= 5u); // 4 defaults + embedded CesiumMan_img0.jpg
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrAlbedo;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAlbedo));
+        // Count pixels showing chromatic texture detail (green/blue Cesium stripes & logo, not flat grey)
+        uint32_t chromaticPixels = 0;
+        uint32_t brightPixels    = 0;
+        for (size_t i = 0; i + 3 < hdrAlbedo.size(); i += 4) {
+            const float r = hdrAlbedo[i + 0];
+            const float g = hdrAlbedo[i + 1];
+            const float b = hdrAlbedo[i + 2];
+            const float maxC = std::max({r, g, b});
+            const float minC = std::min({r, g, b});
+            if (maxC > 0.5f) ++brightPixels;
+            if (maxC - minC > 0.15f) ++chromaticPixels;
+        }
+        SPDLOG_INFO("CesiumMan USDZ Albedo Texture: brightPx={} chromaticPx={}", brightPixels, chromaticPixels);
+        CHECK(brightPixels > 5000u);
+        CHECK(chromaticPixels > 1500u);
+    }
+
     REQUIRE(h.context.getValidationErrorCount() == 0);
 }

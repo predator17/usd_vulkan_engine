@@ -101,6 +101,9 @@ void main() {
     vec3 N    = normalize(nRough.xyz);
     vec3 geoN = octDecodeNormal(motGeo.zw);
     vec3 V    = normalize(ubo.cameraPosTime.xyz - P);
+    if (dot(geoN, V) < 0.0) {
+        geoN = -geoN;
+    }
     if (dot(N, V) < 0.0) {
         N = -N;
     }
@@ -126,7 +129,7 @@ void main() {
 
     // Screen-Space SSGI diffuse bounce + analytical hemisphere/Dome sky fallback
     vec3 ssgiIrrad = vec3(0.0);
-    vec3 rayOrig = P + geoN * 0.01;
+    vec3 rayOrig = P + geoN * max(ubo.giParams0.w, 1e-5);
     const int kRays = 2;
     for (int r = 0; r < kRays; ++r) {
         vec3 L = sampleCosineHemisphere(nextFloat2(rng), N);

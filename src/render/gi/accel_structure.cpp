@@ -65,9 +65,10 @@ bool AccelStructureManager::initialize(VulkanContext& context, bool enableRT) {
         return false;
     }
 
-    m_device      = context.getDevice();
-    m_initialized = true;
-    m_rtActive    = false;
+    m_device                 = context.getDevice();
+    m_initialized            = true;
+    m_rtActive               = false;
+    m_loggedInitialBlasBuild = false;
 
     if (!enableRT || !context.supportsRayTracing() || !context.supportsBufferDeviceAddress()) {
         SPDLOG_INFO("AccelStructureManager: Running in non-RT mode (enableRT={}, hwRT={})",
@@ -136,10 +137,11 @@ void AccelStructureManager::cleanup(VulkanContext& context) {
     m_instanceBuffer.cleanup(context);
     m_scratchBuffer.cleanup(context);
 
-    m_dispatch    = DispatchTable{};
-    m_device      = vk::Device();
-    m_rtActive    = false;
-    m_initialized = false;
+    m_dispatch               = DispatchTable{};
+    m_device                 = vk::Device();
+    m_rtActive               = false;
+    m_loggedInitialBlasBuild = false;
+    m_initialized            = false;
 }
 
 bool AccelStructureManager::ensureScratchBuffer(VulkanContext& context,
@@ -362,7 +364,12 @@ bool AccelStructureManager::buildAllBLAS(
         return false;
     }
 
-    SPDLOG_INFO("AccelStructureManager: Built {} BLASes cleanly", builds.size());
+    if (!m_loggedInitialBlasBuild) {
+        SPDLOG_INFO("AccelStructureManager: Built {} BLASes cleanly", builds.size());
+        m_loggedInitialBlasBuild = true;
+    } else {
+        SPDLOG_DEBUG("AccelStructureManager: Rebuilt {} BLASes", builds.size());
+    }
     return true;
 }
 

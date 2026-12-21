@@ -133,9 +133,11 @@ void main() {
 
         // Shoot 1 world-space discovery ray to immediately register off-screen geometry (e.g. sunlit entry floor)
         vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
-        vec3 rayOrig = wpDepth.xyz + geoN * max(ubo.giParams0.w, 0.003);
+        float bias = max(ubo.giParams0.w, 1e-5);
+        float tMin = max(bias * 0.5, 1e-5);
+        vec3 rayOrig = wpDepth.xyz + geoN * bias;
         HitSurface hit;
-        if (traceClosestHit(rayOrig, rayDir, 0.002, ubo.giParams0.y, true, hit)) {
+        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, hit)) {
             vec3 hitDiffAlb = hit.albedo * (1.0 - hit.metalness);
             registerSurfaceCell(hit.worldPos, hit.geoNormal, hitDiffAlb, hit.emissive, hit.roughness, hit.materialIndex, frameIdx);
         }
@@ -180,13 +182,14 @@ void main() {
     // 2. Multi-bounce indirect lighting (4 cosine-weighted hemisphere RT rays reading previous-frame cache!)
     const int kBounceRays = 4;
     vec3 bounceAccum = vec3(0.0);
-    float bias = max(ubo.giParams0.w, 0.003);
+    float bias = max(ubo.giParams0.w, 1e-5);
+    float tMin = max(bias * 0.5, 1e-5);
     vec3 rayOrig = worldPos + geoN * bias;
 
     for (int r = 0; r < kBounceRays; ++r) {
         vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
         HitSurface hit;
-        if (traceClosestHit(rayOrig, rayDir, 0.002, ubo.giParams0.y, true, hit)) {
+        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, hit)) {
             vec4 prevHitCache = lookupPrevCacheTotal(hit.worldPos, hit.geoNormal);
             vec3 hitDiffAlb = hit.albedo * (1.0 - hit.metalness);
             if (prevHitCache.a > 0.5) {

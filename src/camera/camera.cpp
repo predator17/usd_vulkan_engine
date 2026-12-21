@@ -31,7 +31,7 @@ void Camera::setPosition(const glm::vec3& pos) {
     m_position = pos;
     const glm::vec3 offset = m_position - m_target;
     const float len = glm::length(offset);
-    if (len > 1e-4f) {
+    if (len > 1e-6f) {
         m_radius = std::clamp(len, kMinRadius, kMaxRadius);
         m_azimuth = std::atan2(offset.x, offset.z);
         m_elevation = std::clamp(
@@ -87,7 +87,7 @@ void Camera::frameBounds(const glm::vec3& minBounds, const glm::vec3& maxBounds,
     const glm::vec3 extent = maxBounds - minBounds;
     const float boundRadius = glm::length(extent) * 0.5f;
     m_target = (minBounds + maxBounds) * 0.5f;
-    if (boundRadius > 1e-4f) {
+    if (boundRadius > 1e-6f) {
         const float halfFovRad = glm::radians(std::clamp(fov, 10.0f, 150.0f)) * 0.5f;
         const float dist = (boundRadius / std::sin(halfFovRad)) * 1.25f;
         m_radius = std::clamp(dist, kMinRadius, kMaxRadius);

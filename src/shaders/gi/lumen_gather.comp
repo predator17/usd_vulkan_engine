@@ -155,6 +155,9 @@ void main() {
     vec3 N    = normalize(nRough.xyz);
     vec3 geoN = octDecodeNormal(motGeo.zw);
     vec3 V    = normalize(ubo.cameraPosTime.xyz - P);
+    if (dot(geoN, V) < 0.0) {
+        geoN = -geoN;
+    }
     if (dot(N, V) < 0.0) {
         N = -N;
     }
@@ -239,7 +242,8 @@ void main() {
     // 3. Lumen GI Pass: Hybrid Screen-Space Hi-Z + Hardware RT Diffuse Gather
     //    Stores DEMODULATED incoming irradiance E_indirect (preserves crisp textures!)
     // ------------------------------------------------------------------------
-    float bias    = max(ubo.giParams0.w, 0.003);
+    float bias    = max(ubo.giParams0.w, 1e-5);
+    float tMin    = max(bias * 0.5, 1e-5);
     float maxDist = max(ubo.giParams0.y, 1.0);
     vec3  rayOrig = P + geoN * bias;
 
@@ -265,7 +269,7 @@ void main() {
             bool ssHit = traceScreenSpaceHiZ(rayOrig, Ldiff, maxDist, rayRad);
             if (!ssHit) {
                 HitSurface hit;
-                if (traceClosestHit(rayOrig, Ldiff, 0.002, maxDist, true, hit)) {
+                if (traceClosestHit(rayOrig, Ldiff, tMin, maxDist, true, hit)) {
                     rayRad = shadeHardwareHit(hit, rng);
                 } else {
                     rayRad = evalEnvironmentRadiance(Ldiff);
@@ -337,7 +341,7 @@ void main() {
 
             vec3 reflRad = vec3(0.0);
             HitSurface hit;
-            if (traceClosestHit(rayOrig, Lspec, 0.002, maxDist, true, hit)) {
+            if (traceClosestHit(rayOrig, Lspec, tMin, maxDist, true, hit)) {
                 reflRad = shadeHardwareHit(hit, rng);
                 // Smooth mirror chrome reflects crisp direct+env of hit surfaces too
                 if (specRough < 0.15 && hit.metalness > 0.5) {
@@ -365,7 +369,7 @@ void main() {
             float G1L   = openpbrGgxG1(Lloc, coatAlpha);
             vec3 coatRad = vec3(0.0);
             HitSurface hit;
-            if (traceClosestHit(rayOrig, Lcoat, 0.002, maxDist, true, hit)) {
+            if (traceClosestHit(rayOrig, Lcoat, tMin, maxDist, true, hit)) {
                 coatRad = shadeHardwareHit(hit, rng);
             } else {
                 coatRad = evalEnvironmentRadiance(Lcoat);
@@ -399,7 +403,7 @@ void main() {
 
         vec3 transRad = vec3(0.0);
         HitSurface innerHit;
-        if (traceClosestHit(tOrig, refractDir, 0.002, maxDist, false, innerHit)) {
+        if (traceClosestHit(tOrig, refractDir, tMin, maxDist, false, innerHit)) {
             if (!thinWalled && !innerHit.frontFace) {
                 // Exiting solid glass back-face -> second Snell refraction into background!
                 vec3 backN = -innerHit.shadingNormal;
@@ -411,7 +415,7 @@ void main() {
                 }
                 vec3 exitOrig = innerHit.worldPos + innerHit.geoNormal * bias;
                 HitSurface bgHit;
-                if (traceClosestHit(exitOrig, exitDir, 0.002, maxDist, true, bgHit)) {
+                if (traceClosestHit(exitOrig, exitDir, tMin, maxDist, true, bgHit)) {
                     transRad = shadeHardwareHit(bgHit, rng);
                 } else {
                     transRad = evalEnvironmentRadiance(exitDir);

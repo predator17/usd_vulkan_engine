@@ -121,6 +121,9 @@ bool traceClosestHit(vec3 origin, vec3 dir, float tMin, float tMax, bool flipBac
         hit.geoNormal     = -hit.geoNormal;
         hit.shadingNormal = -hit.shadingNormal;
     }
+    if (dot(hit.shadingNormal, hit.geoNormal) < 0.0) {
+        hit.shadingNormal = -hit.shadingNormal;
+    }
 
     hit.uv = uv;
     uint matCount = max(ubo.counts.y, 1u);
@@ -191,7 +194,8 @@ vec3 evalEnvironmentRadiance(vec3 dir) {
 vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout uint rng) {
     vec3 irrad = vec3(0.0);
     uint lightCount = ubo.counts.x;
-    float bias = max(ubo.giParams0.w, 0.002);
+    float bias = max(ubo.giParams0.w, 1e-5);
+    float tMin = max(bias * 0.5, 1e-5);
     vec3 rayOrig = worldPos + geoN * bias;
 
     for (uint i = 0u; i < lightCount; ++i) {
@@ -215,7 +219,7 @@ vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout ui
             }
             bool visible = true;
 #if GI_USE_RAY_QUERY
-            visible = traceShadowRay(rayOrig, L, 0.002, ubo.giParams0.y);
+            visible = traceShadowRay(rayOrig, L, tMin, ubo.giParams0.y);
 #endif
             if (visible) {
                 irrad += lightColor * effInt * NdotL;
@@ -236,7 +240,7 @@ vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout ui
             }
             bool visible = true;
 #if GI_USE_RAY_QUERY
-            visible = traceShadowRay(rayOrig, L, 0.002, max(dist - 0.01, 0.003));
+            visible = traceShadowRay(rayOrig, L, tMin, max(dist - bias * 2.5, tMin + 1e-5));
 #endif
             if (visible) {
                 float area = max(l.extra.z, 1e-4);
@@ -255,7 +259,7 @@ vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout ui
             }
             bool visible = true;
 #if GI_USE_RAY_QUERY
-            visible = traceShadowRay(rayOrig, L, 0.002, max(distC - radius - 0.005, 0.003));
+            visible = traceShadowRay(rayOrig, L, tMin, max(distC - radius - bias * 1.5, tMin + 1e-5));
 #endif
             if (visible) {
                 float area = (l.extra.x > 0.5) ? 1.0 : (OPENPBR_PI * radius * radius);
@@ -281,7 +285,7 @@ vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout ui
             }
             bool visible = true;
 #if GI_USE_RAY_QUERY
-            visible = traceShadowRay(rayOrig, L, 0.002, max(dist - 0.01, 0.003));
+            visible = traceShadowRay(rayOrig, L, tMin, max(dist - bias * 2.5, tMin + 1e-5));
 #endif
             if (visible) {
                 float area = (l.extra.x > 0.5) ? 1.0 : max(l.extra.z, 1e-4);
@@ -300,7 +304,8 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
 {
     vec3 Lo = vec3(0.0);
     uint lightCount = ubo.counts.x;
-    float bias = max(ubo.giParams0.w, 0.002);
+    float bias = max(ubo.giParams0.w, 1e-5);
+    float tMin = max(bias * 0.5, 1e-5);
     vec3 rayOrig = worldPos + geoN * bias;
 
     for (uint i = 0u; i < lightCount; ++i) {
@@ -335,7 +340,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
             bool visible = true;
 #if GI_USE_RAY_QUERY
             if (useShadows) {
-                visible = traceShadowRay(rayOrig, L, 0.002, ubo.giParams0.y);
+                visible = traceShadowRay(rayOrig, L, tMin, ubo.giParams0.y);
             }
 #endif
             if (visible) {
@@ -371,7 +376,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                 bool visible = true;
 #if GI_USE_RAY_QUERY
                 if (useShadows) {
-                    visible = traceShadowRay(rayOrig, L, 0.002, max(dist - 0.01, 0.003));
+                    visible = traceShadowRay(rayOrig, L, tMin, max(dist - bias * 2.5, tMin + 1e-5));
                 }
 #endif
                 if (visible) {
@@ -404,7 +409,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
             bool visible = true;
 #if GI_USE_RAY_QUERY
             if (useShadows) {
-                visible = traceShadowRay(rayOrig, L, 0.002, max(dist - 0.01, 0.003));
+                visible = traceShadowRay(rayOrig, L, tMin, max(dist - bias * 2.5, tMin + 1e-5));
             }
 #endif
             if (visible) {
@@ -433,7 +438,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
             bool visible = true;
 #if GI_USE_RAY_QUERY
             if (useShadows) {
-                visible = traceShadowRay(rayOrig, L, 0.002, max(dist - 0.01, 0.003));
+                visible = traceShadowRay(rayOrig, L, tMin, max(dist - bias * 2.5, tMin + 1e-5));
             }
 #endif
             if (visible) {

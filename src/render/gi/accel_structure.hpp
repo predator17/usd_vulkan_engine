@@ -105,8 +105,9 @@ private:
     VulkanBuffer                     m_instanceBuffer;
     VulkanBuffer                     m_scratchBuffer;
 
-    bool m_initialized = false;
-    bool m_rtActive    = false;
+    bool m_initialized            = false;
+    bool m_rtActive               = false;
+    bool m_loggedInitialBlasBuild = false;
 };
 
 } // namespace usd_vk

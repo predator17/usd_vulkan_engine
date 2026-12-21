@@ -45,7 +45,7 @@ public:
     void pan(float deltaX, float deltaY);
 
 private:
-    static constexpr float kMinRadius = 0.1f;
+    static constexpr float kMinRadius = 0.0005f;
     static constexpr float kMaxRadius = 5000.0f;
 
     void updatePosition();

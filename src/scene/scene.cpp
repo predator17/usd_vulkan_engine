@@ -11,6 +11,9 @@
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/usd/ar/asset.h>
+#include <pxr/usd/ar/resolvedPath.h>
+#include <pxr/usd/ar/resolver.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
@@ -23,6 +26,8 @@
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
+#include <pxr/usd/usdGeom/primvar.h>
+#include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdLux/diskLight.h>
@@ -175,6 +180,97 @@ bool isPrimVisibleAndRenderable(const pxr::UsdPrim& prim, pxr::UsdTimeCode timeC
         }
     }
     return true;
+}
+
+void cacheEmbeddedAssetIfNeeded(const std::string& resolvedPath,
+                                std::unordered_map<std::string, std::vector<uint8_t>>& cache) {
+    if (resolvedPath.empty() || cache.find(resolvedPath) != cache.end()) {
+        return;
+    }
+
+    // Only read through OpenUSD ArResolver for packaged assets (e.g. `.usdz[inner/tex.jpg]`)
+    // or non-regular filesystem paths that std::filesystem / stb_image cannot open directly.
+    const bool isPackagePath = (resolvedPath.find('[') != std::string::npos);
+    if (!isPackagePath) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(resolvedPath, ec) && !ec) {
+            return;
+        }
+    }
+
+    auto& resolver = pxr::ArGetResolver();
+    pxr::ArResolvedPath arPath(resolvedPath);
+    std::shared_ptr<pxr::ArAsset> asset = resolver.OpenAsset(arPath);
+    if (!asset) {
+        arPath = resolver.Resolve(resolvedPath);
+        if (!arPath.empty()) {
+            asset = resolver.OpenAsset(arPath);
+        }
+    }
+    if (!asset) {
+        return;
+    }
+
+    const size_t assetSize = asset->GetSize();
+    if (assetSize == 0) {
+        return;
+    }
+
+    std::vector<uint8_t> bytes(assetSize);
+    const size_t bytesRead = asset->Read(bytes.data(), assetSize, 0);
+    if (bytesRead == assetSize) {
+        cache.emplace(resolvedPath, std::move(bytes));
+    }
+}
+
+void cacheMaterialEmbeddedAssets(const UsdMaterialData& mat,
+                                 std::unordered_map<std::string, std::vector<uint8_t>>& cache) {
+    cacheEmbeddedAssetIfNeeded(mat.baseColorTexture, cache);
+    cacheEmbeddedAssetIfNeeded(mat.metallicTexture, cache);
+    cacheEmbeddedAssetIfNeeded(mat.roughnessTexture, cache);
+    cacheEmbeddedAssetIfNeeded(mat.normalTexture, cache);
+    cacheEmbeddedAssetIfNeeded(mat.emissionTexture, cache);
+    cacheEmbeddedAssetIfNeeded(mat.coatRoughnessTexture, cache);
+    cacheEmbeddedAssetIfNeeded(mat.transmissionTexture, cache);
+    cacheEmbeddedAssetIfNeeded(mat.opacityTexture, cache);
+    cacheEmbeddedAssetIfNeeded(mat.occlusionTexture, cache);
+}
+
+bool extractRestVertexNormals(const pxr::UsdGeomMesh& usdMesh,
+                              size_t expectedPointCount,
+                              pxr::VtVec3fArray& outNormals) {
+    outNormals.clear();
+    if (expectedPointCount == 0) {
+        return false;
+    }
+
+    // 1. Check primvars:normals first (standard for glTF/USDZ assets such as BrainStem, CesiumMan, RiggedFigure)
+    const pxr::UsdGeomPrimvarsAPI primvarsAPI(usdMesh);
+    const pxr::UsdGeomPrimvar normalsPv = primvarsAPI.GetPrimvar(pxr::TfToken("normals"));
+    if (normalsPv && normalsPv.HasValue()) {
+        const pxr::TfToken interp = normalsPv.GetInterpolation();
+        if (interp == pxr::UsdGeomTokens->vertex || interp == pxr::UsdGeomTokens->varying) {
+            pxr::VtVec3fArray flattened;
+            if (normalsPv.ComputeFlattened(&flattened, pxr::UsdTimeCode::Default()) &&
+                flattened.size() == expectedPointCount) {
+                outNormals = std::move(flattened);
+                return true;
+            }
+        }
+    }
+
+    // 2. Fallback to legacy UsdGeomPointBased `normals` attribute
+    const pxr::TfToken attrInterp = usdMesh.GetNormalsInterpolation();
+    if (attrInterp == pxr::UsdGeomTokens->vertex || attrInterp == pxr::UsdGeomTokens->varying) {
+        pxr::VtVec3fArray attrNormals;
+        if (usdMesh.GetNormalsAttr().Get(&attrNormals, pxr::UsdTimeCode::Default()) &&
+            attrNormals.size() == expectedPointCount) {
+            outNormals = std::move(attrNormals);
+            return true;
+        }
+    }
+
+    return false;
 }
 
 MeshData buildMeshDataFromPrototype(const Mesh& proto,
@@ -338,6 +434,7 @@ void Scene::clear() {
     m_lights.clear();
     m_cameras.clear();
     m_skeletons.clear();
+    m_embeddedAssets.clear();
 
     if (m_impl) {
         m_impl->clearBindings();
@@ -500,6 +597,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     m_lights.clear();
     m_cameras.clear();
     m_skeletons.clear();
+    m_embeddedAssets.clear();
     m_impl->clearBindings();
 
     const pxr::UsdTimeCode tc(timeCode);
@@ -528,7 +626,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         }
 
         const int32_t newIdx = static_cast<int32_t>(m_materials.size());
-        m_materials.push_back(MaterialExtractor::extract(boundMat, tc));
+        UsdMaterialData matData = MaterialExtractor::extract(boundMat, tc);
+        cacheMaterialEmbeddedAssets(matData, m_embeddedAssets);
+        m_materials.push_back(std::move(matData));
         materialPathToIndex.emplace(matPath, newIdx);
         return {newIdx, matPath};
     };
@@ -703,6 +803,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
         const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
         applyLightWorldTransform(light, worldXf, rawWidth, rawHeight, rawRadius);
+        cacheEmbeddedAssetIfNeeded(light.texturePath, m_embeddedAssets);
 
         const uint32_t lightIdx = static_cast<uint32_t>(m_lights.size());
         m_lights.push_back(std::move(light));
@@ -1026,10 +1127,17 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
             const std::string primPathStr = prim.GetPath().GetString();
             const auto skelMatch = skinnedMeshLookup.find(primPathStr);
-            const bool isSkinned = (skelMatch != skinnedMeshLookup.end());
+            const bool isSkinned = (skelMatch != skinnedMeshLookup.end()) &&
+                                   (skelMatch->second.first < m_impl->skeletonBindings.size());
+
+            // Per OpenUSD UsdSkel specification, ComputeSkinnedPoints/Normals emit vertices
+            // in the bound Skeleton prim's local coordinate space.
+            const pxr::UsdPrim xformPrim =
+                isSkinned ? m_impl->skeletonBindings[skelMatch->second.first].skelQuery.GetPrim()
+                          : prim;
 
             const Mesh& proto = m_prototypes[static_cast<size_t>(protoId)];
-            const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
+            const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(xformPrim));
 
             const uint32_t meshIdx = emitMeshInstance(
                 protoId,
@@ -1045,7 +1153,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 isSkinned
             );
 
-            m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, prim.GetPath()});
+            m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, xformPrim.GetPath()});
 
             if (isSkinned) {
                 Impl::SkinnedMeshBinding smb;
@@ -1055,10 +1163,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 smb.meshPath = prim.GetPath();
                 smb.skinningQuery = skelMatch->second.second;
                 usdMesh.GetPointsAttr().Get(&smb.restPoints, pxr::UsdTimeCode::Default());
-                if (usdMesh.GetNormalsAttr().Get(&smb.restNormals, pxr::UsdTimeCode::Default()) &&
-                    smb.restNormals.size() == smb.restPoints.size()) {
-                    smb.hasRestNormals = true;
-                }
+                smb.hasRestNormals = extractRestVertexNormals(usdMesh, smb.restPoints.size(), smb.restNormals);
                 m_impl->skinnedMeshBindings.push_back(std::move(smb));
             }
             continue;
@@ -1102,6 +1207,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
             }
             proto.setVertices(md.vertices);
 
+            bool normalsUpdated = false;
             if (smb.hasRestNormals) {
                 pxr::VtVec3fArray skinnedNormals = smb.restNormals;
                 if (smb.skinningQuery.ComputeSkinnedNormals(skinXforms, &skinnedNormals, tc)) {
@@ -1115,7 +1221,12 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         }
                     }
                     proto.setNormals(md.normals);
+                    normalsUpdated = true;
                 }
+            }
+            if (!normalsUpdated) {
+                proto.computeNormals();
+                md.normals = proto.getNormals();
             }
             proto.computeTangents();
             md.tangents = proto.getTangents();
@@ -1306,6 +1417,7 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
 
                     if (vertsMoved) {
                         proto.setVertices(md.vertices);
+                        bool normalsUpdated = false;
                         if (smb.hasRestNormals) {
                             pxr::VtVec3fArray skinnedNormals = smb.restNormals;
                             if (smb.skinningQuery.ComputeSkinnedNormals(skinXforms, &skinnedNormals, tc)) {
@@ -1319,7 +1431,12 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
                                     }
                                 }
                                 proto.setNormals(md.normals);
+                                normalsUpdated = true;
                             }
+                        }
+                        if (!normalsUpdated) {
+                            proto.computeNormals();
+                            md.normals = proto.getNormals();
                         }
                         proto.computeTangents();
                         md.tangents = proto.getTangents();
