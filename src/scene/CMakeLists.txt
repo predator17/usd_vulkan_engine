@@ -5,6 +5,7 @@ set(SCENE_SOURCES
 )
 
 set(SCENE_HEADERS
+    light.hpp
     scene.hpp
 )
 

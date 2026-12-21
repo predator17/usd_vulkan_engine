@@ -1,0 +1,126 @@
+#include "player.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+AnimationPlayer::AnimationPlayer(double startTimeCode,
+                                 double endTimeCode,
+                                 double timeCodesPerSecond) {
+    setTimeCodeRange(startTimeCode, endTimeCode, timeCodesPerSecond);
+}
+
+void AnimationPlayer::setTimeCodeRange(double startTimeCode,
+                                       double endTimeCode,
+                                       double timeCodesPerSecond) {
+    if (endTimeCode < startTimeCode) {
+        std::swap(startTimeCode, endTimeCode);
+    }
+    m_startTimeCode = startTimeCode;
+    m_endTimeCode = endTimeCode;
+    setTimeCodesPerSecond(timeCodesPerSecond);
+    m_currentTimeCode = std::clamp(m_currentTimeCode, m_startTimeCode, m_endTimeCode);
+}
+
+void AnimationPlayer::setTimeCodesPerSecond(double timeCodesPerSecond) {
+    m_timeCodesPerSecond = (timeCodesPerSecond > 0.0) ? timeCodesPerSecond : 24.0;
+}
+
+void AnimationPlayer::play() {
+    m_playing = true;
+}
+
+void AnimationPlayer::pause() {
+    m_playing = false;
+}
+
+void AnimationPlayer::stop() {
+    m_playing = false;
+    m_currentTimeCode = m_startTimeCode;
+}
+
+void AnimationPlayer::togglePlayback() {
+    m_playing = !m_playing;
+}
+
+void AnimationPlayer::setSpeed(double speed) {
+    m_speed = std::clamp(speed, -10.0, 10.0);
+}
+
+void AnimationPlayer::seekTimeCode(double timeCode) {
+    m_currentTimeCode = std::clamp(timeCode, m_startTimeCode, m_endTimeCode);
+}
+
+void AnimationPlayer::seekSeconds(double seconds) {
+    seekTimeCode(secondsToTimeCode(seconds));
+}
+
+void AnimationPlayer::seekNormalized(double t) {
+    const double clamped = std::clamp(t, 0.0, 1.0);
+    m_currentTimeCode = m_startTimeCode + clamped * (m_endTimeCode - m_startTimeCode);
+}
+
+void AnimationPlayer::stepFrames(int deltaFrames) {
+    const double target = m_currentTimeCode + static_cast<double>(deltaFrames);
+    const double span = m_endTimeCode - m_startTimeCode;
+    if (m_loop && span > 0.0) {
+        double wrapped = std::fmod(target - m_startTimeCode, span);
+        if (wrapped < 0.0) {
+            wrapped += span;
+        }
+        m_currentTimeCode = m_startTimeCode + wrapped;
+    } else {
+        m_currentTimeCode = std::clamp(target, m_startTimeCode, m_endTimeCode);
+    }
+}
+
+double AnimationPlayer::update(double deltaSeconds) {
+    if (!m_playing || deltaSeconds <= 0.0 || !hasAnimation()) {
+        return m_currentTimeCode;
+    }
+
+    const double span = m_endTimeCode - m_startTimeCode;
+    m_currentTimeCode += deltaSeconds * m_timeCodesPerSecond * m_speed;
+
+    if (m_currentTimeCode > m_endTimeCode) {
+        if (m_loop) {
+            const double offset = std::fmod(m_currentTimeCode - m_startTimeCode, span);
+            m_currentTimeCode = m_startTimeCode + offset;
+        } else {
+            m_currentTimeCode = m_endTimeCode;
+            m_playing = false;
+        }
+    } else if (m_currentTimeCode < m_startTimeCode) {
+        if (m_loop) {
+            double offset = std::fmod(m_currentTimeCode - m_startTimeCode, span);
+            if (offset < 0.0) {
+                offset += span;
+            }
+            m_currentTimeCode = m_startTimeCode + offset;
+        } else {
+            m_currentTimeCode = m_startTimeCode;
+            m_playing = false;
+        }
+    }
+
+    return m_currentTimeCode;
+}
+
+double AnimationPlayer::getDurationSeconds() const {
+    return (m_endTimeCode - m_startTimeCode) / m_timeCodesPerSecond;
+}
+
+double AnimationPlayer::getNormalizedProgress() const {
+    const double span = m_endTimeCode - m_startTimeCode;
+    if (span <= 0.0) {
+        return 0.0;
+    }
+    return std::clamp((m_currentTimeCode - m_startTimeCode) / span, 0.0, 1.0);
+}
+
+double AnimationPlayer::timeCodeToSeconds(double timeCode) const {
+    return timeCode / m_timeCodesPerSecond;
+}
+
+double AnimationPlayer::secondsToTimeCode(double seconds) const {
+    return seconds * m_timeCodesPerSecond;
+}

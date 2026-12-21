@@ -5,11 +5,16 @@
 set(USD_SOURCES
     stage.cpp
     mesh.cpp
+    material_extractor.cpp
+    mesh_extractor.cpp
 )
 
 set(USD_HEADERS
     stage.hpp
     mesh.hpp
+    usd_material_data.hpp
+    material_extractor.hpp
+    mesh_extractor.hpp
 )
 
 add_library(usd_vk_usd ${USD_SOURCES} ${USD_HEADERS})
@@ -42,6 +47,8 @@ endforeach()
 
 if(_ALL_USD_TARGETS_FOUND)
     target_compile_definitions(usd_vk_usd PUBLIC USD_ENABLED=1)
+    # Silence GCC 15 backward_warning.h from OpenUSD's internal <ext/hash_set>/<ext/hash_map>
+    target_compile_options(usd_vk_usd PUBLIC -Wno-deprecated)
     if(DEFINED PXR_INCLUDE_DIRS)
         target_include_directories(usd_vk_usd SYSTEM PUBLIC ${PXR_INCLUDE_DIRS})
     endif()
