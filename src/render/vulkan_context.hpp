@@ -17,6 +17,8 @@ namespace usd_vk {
 struct VulkanQueueFamilyIndices {
     std::optional<uint32_t> graphicsFamily;
     std::optional<uint32_t> presentFamily;
+    std::optional<uint32_t> computeFamily;
+    bool hasDedicatedCompute = false;
 
     bool isComplete() const {
         return graphicsFamily.has_value() && presentFamily.has_value();
@@ -46,6 +48,10 @@ public:
     bool supportsDynamicRendering() const { return m_supportsDynamicRendering; }
     bool supportsBufferDeviceAddress() const { return m_supportsBufferDeviceAddress; }
     bool supportsFillModeNonSolid() const { return m_supportsFillModeNonSolid; }
+    bool supportsDrawIndirectCount() const { return m_supportsDrawIndirectCount; }
+    bool supportsMultiDrawIndirect() const { return m_supportsMultiDrawIndirect; }
+    bool supportsDrawIndirectFirstInstance() const { return m_supportsDrawIndirectFirstInstance; }
+    bool supportsTimelineSemaphore() const { return m_supportsTimelineSemaphore; }
     bool isValidationEnabled() const { return m_validationEnabled; }
 
     uint32_t getValidationErrorCount() const;
@@ -60,12 +66,20 @@ public:
     vk::SurfaceKHR getSurface() const { return m_surface; }
     vk::Queue getGraphicsQueue() const { return m_graphicsQueue; }
     vk::Queue getPresentQueue() const { return m_presentQueue; }
+    vk::Queue getComputeQueue() const { return m_computeQueue; }
     uint32_t getGraphicsQueueFamilyIndex() const {
         return m_queueFamilyIndices.graphicsFamily.value_or(UINT32_MAX);
     }
     uint32_t getPresentQueueFamilyIndex() const {
         return m_queueFamilyIndices.presentFamily.value_or(UINT32_MAX);
     }
+    uint32_t getComputeQueueFamilyIndex() const {
+        return m_queueFamilyIndices.computeFamily.value_or(UINT32_MAX);
+    }
+    bool hasDedicatedComputeQueue() const { return m_hasDedicatedComputeQueue; }
+    float getTimestampPeriodNs() const { return m_timestampPeriodNs; }
+    uint32_t getGraphicsTimestampValidBits() const { return m_graphicsTimestampValidBits; }
+    uint32_t getComputeTimestampValidBits() const { return m_computeTimestampValidBits; }
     VulkanQueueFamilyIndices getQueueFamilyIndices() const { return m_queueFamilyIndices; }
 
     VulkanSwapchain& getSwapchain() { return m_swapchain; }
@@ -122,6 +136,7 @@ private:
     vk::SurfaceKHR m_surface;
     vk::Queue m_graphicsQueue;
     vk::Queue m_presentQueue;
+    vk::Queue m_computeQueue;
     vk::CommandPool m_commandPool;
     VmaAllocator m_vmaAllocator = VK_NULL_HANDLE;
     GLFWwindow* m_window = nullptr;
@@ -130,12 +145,20 @@ private:
 
     VulkanQueueFamilyIndices m_queueFamilyIndices;
     uint32_t m_apiVersion = VK_API_VERSION_1_3;
+    float m_timestampPeriodNs = 0.0f;
+    uint32_t m_graphicsTimestampValidBits = 0u;
+    uint32_t m_computeTimestampValidBits = 0u;
     bool m_initialized = false;
     bool m_validationEnabled = false;
+    bool m_hasDedicatedComputeQueue = false;
     bool m_supportsRayTracing = false;
     bool m_supportsDynamicRendering = false;
     bool m_supportsBufferDeviceAddress = false;
     bool m_supportsFillModeNonSolid = false;
+    bool m_supportsDrawIndirectCount = false;
+    bool m_supportsMultiDrawIndirect = false;
+    bool m_supportsDrawIndirectFirstInstance = false;
+    bool m_supportsTimelineSemaphore = false;
     bool m_framebufferResized = false;
     float m_elapsedTime = 0.0f;
 

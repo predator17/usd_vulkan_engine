@@ -1,0 +1,88 @@
+#version 460
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// Matches usd_vk::GpuVertex (64 bytes, std430)
+struct GpuVertex {
+    vec4 posU;      // xyz = position, w = texCoord.x
+    vec4 normalV;   // xyz = normal,   w = texCoord.y
+    vec4 tangent;   // xyz = tangent,  w = handedness
+    vec4 colorPad;  // rgb = color,    a = 1.0
+};
+
+// Matches usd_vk::GpuSkinInfluence (32 bytes, std430)
+struct GpuSkinInfluence {
+    uvec4 jointIndices;
+    vec4  jointWeights;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer RestVertexBuffer {
+    GpuVertex restVertices[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer SkinInfluenceBuffer {
+    GpuSkinInfluence influences[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer JointMatrixBuffer {
+    mat4 jointMatrices[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer SkinnedVertexBuffer {
+    GpuVertex outVertices[];
+};
+
+layout(push_constant) uniform SkinningPush {
+    uint vertexCount;
+    uint jointCount;
+    uint pad0;
+    uint pad1;
+} push;
+
+void main() {
+    uint vid = gl_GlobalInvocationID.x;
+    if (vid >= push.vertexCount) {
+        return;
+    }
+
+    GpuVertex restV = restVertices[vid];
+    GpuSkinInfluence inf = influences[vid];
+
+    mat4 skinMat = mat4(1.0);
+    if (push.jointCount > 0u) {
+        uvec4 clampedIdx = min(inf.jointIndices, uvec4(push.jointCount - 1u));
+        vec4 weights     = max(inf.jointWeights, vec4(0.0));
+        float weightSum  = weights.x + weights.y + weights.z + weights.w;
+
+        if (weightSum > 1e-6) {
+            weights /= weightSum;
+            skinMat =
+                jointMatrices[clampedIdx.x] * weights.x +
+                jointMatrices[clampedIdx.y] * weights.y +
+                jointMatrices[clampedIdx.z] * weights.z +
+                jointMatrices[clampedIdx.w] * weights.w;
+        }
+    }
+
+    vec4 skinnedPos = skinMat * vec4(restV.posU.xyz, 1.0);
+
+    mat3 linearMat = mat3(skinMat);
+    float det = determinant(linearMat);
+    mat3 normalMat = (abs(det) > 1e-6) ? inverse(transpose(linearMat)) : linearMat;
+
+    vec3 skinnedNormal = normalMat * restV.normalV.xyz;
+    float nLen = length(skinnedNormal);
+    skinnedNormal = (nLen > 1e-6) ? (skinnedNormal / nLen) : vec3(0.0, 1.0, 0.0);
+
+    vec3 skinnedTangent = linearMat * restV.tangent.xyz;
+    float tLen = length(skinnedTangent);
+    skinnedTangent = (tLen > 1e-6) ? (skinnedTangent / tLen) : vec3(1.0, 0.0, 0.0);
+
+    GpuVertex dstV;
+    dstV.posU     = vec4(skinnedPos.xyz, restV.posU.w);
+    dstV.normalV  = vec4(skinnedNormal, restV.normalV.w);
+    dstV.tangent  = vec4(skinnedTangent, restV.tangent.w);
+    dstV.colorPad = restV.colorPad;
+
+    outVertices[vid] = dstV;
+}

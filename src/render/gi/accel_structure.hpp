@@ -20,6 +20,7 @@ struct BlasSubMeshBuildInput {
     uint32_t          indexOffset         = 0;
     uint32_t          indexCount          = 0;
     bool              opaque              = true;
+    bool              allowUpdate         = false;
 };
 
 struct TlasInstanceInput {
@@ -55,9 +56,24 @@ public:
 
     /**
      * @brief Destroy all existing BLASes and build fresh multi-submesh BLASes for each prototype.
+     *
+     * Static prototypes are built with `ePreferFastTrace`. Dynamic/skinned prototypes
+     * (indicated either by `dynamicPrototypes[p] == true` or any submesh having `allowUpdate == true`)
+     * are built with `eAllowUpdate | ePreferFastBuild` and pre-allocate a persistent update scratch
+     * buffer for zero-allocation in-place GPU refitting via `refitPrototypeBLAS()`.
      */
     bool buildAllBLAS(VulkanContext& context,
-                      const std::vector<std::vector<BlasSubMeshBuildInput>>& prototypeSubMeshes);
+                      const std::vector<std::vector<BlasSubMeshBuildInput>>& prototypeSubMeshes,
+                      const std::vector<bool>& dynamicPrototypes = {});
+
+    /**
+     * @brief Record an in-place GPU BLAS refit (`eUpdate`) for a dynamic/skinned prototype.
+     *
+     * Requires the prototype BLAS to have been built with `allowUpdate` enabled. Uses the
+     * pre-allocated persistent update scratch buffer with zero per-frame allocations and
+     * emits an acceleration-structure build memory barrier after recording.
+     */
+    bool refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t prototypeId);
 
     /**
      * @brief Build or rebuild the TLAS from the current frame's scene instances.
@@ -70,13 +86,20 @@ public:
     vk::AccelerationStructureKHR getTLAS() const { return m_tlas.handle; }
     bool hasValidTLAS() const { return m_rtActive && static_cast<bool>(m_tlas.handle); }
     uint32_t getBLASCount() const { return static_cast<uint32_t>(m_blases.size()); }
+    bool hasValidBLAS(uint32_t prototypeId) const;
+    bool isPrototypeDynamic(uint32_t prototypeId) const;
 
 private:
     struct AccelStructureEntry {
         vk::AccelerationStructureKHR handle;
         VulkanBuffer                 buffer;
-        vk::DeviceAddress            deviceAddress = 0;
-        bool                         valid         = false;
+        vk::DeviceAddress            deviceAddress     = 0;
+        bool                         valid             = false;
+        bool                         allowUpdate       = false;
+        VkBuildAccelerationStructureFlagsKHR buildFlags = 0;
+        VkDeviceSize                 updateScratchSize = 0;
+        std::vector<VkAccelerationStructureGeometryKHR>       geometries;
+        std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
     };
 
     struct DispatchTable {
@@ -95,6 +118,7 @@ private:
     void destroyEntry(vk::Device device, AccelStructureEntry& entry);
     bool ensureScratchBuffer(VulkanContext& context, vk::DeviceSize requiredSize,
                              vk::DeviceAddress& outAlignedAddr);
+    bool ensureUpdateScratchBuffer(VulkanContext& context, vk::DeviceSize requiredSize);
 
     vk::Device    m_device;
     DispatchTable m_dispatch{};
@@ -104,6 +128,8 @@ private:
     AccelStructureEntry              m_tlas;
     VulkanBuffer                     m_instanceBuffer;
     VulkanBuffer                     m_scratchBuffer;
+    VulkanBuffer                     m_updateScratchBuffer;
+    vk::DeviceAddress                m_updateScratchAddr = 0;
 
     bool m_initialized            = false;
     bool m_rtActive               = false;

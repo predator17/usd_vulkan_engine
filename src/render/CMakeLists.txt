@@ -16,6 +16,11 @@ set(RENDER_SOURCES
     gi/accel_structure.cpp
     gi/scene_gpu_bridge.cpp
     gi/lumen_gi_pipeline.cpp
+    gi/gpu_profiler.cpp
+    gi/gpu_culling.cpp
+    gi/gpu_skinning.cpp
+    gi/volumetric_pass.cpp
+    gi/command_pool_ring.cpp
     renderer.cpp
 )
 
@@ -33,6 +38,11 @@ set(RENDER_HEADERS
     gi/accel_structure.hpp
     gi/scene_gpu_bridge.hpp
     gi/lumen_gi_pipeline.hpp
+    gi/gpu_profiler.hpp
+    gi/gpu_culling.hpp
+    gi/gpu_skinning.hpp
+    gi/volumetric_pass.hpp
+    gi/command_pool_ring.hpp
     renderer.hpp
 )
 
@@ -147,9 +157,11 @@ target_link_libraries(usd_vk_render
         glfw
 )
 target_compile_definitions(usd_vk_render PUBLIC GLFW_INCLUDE_NONE)
-target_compile_options(usd_vk_render PRIVATE -Wall -Wextra)
+target_compile_options(usd_vk_render PRIVATE "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>")
 
 # Suppress third-party macro/unused warnings inside the single VMA implementation TU
-set_source_files_properties(vma_impl.cpp PROPERTIES
-    COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-unused-variable;-Wno-missing-field-initializers"
-)
+if(NOT MSVC)
+    set_source_files_properties(vma_impl.cpp PROPERTIES
+        COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-unused-variable;-Wno-missing-field-initializers"
+    )
+endif()

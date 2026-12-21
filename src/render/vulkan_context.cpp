@@ -109,18 +109,27 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
     , m_surface(std::exchange(other.m_surface, vk::SurfaceKHR()))
     , m_graphicsQueue(std::exchange(other.m_graphicsQueue, vk::Queue()))
     , m_presentQueue(std::exchange(other.m_presentQueue, vk::Queue()))
+    , m_computeQueue(std::exchange(other.m_computeQueue, vk::Queue()))
     , m_commandPool(std::exchange(other.m_commandPool, vk::CommandPool()))
     , m_vmaAllocator(std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE))
     , m_window(std::exchange(other.m_window, nullptr))
     , m_swapchain(std::move(other.m_swapchain))
     , m_queueFamilyIndices(std::exchange(other.m_queueFamilyIndices, VulkanQueueFamilyIndices{}))
     , m_apiVersion(std::exchange(other.m_apiVersion, VK_API_VERSION_1_3))
+    , m_timestampPeriodNs(std::exchange(other.m_timestampPeriodNs, 0.0f))
+    , m_graphicsTimestampValidBits(std::exchange(other.m_graphicsTimestampValidBits, 0u))
+    , m_computeTimestampValidBits(std::exchange(other.m_computeTimestampValidBits, 0u))
     , m_initialized(std::exchange(other.m_initialized, false))
     , m_validationEnabled(std::exchange(other.m_validationEnabled, false))
+    , m_hasDedicatedComputeQueue(std::exchange(other.m_hasDedicatedComputeQueue, false))
     , m_supportsRayTracing(std::exchange(other.m_supportsRayTracing, false))
     , m_supportsDynamicRendering(std::exchange(other.m_supportsDynamicRendering, false))
     , m_supportsBufferDeviceAddress(std::exchange(other.m_supportsBufferDeviceAddress, false))
     , m_supportsFillModeNonSolid(std::exchange(other.m_supportsFillModeNonSolid, false))
+    , m_supportsDrawIndirectCount(std::exchange(other.m_supportsDrawIndirectCount, false))
+    , m_supportsMultiDrawIndirect(std::exchange(other.m_supportsMultiDrawIndirect, false))
+    , m_supportsDrawIndirectFirstInstance(std::exchange(other.m_supportsDrawIndirectFirstInstance, false))
+    , m_supportsTimelineSemaphore(std::exchange(other.m_supportsTimelineSemaphore, false))
     , m_framebufferResized(std::exchange(other.m_framebufferResized, false))
     , m_elapsedTime(std::exchange(other.m_elapsedTime, 0.0f))
     , m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE))
@@ -139,18 +148,27 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_surface = std::exchange(other.m_surface, vk::SurfaceKHR());
         m_graphicsQueue = std::exchange(other.m_graphicsQueue, vk::Queue());
         m_presentQueue = std::exchange(other.m_presentQueue, vk::Queue());
+        m_computeQueue = std::exchange(other.m_computeQueue, vk::Queue());
         m_commandPool = std::exchange(other.m_commandPool, vk::CommandPool());
         m_vmaAllocator = std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE);
         m_window = std::exchange(other.m_window, nullptr);
         m_swapchain = std::move(other.m_swapchain);
         m_queueFamilyIndices = std::exchange(other.m_queueFamilyIndices, VulkanQueueFamilyIndices{});
         m_apiVersion = std::exchange(other.m_apiVersion, VK_API_VERSION_1_3);
+        m_timestampPeriodNs = std::exchange(other.m_timestampPeriodNs, 0.0f);
+        m_graphicsTimestampValidBits = std::exchange(other.m_graphicsTimestampValidBits, 0u);
+        m_computeTimestampValidBits = std::exchange(other.m_computeTimestampValidBits, 0u);
         m_initialized = std::exchange(other.m_initialized, false);
         m_validationEnabled = std::exchange(other.m_validationEnabled, false);
+        m_hasDedicatedComputeQueue = std::exchange(other.m_hasDedicatedComputeQueue, false);
         m_supportsRayTracing = std::exchange(other.m_supportsRayTracing, false);
         m_supportsDynamicRendering = std::exchange(other.m_supportsDynamicRendering, false);
         m_supportsBufferDeviceAddress = std::exchange(other.m_supportsBufferDeviceAddress, false);
         m_supportsFillModeNonSolid = std::exchange(other.m_supportsFillModeNonSolid, false);
+        m_supportsDrawIndirectCount = std::exchange(other.m_supportsDrawIndirectCount, false);
+        m_supportsMultiDrawIndirect = std::exchange(other.m_supportsMultiDrawIndirect, false);
+        m_supportsDrawIndirectFirstInstance = std::exchange(other.m_supportsDrawIndirectFirstInstance, false);
+        m_supportsTimelineSemaphore = std::exchange(other.m_supportsTimelineSemaphore, false);
         m_framebufferResized = std::exchange(other.m_framebufferResized, false);
         m_elapsedTime = std::exchange(other.m_elapsedTime, 0.0f);
         m_debugMessenger = std::exchange(other.m_debugMessenger, VK_NULL_HANDLE);
@@ -295,14 +313,23 @@ void VulkanContext::shutdown() {
     m_physicalDevice = vk::PhysicalDevice();
     m_graphicsQueue = vk::Queue();
     m_presentQueue = vk::Queue();
+    m_computeQueue = vk::Queue();
     m_queueFamilyIndices = VulkanQueueFamilyIndices{};
     m_window = nullptr;
     m_apiVersion = VK_API_VERSION_1_3;
+    m_timestampPeriodNs = 0.0f;
+    m_graphicsTimestampValidBits = 0u;
+    m_computeTimestampValidBits = 0u;
     m_validationEnabled = false;
+    m_hasDedicatedComputeQueue = false;
     m_supportsRayTracing = false;
     m_supportsDynamicRendering = false;
     m_supportsBufferDeviceAddress = false;
     m_supportsFillModeNonSolid = false;
+    m_supportsDrawIndirectCount = false;
+    m_supportsMultiDrawIndirect = false;
+    m_supportsDrawIndirectFirstInstance = false;
+    m_supportsTimelineSemaphore = false;
     m_framebufferResized = false;
     m_initialized = false;
 }
@@ -509,26 +536,54 @@ VulkanQueueFamilyIndices VulkanContext::findQueueFamilies(vk::PhysicalDevice dev
     std::vector<vk::QueueFamilyProperties> queueFamilies(queueFamilyCount);
     device.getQueueFamilyProperties(&queueFamilyCount, queueFamilies.data());
 
+    bool foundCombinedGraphicsPresent = false;
+    std::optional<uint32_t> dedicatedComputeFamily;
+    std::optional<uint32_t> fallbackComputeFamily;
+
     for (uint32_t i = 0; i < queueFamilyCount; ++i) {
-        bool hasGraphics = static_cast<bool>(queueFamilies[i].queueFlags & vk::QueueFlagBits::eGraphics);
+        const vk::QueueFlags flags = queueFamilies[i].queueFlags;
+        const bool hasGraphics = static_cast<bool>(flags & vk::QueueFlagBits::eGraphics);
+        const bool hasCompute  = static_cast<bool>(flags & vk::QueueFlagBits::eCompute);
 
         vk::Bool32 presentSupport = VK_FALSE;
         vk::Result res = device.getSurfaceSupportKHR(i, m_surface, &presentSupport);
-        bool hasPresent = (res == vk::Result::eSuccess) && (presentSupport == VK_TRUE);
+        const bool hasPresent = (res == vk::Result::eSuccess) && (presentSupport == VK_TRUE);
 
-        // Prefer a single queue family that supports both graphics and present
-        if (hasGraphics && hasPresent) {
+        // Prefer a single queue family that supports both graphics and present,
+        // but continue scanning all queue families to discover a dedicated async compute family.
+        if (hasGraphics && hasPresent && !foundCombinedGraphicsPresent) {
             indices.graphicsFamily = i;
             indices.presentFamily = i;
-            return indices;
+            foundCombinedGraphicsPresent = true;
+        } else {
+            if (hasGraphics && !indices.graphicsFamily.has_value()) {
+                indices.graphicsFamily = i;
+            }
+            if (hasPresent && !indices.presentFamily.has_value()) {
+                indices.presentFamily = i;
+            }
         }
 
-        if (hasGraphics && !indices.graphicsFamily.has_value()) {
-            indices.graphicsFamily = i;
+        // Dedicated async compute queue family: eCompute without eGraphics
+        if (hasCompute && !hasGraphics && !dedicatedComputeFamily.has_value()) {
+            dedicatedComputeFamily = i;
         }
-        if (hasPresent && !indices.presentFamily.has_value()) {
-            indices.presentFamily = i;
+        if (hasCompute && !fallbackComputeFamily.has_value()) {
+            fallbackComputeFamily = i;
         }
+    }
+
+    if (dedicatedComputeFamily.has_value()) {
+        indices.computeFamily = dedicatedComputeFamily;
+        indices.hasDedicatedCompute = true;
+    } else if (indices.graphicsFamily.has_value() &&
+               static_cast<bool>(queueFamilies[indices.graphicsFamily.value()].queueFlags &
+                                 vk::QueueFlagBits::eCompute)) {
+        indices.computeFamily = indices.graphicsFamily;
+        indices.hasDedicatedCompute = false;
+    } else if (fallbackComputeFamily.has_value()) {
+        indices.computeFamily = fallbackComputeFamily;
+        indices.hasDedicatedCompute = false;
     }
 
     return indices;
@@ -693,6 +748,9 @@ bool VulkanContext::createLogicalDevice() {
         m_queueFamilyIndices.graphicsFamily.value(),
         m_queueFamilyIndices.presentFamily.value()
     };
+    if (m_queueFamilyIndices.computeFamily.has_value()) {
+        uniqueQueueFamilies.insert(m_queueFamilyIndices.computeFamily.value());
+    }
 
     float queuePriority = 1.0f;
     for (uint32_t queueFamily : uniqueQueueFamilies) {
@@ -745,9 +803,13 @@ bool VulkanContext::createLogicalDevice() {
     enabledFeatures2.features.fillModeNonSolid = supportedFeatures2.features.fillModeNonSolid;
     enabledFeatures2.features.samplerAnisotropy = supportedFeatures2.features.samplerAnisotropy;
     enabledFeatures2.features.shaderInt64 = supportedFeatures2.features.shaderInt64;
+    enabledFeatures2.features.multiDrawIndirect = supportedFeatures2.features.multiDrawIndirect;
+    enabledFeatures2.features.drawIndirectFirstInstance = supportedFeatures2.features.drawIndirectFirstInstance;
     m_supportsFillModeNonSolid = (enabledFeatures2.features.fillModeNonSolid == VK_TRUE);
+    m_supportsMultiDrawIndirect = (enabledFeatures2.features.multiDrawIndirect == VK_TRUE);
+    m_supportsDrawIndirectFirstInstance = (enabledFeatures2.features.drawIndirectFirstInstance == VK_TRUE);
 
-    // Vulkan 1.2 core features (bindless descriptors, BDA, scalar block layout, timeline semaphores)
+    // Vulkan 1.2 core features (bindless descriptors, BDA, scalar block layout, timeline semaphores, drawIndirectCount)
     enabledVk12.bufferDeviceAddress = supportedVk12.bufferDeviceAddress;
     enabledVk12.descriptorIndexing = supportedVk12.descriptorIndexing;
     enabledVk12.shaderSampledImageArrayNonUniformIndexing = supportedVk12.shaderSampledImageArrayNonUniformIndexing;
@@ -761,7 +823,10 @@ bool VulkanContext::createLogicalDevice() {
     enabledVk12.runtimeDescriptorArray = supportedVk12.runtimeDescriptorArray;
     enabledVk12.scalarBlockLayout = supportedVk12.scalarBlockLayout;
     enabledVk12.timelineSemaphore = supportedVk12.timelineSemaphore;
+    enabledVk12.drawIndirectCount = supportedVk12.drawIndirectCount;
     m_supportsBufferDeviceAddress = (enabledVk12.bufferDeviceAddress == VK_TRUE);
+    m_supportsDrawIndirectCount = (enabledVk12.drawIndirectCount == VK_TRUE);
+    m_supportsTimelineSemaphore = (enabledVk12.timelineSemaphore == VK_TRUE);
 
     // Vulkan 1.3 core features (dynamic rendering, synchronization2, maintenance4)
     enabledVk13.dynamicRendering = supportedVk13.dynamicRendering;
@@ -821,12 +886,39 @@ bool VulkanContext::createLogicalDevice() {
 
     m_device.getQueue(m_queueFamilyIndices.graphicsFamily.value(), 0, &m_graphicsQueue);
     m_device.getQueue(m_queueFamilyIndices.presentFamily.value(), 0, &m_presentQueue);
+    if (m_queueFamilyIndices.computeFamily.has_value()) {
+        m_device.getQueue(m_queueFamilyIndices.computeFamily.value(), 0, &m_computeQueue);
+        m_hasDedicatedComputeQueue = m_queueFamilyIndices.hasDedicatedCompute;
+    } else {
+        m_computeQueue = m_graphicsQueue;
+        m_hasDedicatedComputeQueue = false;
+    }
 
-    SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={})",
+    // Query GPU timestamp period and per-queue timestamp valid bit widths
+    const vk::PhysicalDeviceProperties deviceProps = m_physicalDevice.getProperties();
+    m_timestampPeriodNs = deviceProps.limits.timestampPeriod;
+
+    const std::vector<vk::QueueFamilyProperties> qfProps = m_physicalDevice.getQueueFamilyProperties();
+    if (m_queueFamilyIndices.graphicsFamily.has_value() &&
+        m_queueFamilyIndices.graphicsFamily.value() < qfProps.size()) {
+        m_graphicsTimestampValidBits = qfProps[m_queueFamilyIndices.graphicsFamily.value()].timestampValidBits;
+    }
+    if (m_queueFamilyIndices.computeFamily.has_value() &&
+        m_queueFamilyIndices.computeFamily.value() < qfProps.size()) {
+        m_computeTimestampValidBits = qfProps[m_queueFamilyIndices.computeFamily.value()].timestampValidBits;
+    }
+
+    SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={}, "
+                "AsyncCompute={} [family {}], MultiDrawIndirect={}, DrawIndirectCount={}, TimestampPeriod={}ns)",
                 m_supportsRayTracing ? "ON" : "OFF",
                 m_supportsDynamicRendering ? "ON" : "OFF",
                 m_supportsBufferDeviceAddress ? "ON" : "OFF",
-                m_supportsFillModeNonSolid ? "ON" : "OFF");
+                m_supportsFillModeNonSolid ? "ON" : "OFF",
+                m_hasDedicatedComputeQueue ? "DEDICATED" : "SHARED",
+                getComputeQueueFamilyIndex(),
+                m_supportsMultiDrawIndirect ? "ON" : "OFF",
+                m_supportsDrawIndirectCount ? "ON" : "OFF",
+                m_timestampPeriodNs);
     return true;
 }
 
