@@ -1,389 +1,238 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #==============================================================================
-# USD Vulkan Engine - Dependencies Download Script
+# USD Vulkan Engine - CPM Dependencies Pre-Fetch Script
 #==============================================================================
 #
-# This script downloads ALL CPM.cmake dependencies from their official
-# GitHub repositories using git clone. Packages are cached in .cpm-cache/
-# for use by CPM.cmake during cmake configuration.
+# Updates cmake/CPM.cmake to v0.43.2 and populates CPM's native source cache
+# (.cpm-cache/) directly from the pinned versions declared in CMakeLists.txt
+# (single source of truth; no duplicate .cpm-cache/<pkg>/<pkg> git clones).
 #
 # Usage:
-#   ./scripts/download_dependencies.sh
+#   ./scripts/download_dependencies.sh [OPTIONS]
 #
-# Environment:
-#   HTTP_PROXY - Proxy server (auto-detected, can be overridden)
-#   HTTPS_PROXY - Proxy server (auto-detected, can be overridden)
+# Options:
+#   --no-proxy             Disable all proxy usage (direct connection)
+#   --clean-cache          Remove existing .cpm-cache/ before populating
+#   --with-shaderc-source  Also pre-fetch shaderc/glslang/SPIRV CPM fallback repos
+#   --help, -h             Show this help message
 #
-# To bypass proxy, set HTTP_PROXY="" and HTTPS_PROXY=""
-#
-# Proxy Auto-Detection:
-#   Native Linux (Rocky Linux 9.7):   http://127.0.0.1:8118
-#   WSL2 (Windows 11 Rocky Linux):    http://127.0.0.1:10808
-#
-# After running this script, run ./scripts/setup_usd.sh to build OpenUSD.
+# Environment Overrides:
+#   HTTP_PROXY / HTTPS_PROXY  Honored if set (including empty "" to bypass)
+#   CMAKE_BIN                 CMake executable (default: /usr/bin/cmake)
+#   CC / CXX                  C/C++ compilers (default: gcc-toolset-15)
+#   NINJA_BIN                 Ninja executable (default: /usr/bin/ninja)
 #
 #==============================================================================
 
-set -e  # Exit on error
-
-#==============================================================================
-# Configuration
-#==============================================================================
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 CPM_CACHE_DIR="$PROJECT_ROOT/.cpm-cache"
+CPM_VERSION="v0.43.2"
+CPM_FILE="$PROJECT_ROOT/cmake/CPM.cmake"
 
-# Dependency versions
-CPM_VERSION="v0.42.0"
-CATCH2_VERSION="v3.12.0"
-GLM_VERSION="1.0.2"
-VULKAN_HEADERS_VERSION="v1.4.337"
-VULKAN_HPP_VERSION="v1.4.337"
-VULKAN_LOADER_VERSION="v1.4.337"
-GLFW_VERSION="3.4"
-IMGUI_VERSION="v1.92.2"
-IMGUI_FILE_DIALOG_VERSION="v0.6.7"
-SPDLOG_VERSION="v1.16.0"
+CMAKE_BIN="${CMAKE_BIN:-/usr/bin/cmake}"
+NINJA_BIN="${NINJA_BIN:-/usr/bin/ninja}"
+CC="${CC:-/opt/rh/gcc-toolset-15/root/usr/bin/gcc}"
+CXX="${CXX:-/opt/rh/gcc-toolset-15/root/usr/bin/g++}"
 
-# Detect WSL2
-if grep -qi "microsoft" /proc/version 2>/dev/null; then
-    DEFAULT_PROXY_PORT="10808"
-    DETECTED_ENV="WSL2 (Windows 11)"
-else
-    DEFAULT_PROXY_PORT="8118"
-    DETECTED_ENV="Native Linux"
-fi
+NO_PROXY_FLAG=0
+CLEAN_CACHE=0
+WITH_SHADERC_SOURCE=0
 
-# Proxy configuration
-if [ -z "$HTTP_PROXY" ] && [ -z "$HTTPS_PROXY" ]; then
-    export HTTP_PROXY="http://127.0.0.1:${DEFAULT_PROXY_PORT}"
-    export HTTPS_PROXY="http://127.0.0.1:${DEFAULT_PROXY_PORT}"
-    export ALL_PROXY="$HTTPS_PROXY"
-    AUTO_DETECTED_PROXY=1
-else
-    export ALL_PROXY="${HTTPS_PROXY:-$HTTP_PROXY}"
-    AUTO_DETECTED_PROXY=0
-fi
-
-# Download settings
-DOWNLOAD_TIMEOUT=600
+DOWNLOAD_TIMEOUT=300
 MAX_RETRIES=3
 RETRY_DELAY=5
 
-# Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-#==============================================================================
-# Functions
-#==============================================================================
+log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
+log_success() { echo -e "${GREEN}[SUCCESS]${NC} $*"; }
+log_warning() { echo -e "${YELLOW}[WARNING]${NC} $*"; }
+log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
-log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
-log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
-log_warning() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
-log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+usage() {
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+}
 
-# Clone Git repository with retry
-clone_repo() {
-    local repo_url="$1"
-    local tag="$2"
-    local dest_dir="$3"
-    local description="$4"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-proxy)
+            NO_PROXY_FLAG=1
+            shift
+            ;;
+        --clean-cache)
+            CLEAN_CACHE=1
+            shift
+            ;;
+        --with-shaderc-source)
+            WITH_SHADERC_SOURCE=1
+            shift
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            log_error "Unknown option: $1"
+            usage
+            exit 1
+            ;;
+    esac
+done
 
-    log_info "Cloning $description..."
+ACTIVE_PROXY=""
+PROXY_MODE="direct"
+CURL_PROXY_ARGS=()
 
-    if [ -d "$dest_dir" ] && [ -f "$dest_dir/.git/config" ]; then
-        log_info "  Already exists at $dest_dir, skipping..."
+configure_proxy() {
+    if [[ "$NO_PROXY_FLAG" -eq 1 ]]; then
+        unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+        ACTIVE_PROXY=""
+        PROXY_MODE="disabled (--no-proxy)"
+        CURL_PROXY_ARGS=(--noproxy '*')
         return 0
     fi
 
-    mkdir -p "$(dirname "$dest_dir")"
-
-    local attempt=1
-    while [ $attempt -le $MAX_RETRIES ]; do
-        if GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "$tag" --single-branch \
-                -c http.proxy="$HTTP_PROXY" \
-                -c https.proxy="$HTTPS_PROXY" \
-                "$repo_url" "$dest_dir" 2>/dev/null; then
-            log_success "Cloned: $description"
-            return 0
+    if [[ -n "${HTTPS_PROXY+x}" || -n "${HTTP_PROXY+x}" || -n "${https_proxy+x}" || -n "${http_proxy+x}" ]]; then
+        ACTIVE_PROXY="${HTTPS_PROXY:-${HTTP_PROXY:-${https_proxy:-${http_proxy:-}}}}"
+        if [[ -n "$ACTIVE_PROXY" ]]; then
+            PROXY_MODE="inherited ($ACTIVE_PROXY)"
+            CURL_PROXY_ARGS=(--proxy "$ACTIVE_PROXY")
         else
-            rm -rf "$dest_dir"
-            log_warning "Attempt $attempt/$MAX_RETRIES failed for $description"
-            if [ $attempt -lt $MAX_RETRIES ]; then
-                log_info "Retrying in ${RETRY_DELAY}s..."
-                sleep $RETRY_DELAY
-            fi
-            ((attempt++))
+            unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+            PROXY_MODE="explicitly empty (direct)"
+            CURL_PROXY_ARGS=(--noproxy '*')
         fi
-    done
+        return 0
+    fi
 
-    log_error "Failed to clone: $description after $MAX_RETRIES attempts"
-    return 1
+    if curl --noproxy '*' --silent --head --max-time 5 https://github.com >/dev/null 2>&1; then
+        ACTIVE_PROXY=""
+        PROXY_MODE="direct (verified)"
+        CURL_PROXY_ARGS=()
+        return 0
+    fi
+
+    local probe_port="8118"
+    if grep -qi "microsoft" /proc/version 2>/dev/null; then
+        probe_port="10808"
+    fi
+    local candidate="http://127.0.0.1:${probe_port}"
+    if curl --proxy "$candidate" --silent --head --max-time 5 https://github.com >/dev/null 2>&1; then
+        export HTTP_PROXY="$candidate"
+        export HTTPS_PROXY="$candidate"
+        ACTIVE_PROXY="$candidate"
+        PROXY_MODE="auto-fallback ($candidate)"
+        CURL_PROXY_ARGS=(--proxy "$ACTIVE_PROXY")
+    else
+        ACTIVE_PROXY=""
+        PROXY_MODE="direct (no proxy detected)"
+        CURL_PROXY_ARGS=()
+    fi
 }
 
-# Download file with retry
-download_file() {
-    local url="$1"
-    local output="$2"
-    local description="$3"
+download_cpm() {
+    mkdir -p "$PROJECT_ROOT/cmake"
+    local expected_ver="${CPM_VERSION#v}"
+    if [[ -f "$CPM_FILE" ]] && grep -q "CURRENT_CPM_VERSION ${expected_ver}" "$CPM_FILE"; then
+        log_success "cmake/CPM.cmake is already at ${CPM_VERSION}"
+        return 0
+    fi
 
-    log_info "Downloading $description..."
-
+    log_info "Downloading CPM.cmake ${CPM_VERSION}..."
+    local tmp_file="${CPM_FILE}.part"
     local attempt=1
-    while [ $attempt -le $MAX_RETRIES ]; do
-        if curl --proxy "$HTTP_PROXY" \
+    while [[ $attempt -le $MAX_RETRIES ]]; do
+        if curl "${CURL_PROXY_ARGS[@]}" \
                 --fail \
                 --location \
-                --retry $MAX_RETRIES \
-                --retry-delay $RETRY_DELAY \
-                --max-time $DOWNLOAD_TIMEOUT \
+                --retry 2 \
+                --retry-delay "$RETRY_DELAY" \
+                --max-time "$DOWNLOAD_TIMEOUT" \
                 --show-error \
-                -o "$output" \
-                "$url"; then
-            local size=$(du -h "$output" | cut -f1)
-            log_success "Downloaded: $description ($size)"
+                -o "$tmp_file" \
+                "https://github.com/cpm-cmake/CPM.cmake/releases/download/${CPM_VERSION}/CPM.cmake"; then
+            mv -f "$tmp_file" "$CPM_FILE"
+            log_success "Updated cmake/CPM.cmake -> ${CPM_VERSION}"
             return 0
-        else
-            log_warning "Attempt $attempt/$MAX_RETRIES failed for $description"
-            if [ $attempt -lt $MAX_RETRIES ]; then
-                log_info "Retrying in ${RETRY_DELAY}s..."
-                sleep $RETRY_DELAY
-            fi
-            ((attempt++))
         fi
+        rm -f "$tmp_file"
+        log_warning "Attempt ${attempt}/${MAX_RETRIES} failed for CPM.cmake"
+        if [[ $attempt -lt $MAX_RETRIES ]]; then
+            sleep "$RETRY_DELAY"
+        fi
+        attempt=$((attempt + 1))
     done
 
-    log_error "Failed to download: $description after $MAX_RETRIES attempts"
+    log_error "Failed to download CPM.cmake ${CPM_VERSION}"
     return 1
 }
 
-#==============================================================================
-# Main
-#==============================================================================
+PREFETCH_DIR=""
+cleanup_prefetch() {
+    if [[ -n "${PREFETCH_DIR:-}" && -d "$PREFETCH_DIR" ]]; then
+        rm -rf "$PREFETCH_DIR"
+    fi
+}
+trap cleanup_prefetch EXIT
 
 main() {
     echo "=========================================="
-    echo "USD Vulkan Engine - Dependencies Download"
+    echo "USD Vulkan Engine - CPM Dependencies Sync"
     echo "=========================================="
-    echo ""
-    log_info "Environment: $DETECTED_ENV"
-    if [ "$AUTO_DETECTED_PROXY" -eq 1 ]; then
-        log_info "Proxy: $HTTP_PROXY (auto-detected)"
-    else
-        log_info "Proxy: $HTTP_PROXY (user-specified)"
-    fi
-    log_info "Project Root: $PROJECT_ROOT"
-    log_info "CPM Cache: $CPM_CACHE_DIR"
-    echo ""
+    configure_proxy
+    log_info "Proxy mode:   ${PROXY_MODE}"
+    log_info "Project root: ${PROJECT_ROOT}"
+    log_info "CPM cache:    ${CPM_CACHE_DIR}"
 
-    # Test proxy connection
-    log_info "Testing proxy connection..."
-    if curl --proxy "$HTTP_PROXY" --max-time 10 -s -o /dev/null https://www.google.com; then
-        log_success "Proxy connection OK"
-    else
-        log_warning "Proxy connection test failed (this may be OK if proxy is optional)"
+    if [[ ! -x "$CMAKE_BIN" ]]; then
+        CMAKE_BIN="$(command -v cmake || true)"
     fi
-    echo ""
+    if [[ -z "$CMAKE_BIN" || ! -x "$CMAKE_BIN" ]]; then
+        log_error "CMake not found (expected /usr/bin/cmake >= 3.27)."
+        exit 1
+    fi
 
-    # Create directories
-    log_info "Creating directory structure..."
-    mkdir -p "$PROJECT_ROOT/cmake"
+    download_cpm
+
+    if [[ "$CLEAN_CACHE" -eq 1 ]]; then
+        log_info "Cleaning existing CPM cache at ${CPM_CACHE_DIR}..."
+        rm -rf "$CPM_CACHE_DIR"
+    fi
     mkdir -p "$CPM_CACHE_DIR"
-    log_success "Directories created"
-    echo ""
 
-    local TOTAL_STEPS=10
-    local CURRENT_STEP=0
+    PREFETCH_DIR="$(mktemp -d)"
 
-    #==========================================================================
-    # Step 1: CPM.cmake
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: CPM.cmake"
-    log_info "=========================================="
-    echo ""
-
-    if [ ! -f "$PROJECT_ROOT/cmake/CPM.cmake" ]; then
-        download_file \
-            "https://github.com/cpm-cmake/CPM.cmake/releases/download/${CPM_VERSION}/CPM.cmake" \
-            "$PROJECT_ROOT/cmake/CPM.cmake" \
-            "CPM.cmake ${CPM_VERSION}"
-    else
-        log_info "CPM.cmake already exists, skipping..."
+    local shaderc_flag="OFF"
+    if [[ "$WITH_SHADERC_SOURCE" -eq 1 ]]; then
+        shaderc_flag="ON"
     fi
-    echo ""
 
-    #==========================================================================
-    # Step 2: Catch2
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Catch2"
-    log_info "=========================================="
-    echo ""
+    log_info "Populating native CPM cache via CMake (${CMAKE_BIN})..."
+    "$CMAKE_BIN" -G Ninja \
+        -S "$PROJECT_ROOT" \
+        -B "$PREFETCH_DIR" \
+        -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
+        -DCMAKE_C_COMPILER="$CC" \
+        -DCMAKE_CXX_COMPILER="$CXX" \
+        -DCPM_SOURCE_CACHE="$CPM_CACHE_DIR" \
+        -DUSD_VK_PREFETCH_DEPS_ONLY=ON \
+        -DUSD_VK_BUILD_SHADERC_FROM_SOURCE="$shaderc_flag"
 
-    clone_repo \
-        "https://github.com/catchorg/Catch2.git" \
-        "$CATCH2_VERSION" \
-        "$CPM_CACHE_DIR/catch2/catch2" \
-        "Catch2 ${CATCH2_VERSION}"
     echo ""
-
-    #==========================================================================
-    # Step 3: GLM
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: GLM"
-    log_info "=========================================="
+    log_success "CPM cache populated cleanly in ${CPM_CACHE_DIR}!"
+    ls -1 "$CPM_CACHE_DIR" | sed 's/^/  /'
     echo ""
-
-    clone_repo \
-        "https://github.com/g-truc/glm.git" \
-        "$GLM_VERSION" \
-        "$CPM_CACHE_DIR/glm/glm" \
-        "GLM ${GLM_VERSION}"
-    echo ""
-
-    #==========================================================================
-    # Step 4: Vulkan-Headers
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Vulkan-Headers"
-    log_info "=========================================="
-    echo ""
-
-    clone_repo \
-        "https://github.com/KhronosGroup/Vulkan-Headers.git" \
-        "$VULKAN_HEADERS_VERSION" \
-        "$CPM_CACHE_DIR/vulkan-headers/vulkan-headers" \
-        "Vulkan-Headers ${VULKAN_HEADERS_VERSION}"
-    echo ""
-
-    #==========================================================================
-    # Step 5: Vulkan-Hpp
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Vulkan-Hpp"
-    log_info "=========================================="
-    echo ""
-
-    clone_repo \
-        "https://github.com/KhronosGroup/Vulkan-Hpp.git" \
-        "$VULKAN_HPP_VERSION" \
-        "$CPM_CACHE_DIR/vulkan-hpp/vulkan-hpp" \
-        "Vulkan-Hpp ${VULKAN_HPP_VERSION}"
-    echo ""
-
-    #==========================================================================
-    # Step 6: Vulkan-Loader
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Vulkan-Loader"
-    log_info "=========================================="
-    echo ""
-
-    clone_repo \
-        "https://github.com/KhronosGroup/Vulkan-Loader.git" \
-        "$VULKAN_LOADER_VERSION" \
-        "$CPM_CACHE_DIR/vulkan-loader/vulkan-loader" \
-        "Vulkan-Loader ${VULKAN_LOADER_VERSION}"
-    echo ""
-
-    #==========================================================================
-    # Step 7: GLFW
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: GLFW"
-    log_info "=========================================="
-    echo ""
-
-    clone_repo \
-        "https://github.com/glfw/glfw.git" \
-        "$GLFW_VERSION" \
-        "$CPM_CACHE_DIR/glfw/glfw" \
-        "GLFW ${GLFW_VERSION}"
-    echo ""
-
-    #==========================================================================
-    # Step 8: Dear ImGui
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Dear ImGui"
-    log_info "=========================================="
-    echo ""
-
-    clone_repo \
-        "https://github.com/ocornut/imgui.git" \
-        "$IMGUI_VERSION" \
-        "$CPM_CACHE_DIR/imgui/imgui" \
-        "Dear ImGui ${IMGUI_VERSION}"
-    echo ""
-
-    #==========================================================================
-    # Step 9: ImGuiFileDialog
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: ImGuiFileDialog"
-    log_info "=========================================="
-    echo ""
-
-    clone_repo \
-        "https://github.com/aiekick/ImGuiFileDialog.git" \
-        "$IMGUI_FILE_DIALOG_VERSION" \
-        "$CPM_CACHE_DIR/imguifiledialog/ImGuiFileDialog" \
-        "ImGuiFileDialog ${IMGUI_FILE_DIALOG_VERSION}"
-    echo ""
-
-    #==========================================================================
-    # Step 10: spdlog
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: spdlog"
-    log_info "=========================================="
-    echo ""
-
-    clone_repo \
-        "https://github.com/gabime/spdlog.git" \
-        "$SPDLOG_VERSION" \
-        "$CPM_CACHE_DIR/spdlog/spdlog" \
-        "spdlog ${SPDLOG_VERSION}"
-    echo ""
-
-    #==========================================================================
-    # Summary
-    #==========================================================================
-    log_info "=========================================="
-    log_info "Download Summary"
-    log_info "=========================================="
-    echo ""
-
-    log_success "All CPM dependencies downloaded successfully!"
-    echo ""
-
-    log_info "CPM Cache contents:"
-    ls -1 "$CPM_CACHE_DIR" 2>/dev/null | sed 's/^/  /' || echo "  (empty)"
-    echo ""
-
     log_info "Next steps:"
-    log_info "  1. Run: ./scripts/setup_usd.sh        (Download and build OpenUSD)"
-    log_info "  2. Run: HTTP_PROXY=$HTTP_PROXY HTTPS_PROXY=$HTTPS_PROXY cmake -B build -DCMAKE_BUILD_TYPE=Release"
-    log_info "  3. Run: cd build && make -j\$(nproc)"
-    echo ""
+    log_info "  1. ./scripts/setup_usd.sh"
+    log_info "  2. /usr/bin/cmake --preset gcc15-release"
+    log_info "  3. /usr/bin/cmake --build --preset gcc15-release"
 }
 
-# Run main
 main "$@"

@@ -1,80 +1,63 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #==============================================================================
-# USD Vulkan Engine - OpenUSD Setup Script
+# USD Vulkan Engine - Native Dependency Stack Setup Script
 #==============================================================================
 #
-# This script downloads and builds OpenUSD (Pixar USD) with proper
-# versioned directory structure:
-#   OpenUSD/src/<version>/    - Extracted source
-#   OpenUSD/build/<version>/  - Build directory
-#   OpenUSD/install/<version>/ - Installation directory
+# Builds and installs the versioned native C++17 dependency stack using
+# GCC 15.2.1, /usr/bin/cmake (>= 3.27), and Ninja:
+#
+#   1. oneTBB   v2023.2.0 -> OpenUSD/deps/onetbb/2023.2.0
+#   2. MaterialX v1.39.6  -> OpenUSD/deps/materialx/1.39.6
+#   3. OpenUSD  v26.11.1  -> OpenUSD/install/26.11.1 (with usdMtlx enabled)
 #
 # Usage:
-#   ./scripts/setup_usd.sh [VERSION]
+#   ./scripts/setup_usd.sh [OPTIONS] [USD_VERSION]
 #
-# Arguments:
-#   VERSION - OpenUSD version to build (default: v25.11)
+# Options:
+#   --no-proxy        Disable all proxy usage (direct connection)
+#   --clean           Remove existing build and install directories before build
+#   --jobs N          Parallel build jobs (default: nproc)
+#   --help, -h        Show this help message
 #
-# Environment:
-#   HTTP_PROXY - Proxy server (auto-detected, can be overridden)
-#   HTTPS_PROXY - Proxy server (auto-detected, can be overridden)
-#
-# To bypass proxy, set HTTP_PROXY="" and HTTPS_PROXY=""
-#
-# Proxy Auto-Detection:
-#   Native Linux (Rocky Linux 9.7):   http://127.0.0.1:8118
-#   WSL2 (Windows 11 Rocky Linux):    http://127.0.0.1:10808
+# Environment Overrides:
+#   HTTP_PROXY / HTTPS_PROXY  Honored if set (including empty "" to bypass)
+#   CMAKE_BIN                 CMake executable (default: /usr/bin/cmake)
+#   CC / CXX                  C/C++ compilers (default: gcc-toolset-15)
+#   NINJA_BIN                 Ninja executable (default: /usr/bin/ninja)
+#   ONETBB_VERSION            Default: v2023.2.0
+#   MATERIALX_VERSION         Default: v1.39.6
+#   USD_VERSION               Default: v26.11.1
 #
 #==============================================================================
 
-set -e  # Exit on error
+set -euo pipefail
 
 #==============================================================================
-# Configuration
+# Paths & Default Versions
 #==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 OPENUSD_DIR="$PROJECT_ROOT/OpenUSD"
 
-# Default OpenUSD version
-USD_VERSION="${1:-v25.11}"
-# Remove 'v' prefix for directory names if present
-VERSION_DIR="${USD_VERSION#v}"
+ONETBB_VERSION="${ONETBB_VERSION:-v2023.2.0}"
+MATERIALX_VERSION="${MATERIALX_VERSION:-v1.39.6}"
+USD_VERSION="${USD_VERSION:-v26.11.1}"
 
-# Detect WSL2
-if grep -qi "microsoft" /proc/version 2>/dev/null; then
-    DEFAULT_PROXY_PORT="10808"
-    DETECTED_ENV="WSL2 (Windows 11)"
-else
-    DEFAULT_PROXY_PORT="8118"
-    DETECTED_ENV="Native Linux"
-fi
+NO_PROXY_FLAG=0
+CLEAN_BUILD=0
+NPROC="$(nproc)"
 
-# Proxy configuration
-if [ -z "$HTTP_PROXY" ] && [ -z "$HTTPS_PROXY" ]; then
-    export HTTP_PROXY="http://127.0.0.1:${DEFAULT_PROXY_PORT}"
-    export HTTPS_PROXY="http://127.0.0.1:${DEFAULT_PROXY_PORT}"
-    export ALL_PROXY="$HTTPS_PROXY"
-    AUTO_DETECTED_PROXY=1
-else
-    export ALL_PROXY="${HTTPS_PROXY:-$HTTP_PROXY}"
-    AUTO_DETECTED_PROXY=0
-fi
-
-# Directory paths
-SRC_DIR="$OPENUSD_DIR/src/$VERSION_DIR"
-BUILD_DIR="$OPENUSD_DIR/build/$VERSION_DIR"
-INSTALL_DIR="$OPENUSD_DIR/install/$VERSION_DIR"
-ARCHIVE_FILE="$OPENUSD_DIR/src/OpenUSD-${USD_VERSION}.tar.gz"
+# Toolchain defaults (explicitly avoid stale ~/.local/bin/cmake 3.27.6)
+CMAKE_BIN="${CMAKE_BIN:-/usr/bin/cmake}"
+NINJA_BIN="${NINJA_BIN:-/usr/bin/ninja}"
+CC="${CC:-/opt/rh/gcc-toolset-15/root/usr/bin/gcc}"
+CXX="${CXX:-/opt/rh/gcc-toolset-15/root/usr/bin/g++}"
 
 # Download settings
 DOWNLOAD_TIMEOUT=600
 MAX_RETRIES=3
 RETRY_DELAY=5
-
-# Number of parallel build jobs
-NPROC=$(nproc)
 
 # Colors
 RED='\033[0;31m'
@@ -83,49 +66,480 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
+log_info()    { echo -e "${BLUE}[INFO]${NC} $*"; }
+log_success() { echo -e "${GREEN}[SUCCESS]${NC} $*"; }
+log_warning() { echo -e "${YELLOW}[WARNING]${NC} $*"; }
+log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
+
+usage() {
+    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+}
+
 #==============================================================================
-# Functions
+# Parse Arguments
 #==============================================================================
 
-log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
-log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
-log_warning() { echo -e "${YELLOW}[WARNING]${NC} $1"; }
-log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-proxy)
+            NO_PROXY_FLAG=1
+            shift
+            ;;
+        --clean)
+            CLEAN_BUILD=1
+            shift
+            ;;
+        --jobs|-j)
+            if [[ $# -lt 2 ]]; then
+                log_error "--jobs requires a numeric argument"
+                exit 1
+            fi
+            NPROC="$2"
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        -*)
+            log_error "Unknown option: $1"
+            usage
+            exit 1
+            ;;
+        *)
+            USD_VERSION="$1"
+            shift
+            ;;
+    esac
+done
 
-# Download file with retry
+ONETBB_VER_DIR="${ONETBB_VERSION#v}"
+MATERIALX_VER_DIR="${MATERIALX_VERSION#v}"
+USD_VER_DIR="${USD_VERSION#v}"
+
+# Directories
+DEPS_SRC_DIR="$OPENUSD_DIR/deps/src"
+DEPS_BUILD_DIR="$OPENUSD_DIR/deps/build"
+
+ONETBB_ARCHIVE="$DEPS_SRC_DIR/oneTBB-${ONETBB_VERSION}.tar.gz"
+ONETBB_SRC_DIR="$DEPS_SRC_DIR/onetbb-${ONETBB_VER_DIR}"
+ONETBB_BUILD_DIR="$DEPS_BUILD_DIR/onetbb-${ONETBB_VER_DIR}"
+ONETBB_INSTALL_DIR="$OPENUSD_DIR/deps/onetbb/${ONETBB_VER_DIR}"
+
+MTLX_ARCHIVE="$DEPS_SRC_DIR/MaterialX-${MATERIALX_VERSION}.tar.gz"
+MTLX_SRC_DIR="$DEPS_SRC_DIR/materialx-${MATERIALX_VER_DIR}"
+MTLX_BUILD_DIR="$DEPS_BUILD_DIR/materialx-${MATERIALX_VER_DIR}"
+MTLX_INSTALL_DIR="$OPENUSD_DIR/deps/materialx/${MATERIALX_VER_DIR}"
+
+USD_ARCHIVE="$OPENUSD_DIR/src/OpenUSD-${USD_VERSION}.tar.gz"
+USD_SRC_DIR="$OPENUSD_DIR/src/${USD_VER_DIR}"
+USD_BUILD_DIR="$OPENUSD_DIR/build/${USD_VER_DIR}"
+USD_INSTALL_DIR="$OPENUSD_DIR/install/${USD_VER_DIR}"
+
+#==============================================================================
+# Proxy Configuration (Respects explicit empty HTTP_PROXY="" and --no-proxy)
+#==============================================================================
+
+ACTIVE_PROXY=""
+PROXY_MODE="direct"
+CURL_PROXY_ARGS=()
+
+configure_proxy() {
+    if [[ "$NO_PROXY_FLAG" -eq 1 ]]; then
+        unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+        ACTIVE_PROXY=""
+        PROXY_MODE="disabled (--no-proxy)"
+        CURL_PROXY_ARGS=(--noproxy '*')
+        return 0
+    fi
+
+    # Check whether proxy variables were explicitly set in the caller environment
+    # (including explicitly set to empty string "").
+    if [[ -n "${HTTPS_PROXY+x}" || -n "${HTTP_PROXY+x}" || -n "${https_proxy+x}" || -n "${http_proxy+x}" ]]; then
+        ACTIVE_PROXY="${HTTPS_PROXY:-${HTTP_PROXY:-${https_proxy:-${http_proxy:-}}}}"
+        if [[ -n "$ACTIVE_PROXY" ]]; then
+            PROXY_MODE="inherited ($ACTIVE_PROXY)"
+            CURL_PROXY_ARGS=(--proxy "$ACTIVE_PROXY")
+        else
+            unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+            PROXY_MODE="explicitly empty (direct)"
+            CURL_PROXY_ARGS=(--noproxy '*')
+        fi
+        return 0
+    fi
+
+    # Neither HTTP_PROXY nor HTTPS_PROXY is set in the environment.
+    # Never force a proxy when a direct connection works!
+    if curl --noproxy '*' --silent --head --max-time 5 https://github.com >/dev/null 2>&1; then
+        ACTIVE_PROXY=""
+        PROXY_MODE="direct (verified)"
+        CURL_PROXY_ARGS=()
+        return 0
+    fi
+
+    # Only fall back to local proxy probing if direct failed and port is listening.
+    local probe_port="8118"
+    if grep -qi "microsoft" /proc/version 2>/dev/null; then
+        probe_port="10808"
+    fi
+    local candidate="http://127.0.0.1:${probe_port}"
+    if curl --proxy "$candidate" --silent --head --max-time 5 https://github.com >/dev/null 2>&1; then
+        export HTTP_PROXY="$candidate"
+        export HTTPS_PROXY="$candidate"
+        ACTIVE_PROXY="$candidate"
+        PROXY_MODE="auto-fallback ($candidate)"
+        CURL_PROXY_ARGS=(--proxy "$ACTIVE_PROXY")
+    else
+        ACTIVE_PROXY=""
+        PROXY_MODE="direct (no proxy detected)"
+        CURL_PROXY_ARGS=()
+    fi
+}
+
+#==============================================================================
+# Toolchain Verification
+#==============================================================================
+
+verify_toolchain() {
+    if [[ ! -x "$CMAKE_BIN" ]]; then
+        CMAKE_BIN="$(command -v cmake || true)"
+    fi
+    if [[ -z "$CMAKE_BIN" || ! -x "$CMAKE_BIN" ]]; then
+        log_error "CMake not found. Expected /usr/bin/cmake (>= 3.27)."
+        exit 1
+    fi
+
+    local cmake_ver
+    cmake_ver="$("$CMAKE_BIN" --version | head -n 1 | awk '{print $3}')"
+    local cmake_major cmake_minor
+    cmake_major="$(echo "$cmake_ver" | cut -d. -f1)"
+    cmake_minor="$(echo "$cmake_ver" | cut -d. -f2)"
+    if [[ "$cmake_major" -lt 3 || ( "$cmake_major" -eq 3 && "$cmake_minor" -lt 27 ) ]]; then
+        log_error "CMake >= 3.27 required for OpenUSD ${USD_VERSION}, got ${cmake_ver} (${CMAKE_BIN})."
+        exit 1
+    fi
+
+    if [[ ! -x "$CC" || ! -x "$CXX" ]]; then
+        log_error "GCC 15 toolchain not found at CC=${CC}, CXX=${CXX}."
+        log_error "Install gcc-toolset-15 or override CC/CXX environment variables."
+        exit 1
+    fi
+
+    if [[ ! -x "$NINJA_BIN" ]]; then
+        NINJA_BIN="$(command -v ninja || command -v ninja-build || true)"
+    fi
+    if [[ -z "$NINJA_BIN" || ! -x "$NINJA_BIN" ]]; then
+        log_error "Ninja build tool not found (expected /usr/bin/ninja)."
+        exit 1
+    fi
+
+    log_info "Toolchain verified:"
+    log_info "  CMake: ${CMAKE_BIN} (${cmake_ver})"
+    log_info "  C:     ${CC} ($("$CC" --version | head -n 1))"
+    log_info "  C++:   ${CXX} ($("$CXX" --version | head -n 1))"
+    log_info "  Ninja: ${NINJA_BIN} ($("$NINJA_BIN" --version))"
+    log_info "  Jobs:  ${NPROC}"
+}
+
+#==============================================================================
+# Download & Extract Helpers
+#==============================================================================
+
 download_file() {
     local url="$1"
     local output="$2"
     local description="$3"
 
-    log_info "Downloading $description..."
+    mkdir -p "$(dirname "$output")"
+    local tmp_output="${output}.part"
 
+    log_info "Downloading ${description}..."
     local attempt=1
-    while [ $attempt -le $MAX_RETRIES ]; do
-        if curl --proxy "$HTTP_PROXY" \
+    while [[ $attempt -le $MAX_RETRIES ]]; do
+        if curl "${CURL_PROXY_ARGS[@]}" \
                 --fail \
                 --location \
-                --retry $MAX_RETRIES \
-                --retry-delay $RETRY_DELAY \
-                --max-time $DOWNLOAD_TIMEOUT \
+                --retry 2 \
+                --retry-delay "$RETRY_DELAY" \
+                --max-time "$DOWNLOAD_TIMEOUT" \
                 --show-error \
-                -o "$output" \
+                -o "$tmp_output" \
                 "$url"; then
-            local size=$(du -h "$output" | cut -f1)
-            log_success "Downloaded: $description ($size)"
+            mv -f "$tmp_output" "$output"
+            local size
+            size="$(du -h "$output" | cut -f1)"
+            log_success "Downloaded ${description} (${size})"
             return 0
+        fi
+        rm -f "$tmp_output"
+        log_warning "Download attempt ${attempt}/${MAX_RETRIES} failed for ${description}"
+        if [[ $attempt -lt $MAX_RETRIES ]]; then
+            sleep "$RETRY_DELAY"
+        fi
+        attempt=$((attempt + 1))
+    done
+
+    log_error "Failed to download ${description} from ${url}"
+    return 1
+}
+
+ensure_source_extracted() {
+    local url="$1"
+    local archive="$2"
+    local src_dir="$3"
+    local description="$4"
+
+    if [[ -f "$src_dir/CMakeLists.txt" ]]; then
+        log_info "${description} source already extracted at ${src_dir}"
+        return 0
+    fi
+
+    if [[ ! -f "$archive" ]]; then
+        download_file "$url" "$archive" "$description"
+    else
+        log_info "Using cached archive ${archive}"
+    fi
+
+    log_info "Extracting ${description} to ${src_dir}..."
+    rm -rf "$src_dir"
+    mkdir -p "$src_dir"
+    tar -xzf "$archive" -C "$src_dir" --strip-components=1
+    log_success "Extracted ${description}"
+}
+
+#==============================================================================
+# Step 1: Build oneTBB v2023.2.0
+#==============================================================================
+
+build_onetbb() {
+    log_info "=========================================="
+    log_info "Step 1/3: oneTBB ${ONETBB_VERSION}"
+    log_info "=========================================="
+
+    if [[ "$CLEAN_BUILD" -eq 1 ]]; then
+        rm -rf "$ONETBB_BUILD_DIR" "$ONETBB_INSTALL_DIR"
+    fi
+
+    if [[ -f "$ONETBB_INSTALL_DIR/lib/cmake/TBB/TBBConfig.cmake" && -f "$ONETBB_INSTALL_DIR/include/tbb/version.h" ]]; then
+        log_success "oneTBB ${ONETBB_VERSION} already installed at ${ONETBB_INSTALL_DIR} (use --clean to rebuild)"
+        return 0
+    fi
+
+    ensure_source_extracted \
+        "https://github.com/uxlfoundation/oneTBB/archive/refs/tags/${ONETBB_VERSION}.tar.gz" \
+        "$ONETBB_ARCHIVE" \
+        "$ONETBB_SRC_DIR" \
+        "oneTBB ${ONETBB_VERSION}"
+
+    rm -rf "$ONETBB_BUILD_DIR"
+    "$CMAKE_BIN" -G Ninja \
+        -S "$ONETBB_SRC_DIR" \
+        -B "$ONETBB_BUILD_DIR" \
+        -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
+        -DCMAKE_C_COMPILER="$CC" \
+        -DCMAKE_CXX_COMPILER="$CXX" \
+        -DCMAKE_C_FLAGS="-std=gnu17" \
+        -DCMAKE_CXX_STANDARD=17 \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$ONETBB_INSTALL_DIR" \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DTBB_TEST=OFF \
+        -DTBB_STRICT=OFF \
+        -DTBB_ENABLE_IPO=OFF \
+        -DTCM_BUILD=OFF
+
+    "$CMAKE_BIN" --build "$ONETBB_BUILD_DIR" -j "$NPROC"
+    "$CMAKE_BIN" --install "$ONETBB_BUILD_DIR"
+
+    if [[ ! -f "$ONETBB_INSTALL_DIR/lib/cmake/TBB/TBBConfig.cmake" ]]; then
+        log_error "oneTBB verification failed: missing $ONETBB_INSTALL_DIR/lib/cmake/TBB/TBBConfig.cmake"
+        exit 1
+    fi
+    log_success "Installed oneTBB ${ONETBB_VERSION} -> ${ONETBB_INSTALL_DIR}"
+}
+
+#==============================================================================
+# Step 2: Build MaterialX v1.39.6
+#==============================================================================
+
+build_materialx() {
+    log_info "=========================================="
+    log_info "Step 2/3: MaterialX ${MATERIALX_VERSION}"
+    log_info "=========================================="
+
+    if [[ "$CLEAN_BUILD" -eq 1 ]]; then
+        rm -rf "$MTLX_BUILD_DIR" "$MTLX_INSTALL_DIR"
+    fi
+
+    if [[ -f "$MTLX_INSTALL_DIR/lib/cmake/MaterialX/MaterialXConfig.cmake" \
+       && -f "$MTLX_INSTALL_DIR/lib/libMaterialXGenGlsl.so" \
+       && -f "$MTLX_INSTALL_DIR/libraries/bxdf/open_pbr_surface.mtlx" ]]; then
+        log_success "MaterialX ${MATERIALX_VERSION} already installed at ${MTLX_INSTALL_DIR} (use --clean to rebuild)"
+        return 0
+    fi
+
+    ensure_source_extracted \
+        "https://github.com/AcademySoftwareFoundation/MaterialX/archive/refs/tags/${MATERIALX_VERSION}.tar.gz" \
+        "$MTLX_ARCHIVE" \
+        "$MTLX_SRC_DIR" \
+        "MaterialX ${MATERIALX_VERSION}"
+
+    rm -rf "$MTLX_BUILD_DIR"
+    "$CMAKE_BIN" -G Ninja \
+        -S "$MTLX_SRC_DIR" \
+        -B "$MTLX_BUILD_DIR" \
+        -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
+        -DCMAKE_C_COMPILER="$CC" \
+        -DCMAKE_CXX_COMPILER="$CXX" \
+        -DCMAKE_C_FLAGS="-std=gnu17" \
+        -DCMAKE_CXX_STANDARD=17 \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$MTLX_INSTALL_DIR" \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DMATERIALX_BUILD_SHARED_LIBS=ON \
+        -DMATERIALX_BUILD_GEN_GLSL=ON \
+        -DMATERIALX_BUILD_GEN_MSL=OFF \
+        -DMATERIALX_BUILD_GEN_OSL=OFF \
+        -DMATERIALX_BUILD_GEN_MDL=OFF \
+        -DMATERIALX_BUILD_RENDER=OFF \
+        -DMATERIALX_BUILD_VIEWER=OFF \
+        -DMATERIALX_BUILD_PYTHON=OFF \
+        -DMATERIALX_BUILD_TESTS=OFF
+
+    "$CMAKE_BIN" --build "$MTLX_BUILD_DIR" -j "$NPROC"
+    "$CMAKE_BIN" --install "$MTLX_BUILD_DIR"
+
+    if [[ ! -f "$MTLX_INSTALL_DIR/lib/cmake/MaterialX/MaterialXConfig.cmake" \
+       || ! -f "$MTLX_INSTALL_DIR/libraries/bxdf/open_pbr_surface.mtlx" ]]; then
+        log_error "MaterialX verification failed in ${MTLX_INSTALL_DIR}"
+        exit 1
+    fi
+    log_success "Installed MaterialX ${MATERIALX_VERSION} -> ${MTLX_INSTALL_DIR}"
+}
+
+#==============================================================================
+# Step 3: Build OpenUSD v26.11.1 (with MaterialX + oneTBB)
+#==============================================================================
+
+build_openusd() {
+    log_info "=========================================="
+    log_info "Step 3/3: OpenUSD ${USD_VERSION}"
+    log_info "=========================================="
+
+    if [[ "$CLEAN_BUILD" -eq 1 ]]; then
+        rm -rf "$USD_BUILD_DIR" "$USD_INSTALL_DIR"
+    fi
+
+    if [[ -f "$USD_INSTALL_DIR/lib/libusd_usd.so" \
+       && -f "$USD_INSTALL_DIR/lib/libusd_usdMtlx.so" \
+       && -x "$USD_INSTALL_DIR/bin/usdchecker" \
+       && -f "$USD_INSTALL_DIR/pxrConfig.cmake" ]]; then
+        log_success "OpenUSD ${USD_VERSION} already installed at ${USD_INSTALL_DIR} (use --clean to rebuild)"
+        return 0
+    fi
+
+    ensure_source_extracted \
+        "https://github.com/PixarAnimationStudios/OpenUSD/archive/refs/tags/${USD_VERSION}.tar.gz" \
+        "$USD_ARCHIVE" \
+        "$USD_SRC_DIR" \
+        "OpenUSD ${USD_VERSION}"
+
+    # Fix upstream OpenUSD header-detection order on Linux hosts that have legacy
+    # system tbb-devel (/usr/include/tbb/tbb_stddef.h) installed alongside local oneTBB:
+    # check oneTBB's <tbb/version.h> BEFORE legacy <tbb/tbb_stddef.h>.
+    local tbb_ver_hdr="$USD_SRC_DIR/pxr/base/work/workTBB/tbb_version.h"
+    if [[ -f "$tbb_ver_hdr" ]] && grep -q '^#if __has_include(<tbb/tbb_stddef.h>)' "$tbb_ver_hdr"; then
+        log_info "Patching workTBB/tbb_version.h to prefer oneTBB <tbb/version.h> over system legacy <tbb/tbb_stddef.h>"
+        python3 - "$tbb_ver_hdr" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+old = """#if __has_include(<tbb/tbb_stddef.h>)
+#include <tbb/tbb_stddef.h>
+#elif __has_include(<tbb/version.h>)
+#include <tbb/version.h>
+#endif"""
+new = """#if __has_include(<tbb/version.h>)
+#include <tbb/version.h>
+#elif __has_include(<tbb/tbb_stddef.h>)
+#include <tbb/tbb_stddef.h>
+#endif"""
+assert old in txt, f"Unexpected tbb_version.h content in {p}"
+open(p, "w", encoding="utf-8").write(txt.replace(old, new, 1))
+PY
+    fi
+
+    rm -rf "$USD_BUILD_DIR"
+    "$CMAKE_BIN" -G Ninja \
+        -S "$USD_SRC_DIR" \
+        -B "$USD_BUILD_DIR" \
+        -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
+        -DCMAKE_C_COMPILER="$CC" \
+        -DCMAKE_CXX_COMPILER="$CXX" \
+        -DCMAKE_C_FLAGS="-std=gnu17" \
+        -DCMAKE_CXX_STANDARD=17 \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$USD_INSTALL_DIR" \
+        -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
+        -DCMAKE_PREFIX_PATH="${ONETBB_INSTALL_DIR};${MTLX_INSTALL_DIR}" \
+        -DTBB_ROOT="$ONETBB_INSTALL_DIR" \
+        -DTBB_DIR="$ONETBB_INSTALL_DIR/lib/cmake/TBB" \
+        -DPXR_ENABLE_PYTHON_SUPPORT=OFF \
+        -DPXR_BUILD_IMAGING=OFF \
+        -DPXR_BUILD_USDVIEW=OFF \
+        -DPXR_BUILD_TESTS=OFF \
+        -DPXR_BUILD_EXAMPLES=OFF \
+        -DPXR_BUILD_TUTORIALS=OFF \
+        -DPXR_ENABLE_MATERIALX_SUPPORT=ON \
+        -DMaterialX_DIR="$MTLX_INSTALL_DIR/lib/cmake/MaterialX" \
+        -DMATERIALX_STDLIB_DIR="$MTLX_INSTALL_DIR/libraries"
+
+    "$CMAKE_BIN" --build "$USD_BUILD_DIR" -j "$NPROC"
+    "$CMAKE_BIN" --install "$USD_BUILD_DIR"
+}
+
+#==============================================================================
+# Verification & Symlinks
+#==============================================================================
+
+verify_and_link() {
+    log_info "=========================================="
+    log_info "Verifying Installation & Updating Symlinks"
+    log_info "=========================================="
+
+    local required_files=(
+        "$ONETBB_INSTALL_DIR/lib/cmake/TBB/TBBConfig.cmake"
+        "$ONETBB_INSTALL_DIR/include/tbb/version.h"
+        "$MTLX_INSTALL_DIR/lib/cmake/MaterialX/MaterialXConfig.cmake"
+        "$MTLX_INSTALL_DIR/lib/libMaterialXGenGlsl.so"
+        "$MTLX_INSTALL_DIR/libraries/bxdf/open_pbr_surface.mtlx"
+        "$USD_INSTALL_DIR/pxrConfig.cmake"
+        "$USD_INSTALL_DIR/lib/libusd_usd.so"
+        "$USD_INSTALL_DIR/lib/libusd_usdMtlx.so"
+        "$USD_INSTALL_DIR/bin/usdchecker"
+    )
+
+    local missing=0
+    for f in "${required_files[@]}"; do
+        if [[ -e "$f" ]]; then
+            log_success "Verified: $f"
         else
-            log_warning "Attempt $attempt/$MAX_RETRIES failed for $description"
-            if [ $attempt -lt $MAX_RETRIES ]; then
-                log_info "Retrying in ${RETRY_DELAY}s..."
-                sleep $RETRY_DELAY
-            fi
-            ((attempt++))
+            log_error "Missing required artifact: $f"
+            missing=1
         fi
     done
 
-    log_error "Failed to download: $description after $MAX_RETRIES attempts"
-    return 1
+    if [[ "$missing" -ne 0 ]]; then
+        exit 1
+    fi
+
+    # Update convenience symlinks atomically (-sfn replaces existing symlinks cleanly)
+    mkdir -p "$OPENUSD_DIR/install"
+    ln -sfn "$USD_INSTALL_DIR/lib"     "$OPENUSD_DIR/install/lib"
+    ln -sfn "$USD_INSTALL_DIR/include" "$OPENUSD_DIR/install/include"
+    ln -sfn "$USD_INSTALL_DIR/bin"     "$OPENUSD_DIR/install/bin"
+    ln -sfn "$OPENUSD_DIR/deps"        "$OPENUSD_DIR/install/deps"
+    log_success "Updated symlinks in $OPENUSD_DIR/install/{lib,include,bin,deps}"
 }
 
 #==============================================================================
@@ -134,202 +548,28 @@ download_file() {
 
 main() {
     echo "=========================================="
-    echo "USD Vulkan Engine - OpenUSD Setup"
+    echo "USD Vulkan Engine - Native Stack Setup"
     echo "=========================================="
-    echo ""
-    log_info "Environment: $DETECTED_ENV"
-    if [ "$AUTO_DETECTED_PROXY" -eq 1 ]; then
-        log_info "Proxy: $HTTP_PROXY (auto-detected)"
-    else
-        log_info "Proxy: $HTTP_PROXY (user-specified)"
-    fi
-    log_info "OpenUSD Version: $USD_VERSION"
-    log_info "Project Root: $PROJECT_ROOT"
+    configure_proxy
+    log_info "Proxy mode:   ${PROXY_MODE}"
+    log_info "Project root: ${PROJECT_ROOT}"
+    log_info "Stack pins:   oneTBB ${ONETBB_VERSION} | MaterialX ${MATERIALX_VERSION} | OpenUSD ${USD_VERSION}"
+    verify_toolchain
     echo ""
 
-    # Test proxy connection
-    log_info "Testing proxy connection..."
-    if curl --proxy "$HTTP_PROXY" --max-time 10 -s -o /dev/null https://www.google.com; then
-        log_success "Proxy connection OK"
-    else
-        log_warning "Proxy connection test failed (this may be OK if proxy is optional)"
-    fi
+    mkdir -p "$DEPS_SRC_DIR" "$DEPS_BUILD_DIR" "$OPENUSD_DIR/src" "$OPENUSD_DIR/build" "$OPENUSD_DIR/install"
+
+    build_onetbb
+    echo ""
+    build_materialx
+    echo ""
+    build_openusd
+    echo ""
+    verify_and_link
     echo ""
 
-    local TOTAL_STEPS=5
-    local CURRENT_STEP=0
-
-    #==========================================================================
-    # Step 1: Create directory structure
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Creating Directories"
-    log_info "=========================================="
-    echo ""
-
-    log_info "Directory structure:"
-    log_info "  Source:   $SRC_DIR"
-    log_info "  Build:    $BUILD_DIR"
-    log_info "  Install:  $INSTALL_DIR"
-    echo ""
-
-    mkdir -p "$SRC_DIR"
-    mkdir -p "$BUILD_DIR"
-    mkdir -p "$OPENUSD_DIR/src"
-    log_success "Directories created"
-    echo ""
-
-    #==========================================================================
-    # Step 2: Download OpenUSD source
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Downloading OpenUSD"
-    log_info "=========================================="
-    echo ""
-
-    if [ -d "$SRC_DIR" ] && [ -f "$SRC_DIR/CMakeLists.txt" ]; then
-        log_info "Source already exists at $SRC_DIR, skipping download..."
-    else
-        # Clean up any existing partial extraction
-        rm -rf "$SRC_DIR"
-
-        if [ -f "$ARCHIVE_FILE" ]; then
-            log_info "Archive already exists, extracting..."
-        else
-            download_file \
-                "https://github.com/PixarAnimationStudios/OpenUSD/archive/refs/tags/${USD_VERSION}.tar.gz" \
-                "$ARCHIVE_FILE" \
-                "OpenUSD ${USD_VERSION}"
-        fi
-
-        log_info "Extracting OpenUSD source..."
-        mkdir -p "$SRC_DIR"
-        tar -xzf "$ARCHIVE_FILE" -C "$SRC_DIR" --strip-components=1
-        log_success "Extracted to $SRC_DIR"
-    fi
-    echo ""
-
-    #==========================================================================
-    # Step 3: Configure CMake
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Configuring CMake"
-    log_info "=========================================="
-    echo ""
-
-    log_info "CMake options:"
-    log_info "  CMAKE_BUILD_TYPE=Release"
-    log_info "  PXR_BUILD_USD_USDA=OFF            (Disable usda authoring tool)"
-    log_info "  PXR_BUILD_USD_USDC=ON             (Enable usdc compiler)"
-    log_info "  PXR_ENABLE_PYTHON_SUPPORT=OFF     (Disable Python support)"
-    log_info "  PXR_BUILD_IMAGING=OFF             (Disable imaging components)"
-    log_info "  PXR_BUILD_USDVIEW=OFF             (Disable usdview)"
-    log_info "  PXR_BUILD_USDRENDERER=OFF        (Disable Hydra renderer)"
-    log_info "  PXR_BUILD_TESTS=OFF               (Disable tests)"
-    log_info "  PXR_BUILD_EXAMPLES=OFF            (Disable examples)"
-    log_info "  PXR_BUILD_MATERIALX_ADAPTER_PLUGIN=OFF"
-    log_info "  CMAKE_INSTALL_PREFIX=$INSTALL_DIR"
-    echo ""
-
-    cd "$BUILD_DIR"
-
-    cmake "$SRC_DIR" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DPXR_BUILD_USD_USDA=OFF \
-        -DPXR_BUILD_USD_USDC=ON \
-        -DPXR_ENABLE_PYTHON_SUPPORT=OFF \
-        -DPXR_BUILD_IMAGING=OFF \
-        -DPXR_BUILD_USDVIEW=OFF \
-        -DPXR_BUILD_USDRENDERER=OFF \
-        -DPXR_BUILD_TESTS=OFF \
-        -DPXR_BUILD_EXAMPLES=OFF \
-        -DPXR_BUILD_MATERIALX_ADAPTER_PLUGIN=OFF \
-        -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR"
-
-    log_success "CMake configuration complete"
-    echo ""
-
-    #==========================================================================
-    # Step 4: Build OpenUSD
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Building OpenUSD"
-    log_info "=========================================="
-    echo ""
-
-    log_info "Building with $NPROC parallel jobs..."
-    echo ""
-
-    make -j"$NPROC"
-
-    log_success "Build complete"
-    echo ""
-
-    #==========================================================================
-    # Step 5: Install OpenUSD
-    #==========================================================================
-    ((CURRENT_STEP = CURRENT_STEP + 1)) || true
-    log_info "=========================================="
-    log_info "Step $CURRENT_STEP/$TOTAL_STEPS: Installing OpenUSD"
-    log_info "=========================================="
-    echo ""
-
-    make install
-
-    log_success "Installation complete"
-    echo ""
-
-    #==========================================================================
-    # Summary
-    #==========================================================================
-    log_info "=========================================="
-    log_info "Setup Summary"
-    log_info "=========================================="
-    echo ""
-
-    log_success "OpenUSD ${USD_VERSION} built and installed successfully!"
-    echo ""
-
-    log_info "Installation details:"
-    log_info "  Version:  $USD_VERSION"
-    log_info "  Source:   $SRC_DIR"
-    log_info "  Build:    $BUILD_DIR"
-    log_info "  Install:  $INSTALL_DIR"
-    echo ""
-
-    log_info "Installed files:"
-    log_info "  Headers:  $INSTALL_DIR/include"
-    log_info "  Libraries: $INSTALL_DIR/lib"
-    log_info "  Plugins:  $INSTALL_DIR/lib/usd"
-    echo ""
-
-    # Verify installation
-    if [ -f "$INSTALL_DIR/lib/libusd.so" ] || [ -f "$INSTALL_DIR/lib/libusd.a" ]; then
-        log_success "USD libraries verified!"
-    else
-        log_warning "Warning: USD libraries not found at expected location"
-    fi
-
-    # Create symlink for backward compatibility (pointing to versioned install)
-    if [ -L "$PROJECT_ROOT/OpenUSD/install/lib" ]; then
-        log_info "Symlink already exists"
-    else
-        mkdir -p "$PROJECT_ROOT/OpenUSD/install"
-        ln -sf "$INSTALL_DIR/lib" "$PROJECT_ROOT/OpenUSD/install/lib"
-        ln -sf "$INSTALL_DIR/include" "$PROJECT_ROOT/OpenUSD/install/include"
-        log_success "Created symlinks for backward compatibility"
-    fi
-    echo ""
-
-    log_info "Next steps:"
-    log_info "  1. Run: HTTP_PROXY=$HTTP_PROXY HTTPS_PROXY=$HTTPS_PROXY cmake -B build -DCMAKE_BUILD_TYPE=Release"
-    log_info "  2. Run: cd build && make -j\$(nproc)"
-    echo ""
+    log_success "OpenUSD ${USD_VERSION} + MaterialX ${MATERIALX_VERSION} + oneTBB ${ONETBB_VERSION} setup complete!"
+    log_info "Next step: /usr/bin/cmake --preset gcc15-release && /usr/bin/cmake --build --preset gcc15-release"
 }
 
-# Run main
 main "$@"

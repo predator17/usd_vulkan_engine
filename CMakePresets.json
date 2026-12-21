@@ -1,0 +1,69 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 27,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "gcc15-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "/opt/rh/gcc-toolset-15/root/usr/bin/gcc",
+        "CMAKE_CXX_COMPILER": "/opt/rh/gcc-toolset-15/root/usr/bin/g++",
+        "CMAKE_MAKE_PROGRAM": "/usr/bin/ninja",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "USD_VULKAN_ENGINE_BUILD_TESTS": "ON",
+        "USD_VULKAN_ENGINE_VALIDATION": "ON"
+      }
+    },
+    {
+      "name": "gcc15-release",
+      "displayName": "GCC 15.2.1 Release (Ninja, C++23)",
+      "description": "Release build with GCC 15.2.1, Ninja, C++23, OpenUSD 26.11.1, MaterialX 1.39.6",
+      "inherits": "gcc15-base",
+      "binaryDir": "${sourceDir}/build/gcc15-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "gcc15-debug",
+      "displayName": "GCC 15.2.1 Debug (Ninja, C++23)",
+      "description": "Debug build with GCC 15.2.1, Ninja, C++23, Vulkan validation enabled",
+      "inherits": "gcc15-base",
+      "binaryDir": "${sourceDir}/build/gcc15-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "gcc15-release",
+      "configurePreset": "gcc15-release"
+    },
+    {
+      "name": "gcc15-debug",
+      "configurePreset": "gcc15-debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "gcc15-release",
+      "configurePreset": "gcc15-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "gcc15-debug",
+      "configurePreset": "gcc15-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

@@ -1,6 +1,9 @@
-# Render library - Vulkan
+#==============================================================================
+# Render Library - Vulkan 1.3/1.4 + VMA + shaderc
+#==============================================================================
 
 set(RENDER_SOURCES
+    vma_impl.cpp
     vulkan_context.cpp
     vulkan_swapchain.cpp
     vulkan_buffer.cpp
@@ -23,86 +26,118 @@ set(RENDER_HEADERS
 )
 
 #==============================================================================
-# Shader Configuration - Supports pre-compiled SPIR-V files
+# Build-Time GLSL -> SPIR-V Shader Compilation (Always from source)
 #==============================================================================
 
-# Output directory for compiled SPIR-V shaders
-set(SPIRV_OUTPUT_DIR "${CMAKE_BINARY_DIR}/shaders")
-file(MAKE_DIRECTORY ${SPIRV_OUTPUT_DIR})
-
-# Shader source directory
 set(SHADER_SOURCE_DIR "${CMAKE_SOURCE_DIR}/src/shaders")
+set(SPIRV_OUTPUT_DIR "${CMAKE_BINARY_DIR}/shaders")
+file(MAKE_DIRECTORY "${SPIRV_OUTPUT_DIR}")
 
-# Find all GLSL shader files
-file(GLOB GLSL_SHADERS
-    "${SHADER_SOURCE_DIR}/*.vert"
-    "${SHADER_SOURCE_DIR}/*.frag"
-    "${SHADER_SOURCE_DIR}/*.geom"
-    "${SHADER_SOURCE_DIR}/*.comp"
-    "${SHADER_SOURCE_DIR}/*.tesc"
-    "${SHADER_SOURCE_DIR}/*.tese"
+find_program(GLSLC_EXECUTABLE
+    NAMES glslc
+    HINTS
+        "$ENV{VULKAN_SDK}/bin"
+        "/mnt/wd_hdd_18t/rd/dependencies/vulkan/1.3.290.0/x86_64/bin"
+        "/usr/bin"
+        "/usr/local/bin"
 )
 
-# Process each shader
-foreach(GLSL ${GLSL_SHADERS})
-    get_filename_component(SHADER_NAME ${GLSL} NAME_WE)
-    get_filename_component(SHADER_EXT ${GLSL} EXT)
-    set(SPIRV_NAME "${SHADER_NAME}${SHADER_EXT}.spv")
+find_program(GLSLANG_VALIDATOR_EXECUTABLE
+    NAMES glslangValidator glslang
+    HINTS
+        "$ENV{VULKAN_SDK}/bin"
+        "/mnt/wd_hdd_18t/rd/dependencies/vulkan/1.3.290.0/x86_64/bin"
+        "/usr/bin"
+        "/usr/local/bin"
+)
 
-    # Check if pre-compiled SPIR-V exists in source directory
-    set(PRECOMPILED_SPIRV "${SHADER_SOURCE_DIR}/${SPIRV_NAME}")
-    set(OUTPUT_SPIRV "${SPIRV_OUTPUT_DIR}/${SPIRV_NAME}")
-
-    if(EXISTS "${PRECOMPILED_SPIRV}")
-        # Use pre-compiled SPIR-V - copy to build directory
-        add_custom_command(
-            OUTPUT ${OUTPUT_SPIRV}
-            COMMAND ${CMAKE_COMMAND} -E copy ${PRECOMPILED_SPIRV} ${OUTPUT_SPIRV}
-            DEPENDS ${PRECOMPILED_SPIRV}
-            COMMENT "Copying pre-compiled shader: ${SPIRV_NAME}"
-        )
-        list(APPEND SPIRV_BINARY_FILES ${OUTPUT_SPIRV})
-    else()
-        # No pre-compiled SPIR-V - need glslangValidator
-        if(NOT GLSLANG_VALIDATOR)
-            # Find glslangValidator only once if needed
-            find_program(GLSLANG_VALIDATOR glslangValidator
-                PATHS
-                    "${CMAKE_SOURCE_DIR}/tools/bin"  # Project-local tools
-                    "/usr/bin"
-                    "/usr/local/bin"
-                    "$ENV{VULKAN_SDK}/x86_64/bin"
-                    "/opt/VulkanSDK/x86_64/bin"
-            )
-        endif()
-
-        if(GLSLANG_VALIDATOR)
-            message(STATUS "Compiling shader: ${SPIRV_NAME}")
-            add_custom_command(
-                OUTPUT ${OUTPUT_SPIRV}
-                COMMAND ${GLSLANG_VALIDATOR} -V ${GLSL} -o ${OUTPUT_SPIRV}
-                DEPENDS ${GLSL}
-                COMMENT "Compiling shader: ${SPIRV_NAME}"
-            )
-            list(APPEND SPIRV_BINARY_FILES ${OUTPUT_SPIRV})
-        else()
-            message(WARNING "===============================================================================")
-            message(WARNING "No pre-compiled SPIR-V found: ${SPIRV_NAME}")
-            message(WARNING "glslangValidator not found - cannot compile ${SHADER_NAME}${SHADER_EXT}")
-            message(WARNING "Shader will not be available at runtime!")
-            message(WARNING "To fix: Either compile GLSL manually or install glslang")
-            message(WARNING "===============================================================================")
-        endif()
-    endif()
-endforeach()
-
-# Create custom target for shader processing
-if(SPIRV_BINARY_FILES)
-    add_custom_target(shaders DEPENDS ${SPIRV_BINARY_FILES})
+if(GLSLC_EXECUTABLE)
+    message(STATUS "Shader compiler (build-time): ${GLSLC_EXECUTABLE}")
+elseif(GLSLANG_VALIDATOR_EXECUTABLE)
+    message(STATUS "Shader compiler (build-time fallback): ${GLSLANG_VALIDATOR_EXECUTABLE}")
+else()
+    message(FATAL_ERROR "Neither glslc nor glslangValidator found. Cannot compile GLSL shaders to SPIR-V.")
 endif()
 
-add_library(usd_vk_render ${RENDER_SOURCES})
-target_include_directories(usd_vk_render PUBLIC ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(usd_vk_render PUBLIC usd_vk_core Vulkan::Vulkan glm::glm glfw)
-# Prevent GLFW from including OpenGL headers (Vulkan-only build)
+file(GLOB_RECURSE GLSL_SHADERS CONFIGURE_DEPENDS
+    "${SHADER_SOURCE_DIR}/*.vert"
+    "${SHADER_SOURCE_DIR}/*.frag"
+    "${SHADER_SOURCE_DIR}/*.comp"
+    "${SHADER_SOURCE_DIR}/*.geom"
+    "${SHADER_SOURCE_DIR}/*.tesc"
+    "${SHADER_SOURCE_DIR}/*.tese"
+    "${SHADER_SOURCE_DIR}/*.rgen"
+    "${SHADER_SOURCE_DIR}/*.rmiss"
+    "${SHADER_SOURCE_DIR}/*.rchit"
+    "${SHADER_SOURCE_DIR}/*.rahit"
+    "${SHADER_SOURCE_DIR}/*.rint"
+)
+
+set(SPIRV_BINARY_FILES)
+
+foreach(GLSL ${GLSL_SHADERS})
+    file(RELATIVE_PATH SHADER_REL_PATH "${SHADER_SOURCE_DIR}" "${GLSL}")
+    set(OUTPUT_SPIRV "${SPIRV_OUTPUT_DIR}/${SHADER_REL_PATH}.spv")
+    get_filename_component(OUTPUT_SPIRV_DIR "${OUTPUT_SPIRV}" DIRECTORY)
+
+    if(GLSLC_EXECUTABLE)
+        set(DEPFILE_PATH "${OUTPUT_SPIRV}.d")
+        add_custom_command(
+            OUTPUT "${OUTPUT_SPIRV}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${OUTPUT_SPIRV_DIR}"
+            COMMAND "${GLSLC_EXECUTABLE}"
+                --target-env=vulkan1.3
+                -I "${SHADER_SOURCE_DIR}"
+                -MD -MF "${DEPFILE_PATH}"
+                "${GLSL}"
+                -o "${OUTPUT_SPIRV}"
+            DEPENDS "${GLSL}"
+            DEPFILE "${DEPFILE_PATH}"
+            COMMENT "Compiling GLSL -> SPIR-V: ${SHADER_REL_PATH}"
+            VERBATIM
+        )
+    else()
+        add_custom_command(
+            OUTPUT "${OUTPUT_SPIRV}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${OUTPUT_SPIRV_DIR}"
+            COMMAND "${GLSLANG_VALIDATOR_EXECUTABLE}"
+                -V --target-env vulkan1.3
+                "-I${SHADER_SOURCE_DIR}"
+                "${GLSL}"
+                -o "${OUTPUT_SPIRV}"
+            DEPENDS "${GLSL}"
+            COMMENT "Compiling GLSL -> SPIR-V: ${SHADER_REL_PATH}"
+            VERBATIM
+        )
+    endif()
+
+    list(APPEND SPIRV_BINARY_FILES "${OUTPUT_SPIRV}")
+endforeach()
+
+add_custom_target(shaders DEPENDS ${SPIRV_BINARY_FILES})
+
+#==============================================================================
+# Render Library Target
+#==============================================================================
+
+add_library(usd_vk_render ${RENDER_SOURCES} ${RENDER_HEADERS})
+add_dependencies(usd_vk_render shaders)
+
+target_include_directories(usd_vk_render PUBLIC "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(usd_vk_render
+    PUBLIC
+        usd_vk_core
+        Vulkan::Vulkan
+        Vulkan::Loader
+        GPUOpen::VulkanMemoryAllocator
+        shaderc_shared
+        glm::glm
+        glfw
+)
 target_compile_definitions(usd_vk_render PUBLIC GLFW_INCLUDE_NONE)
+target_compile_options(usd_vk_render PRIVATE -Wall -Wextra)
+
+# Suppress third-party macro/unused warnings inside the single VMA implementation TU
+set_source_files_properties(vma_impl.cpp PROPERTIES
+    COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-unused-variable;-Wno-missing-field-initializers"
+)
