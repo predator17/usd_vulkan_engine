@@ -6,11 +6,18 @@
 #include "scene/scene.hpp"
 #include "camera/camera.hpp"
 #include "ui/imgui_renderer.hpp"
+
+#include <GLFW/glfw3.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <spdlog/spdlog.h>
 
-// Vertex structure for Vulkan
+#include <array>
+#include <cstddef>
+#include <utility>
+
+namespace {
+
 struct Vertex {
     glm::vec3 pos;
     glm::vec3 color;
@@ -21,7 +28,7 @@ struct Vertex {
     }
 
     static std::array<vk::VertexInputAttributeDescription, 3> getAttributeDescriptions() {
-        std::array<vk::VertexInputAttributeDescription, 3> attributes;
+        std::array<vk::VertexInputAttributeDescription, 3> attributes{};
 
         // Position (location 0)
         attributes[0].setBinding(0);
@@ -45,647 +52,858 @@ struct Vertex {
     }
 };
 
+} // namespace
+
 Renderer::Renderer() = default;
 
-Renderer::~Renderer() {
-    // Cleanup should be done via cleanup()
-}
+Renderer::~Renderer() = default;
 
 Renderer::Renderer(Renderer&& other) noexcept
     : m_renderPass(std::exchange(other.m_renderPass, vk::RenderPass()))
     , m_framebuffers(std::move(other.m_framebuffers))
     , m_commandBuffers(std::move(other.m_commandBuffers))
-    , m_renderFinished(std::move(other.m_renderFinished))
     , m_imageAvailable(std::move(other.m_imageAvailable))
     , m_inFlightFences(std::move(other.m_inFlightFences))
+    , m_renderFinished(std::move(other.m_renderFinished))
+    , m_imagesInFlight(std::move(other.m_imagesInFlight))
+    , m_descriptorSetLayout(std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout()))
+    , m_descriptorPool(std::exchange(other.m_descriptorPool, vk::DescriptorPool()))
+    , m_descriptorSets(std::move(other.m_descriptorSets))
+    , m_frameUniformBuffers(std::move(other.m_frameUniformBuffers))
     , m_vertexShader(std::move(other.m_vertexShader))
     , m_fragmentShader(std::move(other.m_fragmentShader))
     , m_pipeline(std::move(other.m_pipeline))
+    , m_wireframePipeline(std::move(other.m_wireframePipeline))
+    , m_fillPipelineConfig(std::move(other.m_fillPipelineConfig))
+    , m_wireframePipelineConfig(std::move(other.m_wireframePipelineConfig))
     , m_meshBuffers(std::move(other.m_meshBuffers))
-    , m_scene(other.m_scene)
-    , m_currentFrame(other.m_currentFrame)
-    , m_initialized(other.m_initialized)
-    , m_framebufferResized(other.m_framebufferResized)
-{
-    other.m_scene = nullptr;
-    other.m_currentFrame = 0;
-    other.m_initialized = false;
-}
+    , m_scene(std::exchange(other.m_scene, nullptr))
+    , m_camera(std::exchange(other.m_camera, nullptr))
+    , m_imguiRenderer(std::exchange(other.m_imguiRenderer, nullptr))
+    , m_currentFrame(std::exchange(other.m_currentFrame, 0u))
+    , m_pendingWidth(std::exchange(other.m_pendingWidth, 0u))
+    , m_pendingHeight(std::exchange(other.m_pendingHeight, 0u))
+    , m_initialized(std::exchange(other.m_initialized, false))
+    , m_sceneDirty(std::exchange(other.m_sceneDirty, false))
+    , m_framebufferResized(std::exchange(other.m_framebufferResized, false))
+    , m_wireframeMode(std::exchange(other.m_wireframeMode, false))
+{}
 
 Renderer& Renderer::operator=(Renderer&& other) noexcept {
     if (this != &other) {
-        // Note: proper cleanup requires VulkanContext, skip for now
-        // In production, you'd need to store the context or pass it in
-
         m_renderPass = std::exchange(other.m_renderPass, vk::RenderPass());
         m_framebuffers = std::move(other.m_framebuffers);
         m_commandBuffers = std::move(other.m_commandBuffers);
-        m_renderFinished = std::move(other.m_renderFinished);
         m_imageAvailable = std::move(other.m_imageAvailable);
         m_inFlightFences = std::move(other.m_inFlightFences);
+        m_renderFinished = std::move(other.m_renderFinished);
+        m_imagesInFlight = std::move(other.m_imagesInFlight);
+        m_descriptorSetLayout = std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout());
+        m_descriptorPool = std::exchange(other.m_descriptorPool, vk::DescriptorPool());
+        m_descriptorSets = std::move(other.m_descriptorSets);
+        m_frameUniformBuffers = std::move(other.m_frameUniformBuffers);
         m_vertexShader = std::move(other.m_vertexShader);
         m_fragmentShader = std::move(other.m_fragmentShader);
         m_pipeline = std::move(other.m_pipeline);
+        m_wireframePipeline = std::move(other.m_wireframePipeline);
+        m_fillPipelineConfig = std::move(other.m_fillPipelineConfig);
+        m_wireframePipelineConfig = std::move(other.m_wireframePipelineConfig);
         m_meshBuffers = std::move(other.m_meshBuffers);
-        m_scene = other.m_scene;
-        m_currentFrame = other.m_currentFrame;
-        m_initialized = other.m_initialized;
-        m_framebufferResized = other.m_framebufferResized;
-
-        other.m_scene = nullptr;
-        other.m_currentFrame = 0;
-        other.m_initialized = false;
+        m_scene = std::exchange(other.m_scene, nullptr);
+        m_camera = std::exchange(other.m_camera, nullptr);
+        m_imguiRenderer = std::exchange(other.m_imguiRenderer, nullptr);
+        m_currentFrame = std::exchange(other.m_currentFrame, 0u);
+        m_pendingWidth = std::exchange(other.m_pendingWidth, 0u);
+        m_pendingHeight = std::exchange(other.m_pendingHeight, 0u);
+        m_initialized = std::exchange(other.m_initialized, false);
+        m_sceneDirty = std::exchange(other.m_sceneDirty, false);
+        m_framebufferResized = std::exchange(other.m_framebufferResized, false);
+        m_wireframeMode = std::exchange(other.m_wireframeMode, false);
     }
     return *this;
 }
 
 bool Renderer::initialize(VulkanContext& context) {
-    if (!createRenderPass(context)) {
-        SPDLOG_ERROR("Failed to create render pass");
+    if (m_initialized) {
+        SPDLOG_WARN("Renderer: Already initialized");
+        return true;
+    }
+
+    VulkanSwapchain& swapchain = context.getSwapchain();
+    m_renderPass = swapchain.getRenderPass();
+    m_framebuffers = swapchain.getFramebuffers();
+    if (!m_renderPass || m_framebuffers.empty()) {
+        SPDLOG_ERROR("Renderer: Swapchain render pass or framebuffers not ready");
+        return false;
+    }
+
+    if (!createDescriptorResources(context)) {
+        SPDLOG_ERROR("Renderer: Failed to create descriptor resources");
+        m_initialized = true;
+        cleanup(context);
         return false;
     }
 
     if (!createPipeline(context)) {
-        SPDLOG_ERROR("Failed to create pipeline");
-        return false;
-    }
-
-    if (!createFramebuffers(context)) {
-        SPDLOG_ERROR("Failed to create framebuffers");
+        SPDLOG_ERROR("Renderer: Failed to create graphics pipelines");
+        m_initialized = true;
+        cleanup(context);
         return false;
     }
 
     if (!createCommandBuffers(context)) {
-        SPDLOG_ERROR("Failed to create command buffers");
+        SPDLOG_ERROR("Renderer: Failed to create command buffers");
+        m_initialized = true;
+        cleanup(context);
         return false;
     }
 
     if (!createSyncObjects(context)) {
-        SPDLOG_ERROR("Failed to create sync objects");
+        SPDLOG_ERROR("Renderer: Failed to create synchronization objects");
+        m_initialized = true;
+        cleanup(context);
         return false;
     }
 
     m_initialized = true;
-    SPDLOG_INFO("Renderer initialized");
+    if (m_scene != nullptr) {
+        m_sceneDirty = true;
+    }
+    SPDLOG_INFO("Renderer: Initialized ({} frames in flight, {} swapchain images)",
+                MAX_FRAMES_IN_FLIGHT, swapchain.getImageCount());
     return true;
 }
 
-void Renderer::setScene(Scene* scene) {
+void Renderer::setScene(const Scene* scene) {
     m_scene = scene;
+    m_sceneDirty = true;
 }
 
-void Renderer::render(VulkanContext& context, Scene* scene) {
-    if (scene) {
-        m_scene = scene;
-    }
+void Renderer::setCamera(const Camera* camera) {
+    m_camera = camera;
+}
 
-    if (!m_initialized || !m_scene) {
+void Renderer::setImGuiRenderer(usd_vk::ImGuiRenderer* imguiRenderer) {
+    m_imguiRenderer = imguiRenderer;
+}
+
+void Renderer::setWireframeMode(bool enabled) {
+    m_wireframeMode = enabled;
+}
+
+void Renderer::notifyFramebufferResized(uint32_t width, uint32_t height) {
+    m_pendingWidth = width;
+    m_pendingHeight = height;
+    m_framebufferResized = true;
+}
+
+void Renderer::render(VulkanContext& context, float time) {
+    if (!m_initialized) {
         return;
-    }
-
-    // Create mesh buffers if not exists (lazy initialization)
-    if (m_meshBuffers.empty() && m_scene->getMeshCount() > 0) {
-        createMeshBuffers(context, m_scene);
     }
 
     vk::Device device = context.getDevice();
     VulkanSwapchain& swapchain = context.getSwapchain();
 
-    // Check if swapchain needs recreation
-    if (context.getFramebufferResized()) {
-        context.setFramebufferResized(false);
-        // Would need to recreate swapchain here
+    // Handle explicit resize notification before acquiring an image
+    if (m_framebufferResized || context.getFramebufferResized()) {
+        if (!recreateSwapchain(context)) {
+            return;
+        }
+    }
+
+    // Rebuild VMA mesh buffers whenever the scene was changed or reloaded
+    if (m_sceneDirty || (m_scene && m_meshBuffers.size() != m_scene->getMeshCount())) {
+        context.waitIdle();
+        if (m_scene) {
+            createMeshBuffers(context, m_scene);
+        } else {
+            destroyMeshBuffers(context);
+        }
+        m_sceneDirty = false;
+    }
+
+    // Check GLSL shader hot-reload (rebuilds both fill and wireframe pipelines safely)
+    bool shadersReloaded = false;
+    if (m_vertexShader && m_vertexShader->checkForReload(context)) {
+        shadersReloaded = true;
+    }
+    if (m_fragmentShader && m_fragmentShader->checkForReload(context)) {
+        shadersReloaded = true;
+    }
+    if (shadersReloaded) {
+        context.waitIdle();
+        m_fillPipelineConfig.renderPass = m_renderPass;
+        m_fillPipelineConfig.extent = swapchain.getExtent();
+        if (m_pipeline) {
+            m_pipeline->rebuildGraphicsPipeline(context, m_fillPipelineConfig);
+        }
+        if (m_wireframePipeline) {
+            m_wireframePipelineConfig.renderPass = m_renderPass;
+            m_wireframePipelineConfig.extent = swapchain.getExtent();
+            m_wireframePipeline->rebuildGraphicsPipeline(context, m_wireframePipelineConfig);
+        }
+    }
+
+    // Wait for the previous frame using this frame-in-flight slot
+    vk::Result waitRes = device.waitForFences(1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
+    if (waitRes != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: waitForFences failed: {}", vk::to_string(waitRes));
         return;
     }
 
-    // Wait for previous frame
-    device.waitForFences(1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
-
-    // Acquire image from swapchain
-    uint32_t imageIndex;
-    vk::Result result = device.acquireNextImageKHR(
-        swapchain.getSwapchain(),
-        UINT64_MAX,
-        m_imageAvailable[m_currentFrame],
-        vk::Fence(),
-        &imageIndex
+    // Acquire next swapchain image
+    uint32_t imageIndex = 0;
+    vk::Result acquireRes = swapchain.acquireNextImage(
+        context, m_imageAvailable[m_currentFrame], imageIndex, UINT64_MAX
     );
 
-    if (result == vk::Result::eErrorOutOfDateKHR) {
-        // Swapchain needs recreation
+    if (acquireRes == vk::Result::eErrorOutOfDateKHR) {
+        recreateSwapchain(context);
         return;
-    } else if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR) {
-        SPDLOG_ERROR("Failed to acquire swapchain image");
+    }
+    if (acquireRes != vk::Result::eSuccess && acquireRes != vk::Result::eSuboptimalKHR) {
+        SPDLOG_ERROR("Renderer: acquireNextImageKHR failed: {}", vk::to_string(acquireRes));
         return;
     }
 
-    // Reset fence for this frame (must be before submission)
-    if (device.resetFences(1, &m_inFlightFences[m_currentFrame]) != vk::Result::eSuccess) {
-        SPDLOG_ERROR("Failed to reset fence");
+    // If a prior frame-in-flight is still presenting/rendering into this swapchain image, wait for it
+    if (imageIndex < m_imagesInFlight.size() && m_imagesInFlight[imageIndex]) {
+        vk::Result imgWait = device.waitForFences(1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
+        if (imgWait != vk::Result::eSuccess) {
+            SPDLOG_ERROR("Renderer: waitForFences (image-in-flight) failed: {}", vk::to_string(imgWait));
+            return;
+        }
+    }
+    if (imageIndex < m_imagesInFlight.size()) {
+        m_imagesInFlight[imageIndex] = m_inFlightFences[m_currentFrame];
+    }
+
+    // Reset fence only after acquire succeeded (prevents deadlock on out-of-date early return)
+    vk::Result resetRes = device.resetFences(1, &m_inFlightFences[m_currentFrame]);
+    if (resetRes != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: resetFences failed: {}", vk::to_string(resetRes));
         return;
     }
 
-    // Update scene animation
-    m_scene->updateAnimation(context.getElapsedTime());
+    // Update per-frame uniform buffer (view, proj, cameraPos, time)
+    updateFrameUniforms(context, m_currentFrame, time);
 
-    // Re-record command buffer with updated push constants
-    {
-        vk::CommandBufferBeginInfo beginInfo;
-        beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+    // Record command buffer for this frame-in-flight
+    vk::CommandBuffer cmd = m_commandBuffers[m_currentFrame];
+    cmd.reset({});
 
-        m_commandBuffers[imageIndex].reset(vk::CommandBufferResetFlagBits::eReleaseResources);
-        m_commandBuffers[imageIndex].begin(beginInfo);
+    vk::CommandBufferBeginInfo beginInfo{};
+    beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+    vk::Result beginRes = cmd.begin(&beginInfo);
+    if (beginRes != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: commandBuffer.begin failed: {}", vk::to_string(beginRes));
+        return;
+    }
 
-        vk::RenderPassBeginInfo renderPassInfo;
-        renderPassInfo.setRenderPass(m_renderPass);
-        renderPassInfo.setFramebuffer(m_framebuffers[imageIndex]);
-        renderPassInfo.setRenderArea({ {0, 0}, swapchain.getExtent() });
+    vk::Extent2D extent = swapchain.getExtent();
 
-        // Clear values for color and depth
-        std::array<vk::ClearValue, 2> clearValues{};
-        clearValues[0].color = vk::ClearColorValue(std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 1.0f });
-        clearValues[1].depthStencil = vk::ClearDepthStencilValue(1.0f, 0);
-        renderPassInfo.setClearValueCount(static_cast<uint32_t>(clearValues.size()));
-        renderPassInfo.setPClearValues(clearValues.data());
+    std::array<vk::ClearValue, 2> clearValues{};
+    clearValues[0].color = vk::ClearColorValue(std::array<float, 4>{0.06f, 0.07f, 0.09f, 1.0f});
+    clearValues[1].depthStencil = vk::ClearDepthStencilValue(1.0f, 0);
 
-        m_commandBuffers[imageIndex].beginRenderPass(renderPassInfo, vk::SubpassContents::eInline);
+    vk::RenderPassBeginInfo renderPassInfo{};
+    renderPassInfo.setRenderPass(m_renderPass);
+    renderPassInfo.setFramebuffer(m_framebuffers[imageIndex]);
+    renderPassInfo.setRenderArea(vk::Rect2D{{0, 0}, extent});
+    renderPassInfo.setClearValueCount(static_cast<uint32_t>(clearValues.size()));
+    renderPassInfo.setPClearValues(clearValues.data());
 
-        // Select pipeline based on wireframe mode
-        VulkanPipeline* activePipeline = m_wireframeMode ? m_wireframePipeline.get() : m_pipeline.get();
-        if (activePipeline && activePipeline->getPipeline()) {
-            m_commandBuffers[imageIndex].bindPipeline(
-                vk::PipelineBindPoint::eGraphics,
-                activePipeline->getPipeline()
-            );
+    cmd.beginRenderPass(renderPassInfo, vk::SubpassContents::eInline);
 
-            // Create viewport and scissor
-            vk::Viewport viewport;
-            viewport.setX(0.0f);
-            viewport.setY(0.0f);
-            viewport.setWidth(static_cast<float>(swapchain.getExtent().width));
-            viewport.setHeight(static_cast<float>(swapchain.getExtent().height));
-            viewport.setMinDepth(0.0f);
-            viewport.setMaxDepth(1.0f);
+    // Select active graphics pipeline (fallback to solid fill if wireframe unsupported)
+    VulkanPipeline* activePipeline =
+        (m_wireframeMode && m_wireframePipeline && m_wireframePipeline->getPipeline())
+            ? m_wireframePipeline.get()
+            : m_pipeline.get();
 
-            vk::Rect2D scissor;
-            scissor.setOffset({ 0, 0 });
-            scissor.setExtent(swapchain.getExtent());
+    if (activePipeline && activePipeline->getPipeline()) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, activePipeline->getPipeline());
 
-            m_commandBuffers[imageIndex].setViewport(0, 1, &viewport);
-            m_commandBuffers[imageIndex].setScissor(0, 1, &scissor);
+        vk::Viewport viewport{};
+        viewport.setX(0.0f);
+        viewport.setY(0.0f);
+        viewport.setWidth(static_cast<float>(extent.width));
+        viewport.setHeight(static_cast<float>(extent.height));
+        viewport.setMinDepth(0.0f);
+        viewport.setMaxDepth(1.0f);
 
-            // Bind vertex and index buffers
-            if (!m_meshBuffers.empty() && m_meshBuffers[0].valid) {
-                vk::Buffer vertexBuffers[] = { m_meshBuffers[0].vertexBuffer };
-                vk::DeviceSize offsets[] = { 0 };
-                m_commandBuffers[imageIndex].bindVertexBuffers(0, 1, vertexBuffers, offsets);
-                m_commandBuffers[imageIndex].bindIndexBuffer(m_meshBuffers[0].indexBuffer, 0, vk::IndexType::eUint32);
+        vk::Rect2D scissor{};
+        scissor.setOffset({0, 0});
+        scissor.setExtent(extent);
 
-                // Push constants with updated transform
-                updateAndPushConstants(context, m_commandBuffers[imageIndex]);
+        cmd.setViewport(0, 1, &viewport);
+        cmd.setScissor(0, 1, &scissor);
 
-                // Draw
-                m_commandBuffers[imageIndex].drawIndexed(m_meshBuffers[0].indexCount, 1, 0, 0, 0);
+        // Bind per-frame UBO descriptor set (set 0, binding 0)
+        cmd.bindDescriptorSets(
+            vk::PipelineBindPoint::eGraphics,
+            activePipeline->getPipelineLayout(),
+            0,
+            1,
+            &m_descriptorSets[m_currentFrame],
+            0,
+            nullptr
+        );
+
+        // Draw ALL valid meshes 0..N-1 in the scene
+        if (m_scene && !m_meshBuffers.empty()) {
+            const auto& meshes = m_scene->getMeshes();
+            const size_t drawCount = std::min(m_meshBuffers.size(), meshes.size());
+
+            for (size_t i = 0; i < drawCount; ++i) {
+                const auto& meshBuf = m_meshBuffers[i];
+                if (!meshBuf.valid || meshBuf.indexBuffer.getIndexCount() == 0) {
+                    continue;
+                }
+
+                vk::Buffer vertexBuffers[] = {meshBuf.vertexBuffer.getBuffer()};
+                vk::DeviceSize offsets[] = {0};
+                cmd.bindVertexBuffers(0, 1, vertexBuffers, offsets);
+                cmd.bindIndexBuffer(meshBuf.indexBuffer.getBuffer(), 0, vk::IndexType::eUint32);
+
+                const auto& meshData = meshes[i];
+                glm::mat4 translation = glm::translate(glm::mat4(1.0f), meshData.translation);
+                glm::mat4 rotation = glm::mat4_cast(meshData.rotation);
+                glm::mat4 scale = glm::scale(glm::mat4(1.0f), meshData.scale);
+
+                DrawPushConstants push{};
+                push.model = translation * rotation * scale;
+
+                cmd.pushConstants(
+                    activePipeline->getPipelineLayout(),
+                    vk::ShaderStageFlagBits::eVertex,
+                    0,
+                    sizeof(DrawPushConstants),
+                    &push
+                );
+
+                cmd.drawIndexed(meshBuf.indexBuffer.getIndexCount(), 1, 0, 0, 0);
             }
         }
-
-        // Render ImGui UI overlay
-        if (m_imguiRenderer) {
-            m_imguiRenderer->renderDrawData(m_commandBuffers[imageIndex]);
-        }
-
-        m_commandBuffers[imageIndex].endRenderPass();
-        m_commandBuffers[imageIndex].end();
     }
 
-    // Submit command buffer
-    vk::SubmitInfo submitInfo;
-    vk::PipelineStageFlags waitStages = vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    submitInfo.setWaitSemaphoreCount(1);
-    submitInfo.setPWaitSemaphores(&m_imageAvailable[m_currentFrame]);
-    submitInfo.setPWaitDstStageMask(&waitStages);
-    submitInfo.setCommandBufferCount(1);
-    submitInfo.setPCommandBuffers(&m_commandBuffers[imageIndex]);
-    submitInfo.setSignalSemaphoreCount(1);
-    submitInfo.setPSignalSemaphores(&m_renderFinished[m_currentFrame]);
+    // Record ImGui overlay inside the shared swapchain render pass
+    if (m_imguiRenderer) {
+        m_imguiRenderer->renderDrawData(cmd, nullptr);
+    }
 
-    result = context.getGraphicsQueue().submit(1, &submitInfo, m_inFlightFences[m_currentFrame]);
-    if (result != vk::Result::eSuccess) {
-        SPDLOG_ERROR("Failed to submit draw command buffer");
+    cmd.endRenderPass();
+    cmd.end();
+
+    // Submit command buffer using per-swapchain-image renderFinished semaphore (eliminates VUID-00067)
+    vk::Semaphore waitSemaphores[] = {m_imageAvailable[m_currentFrame]};
+    vk::PipelineStageFlags waitStages[] = {vk::PipelineStageFlagBits::eColorAttachmentOutput};
+    vk::Semaphore signalSemaphores[] = {m_renderFinished[imageIndex]};
+
+    vk::SubmitInfo submitInfo{};
+    submitInfo.setWaitSemaphoreCount(1);
+    submitInfo.setPWaitSemaphores(waitSemaphores);
+    submitInfo.setPWaitDstStageMask(waitStages);
+    submitInfo.setCommandBufferCount(1);
+    submitInfo.setPCommandBuffers(&cmd);
+    submitInfo.setSignalSemaphoreCount(1);
+    submitInfo.setPSignalSemaphores(signalSemaphores);
+
+    vk::Result submitRes = context.getGraphicsQueue().submit(1, &submitInfo, m_inFlightFences[m_currentFrame]);
+    if (submitRes != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: graphicsQueue.submit failed: {}", vk::to_string(submitRes));
         return;
     }
 
-    // Present
+    // Present swapchain image
     vk::SwapchainKHR swapchainHandle = swapchain.getSwapchain();
-    vk::PresentInfoKHR presentInfo;
+    vk::PresentInfoKHR presentInfo{};
     presentInfo.setWaitSemaphoreCount(1);
-    presentInfo.setPWaitSemaphores(&m_renderFinished[m_currentFrame]);
+    presentInfo.setPWaitSemaphores(signalSemaphores);
     presentInfo.setSwapchainCount(1);
     presentInfo.setPSwapchains(&swapchainHandle);
     presentInfo.setPImageIndices(&imageIndex);
 
-    result = context.getPresentQueue().presentKHR(&presentInfo);
-
-    if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
-        // Swapchain needs recreation
-    } else if (result != vk::Result::eSuccess) {
-        SPDLOG_ERROR("Failed to present swapchain image");
+    vk::Result presentRes = context.getPresentQueue().presentKHR(&presentInfo);
+    if (presentRes == vk::Result::eErrorOutOfDateKHR ||
+        presentRes == vk::Result::eSuboptimalKHR ||
+        m_framebufferResized ||
+        context.getFramebufferResized()) {
+        recreateSwapchain(context);
+    } else if (presentRes != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: presentKHR failed: {}", vk::to_string(presentRes));
     }
 
     m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
-void Renderer::recordCommandBuffers(VulkanContext& context) {
-    // Re-record command buffers when scene changes
+void Renderer::cleanup(VulkanContext& context) {
+    if (!m_initialized) {
+        return;
+    }
+
     vk::Device device = context.getDevice();
+    context.waitIdle();
 
-    for (size_t i = 0; i < m_commandBuffers.size(); i++) {
-        vk::CommandBufferBeginInfo beginInfo;
-        beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eSimultaneousUse);
-
-        m_commandBuffers[i].reset(vk::CommandBufferResetFlagBits::eReleaseResources);
-        m_commandBuffers[i].begin(beginInfo);
-
-        VulkanSwapchain& swapchain = context.getSwapchain();
-
-        vk::RenderPassBeginInfo renderPassInfo;
-        renderPassInfo.setRenderPass(m_renderPass);
-        renderPassInfo.setFramebuffer(m_framebuffers[i]);
-        renderPassInfo.setRenderArea({ {0, 0}, swapchain.getExtent() });
-
-        vk::ClearValue clearColor(std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 1.0f });
-        renderPassInfo.setClearValueCount(1);
-        renderPassInfo.setPClearValues(&clearColor);
-
-        m_commandBuffers[i].beginRenderPass(renderPassInfo, vk::SubpassContents::eInline);
-
-        // Select pipeline based on wireframe mode
-        VulkanPipeline* activePipeline = m_wireframeMode ? m_wireframePipeline.get() : m_pipeline.get();
-        if (activePipeline && activePipeline->getPipeline()) {
-            m_commandBuffers[i].bindPipeline(
-                vk::PipelineBindPoint::eGraphics,
-                activePipeline->getPipeline()
-            );
-
-            // Create viewport and scissor
-            vk::Viewport viewport;
-            viewport.setX(0.0f);
-            viewport.setY(0.0f);
-            viewport.setWidth(static_cast<float>(swapchain.getExtent().width));
-            viewport.setHeight(static_cast<float>(swapchain.getExtent().height));
-            viewport.setMinDepth(0.0f);
-            viewport.setMaxDepth(1.0f);
-
-            vk::Rect2D scissor;
-            scissor.setOffset({ 0, 0 });
-            scissor.setExtent(swapchain.getExtent());
-
-            m_commandBuffers[i].setViewport(0, 1, &viewport);
-            m_commandBuffers[i].setScissor(0, 1, &scissor);
-
-            // Bind vertex and index buffers
-            if (!m_meshBuffers.empty() && m_meshBuffers[0].valid) {
-                vk::Buffer vertexBuffers[] = { m_meshBuffers[0].vertexBuffer };
-                vk::DeviceSize offsets[] = { 0 };
-                m_commandBuffers[i].bindVertexBuffers(0, 1, vertexBuffers, offsets);
-                m_commandBuffers[i].bindIndexBuffer(m_meshBuffers[0].indexBuffer, 0, vk::IndexType::eUint32);
-
-                // Draw
-                m_commandBuffers[i].drawIndexed(m_meshBuffers[0].indexCount, 1, 0, 0, 0);
+    // Destroy per-frame sync objects
+    if (device) {
+        for (auto& fence : m_inFlightFences) {
+            if (fence) {
+                device.destroyFence(fence);
             }
         }
+        for (auto& sem : m_imageAvailable) {
+            if (sem) {
+                device.destroySemaphore(sem);
+            }
+        }
+        destroySwapchainSyncObjects(device);
 
-        m_commandBuffers[i].endRenderPass();
-        m_commandBuffers[i].end();
-    }
-}
-
-void Renderer::cleanup(VulkanContext& context) {
-    vk::Device device = context.getDevice();
-
-    device.waitIdle();
-
-    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-        device.destroyFence(m_inFlightFences[i]);
-        device.destroySemaphore(m_renderFinished[i]);
-        device.destroySemaphore(m_imageAvailable[i]);
-    }
-
-    // Framebuffers and render pass are owned by swapchain, don't destroy them here
-    m_framebuffers.clear();
-
-    for (auto& meshBuf : m_meshBuffers) {
-        if (meshBuf.valid) {
-            device.destroyBuffer(meshBuf.vertexBuffer);
-            device.freeMemory(meshBuf.vertexBufferMemory);
-            device.destroyBuffer(meshBuf.indexBuffer);
-            device.freeMemory(meshBuf.indexBufferMemory);
+        // Free command buffers
+        if (!m_commandBuffers.empty() && context.getCommandPool()) {
+            device.freeCommandBuffers(
+                context.getCommandPool(),
+                static_cast<uint32_t>(m_commandBuffers.size()),
+                m_commandBuffers.data()
+            );
         }
     }
 
-    // Render pass is owned by swapchain, don't destroy it
+    m_inFlightFences.clear();
+    m_imageAvailable.clear();
+    m_commandBuffers.clear();
+
+    // Destroy VMA-backed scene mesh buffers
+    destroyMeshBuffers(context);
+
+    // Destroy per-frame UBOs and descriptor pool/layout
+    for (auto& ubo : m_frameUniformBuffers) {
+        ubo.cleanup(context);
+    }
+    m_frameUniformBuffers.clear();
+    m_descriptorSets.clear();
+
+    if (device) {
+        if (m_descriptorPool) {
+            device.destroyDescriptorPool(m_descriptorPool);
+        }
+        if (m_descriptorSetLayout) {
+            device.destroyDescriptorSetLayout(m_descriptorSetLayout);
+        }
+    }
+    m_descriptorPool = vk::DescriptorPool();
+    m_descriptorSetLayout = vk::DescriptorSetLayout();
+
+    // Explicitly cleanup pipelines and shaders BEFORE resetting unique_ptrs
+    if (m_pipeline) {
+        m_pipeline->cleanup(context);
+        m_pipeline.reset();
+    }
+    if (m_wireframePipeline) {
+        m_wireframePipeline->cleanup(context);
+        m_wireframePipeline.reset();
+    }
+    if (m_vertexShader) {
+        m_vertexShader->cleanup(context);
+        m_vertexShader.reset();
+    }
+    if (m_fragmentShader) {
+        m_fragmentShader->cleanup(context);
+        m_fragmentShader.reset();
+    }
+
+    // Borrowed swapchain handles
+    m_framebuffers.clear();
     m_renderPass = vk::RenderPass();
 
-    m_pipeline.reset();
-    m_wireframePipeline.reset();
-    m_vertexShader.reset();
-    m_fragmentShader.reset();
-
+    m_currentFrame = 0;
+    m_pendingWidth = 0;
+    m_pendingHeight = 0;
+    m_sceneDirty = false;
+    m_framebufferResized = false;
     m_initialized = false;
 }
 
-bool Renderer::createRenderPass(VulkanContext& context) {
-    // Use swapchain's render pass directly
-    VulkanSwapchain& swapchain = context.getSwapchain();
-    m_renderPass = swapchain.getRenderPass();
-    return m_renderPass ? true : false;
-}
+bool Renderer::createDescriptorResources(VulkanContext& context) {
+    vk::Device device = context.getDevice();
 
-bool Renderer::createFramebuffers(VulkanContext& context) {
-    // Use swapchain's framebuffers directly
-    VulkanSwapchain& swapchain = context.getSwapchain();
-    m_framebuffers = swapchain.getFramebuffers();
-    return !m_framebuffers.empty();
+    // Descriptor set 0, binding 0: per-frame Uniform Buffer (vertex + fragment stages)
+    vk::DescriptorSetLayoutBinding uboBinding{};
+    uboBinding.setBinding(0);
+    uboBinding.setDescriptorType(vk::DescriptorType::eUniformBuffer);
+    uboBinding.setDescriptorCount(1);
+    uboBinding.setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
+
+    vk::DescriptorSetLayoutCreateInfo layoutInfo{};
+    layoutInfo.setBindingCount(1);
+    layoutInfo.setPBindings(&uboBinding);
+
+    vk::Result res = device.createDescriptorSetLayout(&layoutInfo, nullptr, &m_descriptorSetLayout);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: createDescriptorSetLayout failed: {}", vk::to_string(res));
+        return false;
+    }
+
+    // Descriptor pool sized for MAX_FRAMES_IN_FLIGHT UBO sets
+    vk::DescriptorPoolSize poolSize{};
+    poolSize.setType(vk::DescriptorType::eUniformBuffer);
+    poolSize.setDescriptorCount(MAX_FRAMES_IN_FLIGHT);
+
+    vk::DescriptorPoolCreateInfo poolInfo{};
+    poolInfo.setPoolSizeCount(1);
+    poolInfo.setPPoolSizes(&poolSize);
+    poolInfo.setMaxSets(MAX_FRAMES_IN_FLIGHT);
+
+    res = device.createDescriptorPool(&poolInfo, nullptr, &m_descriptorPool);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: createDescriptorPool failed: {}", vk::to_string(res));
+        return false;
+    }
+
+    // Allocate per-frame descriptor sets
+    std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, m_descriptorSetLayout);
+    vk::DescriptorSetAllocateInfo allocInfo{};
+    allocInfo.setDescriptorPool(m_descriptorPool);
+    allocInfo.setDescriptorSetCount(MAX_FRAMES_IN_FLIGHT);
+    allocInfo.setPSetLayouts(layouts.data());
+
+    m_descriptorSets.resize(MAX_FRAMES_IN_FLIGHT);
+    res = device.allocateDescriptorSets(&allocInfo, m_descriptorSets.data());
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: allocateDescriptorSets failed: {}", vk::to_string(res));
+        return false;
+    }
+
+    // Create persistently mapped VMA uniform buffers and bind them to descriptor sets
+    m_frameUniformBuffers.resize(MAX_FRAMES_IN_FLIGHT);
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        if (!m_frameUniformBuffers[i].create(context, sizeof(FrameUniforms))) {
+            SPDLOG_ERROR("Renderer: Failed to create frame UniformBuffer {}", i);
+            return false;
+        }
+
+        vk::DescriptorBufferInfo bufferInfo{};
+        bufferInfo.setBuffer(m_frameUniformBuffers[i].getBuffer());
+        bufferInfo.setOffset(0);
+        bufferInfo.setRange(sizeof(FrameUniforms));
+
+        vk::WriteDescriptorSet write{};
+        write.setDstSet(m_descriptorSets[i]);
+        write.setDstBinding(0);
+        write.setDstArrayElement(0);
+        write.setDescriptorType(vk::DescriptorType::eUniformBuffer);
+        write.setDescriptorCount(1);
+        write.setPBufferInfo(&bufferInfo);
+
+        device.updateDescriptorSets(1, &write, 0, nullptr);
+    }
+
+    return true;
 }
 
 bool Renderer::createCommandBuffers(VulkanContext& context) {
     vk::Device device = context.getDevice();
-    VulkanSwapchain& swapchain = context.getSwapchain();
+    m_commandBuffers.resize(MAX_FRAMES_IN_FLIGHT);
 
-    m_commandBuffers.resize(swapchain.getImageViews().size());
-
-    vk::CommandBufferAllocateInfo allocInfo;
+    vk::CommandBufferAllocateInfo allocInfo{};
     allocInfo.setCommandPool(context.getCommandPool());
     allocInfo.setLevel(vk::CommandBufferLevel::ePrimary);
-    allocInfo.setCommandBufferCount(static_cast<uint32_t>(m_commandBuffers.size()));
+    allocInfo.setCommandBufferCount(MAX_FRAMES_IN_FLIGHT);
 
     vk::Result result = device.allocateCommandBuffers(&allocInfo, m_commandBuffers.data());
     if (result != vk::Result::eSuccess) {
-        SPDLOG_ERROR("Failed to allocate command buffers");
+        SPDLOG_ERROR("Renderer: allocateCommandBuffers failed: {}", vk::to_string(result));
+        m_commandBuffers.clear();
         return false;
     }
 
-    // Command buffers will be recorded when mesh data is available (in render())
-    SPDLOG_INFO("Command buffers allocated: {}", m_commandBuffers.size());
     return true;
+}
+
+bool Renderer::createSwapchainSyncObjects(VulkanContext& context) {
+    vk::Device device = context.getDevice();
+    uint32_t imageCount = context.getSwapchain().getImageCount();
+    if (imageCount == 0) {
+        return false;
+    }
+
+    destroySwapchainSyncObjects(device);
+
+    m_renderFinished.assign(imageCount, vk::Semaphore());
+    m_imagesInFlight.assign(imageCount, vk::Fence());
+
+    vk::SemaphoreCreateInfo semaphoreInfo{};
+    for (uint32_t i = 0; i < imageCount; ++i) {
+        vk::Result res = device.createSemaphore(&semaphoreInfo, nullptr, &m_renderFinished[i]);
+        if (res != vk::Result::eSuccess) {
+            SPDLOG_ERROR("Renderer: Failed to create renderFinished semaphore {}: {}",
+                         i, vk::to_string(res));
+            return false;
+        }
+    }
+    return true;
+}
+
+void Renderer::destroySwapchainSyncObjects(vk::Device device) {
+    if (device) {
+        for (auto& sem : m_renderFinished) {
+            if (sem) {
+                device.destroySemaphore(sem);
+            }
+        }
+    }
+    m_renderFinished.clear();
+    m_imagesInFlight.clear();
 }
 
 bool Renderer::createSyncObjects(VulkanContext& context) {
     vk::Device device = context.getDevice();
 
-    m_imageAvailable.resize(MAX_FRAMES_IN_FLIGHT);
-    m_renderFinished.resize(MAX_FRAMES_IN_FLIGHT);
-    m_inFlightFences.resize(MAX_FRAMES_IN_FLIGHT);
+    m_imageAvailable.assign(MAX_FRAMES_IN_FLIGHT, vk::Semaphore());
+    m_inFlightFences.assign(MAX_FRAMES_IN_FLIGHT, vk::Fence());
 
-    vk::SemaphoreCreateInfo semaphoreInfo;
+    vk::SemaphoreCreateInfo semaphoreInfo{};
     vk::FenceCreateInfo fenceInfo(vk::FenceCreateFlagBits::eSignaled);
 
-    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-        vk::Result result1 = device.createSemaphore(&semaphoreInfo, nullptr, &m_imageAvailable[i]);
-        vk::Result result2 = device.createSemaphore(&semaphoreInfo, nullptr, &m_renderFinished[i]);
-        vk::Result result3 = device.createFence(&fenceInfo, nullptr, &m_inFlightFences[i]);
-
-        if (result1 != vk::Result::eSuccess || result2 != vk::Result::eSuccess || result3 != vk::Result::eSuccess) {
-            SPDLOG_ERROR("Failed to create sync objects");
+    for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk::Result r1 = device.createSemaphore(&semaphoreInfo, nullptr, &m_imageAvailable[i]);
+        vk::Result r2 = device.createFence(&fenceInfo, nullptr, &m_inFlightFences[i]);
+        if (r1 != vk::Result::eSuccess || r2 != vk::Result::eSuccess) {
+            SPDLOG_ERROR("Renderer: Failed to create frame sync objects");
             return false;
         }
     }
 
-    return true;
+    return createSwapchainSyncObjects(context);
 }
 
 bool Renderer::createPipeline(VulkanContext& context) {
     m_vertexShader = std::make_unique<Shader>();
     m_fragmentShader = std::make_unique<Shader>();
 
-    // Load shaders
-    if (!m_vertexShader->loadFromSPIRV(context, "shaders/basic.vert.spv", Shader::Stage::Vertex)) {
-        SPDLOG_ERROR("Failed to load vertex shader");
+    // Prefer live GLSL compilation (enables hot-reload); fallback to precompiled SPIR-V
+    bool vertLoaded = m_vertexShader->loadFromGLSL(context, "src/shaders/basic.vert", Shader::Stage::Vertex);
+    if (!vertLoaded) {
+        vertLoaded = m_vertexShader->loadFromSPIRV(context, "shaders/basic.vert.spv", Shader::Stage::Vertex);
+    }
+    if (!vertLoaded) {
+        SPDLOG_ERROR("Renderer: Failed to load vertex shader (GLSL and SPIR-V both failed)");
         return false;
     }
 
-    if (!m_fragmentShader->loadFromSPIRV(context, "shaders/basic.frag.spv", Shader::Stage::Fragment)) {
-        SPDLOG_ERROR("Failed to load fragment shader");
+    bool fragLoaded = m_fragmentShader->loadFromGLSL(context, "src/shaders/basic.frag", Shader::Stage::Fragment);
+    if (!fragLoaded) {
+        fragLoaded = m_fragmentShader->loadFromSPIRV(context, "shaders/basic.frag.spv", Shader::Stage::Fragment);
+    }
+    if (!fragLoaded) {
+        SPDLOG_ERROR("Renderer: Failed to load fragment shader (GLSL and SPIR-V both failed)");
         return false;
     }
 
-    // Create fill mode pipeline (solid rendering)
-    m_pipeline = std::make_unique<VulkanPipeline>();
-
-    // Attach shaders to fill pipeline
-    if (!m_pipeline->attachVertexShader(context, *m_vertexShader)) {
-        SPDLOG_ERROR("Failed to attach vertex shader");
-        return false;
-    }
-
-    if (!m_pipeline->attachFragmentShader(context, *m_fragmentShader)) {
-        SPDLOG_ERROR("Failed to attach fragment shader");
-        return false;
-    }
-
-    // Create pipeline layout with push constant range
-    vk::PushConstantRange pushConstantRange;
+    // 64-byte push constant range (mat4 model) + set 0 UBO descriptor layout
+    vk::PushConstantRange pushConstantRange{};
     pushConstantRange.setStageFlags(vk::ShaderStageFlagBits::eVertex);
     pushConstantRange.setOffset(0);
-    pushConstantRange.setSize(sizeof(UniformBufferObject));
+    pushConstantRange.setSize(sizeof(DrawPushConstants));
 
-    if (!m_pipeline->createPipelineLayout(context, { pushConstantRange })) {
-        SPDLOG_ERROR("Failed to create pipeline layout");
+    std::vector<vk::DescriptorSetLayout> setLayouts = {m_descriptorSetLayout};
+    std::vector<vk::PushConstantRange> pushRanges = {pushConstantRange};
+
+    // Fill pipeline
+    m_pipeline = std::make_unique<VulkanPipeline>();
+    if (!m_pipeline->attachVertexShader(context, *m_vertexShader) ||
+        !m_pipeline->attachFragmentShader(context, *m_fragmentShader) ||
+        !m_pipeline->createPipelineLayout(context, setLayouts, pushRanges)) {
+        SPDLOG_ERROR("Renderer: Failed to configure fill pipeline layout");
         return false;
     }
 
-    // Create graphics pipeline config
-    PipelineConfig config;
-    config.renderPass = m_renderPass;
-    config.extent = context.getSwapchain().getExtent();
-    config.vertexBinding = Vertex::getBindingDescription();
     auto attribs = Vertex::getAttributeDescriptions();
-    config.vertexAttributes.assign(attribs.begin(), attribs.end());
-    config.polygonMode = vk::PolygonMode::eFill;  // Solid fill
+    m_fillPipelineConfig = PipelineConfig{};
+    m_fillPipelineConfig.renderPass = m_renderPass;
+    m_fillPipelineConfig.extent = context.getSwapchain().getExtent();
+    m_fillPipelineConfig.vertexBinding = Vertex::getBindingDescription();
+    m_fillPipelineConfig.vertexAttributes.assign(attribs.begin(), attribs.end());
+    m_fillPipelineConfig.polygonMode = vk::PolygonMode::eFill;
 
-    if (!m_pipeline->createGraphicsPipeline(context, config)) {
-        SPDLOG_ERROR("Failed to create graphics pipeline");
+    if (!m_pipeline->createGraphicsPipeline(context, m_fillPipelineConfig)) {
+        SPDLOG_ERROR("Renderer: Failed to create fill graphics pipeline");
         return false;
     }
 
-    // Create wireframe pipeline (shares shaders and layout)
-    m_wireframePipeline = std::make_unique<VulkanPipeline>();
-
-    // Attach same shaders to wireframe pipeline
-    if (!m_wireframePipeline->attachVertexShader(context, *m_vertexShader)) {
-        SPDLOG_ERROR("Failed to attach vertex shader to wireframe pipeline");
-        return false;
+    // Wireframe pipeline (created only when device supports fillModeNonSolid)
+    if (context.supportsFillModeNonSolid()) {
+        m_wireframePipeline = std::make_unique<VulkanPipeline>();
+        if (!m_wireframePipeline->attachVertexShader(context, *m_vertexShader) ||
+            !m_wireframePipeline->attachFragmentShader(context, *m_fragmentShader) ||
+            !m_wireframePipeline->createPipelineLayout(context, setLayouts, pushRanges)) {
+            SPDLOG_WARN("Renderer: Failed to configure wireframe pipeline layout");
+            m_wireframePipeline->cleanup(context);
+            m_wireframePipeline.reset();
+        } else {
+            m_wireframePipelineConfig = m_fillPipelineConfig;
+            m_wireframePipelineConfig.polygonMode = vk::PolygonMode::eLine;
+            if (!m_wireframePipeline->createGraphicsPipeline(context, m_wireframePipelineConfig)) {
+                SPDLOG_WARN("Renderer: Failed to create wireframe graphics pipeline");
+                m_wireframePipeline->cleanup(context);
+                m_wireframePipeline.reset();
+            }
+        }
+    } else {
+        SPDLOG_INFO("Renderer: GPU lacks fillModeNonSolid; wireframe mode will fall back to fill");
     }
 
-    if (!m_wireframePipeline->attachFragmentShader(context, *m_fragmentShader)) {
-        SPDLOG_ERROR("Failed to attach fragment shader to wireframe pipeline");
-        return false;
-    }
-
-    // Share the same pipeline layout
-    if (!m_wireframePipeline->createPipelineLayout(context, { pushConstantRange })) {
-        SPDLOG_ERROR("Failed to create wireframe pipeline layout");
-        return false;
-    }
-
-    // Create wireframe graphics pipeline (only difference is polygon mode)
-    config.polygonMode = vk::PolygonMode::eLine;  // Wireframe
-
-    if (!m_wireframePipeline->createGraphicsPipeline(context, config)) {
-        SPDLOG_ERROR("Failed to create wireframe graphics pipeline");
-        return false;
-    }
-
-    SPDLOG_INFO("Created fill and wireframe pipelines");
     return true;
 }
 
-void Renderer::updateAndPushConstants(VulkanContext& context, vk::CommandBuffer cmdBuffer) {
-    // Calculate UBO
-    UniformBufferObject ubo;
+bool Renderer::recreateSwapchain(VulkanContext& context) {
+    uint32_t width = m_pendingWidth;
+    uint32_t height = m_pendingHeight;
 
-    // Model matrix - with rotation from scene
-    if (m_scene && !m_scene->getMeshes().empty()) {
-        const auto& mesh = m_scene->getMeshes()[0];
-
-        // Create transform matrix
-        glm::mat4 translation = glm::translate(glm::mat4(1.0f), mesh.translation);
-        glm::mat4 rotation = glm::mat4_cast(mesh.rotation);
-        glm::mat4 scale = glm::scale(glm::mat4(1.0f), mesh.scale);
-        ubo.model = translation * rotation * scale;
-    } else {
-        ubo.model = glm::mat4(1.0f);
+    if (GLFWwindow* window = context.getWindow()) {
+        int fbW = 0;
+        int fbH = 0;
+        glfwGetFramebufferSize(window, &fbW, &fbH);
+        width = static_cast<uint32_t>(std::max(0, fbW));
+        height = static_cast<uint32_t>(std::max(0, fbH));
     }
 
-    // View matrix - from camera or default
+    // Minimized window — defer recreation until restored
+    if (width == 0 || height == 0) {
+        return false;
+    }
+
+    context.waitIdle();
+
+    VulkanSwapchain& swapchain = context.getSwapchain();
+    if (!swapchain.recreate(context, width, height)) {
+        SPDLOG_ERROR("Renderer: Swapchain recreation failed ({}x{})", width, height);
+        return false;
+    }
+
+    m_renderPass = swapchain.getRenderPass();
+    m_framebuffers = swapchain.getFramebuffers();
+
+    if (!createSwapchainSyncObjects(context)) {
+        SPDLOG_ERROR("Renderer: Failed to recreate swapchain sync objects");
+        return false;
+    }
+
+    // Rebuild pipelines against the newly created render pass
+    m_fillPipelineConfig.renderPass = m_renderPass;
+    m_fillPipelineConfig.extent = swapchain.getExtent();
+    if (m_pipeline && !m_pipeline->rebuildGraphicsPipeline(context, m_fillPipelineConfig)) {
+        SPDLOG_ERROR("Renderer: Failed to rebuild fill pipeline after swapchain recreation");
+        return false;
+    }
+
+    if (m_wireframePipeline) {
+        m_wireframePipelineConfig.renderPass = m_renderPass;
+        m_wireframePipelineConfig.extent = swapchain.getExtent();
+        if (!m_wireframePipeline->rebuildGraphicsPipeline(context, m_wireframePipelineConfig)) {
+            SPDLOG_WARN("Renderer: Failed to rebuild wireframe pipeline after swapchain recreation");
+        }
+    }
+
+    if (m_imguiRenderer) {
+        m_imguiRenderer->onSwapchainRecreated(
+            m_renderPass,
+            swapchain.getMinImageCount(),
+            swapchain.getImageCount()
+        );
+    }
+
+    m_framebufferResized = false;
+    context.setFramebufferResized(false);
+    SPDLOG_INFO("Renderer: Recreated swapchain ({}x{}, {} images)",
+                swapchain.getExtent().width, swapchain.getExtent().height, swapchain.getImageCount());
+    return true;
+}
+
+void Renderer::updateFrameUniforms(VulkanContext& context, uint32_t frameIndex, float time) {
+    FrameUniforms ubo{};
+
+    vk::Extent2D extent = context.getSwapchain().getExtent();
+    float aspect = (extent.height > 0)
+                       ? static_cast<float>(extent.width) / static_cast<float>(extent.height)
+                       : 1.0f;
+
+    glm::vec3 cameraPos{2.0f, 2.0f, 2.0f};
     if (m_camera) {
         ubo.view = m_camera->getViewMatrix();
+        // Camera::getProjectionMatrix() already applies Vulkan Y-flip + [0,1] depth
+        ubo.proj = m_camera->getProjectionMatrix(aspect);
+        cameraPos = m_camera->getPosition();
     } else {
         ubo.view = glm::lookAt(
-            glm::vec3(2.0f, 2.0f, 2.0f),
+            cameraPos,
             glm::vec3(0.0f, 0.0f, 0.0f),
             glm::vec3(0.0f, 1.0f, 0.0f)
         );
+        ubo.proj = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 1000.0f);
+        ubo.proj[1][1] *= -1.0f;
     }
 
-    // Projection matrix - from camera or default
-    auto extent = context.getSwapchain().getExtent();
-    if (m_camera) {
-        ubo.proj = m_camera->getProjectionMatrix(
-            static_cast<float>(extent.width) / static_cast<float>(extent.height)
-        );
-    } else {
-        ubo.proj = glm::perspective(
-            glm::radians(45.0f),
-            static_cast<float>(extent.width) / static_cast<float>(extent.height),
-            0.1f,
-            100.0f
-        );
-    }
-    ubo.proj[1][1] *= -1;  // Flip Y for Vulkan
-
-    // Time for animated noise displacement
-    ubo.time = context.getElapsedTime();
-
-    // Push constants (use active pipeline's layout)
-    VulkanPipeline* activePipeline = m_wireframeMode ? m_wireframePipeline.get() : m_pipeline.get();
-    cmdBuffer.pushConstants(
-        activePipeline->getPipelineLayout(),
-        vk::ShaderStageFlagBits::eVertex,
-        0,
-        sizeof(UniformBufferObject),
-        &ubo
-    );
+    ubo.cameraPosTime = glm::vec4(cameraPos, time);
+    m_frameUniformBuffers[frameIndex].setData(context, &ubo, sizeof(FrameUniforms));
 }
 
-bool Renderer::createMeshBuffers(VulkanContext& context, Scene* scene) {
+void Renderer::destroyMeshBuffers(VulkanContext& context) {
+    for (auto& meshBuf : m_meshBuffers) {
+        meshBuf.vertexBuffer.cleanup(context);
+        meshBuf.indexBuffer.cleanup(context);
+        meshBuf.valid = false;
+    }
+    m_meshBuffers.clear();
+}
+
+bool Renderer::createMeshBuffers(VulkanContext& context, const Scene* scene) {
+    destroyMeshBuffers(context);
+
     if (!scene || scene->getMeshes().empty()) {
-        SPDLOG_WARN("No scene or meshes to create buffers for");
         return true;
     }
 
-    vk::Device device = context.getDevice();
+    const auto& meshes = scene->getMeshes();
+    m_meshBuffers.resize(meshes.size());
 
-    // Clear old buffers
-    for (auto& meshBuf : m_meshBuffers) {
-        if (meshBuf.valid) {
-            device.destroyBuffer(meshBuf.vertexBuffer);
-            device.freeMemory(meshBuf.vertexBufferMemory);
-            device.destroyBuffer(meshBuf.indexBuffer);
-            device.freeMemory(meshBuf.indexBufferMemory);
+    for (size_t meshIdx = 0; meshIdx < meshes.size(); ++meshIdx) {
+        const auto& meshData = meshes[meshIdx];
+        if (meshData.vertices.empty() || meshData.indices.empty()) {
+            m_meshBuffers[meshIdx].valid = false;
+            continue;
         }
-    }
-    m_meshBuffers.clear();
 
-    m_meshBuffers.resize(scene->getMeshCount());
-
-    for (size_t meshIdx = 0; meshIdx < scene->getMeshCount(); meshIdx++) {
-        const auto& meshData = scene->getMeshes()[meshIdx];
-
-        // Create vertex buffer
         std::vector<Vertex> vertices;
         vertices.reserve(meshData.vertices.size());
 
-        for (size_t i = 0; i < meshData.vertices.size(); i++) {
-            Vertex v;
+        for (size_t i = 0; i < meshData.vertices.size(); ++i) {
+            Vertex v{};
             v.pos = meshData.vertices[i];
-            v.color = i < meshData.colors.size() ? meshData.colors[i] : meshData.baseColor;
-            v.normal = i < meshData.normals.size() ? meshData.normals[i] : glm::vec3(0, 0, 1);
+            v.color = (i < meshData.colors.size()) ? meshData.colors[i] : meshData.baseColor;
+            v.normal = (i < meshData.normals.size()) ? meshData.normals[i] : glm::vec3(0.0f, 1.0f, 0.0f);
             vertices.push_back(v);
         }
 
-        vk::DeviceSize vertexBufferSize = sizeof(vertices[0]) * vertices.size();
+        const vk::DeviceSize vertexSize = sizeof(Vertex) * vertices.size();
+        const vk::DeviceSize indexSize = sizeof(uint32_t) * meshData.indices.size();
 
-        vk::BufferCreateInfo vertexBufferInfo;
-        vertexBufferInfo.setSize(vertexBufferSize);
-        vertexBufferInfo.setUsage(vk::BufferUsageFlagBits::eVertexBuffer);
-        vertexBufferInfo.setSharingMode(vk::SharingMode::eExclusive);
+        if (!m_meshBuffers[meshIdx].vertexBuffer.create(context, vertices.data(), vertexSize)) {
+            SPDLOG_ERROR("Renderer: Failed to create VertexBuffer for mesh {}", meshIdx);
+            m_meshBuffers[meshIdx].valid = false;
+            continue;
+        }
 
-        vk::Result vbufResult = device.createBuffer(&vertexBufferInfo, nullptr, &m_meshBuffers[meshIdx].vertexBuffer);
+        if (!m_meshBuffers[meshIdx].indexBuffer.create(
+                context, meshData.indices.data(), indexSize,
+                static_cast<uint32_t>(meshData.indices.size()))) {
+            SPDLOG_ERROR("Renderer: Failed to create IndexBuffer for mesh {}", meshIdx);
+            m_meshBuffers[meshIdx].vertexBuffer.cleanup(context);
+            m_meshBuffers[meshIdx].valid = false;
+            continue;
+        }
 
-        vk::MemoryRequirements vertexMemReqs = device.getBufferMemoryRequirements(m_meshBuffers[meshIdx].vertexBuffer);
-        vk::MemoryAllocateInfo vertexAllocInfo;
-        vertexAllocInfo.setAllocationSize(vertexMemReqs.size);
-        vertexAllocInfo.setMemoryTypeIndex(
-            context.findMemoryType(vertexMemReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eHostVisible)
-        );
-
-        vk::Result vmemResult = device.allocateMemory(&vertexAllocInfo, nullptr, &m_meshBuffers[meshIdx].vertexBufferMemory);
-        device.bindBufferMemory(m_meshBuffers[meshIdx].vertexBuffer, m_meshBuffers[meshIdx].vertexBufferMemory, 0);
-
-        // Copy vertex data
-        void* vertexData;
-        device.mapMemory(m_meshBuffers[meshIdx].vertexBufferMemory, 0, vertexBufferSize, {}, &vertexData);
-        memcpy(vertexData, vertices.data(), vertexBufferSize);
-        device.unmapMemory(m_meshBuffers[meshIdx].vertexBufferMemory);
-
-        // Create index buffer
-        vk::DeviceSize indexBufferSize = sizeof(meshData.indices[0]) * meshData.indices.size();
-
-        vk::BufferCreateInfo indexBufferInfo;
-        indexBufferInfo.setSize(indexBufferSize);
-        indexBufferInfo.setUsage(vk::BufferUsageFlagBits::eIndexBuffer);
-        indexBufferInfo.setSharingMode(vk::SharingMode::eExclusive);
-
-        vk::Result ibufResult = device.createBuffer(&indexBufferInfo, nullptr, &m_meshBuffers[meshIdx].indexBuffer);
-
-        vk::MemoryRequirements indexMemReqs = device.getBufferMemoryRequirements(m_meshBuffers[meshIdx].indexBuffer);
-        vk::MemoryAllocateInfo indexAllocInfo;
-        indexAllocInfo.setAllocationSize(indexMemReqs.size);
-        indexAllocInfo.setMemoryTypeIndex(
-            context.findMemoryType(indexMemReqs.memoryTypeBits, vk::MemoryPropertyFlagBits::eHostVisible)
-        );
-
-        vk::Result imemResult = device.allocateMemory(&indexAllocInfo, nullptr, &m_meshBuffers[meshIdx].indexBufferMemory);
-        device.bindBufferMemory(m_meshBuffers[meshIdx].indexBuffer, m_meshBuffers[meshIdx].indexBufferMemory, 0);
-
-        // Copy index data
-        void* indexData;
-        device.mapMemory(m_meshBuffers[meshIdx].indexBufferMemory, 0, indexBufferSize, {}, &indexData);
-        memcpy(indexData, meshData.indices.data(), indexBufferSize);
-        device.unmapMemory(m_meshBuffers[meshIdx].indexBufferMemory);
-
-        m_meshBuffers[meshIdx].indexCount = static_cast<uint32_t>(meshData.indices.size());
         m_meshBuffers[meshIdx].valid = true;
     }
 

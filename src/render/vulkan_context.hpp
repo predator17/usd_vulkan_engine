@@ -1,6 +1,10 @@
 #pragma once
 
 #include <vulkan/vulkan.hpp>
+#include <vk_mem_alloc.h>
+#include <atomic>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -30,10 +34,23 @@ public:
     VulkanContext(VulkanContext&& other) noexcept;
     VulkanContext& operator=(VulkanContext&& other) noexcept;
 
-    bool initialize(GLFWwindow* window, bool enableValidationLayers);
+    bool initialize(GLFWwindow* window, bool enableValidationLayers = true);
     void shutdown();
 
     bool isInitialized() const { return m_initialized; }
+
+    uint32_t getApiVersion() const { return m_apiVersion; }
+    bool supportsRayTracing() const { return m_supportsRayTracing; }
+    bool supportsDynamicRendering() const { return m_supportsDynamicRendering; }
+    bool supportsBufferDeviceAddress() const { return m_supportsBufferDeviceAddress; }
+    bool supportsFillModeNonSolid() const { return m_supportsFillModeNonSolid; }
+    bool isValidationEnabled() const { return m_validationEnabled; }
+
+    uint32_t getValidationErrorCount() const;
+    void resetValidationErrorCount();
+
+    VmaAllocator getVmaAllocator() const { return m_vmaAllocator; }
+    void waitIdle() const;
 
     vk::Instance getInstance() const { return m_instance; }
     vk::PhysicalDevice getPhysicalDevice() const { return m_physicalDevice; }
@@ -41,12 +58,19 @@ public:
     vk::SurfaceKHR getSurface() const { return m_surface; }
     vk::Queue getGraphicsQueue() const { return m_graphicsQueue; }
     vk::Queue getPresentQueue() const { return m_presentQueue; }
+    uint32_t getGraphicsQueueFamilyIndex() const {
+        return m_queueFamilyIndices.graphicsFamily.value_or(UINT32_MAX);
+    }
+    uint32_t getPresentQueueFamilyIndex() const {
+        return m_queueFamilyIndices.presentFamily.value_or(UINT32_MAX);
+    }
     VulkanQueueFamilyIndices getQueueFamilyIndices() const { return m_queueFamilyIndices; }
 
     VulkanSwapchain& getSwapchain() { return m_swapchain; }
     const VulkanSwapchain& getSwapchain() const { return m_swapchain; }
 
     vk::CommandPool getCommandPool() const { return m_commandPool; }
+    GLFWwindow* getWindow() const { return m_window; }
 
     bool getFramebufferResized() const { return m_framebufferResized; }
     void setFramebufferResized(bool resized) { m_framebufferResized = resized; }
@@ -62,16 +86,33 @@ public:
      */
     uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) const;
 
+    /**
+     * @brief Allocate and begin a one-time-submit primary command buffer from the graphics pool
+     */
+    vk::CommandBuffer beginSingleTimeCommands() const;
+
+    /**
+     * @brief End, submit, wait for completion, and free a one-time command buffer
+     */
+    bool endSingleTimeCommands(vk::CommandBuffer commandBuffer) const;
+
 private:
-    // Required device extensions
-    static const std::vector<const char*> s_deviceExtensions;
+    struct DebugCallbackState {
+        std::atomic<uint32_t> errorCount{0};
+    };
+
+    static const std::vector<const char*> s_requiredDeviceExtensions;
 
     bool createInstance(bool enableValidationLayers);
+    bool setupDebugMessenger();
     bool createSurface(GLFWwindow* window);
     bool pickPhysicalDevice();
     bool createLogicalDevice();
     bool createCommandPool();
-    bool checkDeviceExtensionSupport(vk::PhysicalDevice device);
+    bool createVmaAllocator();
+    VulkanQueueFamilyIndices findQueueFamilies(vk::PhysicalDevice device) const;
+    bool checkDeviceExtensionSupport(vk::PhysicalDevice device,
+                                     const std::vector<const char*>& requiredExtensions) const;
 
     vk::Instance m_instance;
     vk::PhysicalDevice m_physicalDevice;
@@ -80,15 +121,22 @@ private:
     vk::Queue m_graphicsQueue;
     vk::Queue m_presentQueue;
     vk::CommandPool m_commandPool;
+    VmaAllocator m_vmaAllocator = VK_NULL_HANDLE;
+    GLFWwindow* m_window = nullptr;
 
     VulkanSwapchain m_swapchain;
 
     VulkanQueueFamilyIndices m_queueFamilyIndices;
+    uint32_t m_apiVersion = VK_API_VERSION_1_3;
     bool m_initialized = false;
+    bool m_validationEnabled = false;
+    bool m_supportsRayTracing = false;
+    bool m_supportsDynamicRendering = false;
+    bool m_supportsBufferDeviceAddress = false;
+    bool m_supportsFillModeNonSolid = false;
     bool m_framebufferResized = false;
     float m_elapsedTime = 0.0f;
 
-#ifdef USD_VULKAN_ENGINE_VALIDATION
-    vk::DebugUtilsMessengerEXT m_debugMessenger;
-#endif
+    VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
+    std::unique_ptr<DebugCallbackState> m_debugState;
 };

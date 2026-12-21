@@ -1,182 +1,165 @@
 #include <catch2/catch_all.hpp>
-using Catch::Approx;  // Catch2 v3
+
 #include <core/logger.hpp>
+#include <spdlog/sinks/ostream_sink.h>
+
+#include <memory>
 #include <sstream>
-#include <fstream>
-#include <cstdio>
+#include <string>
 
 using namespace usd_vk;
 
-TEST_CASE("Logger: Initialization", "[core][logger]") {
-    SECTION("Get logger instance") {
-        auto& logger = Logger::get();
-        // Just verify we can get the instance
-        REQUIRE(true);
-    }
+namespace {
 
-    SECTION("Multiple calls return same instance") {
-        auto& logger1 = Logger::get();
-        auto& logger2 = Logger::get();
-        // Same instance (can't directly compare, but both should work)
-        REQUIRE(true);
-    }
-}
-
-TEST_CASE("Logger: Set log level", "[core][logger]") {
-    SECTION("Set level to trace") {
-        Logger::setLevel(spdlog::level::trace);
-        REQUIRE(true);
-    }
-
-    SECTION("Set level to info") {
+struct ScopedLoggerReset {
+    ScopedLoggerReset() {
+        Logger::shutdown();
         Logger::setLevel(spdlog::level::info);
-        REQUIRE(true);
+    }
+    ~ScopedLoggerReset() {
+        Logger::shutdown();
+        Logger::setLevel(spdlog::level::info);
+    }
+};
+
+std::shared_ptr<spdlog::sinks::ostream_sink_mt> attachCaptureSink(std::ostringstream& oss) {
+    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(oss);
+    sink->set_pattern("[%l] %v");
+    REQUIRE(Logger::get() != nullptr);
+    Logger::get()->sinks().push_back(sink);
+    return sink;
+}
+
+} // namespace
+
+TEST_CASE("Logger: Lifecycle init, idempotent double-init, and shutdown/re-init", "[core][logger]") {
+    ScopedLoggerReset guard;
+
+    SECTION("Starts uninitialized after shutdown and logging is a safe no-op") {
+        REQUIRE_FALSE(Logger::isInitialized());
+        REQUIRE(Logger::get() == nullptr);
+        REQUIRE(spdlog::get("usd_vk") == nullptr);
+
+        REQUIRE_NOTHROW(Logger::trace("uninitialized trace"));
+        REQUIRE_NOTHROW(Logger::debug("uninitialized debug"));
+        REQUIRE_NOTHROW(Logger::info("uninitialized info"));
+        REQUIRE_NOTHROW(Logger::warn("uninitialized warn {}", 123));
+        REQUIRE_NOTHROW(Logger::error("uninitialized error {}", "safe"));
+        REQUIRE_NOTHROW(Logger::critical("uninitialized critical {}", true));
+        REQUIRE_NOTHROW(Logger::info(static_cast<const char*>(nullptr)));
     }
 
-    SECTION("Set level to warn") {
+    SECTION("Init registers usd_vk logger once and second init is idempotent") {
+        Logger::init();
+        REQUIRE(Logger::isInitialized());
+        REQUIRE(Logger::get() != nullptr);
+
+        auto firstPtr = Logger::get();
+        REQUIRE(spdlog::get("usd_vk") == firstPtr);
+
+        // Calling init() again must not throw or recreate the logger
+        REQUIRE_NOTHROW(Logger::init());
+        REQUIRE(Logger::get() == firstPtr);
+    }
+
+    SECTION("Shutdown drops usd_vk from spdlog registry so re-init succeeds cleanly") {
+        Logger::init();
+        REQUIRE(Logger::isInitialized());
+        REQUIRE(spdlog::get("usd_vk") != nullptr);
+
+        Logger::shutdown();
+        REQUIRE_FALSE(Logger::isInitialized());
+        REQUIRE(Logger::get() == nullptr);
+        REQUIRE(spdlog::get("usd_vk") == nullptr);
+
+        // Re-initialization after shutdown must succeed without double-register errors
+        Logger::init();
+        REQUIRE(Logger::isInitialized());
+        REQUIRE(Logger::get() != nullptr);
+        REQUIRE(spdlog::get("usd_vk") == Logger::get());
+    }
+}
+
+TEST_CASE("Logger: Level filtering works end-to-end", "[core][logger]") {
+    ScopedLoggerReset guard;
+
+    Logger::init();
+    std::ostringstream captured;
+    attachCaptureSink(captured);
+
+    SECTION("Warn level suppresses trace/debug/info and emits warn/error/critical") {
         Logger::setLevel(spdlog::level::warn);
-        REQUIRE(true);
+        REQUIRE(Logger::getLevel() == spdlog::level::warn);
+
+        Logger::trace("hidden_trace");
+        Logger::debug("hidden_debug");
+        Logger::info("hidden_info");
+        Logger::warn("visible_warn");
+        Logger::error("visible_error");
+        Logger::critical("visible_critical");
+
+        const std::string out = captured.str();
+        REQUIRE(out.find("hidden_trace") == std::string::npos);
+        REQUIRE(out.find("hidden_debug") == std::string::npos);
+        REQUIRE(out.find("hidden_info") == std::string::npos);
+        REQUIRE(out.find("visible_warn") != std::string::npos);
+        REQUIRE(out.find("visible_error") != std::string::npos);
+        REQUIRE(out.find("visible_critical") != std::string::npos);
     }
 
-    SECTION("Set level to error") {
-        Logger::setLevel(spdlog::level::err);
-        REQUIRE(true);
-    }
-}
+    SECTION("Trace level emits all six severity levels") {
+        Logger::setLevel(spdlog::level::trace);
+        REQUIRE(Logger::getLevel() == spdlog::level::trace);
 
-TEST_CASE("Logger: Simple logging", "[core][logger]") {
-    SECTION("Trace log") {
-        spdlog::trace("Trace message");
-        REQUIRE(true);
-    }
+        Logger::trace("msg_trace");
+        Logger::debug("msg_debug");
+        Logger::info("msg_info");
+        Logger::warn("msg_warn");
+        Logger::error("msg_error");
+        Logger::critical("msg_critical");
 
-    SECTION("Debug log") {
-        spdlog::debug("Debug message");
-        REQUIRE(true);
-    }
-
-    SECTION("Info log") {
-        spdlog::info("Info message");
-        REQUIRE(true);
-    }
-
-    SECTION("Warning log") {
-        spdlog::warn("Warning message");
-        REQUIRE(true);
-    }
-
-    SECTION("Error log") {
-        spdlog::error("Error message");
-        REQUIRE(true);
-    }
-
-    SECTION("Critical log") {
-        spdlog::critical("Critical message");
-        REQUIRE(true);
+        const std::string out = captured.str();
+        REQUIRE(out.find("msg_trace") != std::string::npos);
+        REQUIRE(out.find("msg_debug") != std::string::npos);
+        REQUIRE(out.find("msg_info") != std::string::npos);
+        REQUIRE(out.find("msg_warn") != std::string::npos);
+        REQUIRE(out.find("msg_error") != std::string::npos);
+        REQUIRE(out.find("msg_critical") != std::string::npos);
     }
 }
 
-TEST_CASE("Logger: Formatted messages with fmt", "[core][logger]") {
-    SECTION("Single argument") {
-        spdlog::info(fmt::format("Value: {}", 42));
-        REQUIRE(true);
+TEST_CASE("Logger: Variadic fmt::format_string logging under C++23", "[core][logger]") {
+    ScopedLoggerReset guard;
+
+    Logger::init();
+    Logger::setLevel(spdlog::level::trace);
+    std::ostringstream captured;
+    attachCaptureSink(captured);
+
+    SECTION("All formatted overloads compile and emit expected values") {
+        Logger::trace("trace={} hex={:#x}", 1, 255);
+        Logger::debug("debug={:.2f}", 3.14159);
+        Logger::info("info={} name={}", 42, "openpbr");
+        Logger::warn("warn={} flag={}", -7, true);
+        Logger::error("error={} count={}", "bad_stage", 0);
+        Logger::critical("critical={} code={}", "oom", 99);
+
+        const std::string out = captured.str();
+        REQUIRE(out.find("trace=1 hex=0xff") != std::string::npos);
+        REQUIRE(out.find("debug=3.14") != std::string::npos);
+        REQUIRE(out.find("info=42 name=openpbr") != std::string::npos);
+        REQUIRE(out.find("warn=-7 flag=true") != std::string::npos);
+        REQUIRE(out.find("error=bad_stage count=0") != std::string::npos);
+        REQUIRE(out.find("critical=oom code=99") != std::string::npos);
     }
 
-    SECTION("Multiple arguments") {
-        spdlog::info(fmt::format("Values: {}, {}, {}", 1, 2.5, "test"));
-        REQUIRE(true);
-    }
+    SECTION("Plain strings with literal braces and UTF-8 log safely without format errors") {
+        const std::string dynamicMsg = "literal braces {not_a_placeholder}";
+        Logger::info(dynamicMsg);
+        Logger::info("UTF-8: Hello 世界");
 
-    SECTION("Mixed types") {
-        spdlog::info(fmt::format("Int: {}, Float: {}, String: {}", 10, 3.14, "hello"));
-        REQUIRE(true);
-    }
-}
-
-TEST_CASE("Logger: Special characters", "[core][logger]") {
-    SECTION("Newlines in message") {
-        spdlog::info("Line 1\nLine 2\nLine 3");
-        REQUIRE(true);
-    }
-
-    SECTION("Tabs in message") {
-        spdlog::info("Col1\tCol2\tCol3");
-        REQUIRE(true);
-    }
-}
-
-TEST_CASE("Logger: Empty and null handling", "[core][logger]") {
-    SECTION("Empty message") {
-        spdlog::info("");
-        REQUIRE(true);
-    }
-
-    SECTION("No format arguments") {
-        spdlog::info("Message without arguments");
-        REQUIRE(true);
-    }
-}
-
-TEST_CASE("Logger: Large messages", "[core][logger]") {
-    SECTION("Long string") {
-        std::string longMsg(1000, 'A');
-        spdlog::info(fmt::format("Long message: {}", longMsg));
-        REQUIRE(true);
-    }
-
-    SECTION("Many arguments") {
-        spdlog::info(fmt::format("{},{},{},{},{},{},{},{},{},{}",
-                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
-        REQUIRE(true);
-    }
-}
-
-TEST_CASE("Logger: Unicode and special text", "[core][logger]") {
-    SECTION("UTF-8 characters") {
-        spdlog::info("Unicode: Hello 世界 🌍");
-        REQUIRE(true);
-    }
-
-    SECTION("Emojis") {
-        spdlog::info("Emojis: ✅ ❌ ⚠️ 🚨");
-        REQUIRE(true);
-    }
-}
-
-TEST_CASE("Logger: Numeric edge cases", "[core][logger]") {
-    SECTION("Zero") {
-        spdlog::info(fmt::format("Zero: {}", 0));
-        spdlog::info(fmt::format("Zero float: {}", 0.0));
-        REQUIRE(true);
-    }
-
-    SECTION("Negative numbers") {
-        spdlog::info(fmt::format("Negative: {}", -42));
-        spdlog::info(fmt::format("Negative float: {}", -3.14));
-        REQUIRE(true);
-    }
-
-    SECTION("Large numbers") {
-        spdlog::info(fmt::format("Large: {}", 1000000));
-        spdlog::info(fmt::format("Large float: {:.1e}", 1e10));
-        REQUIRE(true);
-    }
-
-    SECTION("Small numbers") {
-        spdlog::info(fmt::format("Small: {}", 0.0001));
-        spdlog::info(fmt::format("Tiny: {:.1e}", 1e-10));
-        REQUIRE(true);
-    }
-}
-
-TEST_CASE("Logger: Boolean logging", "[core][logger]") {
-    SECTION("True value") {
-        spdlog::info(fmt::format("True: {}", true));
-        REQUIRE(true);
-    }
-
-    SECTION("False value") {
-        spdlog::info(fmt::format("False: {}", false));
-        REQUIRE(true);
+        const std::string out = captured.str();
+        REQUIRE(out.find("literal braces {not_a_placeholder}") != std::string::npos);
+        REQUIRE(out.find("UTF-8: Hello 世界") != std::string::npos);
     }
 }

@@ -2,9 +2,10 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_access.hpp>
-#include <vector>
+
 #include <algorithm>
 #include <limits>
+#include <vector>
 
 namespace usd_vk {
 
@@ -19,7 +20,7 @@ public:
     glm::vec3 getMin() const { return m_min; }
     glm::vec3 getMax() const { return m_max; }
     glm::vec3 getCenter() const;
-    glm::vec3 getSize() const { return m_max - m_min; }
+    glm::vec3 getSize() const;
     float getRadius() const;
 
     bool isValid() const { return m_valid; }

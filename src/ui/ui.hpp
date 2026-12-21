@@ -5,11 +5,11 @@
 #include "imgui_context.hpp"
 #include "imgui_renderer.hpp"
 #include "imgui_ui.hpp"
-#include "imgui_file_dialog.hpp"
 
-// Convenience using declarations
+#include <memory>
+
 namespace usd_vk {
-    using ImGuiContextPtr = std::unique_ptr<ImGuiContext>;
-    using ImGuiRendererPtr = std::unique_ptr<ImGuiRenderer>;
-    using ImGuiUIPtr = std::unique_ptr<ImGuiUI>;
-}
+using ImGuiContextPtr = std::unique_ptr<ImGuiContext>;
+using ImGuiRendererPtr = std::unique_ptr<ImGuiRenderer>;
+using ImGuiUIPtr = std::unique_ptr<ImGuiUI>;
+} // namespace usd_vk
