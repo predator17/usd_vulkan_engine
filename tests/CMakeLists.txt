@@ -69,9 +69,9 @@ function(add_usd_vk_material_test test_name)
     target_link_libraries(${test_name}
         PRIVATE
             usd_vk_core
-            usd_vk_usd
-            usd_vk_material
             usd_vk_render
+            usd_vk_material
+            usd_vk_usd
             Catch2::Catch2WithMain
             Threads::Threads
     )
@@ -82,7 +82,9 @@ function(add_usd_vk_material_test test_name)
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
+        TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
     )
     target_compile_options(${test_name} PRIVATE -Wall -Wextra)
     add_dependencies(${test_name} shaders)

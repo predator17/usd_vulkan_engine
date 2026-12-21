@@ -11,6 +11,8 @@ set(RENDER_SOURCES
     vulkan_descriptor.cpp
     shader.cpp
     shader_compiler.cpp
+    texture_manager.cpp
+    material_pipeline_cache.cpp
     renderer.cpp
 )
 
@@ -22,6 +24,8 @@ set(RENDER_HEADERS
     vulkan_descriptor.hpp
     shader.hpp
     shader_compiler.hpp
+    texture_manager.hpp
+    material_pipeline_cache.hpp
     renderer.hpp
 )
 
@@ -130,6 +134,7 @@ target_link_libraries(usd_vk_render
         Vulkan::Vulkan
         Vulkan::Loader
         GPUOpen::VulkanMemoryAllocator
+        usd_vk_material
         shaderc_shared
         glm::glm
         glfw

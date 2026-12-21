@@ -1,0 +1,611 @@
+#include "render/material_pipeline_cache.hpp"
+#include "render/shader_compiler.hpp"
+#include "render/vulkan_context.hpp"
+
+#include <spdlog/spdlog.h>
+
+#include <fstream>
+#include <sstream>
+#include <utility>
+
+namespace usd_vk {
+
+namespace {
+
+constexpr uint32_t kSpirvMagic = 0x07230203u;
+
+bool readSpirvBinaryFile(const std::filesystem::path& path, std::vector<uint32_t>& outSpirv) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) || ec) {
+        return false;
+    }
+
+    const uintmax_t fileSize = std::filesystem::file_size(path, ec);
+    if (ec || fileSize == 0 || (fileSize % sizeof(uint32_t)) != 0) {
+        return false;
+    }
+
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+        return false;
+    }
+
+    std::vector<uint32_t> code(static_cast<size_t>(fileSize / sizeof(uint32_t)));
+    in.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(fileSize));
+    if (!in || code.empty() || code[0] != kSpirvMagic) {
+        return false;
+    }
+
+    outSpirv = std::move(code);
+    return true;
+}
+
+bool writeSpirvBinaryFileAtomic(const std::filesystem::path& path, const std::vector<uint32_t>& spirv) {
+    if (spirv.empty() || spirv[0] != kSpirvMagic) {
+        return false;
+    }
+
+    std::error_code ec;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            return false;
+        }
+    }
+
+    std::filesystem::path tmpPath = path;
+    tmpPath += ".tmp";
+
+    {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) {
+            return false;
+        }
+        out.write(reinterpret_cast<const char*>(spirv.data()),
+                  static_cast<std::streamsize>(spirv.size() * sizeof(uint32_t)));
+        if (!out) {
+            std::filesystem::remove(tmpPath, ec);
+            return false;
+        }
+    }
+
+    std::filesystem::rename(tmpPath, path, ec);
+    if (ec) {
+        std::filesystem::remove(tmpPath, ec);
+        return false;
+    }
+    return true;
+}
+
+uint64_t computeFileMaterialRequestHash(
+    const std::filesystem::path& mtlxPath,
+    const std::string& materialName,
+    const MaterialXCompiler::CompileOptions& opts)
+{
+    std::ifstream in(mtlxPath, std::ios::binary);
+    if (!in.is_open()) {
+        return 0;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+
+    uint64_t h = MaterialXCompiler::hashString64(ss.str());
+    h = MaterialXCompiler::hashString64("|mat=" + materialName, h);
+    h = MaterialXCompiler::hashString64(opts.optimizeSpirv ? "|opt1" : "|opt0", h);
+    h = MaterialXCompiler::hashString64(opts.bindDefaultLights ? "|lights1" : "|lights0", h);
+    h = MaterialXCompiler::hashString64("|cs=" + opts.targetColorSpace, h);
+    return h;
+}
+
+uint64_t computeOpenPBRRequestHash(
+    const OpenPBRParams& params,
+    const std::string& materialName,
+    const MaterialXCompiler::CompileOptions& opts)
+{
+    uint64_t h = params.computeContentHash();
+    h = MaterialXCompiler::hashString64("|openpbr_mat=" + materialName, h);
+    h = MaterialXCompiler::hashString64(opts.optimizeSpirv ? "|opt1" : "|opt0", h);
+    h = MaterialXCompiler::hashString64(opts.bindDefaultLights ? "|lights1" : "|lights0", h);
+    h = MaterialXCompiler::hashString64("|cs=" + opts.targetColorSpace, h);
+    return h;
+}
+
+} // namespace
+
+// ============================================================================
+// MaterialPipelineCache Implementation
+// ============================================================================
+
+MaterialPipelineCache::~MaterialPipelineCache() {
+    if (m_initialized) {
+        destroyAllModules();
+    }
+}
+
+MaterialPipelineCache::MaterialPipelineCache(MaterialPipelineCache&& other) noexcept
+    : m_device(std::exchange(other.m_device, vk::Device()))
+    , m_initialized(std::exchange(other.m_initialized, false))
+    , m_diskCacheDir(std::move(other.m_diskCacheDir))
+    , m_entries(std::move(other.m_entries))
+    , m_stats(std::exchange(other.m_stats, MaterialCacheStats{}))
+{}
+
+MaterialPipelineCache& MaterialPipelineCache::operator=(MaterialPipelineCache&& other) noexcept {
+    if (this != &other) {
+        destroyAllModules();
+        m_device       = std::exchange(other.m_device, vk::Device());
+        m_initialized  = std::exchange(other.m_initialized, false);
+        m_diskCacheDir = std::move(other.m_diskCacheDir);
+        m_entries      = std::move(other.m_entries);
+        m_stats        = std::exchange(other.m_stats, MaterialCacheStats{});
+    }
+    return *this;
+}
+
+bool MaterialPipelineCache::initialize(VulkanContext& context,
+                                       const std::filesystem::path& diskCacheDir) {
+    if (m_initialized) {
+        if (!diskCacheDir.empty()) {
+            setDiskCacheDirectory(diskCacheDir);
+        }
+        return true;
+    }
+
+    if (!context.isInitialized() || !context.getDevice()) {
+        SPDLOG_ERROR("MaterialPipelineCache::initialize: VulkanContext is not initialized");
+        return false;
+    }
+
+    m_device      = context.getDevice();
+    m_initialized = true;
+    if (!diskCacheDir.empty()) {
+        setDiskCacheDirectory(diskCacheDir);
+    }
+    return true;
+}
+
+void MaterialPipelineCache::setDiskCacheDirectory(const std::filesystem::path& diskCacheDir) {
+    m_diskCacheDir = diskCacheDir;
+    if (!m_diskCacheDir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(m_diskCacheDir, ec);
+        if (ec) {
+            SPDLOG_WARN("MaterialPipelineCache: Could not create disk cache dir '{}': {}",
+                        m_diskCacheDir.string(), ec.message());
+        }
+    }
+}
+
+void MaterialPipelineCache::destroyAllModules() {
+    if (m_device) {
+        for (auto& [key, entry] : m_entries) {
+            if (!entry) {
+                continue;
+            }
+            if (entry->vertexModule) {
+                m_device.destroyShaderModule(entry->vertexModule);
+                entry->vertexModule = vk::ShaderModule();
+            }
+            if (entry->fragmentModule) {
+                m_device.destroyShaderModule(entry->fragmentModule);
+                entry->fragmentModule = vk::ShaderModule();
+            }
+        }
+    }
+    m_entries.clear();
+    m_stats.cachedEntries = 0;
+}
+
+void MaterialPipelineCache::clearMemoryCache(VulkanContext& context) {
+    if (context.isInitialized() && context.getDevice()) {
+        context.waitIdle();
+    }
+    destroyAllModules();
+}
+
+void MaterialPipelineCache::cleanup(VulkanContext& context) {
+    clearMemoryCache(context);
+    m_device      = vk::Device();
+    m_initialized = false;
+    m_stats       = MaterialCacheStats{};
+}
+
+bool MaterialPipelineCache::createShaderModule(const std::vector<uint32_t>& spirv,
+                                               vk::ShaderModule& outModule) const {
+    if (!m_device || spirv.empty() || spirv[0] != kSpirvMagic) {
+        return false;
+    }
+
+    vk::ShaderModuleCreateInfo createInfo{};
+    createInfo.setCodeSize(spirv.size() * sizeof(uint32_t));
+    createInfo.setPCode(spirv.data());
+
+    vk::Result res = m_device.createShaderModule(&createInfo, nullptr, &outModule);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("MaterialPipelineCache: vkCreateShaderModule failed: {}", vk::to_string(res));
+        outModule = vk::ShaderModule();
+        return false;
+    }
+    return true;
+}
+
+bool MaterialPipelineCache::tryLoadFromDisk(
+    uint64_t /*contentHash*/,
+    const std::string& hashHex,
+    std::vector<uint32_t>& outVertSpirv,
+    std::vector<uint32_t>& outFragSpirv) const
+{
+    if (m_diskCacheDir.empty() || hashHex.empty()) {
+        return false;
+    }
+
+    const std::filesystem::path vertPath = m_diskCacheDir / (hashHex + ".vert.spv");
+    const std::filesystem::path fragPath = m_diskCacheDir / (hashHex + ".frag.spv");
+
+    std::vector<uint32_t> vertSpv;
+    std::vector<uint32_t> fragSpv;
+    if (!readSpirvBinaryFile(vertPath, vertSpv) || !readSpirvBinaryFile(fragPath, fragSpv)) {
+        return false;
+    }
+
+    outVertSpirv = std::move(vertSpv);
+    outFragSpirv = std::move(fragSpv);
+    return true;
+}
+
+void MaterialPipelineCache::saveToDisk(
+    const std::string& hashHex,
+    const std::vector<uint32_t>& vertSpirv,
+    const std::vector<uint32_t>& fragSpirv) const
+{
+    if (m_diskCacheDir.empty() || hashHex.empty()) {
+        return;
+    }
+
+    const std::filesystem::path vertPath = m_diskCacheDir / (hashHex + ".vert.spv");
+    const std::filesystem::path fragPath = m_diskCacheDir / (hashHex + ".frag.spv");
+
+    if (!writeSpirvBinaryFileAtomic(vertPath, vertSpirv) ||
+        !writeSpirvBinaryFileAtomic(fragPath, fragSpirv)) {
+        SPDLOG_WARN("MaterialPipelineCache: Failed to persist SPIR-V cache for hash {}", hashHex);
+    }
+}
+
+const CachedMaterialShaders* MaterialPipelineCache::find(uint64_t contentHash) const {
+    auto it = m_entries.find(contentHash);
+    return (it != m_entries.end()) ? it->second.get() : nullptr;
+}
+
+MaterialCacheStats MaterialPipelineCache::getStats() const {
+    MaterialCacheStats stats = m_stats;
+    stats.cachedEntries = m_entries.size();
+    return stats;
+}
+
+const CachedMaterialShaders* MaterialPipelineCache::getOrCreateFromArtifact(
+    VulkanContext& context,
+    const MaterialCompiledArtifact& artifact)
+{
+    if (!m_initialized && !initialize(context)) {
+        return nullptr;
+    }
+    if (!artifact.hasValidSpirv() || artifact.contentHash == 0) {
+        SPDLOG_ERROR("MaterialPipelineCache::getOrCreateFromArtifact: Invalid SPIR-V artifact '{}'",
+                     artifact.materialName);
+        return nullptr;
+    }
+
+    if (auto it = m_entries.find(artifact.contentHash); it != m_entries.end()) {
+        ++m_stats.memoryHits;
+        return it->second.get();
+    }
+
+    ++m_stats.misses;
+
+    auto entry = std::make_unique<CachedMaterialShaders>();
+    entry->contentHash        = artifact.contentHash;
+    entry->contentHashHex     = artifact.contentHashHex.empty()
+                                    ? MaterialXCompiler::formatHashHex(artifact.contentHash)
+                                    : artifact.contentHashHex;
+    entry->materialName       = artifact.materialName;
+    entry->vertexSpirv        = artifact.vertexSpirv;
+    entry->fragmentSpirv      = artifact.fragmentSpirv;
+    entry->vertexInputs       = artifact.vertexInputs;
+    entry->uniformBlocks      = artifact.uniformBlocks;
+    entry->samplerBindings    = artifact.samplerBindings;
+    entry->referencedTextures = artifact.referencedTextures;
+    entry->isTransparent      = artifact.isTransparent;
+
+    if (!createShaderModule(entry->vertexSpirv, entry->vertexModule) ||
+        !createShaderModule(entry->fragmentSpirv, entry->fragmentModule)) {
+        if (entry->vertexModule) {
+            m_device.destroyShaderModule(entry->vertexModule);
+        }
+        if (entry->fragmentModule) {
+            m_device.destroyShaderModule(entry->fragmentModule);
+        }
+        return nullptr;
+    }
+
+    saveToDisk(entry->contentHashHex, entry->vertexSpirv, entry->fragmentSpirv);
+
+    const CachedMaterialShaders* ptr = entry.get();
+    m_entries[entry->contentHash] = std::move(entry);
+    m_stats.cachedEntries = m_entries.size();
+    return ptr;
+}
+
+const CachedMaterialShaders* MaterialPipelineCache::getOrCompileFromFile(
+    VulkanContext& context,
+    const MaterialXCompiler& compiler,
+    const std::filesystem::path& mtlxPath,
+    const std::string& materialName,
+    const MaterialXCompiler::CompileOptions& opts)
+{
+    if (!m_initialized && !initialize(context)) {
+        return nullptr;
+    }
+
+    const uint64_t requestHash = computeFileMaterialRequestHash(mtlxPath, materialName, opts);
+    if (requestHash == 0) {
+        SPDLOG_ERROR("MaterialPipelineCache: Could not read MaterialX file '{}'", mtlxPath.string());
+        return nullptr;
+    }
+
+    // 1. In-memory cache lookup
+    if (auto it = m_entries.find(requestHash); it != m_entries.end()) {
+        ++m_stats.memoryHits;
+        return it->second.get();
+    }
+
+    const std::string hashHex = MaterialXCompiler::formatHashHex(requestHash);
+
+    // 2. On-disk SPIR-V cache lookup
+    std::vector<uint32_t> diskVert;
+    std::vector<uint32_t> diskFrag;
+    if (tryLoadFromDisk(requestHash, hashHex, diskVert, diskFrag)) {
+        auto entry = std::make_unique<CachedMaterialShaders>();
+        entry->contentHash    = requestHash;
+        entry->contentHashHex = hashHex;
+        entry->materialName   = materialName.empty() ? mtlxPath.stem().string() : materialName;
+        entry->vertexSpirv    = std::move(diskVert);
+        entry->fragmentSpirv  = std::move(diskFrag);
+
+        if (createShaderModule(entry->vertexSpirv, entry->vertexModule) &&
+            createShaderModule(entry->fragmentSpirv, entry->fragmentModule)) {
+            ++m_stats.diskHits;
+            const CachedMaterialShaders* ptr = entry.get();
+            m_entries[requestHash] = std::move(entry);
+            m_stats.cachedEntries = m_entries.size();
+            return ptr;
+        }
+        if (entry->vertexModule) {
+            m_device.destroyShaderModule(entry->vertexModule);
+        }
+        if (entry->fragmentModule) {
+            m_device.destroyShaderModule(entry->fragmentModule);
+        }
+    }
+
+    // 3. Cache miss -> compile via MaterialX VkShaderGenerator + shaderc
+    ++m_stats.misses;
+    ++m_stats.compilations;
+
+    MaterialCompiledArtifact artifact = compiler.compileFromFile(mtlxPath, materialName, opts);
+    if (!artifact.hasValidSpirv()) {
+        return nullptr;
+    }
+
+    auto entry = std::make_unique<CachedMaterialShaders>();
+    entry->contentHash        = requestHash;
+    entry->contentHashHex     = hashHex;
+    entry->materialName       = artifact.materialName;
+    entry->vertexSpirv        = std::move(artifact.vertexSpirv);
+    entry->fragmentSpirv      = std::move(artifact.fragmentSpirv);
+    entry->vertexInputs       = std::move(artifact.vertexInputs);
+    entry->uniformBlocks      = std::move(artifact.uniformBlocks);
+    entry->samplerBindings    = std::move(artifact.samplerBindings);
+    entry->referencedTextures = std::move(artifact.referencedTextures);
+    entry->isTransparent      = artifact.isTransparent;
+
+    if (!createShaderModule(entry->vertexSpirv, entry->vertexModule) ||
+        !createShaderModule(entry->fragmentSpirv, entry->fragmentModule)) {
+        if (entry->vertexModule) {
+            m_device.destroyShaderModule(entry->vertexModule);
+        }
+        if (entry->fragmentModule) {
+            m_device.destroyShaderModule(entry->fragmentModule);
+        }
+        return nullptr;
+    }
+
+    saveToDisk(hashHex, entry->vertexSpirv, entry->fragmentSpirv);
+
+    const CachedMaterialShaders* ptr = entry.get();
+    m_entries[requestHash] = std::move(entry);
+    m_stats.cachedEntries = m_entries.size();
+    return ptr;
+}
+
+const CachedMaterialShaders* MaterialPipelineCache::getOrCompileFromOpenPBR(
+    VulkanContext& context,
+    const MaterialXCompiler& compiler,
+    const OpenPBRParams& params,
+    const std::string& materialName,
+    const MaterialXCompiler::CompileOptions& opts)
+{
+    if (!m_initialized && !initialize(context)) {
+        return nullptr;
+    }
+
+    const uint64_t requestHash = computeOpenPBRRequestHash(params, materialName, opts);
+
+    if (auto it = m_entries.find(requestHash); it != m_entries.end()) {
+        ++m_stats.memoryHits;
+        return it->second.get();
+    }
+
+    const std::string hashHex = MaterialXCompiler::formatHashHex(requestHash);
+
+    std::vector<uint32_t> diskVert;
+    std::vector<uint32_t> diskFrag;
+    if (tryLoadFromDisk(requestHash, hashHex, diskVert, diskFrag)) {
+        auto entry = std::make_unique<CachedMaterialShaders>();
+        entry->contentHash    = requestHash;
+        entry->contentHashHex = hashHex;
+        entry->materialName   = materialName;
+        entry->vertexSpirv    = std::move(diskVert);
+        entry->fragmentSpirv  = std::move(diskFrag);
+
+        if (createShaderModule(entry->vertexSpirv, entry->vertexModule) &&
+            createShaderModule(entry->fragmentSpirv, entry->fragmentModule)) {
+            ++m_stats.diskHits;
+            const CachedMaterialShaders* ptr = entry.get();
+            m_entries[requestHash] = std::move(entry);
+            m_stats.cachedEntries = m_entries.size();
+            return ptr;
+        }
+        if (entry->vertexModule) {
+            m_device.destroyShaderModule(entry->vertexModule);
+        }
+        if (entry->fragmentModule) {
+            m_device.destroyShaderModule(entry->fragmentModule);
+        }
+    }
+
+    ++m_stats.misses;
+    ++m_stats.compilations;
+
+    MaterialCompiledArtifact artifact = compiler.compileFromOpenPBR(params, materialName, opts);
+    if (!artifact.hasValidSpirv()) {
+        return nullptr;
+    }
+
+    auto entry = std::make_unique<CachedMaterialShaders>();
+    entry->contentHash        = requestHash;
+    entry->contentHashHex     = hashHex;
+    entry->materialName       = artifact.materialName;
+    entry->vertexSpirv        = std::move(artifact.vertexSpirv);
+    entry->fragmentSpirv      = std::move(artifact.fragmentSpirv);
+    entry->vertexInputs       = std::move(artifact.vertexInputs);
+    entry->uniformBlocks      = std::move(artifact.uniformBlocks);
+    entry->samplerBindings    = std::move(artifact.samplerBindings);
+    entry->referencedTextures = std::move(artifact.referencedTextures);
+    entry->isTransparent      = artifact.isTransparent;
+
+    if (!createShaderModule(entry->vertexSpirv, entry->vertexModule) ||
+        !createShaderModule(entry->fragmentSpirv, entry->fragmentModule)) {
+        if (entry->vertexModule) {
+            m_device.destroyShaderModule(entry->vertexModule);
+        }
+        if (entry->fragmentModule) {
+            m_device.destroyShaderModule(entry->fragmentModule);
+        }
+        return nullptr;
+    }
+
+    saveToDisk(hashHex, entry->vertexSpirv, entry->fragmentSpirv);
+
+    const CachedMaterialShaders* ptr = entry.get();
+    m_entries[requestHash] = std::move(entry);
+    m_stats.cachedEntries = m_entries.size();
+    return ptr;
+}
+
+const CachedMaterialShaders* MaterialPipelineCache::getOrCompileFromGLSL(
+    VulkanContext& context,
+    uint64_t contentHash,
+    const std::string& materialName,
+    const std::string& vertexGlsl,
+    const std::string& fragmentGlsl,
+    const std::vector<std::string>& includeDirs,
+    bool optimize)
+{
+    if (!m_initialized && !initialize(context)) {
+        return nullptr;
+    }
+
+    if (contentHash == 0) {
+        contentHash = MaterialXCompiler::hashString64(vertexGlsl);
+        contentHash = MaterialXCompiler::hashString64(fragmentGlsl, contentHash);
+    }
+
+    if (auto it = m_entries.find(contentHash); it != m_entries.end()) {
+        ++m_stats.memoryHits;
+        return it->second.get();
+    }
+
+    const std::string hashHex = MaterialXCompiler::formatHashHex(contentHash);
+
+    std::vector<uint32_t> diskVert;
+    std::vector<uint32_t> diskFrag;
+    if (tryLoadFromDisk(contentHash, hashHex, diskVert, diskFrag)) {
+        auto entry = std::make_unique<CachedMaterialShaders>();
+        entry->contentHash    = contentHash;
+        entry->contentHashHex = hashHex;
+        entry->materialName   = materialName;
+        entry->vertexSpirv    = std::move(diskVert);
+        entry->fragmentSpirv  = std::move(diskFrag);
+
+        if (createShaderModule(entry->vertexSpirv, entry->vertexModule) &&
+            createShaderModule(entry->fragmentSpirv, entry->fragmentModule)) {
+            ++m_stats.diskHits;
+            const CachedMaterialShaders* ptr = entry.get();
+            m_entries[contentHash] = std::move(entry);
+            m_stats.cachedEntries = m_entries.size();
+            return ptr;
+        }
+        if (entry->vertexModule) {
+            m_device.destroyShaderModule(entry->vertexModule);
+        }
+        if (entry->fragmentModule) {
+            m_device.destroyShaderModule(entry->fragmentModule);
+        }
+    }
+
+    ++m_stats.misses;
+    ++m_stats.compilations;
+
+    ShaderCompiler::CompileResult vertRes = ShaderCompiler::compileGLSL(
+        vertexGlsl, Shader::Stage::Vertex, materialName + ".vert", includeDirs, optimize);
+    if (!vertRes.success) {
+        SPDLOG_ERROR("MaterialPipelineCache: Vertex compile failed for '{}': {}",
+                     materialName, vertRes.errorMessage);
+        return nullptr;
+    }
+
+    ShaderCompiler::CompileResult fragRes = ShaderCompiler::compileGLSL(
+        fragmentGlsl, Shader::Stage::Fragment, materialName + ".frag", includeDirs, optimize);
+    if (!fragRes.success) {
+        SPDLOG_ERROR("MaterialPipelineCache: Fragment compile failed for '{}': {}",
+                     materialName, fragRes.errorMessage);
+        return nullptr;
+    }
+
+    auto entry = std::make_unique<CachedMaterialShaders>();
+    entry->contentHash    = contentHash;
+    entry->contentHashHex = hashHex;
+    entry->materialName   = materialName;
+    entry->vertexSpirv    = std::move(vertRes.spirvCode);
+    entry->fragmentSpirv  = std::move(fragRes.spirvCode);
+
+    if (!createShaderModule(entry->vertexSpirv, entry->vertexModule) ||
+        !createShaderModule(entry->fragmentSpirv, entry->fragmentModule)) {
+        if (entry->vertexModule) {
+            m_device.destroyShaderModule(entry->vertexModule);
+        }
+        if (entry->fragmentModule) {
+            m_device.destroyShaderModule(entry->fragmentModule);
+        }
+        return nullptr;
+    }
+
+    saveToDisk(hashHex, entry->vertexSpirv, entry->fragmentSpirv);
+
+    const CachedMaterialShaders* ptr = entry.get();
+    m_entries[contentHash] = std::move(entry);
+    m_stats.cachedEntries = m_entries.size();
+    return ptr;
+}
+
+} // namespace usd_vk
