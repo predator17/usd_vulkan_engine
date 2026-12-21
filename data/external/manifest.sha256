@@ -1,0 +1,20 @@
+# SHA-256 checksum & pinned-ref manifest for Tier-2 external USD/MaterialX datasets
+# Format for downloaded archives (standard sha256sum format):
+#   <64-hex-sha256>  <archive_filename_in_data_downloads>
+#
+# Format for pinned Git repositories (verified by scripts/download_usd_test_assets.sh --verify):
+#   # git:<dataset_id> <tag_or_commit_sha> <repo_url>
+#
+# Verified Git pins (2026-12-21):
+# git:usd-wg-assets 091bb5c6f8eb665ad4cf9d6c10025cecc07eda88 https://github.com/usd-wg/assets.git
+# git:materialx-resources v1.39.6 https://github.com/AcademySoftwareFoundation/MaterialX.git
+# git:openpbr-spec v1.1.2 https://github.com/AcademySoftwareFoundation/OpenPBR.git
+# git:openpbr-playground v1.1 https://github.com/DigitalProductionExampleLibrary/OpenPBRShaderPlayground.git
+# git:alab v2.3.0 https://github.com/DigitalProductionExampleLibrary/ALab.git
+# git:caldera v1.0.1 https://github.com/Activision/caldera.git
+# git:gltf-pbr-samples 6927e3f720516e33929f0361d564a2c075f4b3d2 https://github.com/KhronosGroup/glTF-Sample-Assets.git
+#
+# Archive SHA-256 entries:
+# Populate verified archive digests below as portal/S3 archives are downloaded and locked:
+# (Archives listed here are strictly checked before extraction; unlisted archives emit a
+#  warning and print their computed sha256 so maintainers can lock them here.)
