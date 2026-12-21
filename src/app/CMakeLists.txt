@@ -2,10 +2,12 @@
 
 set(APP_SOURCES
     application.cpp
+    cli_options.cpp
 )
 
 set(APP_HEADERS
     application.hpp
+    cli_options.hpp
 )
 
 add_library(usd_vk_app ${APP_SOURCES} ${APP_HEADERS})

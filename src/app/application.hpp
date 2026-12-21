@@ -130,6 +130,7 @@ public:
     // Headless / CLI Capture Outputs
     void setScreenshotPath(const std::filesystem::path& path) { m_screenshotPath = path; }
     void setExrOutputPath(const std::filesystem::path& path) { m_exrOutputPath = path; }
+    void setIniPersistenceEnabled(bool enabled) { m_iniPersistenceEnabled = enabled; }
 
     // Render / GI / Wave 2 GPU / Camera Configuration (callable before or after initialize/loadScene)
     void setRenderMode(RenderMode mode);
@@ -242,6 +243,7 @@ private:
     GLFWwindow* m_window = nullptr;
     bool m_glfwInitialized = false;
     bool m_headless = false;
+    bool m_iniPersistenceEnabled = true;
     int m_windowWidth = 1280;
     int m_windowHeight = 720;
 

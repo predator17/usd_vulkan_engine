@@ -405,16 +405,23 @@ if(NOT USD_VK_BUILD_SHADERC_FROM_SOURCE)
     if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
         list(APPEND _VULKAN_SDK_HINTS "$ENV{VULKAN_SDK}")
     endif()
-    if(APPLE)
+    if(WIN32)
+        if(DEFINED ENV{ProgramFiles} AND NOT "$ENV{ProgramFiles}" STREQUAL "")
+            list(APPEND _VULKAN_SDK_HINTS "$ENV{ProgramFiles}/VulkanSDK")
+        endif()
+    elseif(APPLE)
         list(APPEND _VULKAN_SDK_HINTS
             "/opt/homebrew"
             "/usr/local"
         )
+        if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+            list(APPEND _VULKAN_SDK_HINTS "$ENV{HOME}/VulkanSDK")
+        endif()
     elseif(UNIX)
         list(APPEND _VULKAN_SDK_HINTS
-            "/mnt/wd_hdd_18t/rd/dependencies/vulkan/1.3.290.0/x86_64"
             "/usr"
             "/usr/local"
+            "/opt/vulkan"
         )
     endif()
 
@@ -561,6 +568,7 @@ else()
             target_link_libraries(usd_vk_core_tests
                 PRIVATE
                     usd_vk_core
+                    usd_vk_camera
                     Catch2::Catch2WithMain
                     Vulkan::Vulkan
                     glm::glm

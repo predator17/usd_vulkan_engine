@@ -14,6 +14,7 @@
 #include <GLFW/glfw3.h>
 #include <glm/glm.hpp>
 #include <spdlog/spdlog.h>
+#include <tinyexr.h>
 
 #include <algorithm>
 #include <cmath>
@@ -1233,4 +1234,353 @@ TEST_CASE("Dynamic Viewport Resize: 1280x720 -> 640x360 -> 1600x500 -> 500x800 -
     resizeAndVerify(1280u, 720u);
     REQUIRE_FALSE(renderer.isMinimized());
     REQUIRE(context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Test 9: Scene 06 — UsdGeomBasisCurves, UsdGeomPoints & 3D Volumetric Raymarching
+// ============================================================================
+
+TEST_CASE("Lumen GI Scene 06: BasisCurves, Points & Volumetric Cloud Plume (ON vs OFF scattering delta)",
+          "[lumen_gi][scene06][volumetrics]") {
+    HeadlessHarness h;
+    REQUIRE(h.init(/*forceDisableRT=*/false));
+
+    Scene scene;
+    REQUIRE(scene.load(scenePath("06_curves_points_volumes.usda").string()));
+    REQUIRE(scene.getVolumeCount() >= 1u);
+    REQUIRE(scene.getMeshCount() >= 3u); // GroundPlane + tessellated FurTuftBundle + LuminousParticles
+
+    h.renderer.setScene(&scene);
+    h.renderer.setVolumetricsEnabled(true);
+    h.applySceneCamera(scene, 0);
+    h.renderFrames(12, 0.0f);
+
+    REQUIRE(h.renderer.getVolumeCount() >= 1u);
+
+    uint32_t w = 0, hgt = 0;
+    std::vector<float> hdrVolOn;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrVolOn));
+    REQUIRE(w == kTestWidth);
+    REQUIRE(hgt == kTestHeight);
+
+    const ImageStats fullOn = analyzeRect(hdrVolOn, w, hgt, 0, 0, w, hgt);
+    REQUIRE(fullOn.nonFiniteCount == 0u);
+    REQUIRE(fullOn.meanLuminance > 0.02f);
+
+    const glm::mat4 vp = h.currentViewProj(w, hgt);
+    const ImageStats curvesROI  = sampleWorldROI(hdrVolOn, w, hgt, vp, glm::vec3(-1.20f, 0.55f, 0.15f), 28);
+    const ImageStats pointsROI  = sampleWorldROI(hdrVolOn, w, hgt, vp, glm::vec3(0.00f, 1.15f, 0.20f), 28);
+    const ImageStats volumeOnROI = sampleWorldROI(hdrVolOn, w, hgt, vp, glm::vec3(1.25f, 1.15f, -0.15f), 36);
+    REQUIRE(curvesROI.nonFiniteCount == 0u);
+    REQUIRE(pointsROI.nonFiniteCount == 0u);
+    REQUIRE(volumeOnROI.nonFiniteCount == 0u);
+    CHECK(curvesROI.meanLuminance > 0.01f);
+    CHECK(pointsROI.meanLuminance > 0.01f);
+    CHECK(volumeOnROI.meanLuminance > 0.02f);
+
+    // Toggle Volumetrics OFF and assert measurable volumetric scattering delta in CloudPlume ROI
+    h.renderer.setVolumetricsEnabled(false);
+    h.renderFrames(8, 0.0f);
+
+    std::vector<float> hdrVolOff;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrVolOff));
+    const ImageStats fullOff      = analyzeRect(hdrVolOff, w, hgt, 0, 0, w, hgt);
+    const ImageStats volumeOffROI = sampleWorldROI(hdrVolOff, w, hgt, vp, glm::vec3(1.25f, 1.15f, -0.15f), 36);
+    REQUIRE(fullOff.nonFiniteCount == 0u);
+
+    const float lumDelta = std::abs(volumeOnROI.meanLuminance - volumeOffROI.meanLuminance);
+    const float rgbDelta = glm::length(volumeOnROI.mean - volumeOffROI.mean);
+    SPDLOG_INFO("Scene06 Volumetrics ON vs OFF CloudPlume ROI: ON=({:.4f},{:.4f},{:.4f} lum={:.4f}) vs OFF=({:.4f},{:.4f},{:.4f} lum={:.4f}) deltaLum={:.4f}",
+                volumeOnROI.mean.r, volumeOnROI.mean.g, volumeOnROI.mean.b, volumeOnROI.meanLuminance,
+                volumeOffROI.mean.r, volumeOffROI.mean.g, volumeOffROI.mean.b, volumeOffROI.meanLuminance,
+                lumDelta);
+    CHECK(lumDelta > 0.01f);
+    CHECK(rgbDelta > 0.015f);
+
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Test 10: Scene 04 — 113 Instanced Meshes with GPU Frustum Culling ON & OFF
+// ============================================================================
+
+TEST_CASE("Lumen GI Scene 04: 113 instanced meshes with GPU Frustum Culling ON vs OFF parity",
+          "[lumen_gi][scene04][instancing][culling]") {
+    HeadlessHarness h;
+    REQUIRE(h.init(/*forceDisableRT=*/false));
+
+    Scene scene;
+    REQUIRE(scene.load(scenePath("04_usd_composition_instancing.usda").string()));
+    REQUIRE(scene.getInstanceCount() >= 113u);
+    REQUIRE(scene.getPrototypeCount() < scene.getInstanceCount());
+
+    h.renderer.setScene(&scene);
+    h.applySceneCamera(scene, 0);
+
+    // GPU Frustum Culling ON
+    h.renderer.setGpuCullingEnabled(true);
+    h.renderFrames(12, 0.0f);
+
+    uint32_t w = 0, hgt = 0;
+    std::vector<float> hdrCullOn;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrCullOn));
+    const ImageStats statsOn = analyzeRect(hdrCullOn, w, hgt, 0, 0, w, hgt);
+    const usd_vk::GpuCullStats cullStats = h.renderer.getGpuCullStats();
+    SPDLOG_INFO("Scene04 GPU Culling ON: instances={}, visible={}/{}, meanLum={:.4f}",
+                scene.getInstanceCount(), cullStats.visibleInstances, cullStats.totalInstances,
+                statsOn.meanLuminance);
+    REQUIRE(statsOn.nonFiniteCount == 0u);
+    REQUIRE(statsOn.meanLuminance > 0.02f);
+    REQUIRE(cullStats.totalInstances >= 113u);
+    REQUIRE(cullStats.visibleInstances > 0u);
+
+    // GPU Frustum Culling OFF
+    h.renderer.setGpuCullingEnabled(false);
+    h.renderer.resetTemporalHistory();
+    h.renderFrames(12, 0.0f);
+
+    std::vector<float> hdrCullOff;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrCullOff));
+    const ImageStats statsOff = analyzeRect(hdrCullOff, w, hgt, 0, 0, w, hgt);
+    REQUIRE(statsOff.nonFiniteCount == 0u);
+    REQUIRE(statsOff.meanLuminance > 0.02f);
+
+    // Verify radiometric parity between GPU-culled and unculled renders
+    SPDLOG_INFO("Scene04 GPU Culling OFF: meanLum={:.4f} (ON={:.4f})",
+                statsOff.meanLuminance, statsOn.meanLuminance);
+    CHECK(std::abs(statsOn.meanLuminance - statsOff.meanLuminance) < 0.05f);
+
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Test 11: Scene 03 — Live MaterialX Custom G-Buffer Shaders
+// ============================================================================
+
+TEST_CASE("Lumen GI Scene 03: Live MaterialX custom G-Buffer shaders procedural variance",
+          "[lumen_gi][scene03][materialx_live]") {
+    HeadlessHarness h;
+    REQUIRE(h.init(/*forceDisableRT=*/false));
+
+    Scene scene;
+    REQUIRE(scene.load(scenePath("03_materialx_nodegraph_showcase.usda").string()));
+    h.renderer.setMaterialXLiveShadersEnabled(true);
+    h.renderer.setScene(&scene);
+    h.applySceneCamera(scene, 0);
+
+    h.renderFrames(16, 0.0f);
+
+    uint32_t w = 0, hgt = 0;
+    std::vector<float> hdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+
+    const ImageStats full = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
+    REQUIRE(full.nonFiniteCount == 0u);
+    REQUIRE(full.meanLuminance > 0.02f);
+
+    const glm::mat4 vp = h.currentViewProj(w, hgt);
+    const float pedestalXs[4] = {-3.0f, -1.0f, 1.0f, 3.0f};
+    for (int i = 0; i < 4; ++i) {
+        const ImageStats cubeStats   = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(pedestalXs[i] - 0.22f, 0.45f, 0.35f), 20);
+        const ImageStats sphereStats = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(pedestalXs[i] + 0.24f, 0.82f, 0.10f), 20);
+        const float combinedStd      = cubeStats.lumaStddev + sphereStats.lumaStddev;
+        SPDLOG_INFO("Scene03 LiveMtlX Pedestal {}: cubeLum={:.4f} std={:.4f} | sphereLum={:.4f} std={:.4f}",
+                    i, cubeStats.meanLuminance, cubeStats.lumaStddev,
+                    sphereStats.meanLuminance, sphereStats.lumaStddev);
+        CHECK(cubeStats.meanLuminance + sphereStats.meanLuminance > 0.04f);
+        CHECK(combinedStd > 0.015f);
+    }
+
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Test 12: Full Wave 2 Feature Matrix Smoke (TAAU 0.67x, GPU Skinning+BLAS Refit,
+//          Async Compute, MT Recording, captureTonemappedRGBA8 & saveScreenshotEXR)
+// ============================================================================
+
+TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU Skinning+BLAS Refit, Async Compute, MT Recording, RGBA8 & EXR",
+          "[lumen_gi][feature_matrix]") {
+    HeadlessHarness h;
+    REQUIRE(h.init(/*forceDisableRT=*/false));
+
+    // --- Part A: TAAU 0.67x Upscaling + captureTonemappedRGBA8 + saveScreenshotEXR on Scene 01 ---
+    {
+        Scene scene;
+        REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+        h.renderer.setScene(&scene);
+        h.applySceneCamera(scene, 0);
+
+        h.renderer.setUpscalerConfig(usd_vk::UpscalerConfig{
+            usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true
+        });
+        h.renderFrames(16, 0.0f);
+
+        REQUIRE(h.renderer.isUpscalerActive());
+        const vk::Extent2D internalExt = h.renderer.getInternalRenderExtent();
+        REQUIRE(internalExt.width < kTestWidth);
+        REQUIRE(internalExt.height < kTestHeight);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+        REQUIRE(w == kTestWidth);
+        REQUIRE(hgt == kTestHeight);
+        const ImageStats stats = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
+        REQUIRE(stats.nonFiniteCount == 0u);
+        REQUIRE(stats.meanLuminance > 0.04f);
+
+        // Verify captureTonemappedRGBA8 across ACES vs AgX
+        std::vector<uint8_t> rgbaAces, rgbaAgx;
+        h.renderer.setTonemapMode(usd_vk::TonemapMode::ACES);
+        REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgbaAces));
+        REQUIRE(rgbaAces.size() == static_cast<size_t>(kTestWidth) * kTestHeight * 4u);
+
+        h.renderer.setTonemapMode(usd_vk::TonemapMode::AgX);
+        REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgbaAgx));
+        REQUIRE(rgbaAgx.size() == rgbaAces.size());
+
+        uint64_t diffBytes = 0;
+        for (size_t i = 0; i < rgbaAces.size(); ++i) {
+            if (rgbaAces[i] != rgbaAgx[i]) ++diffBytes;
+        }
+        REQUIRE(diffBytes > 50000u);
+        h.renderer.setTonemapMode(usd_vk::TonemapMode::ACES);
+
+        // Verify saveScreenshotEXR round-trip into temp_directory_path() & clean up afterward
+        const std::filesystem::path exrPath =
+            std::filesystem::temp_directory_path() / "usd_vk_lumen_gi_feature_matrix.exr";
+        struct ExrCleanup {
+            std::filesystem::path p;
+            ~ExrCleanup() {
+                std::error_code ec;
+                std::filesystem::remove(p, ec);
+            }
+        } exrGuard{exrPath};
+
+        REQUIRE(h.renderer.saveScreenshotEXR(h.context, exrPath));
+        REQUIRE(std::filesystem::exists(exrPath));
+        REQUIRE(std::filesystem::file_size(exrPath) > 1024u);
+
+        float* exrRgba = nullptr;
+        int exrW = 0, exrH = 0;
+        const char* exrErr = nullptr;
+        const int loadRes = LoadEXR(&exrRgba, &exrW, &exrH, exrPath.string().c_str(), &exrErr);
+        if (exrErr) {
+            FreeEXRErrorMessage(exrErr);
+        }
+        REQUIRE(loadRes == TINYEXR_SUCCESS);
+        REQUIRE(exrRgba != nullptr);
+        REQUIRE(exrW == static_cast<int>(kTestWidth));
+        REQUIRE(exrH == static_cast<int>(kTestHeight));
+
+        float maxExrVal = 0.0f;
+        uint32_t nonFiniteExr = 0u;
+        const size_t totalFloats = static_cast<size_t>(exrW) * static_cast<size_t>(exrH) * 4u;
+        for (size_t i = 0; i < totalFloats; i += 4) {
+            for (size_t c = 0; c < 3; ++c) {
+                const float v = exrRgba[i + c];
+                if (!std::isfinite(v)) {
+                    ++nonFiniteExr;
+                } else {
+                    maxExrVal = std::max(maxExrVal, v);
+                }
+            }
+        }
+        std::free(exrRgba);
+        REQUIRE(nonFiniteExr == 0u);
+        REQUIRE(maxExrVal > 1.0f); // HDR linear peaks above 1.0 preserved in EXR
+
+        // Reset upscaler back to native
+        h.renderer.setUpscalerConfig(usd_vk::UpscalerConfig{
+            usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true
+        });
+    }
+
+    // --- Part B: Async Compute ON + Multi-Threaded Secondary Recording ON on Scene 04 ---
+    {
+        Scene scene;
+        REQUIRE(scene.load(scenePath("04_usd_composition_instancing.usda").string()));
+        h.renderer.setGpuCullingEnabled(true);
+        h.renderer.setAsyncComputeEnabled(true);
+        h.renderer.setMultithreadedRecording(true);
+        h.renderer.setScene(&scene);
+        h.applySceneCamera(scene, 0);
+
+        h.renderFrames(10, 0.0f);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+        const ImageStats stats = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
+        SPDLOG_INFO("FeatureMatrix AsyncCompute+MTRecording Scene04: meanLum={:.4f}, dedicatedCompute={}, workers={}",
+                    stats.meanLuminance, h.renderer.isUsingDedicatedComputeQueue(),
+                    h.renderer.getRecorderWorkerCount());
+        REQUIRE(stats.nonFiniteCount == 0u);
+        REQUIRE(stats.meanLuminance > 0.02f);
+
+        h.renderer.setAsyncComputeEnabled(false);
+        h.renderer.setMultithreadedRecording(false);
+    }
+
+    // --- Part C: GPU Compute Skinning + In-Place BLAS Refit on walk_cycle.usda ---
+    {
+        Scene scene;
+        const std::filesystem::path walkPath = std::filesystem::path(TEST_DATA_DIR) / "walk_cycle.usda";
+        REQUIRE(scene.load(walkPath.string()));
+        scene.setGpuSkinningEnabled(true);
+        REQUIRE_FALSE(scene.getGpuSkinnedMeshes().empty());
+
+        h.renderer.setGpuSkinningEnabled(true);
+        h.renderer.setScene(&scene);
+        h.applySceneCamera(scene, 0);
+
+        // In walk_cycle.usda, t=0/12/24 are identical neutral poses while t=6 and t=18 are opposite peak strides
+        scene.updateAnimationAtTimeCode(0.0);
+        h.renderFrames(6, 0.0f);
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrT0;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrT0));
+        const ImageStats statsT0 = analyzeRect(hdrT0, w, hgt, 0, 0, w, hgt);
+        REQUIRE(statsT0.nonFiniteCount == 0u);
+        REQUIRE(statsT0.meanLuminance > 0.005f);
+
+        scene.updateAnimationAtTimeCode(6.0);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(6, 0.25f);
+        std::vector<float> hdrT6;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrT6));
+        const ImageStats statsT6 = analyzeRect(hdrT6, w, hgt, 0, 0, w, hgt);
+        REQUIRE(statsT6.nonFiniteCount == 0u);
+        REQUIRE(statsT6.meanLuminance > 0.005f);
+
+        scene.updateAnimationAtTimeCode(18.0);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(6, 0.75f);
+        std::vector<float> hdrT18;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrT18));
+        const ImageStats statsT18 = analyzeRect(hdrT18, w, hgt, 0, 0, w, hgt);
+        REQUIRE(statsT18.nonFiniteCount == 0u);
+        REQUIRE(statsT18.meanLuminance > 0.005f);
+
+        // Opposite peak stride poses (t=6 vs t=18) must deform visibly via GPU skinning + BLAS refit
+        double absSum = 0.0;
+        uint32_t changedPixels = 0u;
+        for (size_t i = 0; i + 3 < hdrT6.size(); i += 4) {
+            const float d = std::abs(hdrT6[i] - hdrT18[i]) +
+                            std::abs(hdrT6[i + 1] - hdrT18[i + 1]) +
+                            std::abs(hdrT6[i + 2] - hdrT18[i + 2]);
+            absSum += d;
+            if (d > 0.05f) {
+                ++changedPixels;
+            }
+        }
+        const double meanDiff = absSum / static_cast<double>(hdrT6.size() / 4 * 3);
+        SPDLOG_INFO("FeatureMatrix GPU Skinning + BLAS Refit walk_cycle t=6 vs t=18 meanDiff={:.5f}, changedPx={}",
+                    meanDiff, changedPixels);
+        CHECK(meanDiff > 0.001);
+        CHECK(changedPixels > 2000u);
+    }
+
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
 }

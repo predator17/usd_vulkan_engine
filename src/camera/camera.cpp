@@ -37,8 +37,8 @@ glm::mat4 Camera::getProjectionMatrix(float aspect, float fov,
     return proj;
 }
 
-glm::mat4 Camera::getProjectionMatrix(float fov, float nearPlane, float farPlane) const {
-    return getProjectionMatrix(m_aspectRatio, fov, nearPlane, farPlane);
+glm::mat4 Camera::getProjectionMatrix() const {
+    return getProjectionMatrix(m_aspectRatio, 45.0f, 0.1f, 1000.0f);
 }
 
 void Camera::setAspectRatio(float aspect) {
@@ -81,6 +81,27 @@ void Camera::setUp(const glm::vec3& up) {
     if (len > 1e-6f) {
         m_up = up / len;
     }
+}
+
+void Camera::setFromPose(const glm::vec3& position,
+                         const glm::vec3& target,
+                         const glm::vec3& up) {
+    setUp(up);
+    m_target = target;
+
+    const glm::vec3 offset = position - target;
+    const float len = glm::length(offset);
+    if (len > 1e-6f) {
+        const float maxElev = maxElevationRadians();
+        m_radius = std::clamp(len, kMinRadius, kMaxRadius);
+        m_azimuth = std::atan2(offset.x, offset.z);
+        m_elevation = std::clamp(
+            std::asin(std::clamp(offset.y / len, -1.0f, 1.0f)),
+            -maxElev,
+            maxElev
+        );
+    }
+    updatePosition();
 }
 
 void Camera::setRadius(float radius) {

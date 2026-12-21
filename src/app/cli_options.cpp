@@ -1,0 +1,423 @@
+#include "cli_options.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <string_view>
+#include <vector>
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#elif defined(__APPLE__)
+#  include <mach-o/dyld.h>
+#endif
+
+namespace usd_vk {
+
+namespace {
+
+std::string toLowerCopy(std::string_view sv) {
+    std::string out(sv);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+bool parsePositiveInt(const char* arg, int& outValue) {
+    if (!arg || *arg == '\0') {
+        return false;
+    }
+    char* end = nullptr;
+    const long val = std::strtol(arg, &end, 10);
+    if (end == arg || *end != '\0' || val <= 0 || val > 16384) {
+        return false;
+    }
+    outValue = static_cast<int>(val);
+    return true;
+}
+
+bool parseNonNegativeInt(const char* arg, int& outValue) {
+    if (!arg || *arg == '\0') {
+        return false;
+    }
+    char* end = nullptr;
+    const long val = std::strtol(arg, &end, 10);
+    if (end == arg || *end != '\0' || val < 0 || val > 100000) {
+        return false;
+    }
+    outValue = static_cast<int>(val);
+    return true;
+}
+
+bool parseNonNegativeUint64(const char* arg, uint64_t& outValue) {
+    if (!arg || *arg == '\0' || arg[0] == '-') {
+        return false;
+    }
+    char* end = nullptr;
+    const unsigned long long val = std::strtoull(arg, &end, 10);
+    if (end == arg || *end != '\0') {
+        return false;
+    }
+    outValue = static_cast<uint64_t>(val);
+    return true;
+}
+
+bool parseFiniteFloat(const char* arg, float& outValue) {
+    if (!arg || *arg == '\0') {
+        return false;
+    }
+    char* end = nullptr;
+    const float val = std::strtof(arg, &end);
+    if (end == arg || *end != '\0' || !std::isfinite(val)) {
+        return false;
+    }
+    outValue = val;
+    return true;
+}
+
+bool parseRenderMode(std::string_view raw, RenderMode& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "lumen" || s == "lumengi" || s == "lumen_gi" || s == "lumen-gi" ||
+        s == "hybrid" || s == "hybridgi") {
+        out = RenderMode::LumenGI;
+        return true;
+    }
+    if (s == "openpbr" || s == "pbr") {
+        out = RenderMode::OpenPBR;
+        return true;
+    }
+    if (s == "solid") {
+        out = RenderMode::Solid;
+        return true;
+    }
+    if (s == "wireframe" || s == "wire") {
+        out = RenderMode::Wireframe;
+        return true;
+    }
+    return false;
+}
+
+bool parseDebugView(std::string_view raw, DebugView& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "final") { out = DebugView::Final; return true; }
+    if (s == "albedo" || s == "basecolor") { out = DebugView::Albedo; return true; }
+    if (s == "normal" || s == "normals") { out = DebugView::Normals; return true; }
+    if (s == "roughness_metallic" || s == "roughness" || s == "metallic" || s == "rm") {
+        out = DebugView::RoughnessMetallic;
+        return true;
+    }
+    if (s == "direct" || s == "direct_lighting" || s == "directlighting") {
+        out = DebugView::DirectLighting;
+        return true;
+    }
+    if (s == "indirect" || s == "indirect_gi" || s == "indirectgi" || s == "gi") {
+        out = DebugView::IndirectGI;
+        return true;
+    }
+    if (s == "reflections" || s == "reflection" || s == "specular") {
+        out = DebugView::Reflections;
+        return true;
+    }
+    if (s == "surface_cache" || s == "surfacecache" || s == "cache") {
+        out = DebugView::SurfaceCache;
+        return true;
+    }
+    if (s == "motion" || s == "motion_vectors" || s == "motionvectors") {
+        out = DebugView::MotionVectors;
+        return true;
+    }
+    return false;
+}
+
+bool parseTonemapMode(std::string_view raw, TonemapMode& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "aces") { out = TonemapMode::ACES; return true; }
+    if (s == "agx") { out = TonemapMode::AgX; return true; }
+    if (s == "none" || s == "linear") { out = TonemapMode::None; return true; }
+    return false;
+}
+
+bool parseUpscalerBackend(std::string_view raw, UpscalerBackend& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "none" || s == "off") { out = UpscalerBackend::None; return true; }
+    if (s == "taau" || s == "builtin" || s == "builtintaau") {
+        out = UpscalerBackend::BuiltinTAAU;
+        return true;
+    }
+    if (s == "dlss") { out = UpscalerBackend::DLSS; return true; }
+    if (s == "fsr") { out = UpscalerBackend::FSR; return true; }
+    if (s == "xess") { out = UpscalerBackend::XeSS; return true; }
+    return false;
+}
+
+std::filesystem::path getExecutableDirectory(const char* argv0) {
+    std::error_code ec;
+#if defined(_WIN32)
+    std::vector<char> buf(MAX_PATH, '\0');
+    DWORD len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    while (len > 0 && len == buf.size() && buf.size() < 32768) {
+        buf.resize(buf.size() * 2, '\0');
+        len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    }
+    if (len > 0 && len < buf.size()) {
+        return std::filesystem::path(std::string(buf.data(), len)).parent_path();
+    }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            const auto canonical = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
+            return (ec ? std::filesystem::path(buf.c_str()) : canonical).parent_path();
+        }
+    }
+#elif defined(__linux__)
+    const auto selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec && !selfExe.empty()) {
+        return selfExe.parent_path();
+    }
+#endif
+    if (argv0 && *argv0 != '\0') {
+        const auto exePath = std::filesystem::weakly_canonical(argv0, ec);
+        if (!ec && !exePath.empty()) {
+            return exePath.parent_path();
+        }
+    }
+    return std::filesystem::current_path(ec);
+}
+
+std::vector<std::filesystem::path> buildSearchRoots(const char* argv0) {
+    std::vector<std::filesystem::path> roots;
+    std::error_code ec;
+
+    const auto cwd = std::filesystem::current_path(ec);
+    if (!ec && !cwd.empty()) {
+        roots.push_back(cwd);
+    }
+
+    auto dir = getExecutableDirectory(argv0);
+    for (int depth = 0; depth < 5 && !dir.empty(); ++depth) {
+        roots.push_back(dir);
+        const auto parent = dir.parent_path();
+        if (parent == dir) {
+            break;
+        }
+        dir = parent;
+    }
+
+    return roots;
+}
+
+void reportCliError(const std::string& msg, std::string* outError) {
+    if (outError) {
+        *outError = msg;
+    } else {
+        std::cerr << msg << "\n";
+    }
+}
+
+} // namespace
+
+void printCliUsage(const char* programName, std::ostream& out) {
+    out << "Usage: " << (programName ? programName : "usd_vulkan_engine")
+        << " [options] [path/to/scene.usda]\n\n"
+        << "Options:\n"
+        << "  -h, --help                Show this help message and exit\n"
+        << "  --width <pixels>          Initial window width (default: 1280)\n"
+        << "  --height <pixels>         Initial window height (default: 720)\n"
+        << "  --headless                Create a hidden window for automated/headless runs\n"
+        << "  --frames <N>              Exit cleanly after rendering N frames (0 = unlimited)\n"
+        << "  --no-validation           Disable Vulkan validation layers\n"
+        << "  --render-mode <mode>      lumen (default), openpbr, solid, wireframe\n"
+        << "  --debug-view <view>       final, albedo, normals, roughness_metallic, direct,\n"
+        << "                            indirect, reflections, surface_cache, motion\n"
+        << "  --tonemap <mode>          aces (default), agx, none\n"
+        << "  --no-rt                   Force-disable hardware ray tracing (run fallback GI)\n"
+        << "  --upscaler <backend>      none (default), taau (built-in TAAU + RCAS)\n"
+        << "  --upscale-scale <float>   Internal render scale in [0.5, 1.0] (e.g. 0.67)\n"
+        << "  --gpu-skinning            Enable GPU compute skeletal skinning + in-place BLAS refit\n"
+        << "  --no-gpu-culling          Disable GPU frustum culling & indirect multi-draw\n"
+        << "  --mtlx-live-shaders       Enable live compiled MaterialX G-Buffer pipelines\n"
+        << "  --async-compute           Enable dedicated async compute queue timeline sync\n"
+        << "  --mt-recording            Enable multi-threaded secondary command buffer recording\n"
+        << "  --shader-hot-reload       Enable live GLSL shader hot-reload file watcher\n"
+        << "  --camera <index>          Select authored UsdGeomCamera by 0-based index\n"
+        << "  --exposure <value>        Linear exposure multiplier (default: 1.0)\n"
+        << "  --start-frame <frame>     Seek to animation frame on startup\n"
+        << "  --pause                   Start with animation paused\n"
+        << "  --screenshot <out.png>    Save tonemapped PNG screenshot after final frame\n"
+        << "  --exr-out <out.exr>       Save linear HDR EXR capture after final frame\n"
+        << "  --wireframe               Shortcut for --render-mode wireframe\n";
+}
+
+bool parseCommandLineArgs(int argc,
+                          const char* const* argv,
+                          CliOptions& opts,
+                          std::string* outError) {
+    opts = CliOptions{};
+    if (outError) {
+        outError->clear();
+    }
+
+    for (int i = 1; i < argc; ++i) {
+        if (!argv || !argv[i]) {
+            continue;
+        }
+        const std::string_view arg(argv[i]);
+        if (arg == "-h" || arg == "--help") {
+            opts.showHelp = true;
+            return true;
+        } else if (arg == "--headless") {
+            opts.headless = true;
+        } else if (arg == "--no-validation") {
+            opts.enableValidation = false;
+        } else if (arg == "--no-rt") {
+            opts.forceDisableRT = true;
+        } else if (arg == "--pause") {
+            opts.pauseAnimation = true;
+        } else if (arg == "--wireframe") {
+            opts.renderMode = RenderMode::Wireframe;
+        } else if (arg == "--gpu-skinning") {
+            opts.gpuSkinning = true;
+        } else if (arg == "--no-gpu-culling") {
+            opts.disableGpuCulling = true;
+        } else if (arg == "--mtlx-live-shaders") {
+            opts.mtlxLiveShaders = true;
+        } else if (arg == "--async-compute") {
+            opts.asyncCompute = true;
+        } else if (arg == "--mt-recording") {
+            opts.mtRecording = true;
+        } else if (arg == "--shader-hot-reload") {
+            opts.shaderHotReload = true;
+        } else if (arg == "--upscaler" && i + 1 < argc) {
+            if (!parseUpscalerBackend(argv[++i], opts.upscalerConfig.backend)) {
+                reportCliError("Invalid --upscaler value (expected: none, taau)", outError);
+                return false;
+            }
+        } else if (arg == "--upscale-scale" && i + 1 < argc) {
+            float scale = 1.0f;
+            if (!parseFiniteFloat(argv[++i], scale) || scale < 0.5f || scale > 1.0f) {
+                reportCliError("Invalid --upscale-scale value (expected float in [0.5, 1.0])", outError);
+                return false;
+            }
+            opts.upscalerConfig.renderScale = scale;
+        } else if (arg == "--width" && i + 1 < argc) {
+            if (!parsePositiveInt(argv[++i], opts.width)) {
+                reportCliError("Invalid --width value", outError);
+                return false;
+            }
+        } else if (arg == "--height" && i + 1 < argc) {
+            if (!parsePositiveInt(argv[++i], opts.height)) {
+                reportCliError("Invalid --height value", outError);
+                return false;
+            }
+        } else if ((arg == "--frames" || arg == "--max-frames") && i + 1 < argc) {
+            if (!parseNonNegativeUint64(argv[++i], opts.maxFrames)) {
+                reportCliError("Invalid --frames value", outError);
+                return false;
+            }
+            opts.framesExplicitlySet = true;
+        } else if (arg == "--render-mode" && i + 1 < argc) {
+            if (!parseRenderMode(argv[++i], opts.renderMode)) {
+                reportCliError("Invalid --render-mode value", outError);
+                return false;
+            }
+        } else if (arg == "--debug-view" && i + 1 < argc) {
+            if (!parseDebugView(argv[++i], opts.debugView)) {
+                reportCliError("Invalid --debug-view value", outError);
+                return false;
+            }
+        } else if (arg == "--tonemap" && i + 1 < argc) {
+            if (!parseTonemapMode(argv[++i], opts.tonemapMode)) {
+                reportCliError("Invalid --tonemap value", outError);
+                return false;
+            }
+        } else if (arg == "--camera" && i + 1 < argc) {
+            if (!parseNonNegativeInt(argv[++i], opts.cameraIndex)) {
+                reportCliError("Invalid --camera value", outError);
+                return false;
+            }
+        } else if (arg == "--exposure" && i + 1 < argc) {
+            if (!parseFiniteFloat(argv[++i], opts.exposure) || opts.exposure <= 0.0f) {
+                reportCliError("Invalid --exposure value", outError);
+                return false;
+            }
+        } else if (arg == "--start-frame" && i + 1 < argc) {
+            if (!parseFiniteFloat(argv[++i], opts.startFrame)) {
+                reportCliError("Invalid --start-frame value", outError);
+                return false;
+            }
+        } else if (arg == "--screenshot" && i + 1 < argc) {
+            opts.screenshotPath = argv[++i];
+        } else if (arg == "--exr-out" && i + 1 < argc) {
+            opts.exrOutPath = argv[++i];
+        } else if (!arg.empty() && arg[0] == '-') {
+            reportCliError(std::string("Unknown or incomplete option: ") + std::string(arg), outError);
+            return false;
+        } else {
+            opts.assetPath = std::string(arg);
+        }
+    }
+
+    if (opts.headless && !opts.framesExplicitlySet &&
+        (!opts.screenshotPath.empty() || !opts.exrOutPath.empty())) {
+        opts.maxFrames = 24;
+    }
+
+    return true;
+}
+
+bool parseCommandLineArgs(int argc,
+                          char* argv[],
+                          CliOptions& opts,
+                          std::string* outError) {
+    return parseCommandLineArgs(argc, static_cast<const char* const*>(argv), opts, outError);
+}
+
+std::string resolveAssetPath(const std::string& requestedPath, const char* argv0) {
+    std::error_code ec;
+    const auto roots = buildSearchRoots(argv0);
+
+    if (!requestedPath.empty()) {
+        const std::filesystem::path req(requestedPath);
+        if (std::filesystem::exists(req, ec)) {
+            return req.string();
+        }
+        if (req.is_relative()) {
+            for (const auto& root : roots) {
+                const auto candidate = root / req;
+                if (std::filesystem::exists(candidate, ec)) {
+                    return candidate.string();
+                }
+            }
+        }
+        return requestedPath;
+    }
+
+    const std::vector<std::filesystem::path> defaults = {
+        std::filesystem::path("data") / "scenes" / "01_cornell_box_gi.usda",
+        std::filesystem::path("data") / "spinning_cube.usda",
+    };
+
+    for (const auto& rel : defaults) {
+        for (const auto& root : roots) {
+            const auto candidate = root / rel;
+            if (std::filesystem::exists(candidate, ec)) {
+                return candidate.string();
+            }
+        }
+    }
+
+    return (std::filesystem::path("data") / "spinning_cube.usda").string();
+}
+
+} // namespace usd_vk

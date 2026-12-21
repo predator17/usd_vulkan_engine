@@ -29,6 +29,9 @@ public:
     void setPosition(const glm::vec3& pos);
     void setTarget(const glm::vec3& target);
     void setUp(const glm::vec3& up);
+    void setFromPose(const glm::vec3& position,
+                     const glm::vec3& target,
+                     const glm::vec3& up = glm::vec3(0.0f, 1.0f, 0.0f));
 
     // Spherical orbit parameters
     void setRadius(float radius);
@@ -63,8 +66,7 @@ public:
     glm::mat4 getViewMatrix() const;
     glm::mat4 getProjectionMatrix(float aspect, float fov = 45.0f,
                                   float nearPlane = 0.1f, float farPlane = 1000.0f) const;
-    glm::mat4 getProjectionMatrix(float fov = 45.0f,
-                                  float nearPlane = 0.1f, float farPlane = 1000.0f) const;
+    glm::mat4 getProjectionMatrix() const;
 
     // Low-level spherical & exponential primitives
     void orbit(float deltaAzimuth, float deltaElevation);

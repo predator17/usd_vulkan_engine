@@ -121,6 +121,7 @@ public:
     // Live Shader Hot-Reload File Watcher
     void setShaderHotReloadEnabled(bool enabled);
     bool isShaderHotReloadEnabled() const { return m_shaderHotReloadEnabled; }
+    void setShaderWatchDirectory(const std::filesystem::path& dir);
     bool pollShaderHotReload(VulkanContext& context, bool forceImmediate = false);
     uint32_t getShaderReloadCount() const { return m_shaderReloadCount; }
     const std::string& getLastShaderReloadStatus() const { return m_lastShaderReloadStatus; }

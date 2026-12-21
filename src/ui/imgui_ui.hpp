@@ -208,6 +208,7 @@ public:
     void showSkeletonInspector(bool show) { m_showSkeletonInspector = show; }
     void showGpuProfiler(bool show) { m_showGpuProfiler = show; }
 
+    bool isFileLoaderVisible() const { return m_showFileLoader; }
     bool isSceneOutlinerVisible() const { return m_showOutliner; }
     bool isSkeletonInspectorVisible() const { return m_showSkeletonInspector; }
     bool isGpuProfilerVisible() const { return m_showGpuProfiler; }

@@ -592,10 +592,17 @@ void Renderer::setShaderHotReloadEnabled(bool enabled) {
         m_shaderWatchSeeded = false;
         m_shaderWriteTimes.clear();
         m_lastHotReloadPoll = {};
-        m_lastShaderReloadStatus = "Watching src/shaders";
+        m_lastShaderReloadStatus = "Watching shaders";
     } else {
         m_lastShaderReloadStatus = "Disabled";
     }
+}
+
+void Renderer::setShaderWatchDirectory(const std::filesystem::path& dir) {
+    m_shaderWatchDir = dir;
+    m_shaderWatchSeeded = false;
+    m_shaderWriteTimes.clear();
+    m_lastHotReloadPoll = {};
 }
 
 bool Renderer::pollShaderHotReload(VulkanContext& context, bool forceImmediate) {
@@ -1254,14 +1261,31 @@ void Renderer::render(VulkanContext& context, float time) {
     presentInfo.setPImageIndices(&imageIndex);
 
     vk::Result presentRes = context.getPresentQueue().presentKHR(&presentInfo);
-    if (suboptimalAcquire ||
-        presentRes == vk::Result::eErrorOutOfDateKHR ||
-        presentRes == vk::Result::eSuboptimalKHR ||
+    if (presentRes == vk::Result::eErrorOutOfDateKHR ||
         m_framebufferResized ||
         context.getFramebufferResized()) {
-        SPDLOG_DEBUG("Renderer: post-present recreate (suboptAcq={}, presentRes={}, fbResized={})",
-                     suboptimalAcquire, vk::to_string(presentRes), m_framebufferResized);
-        recreateSwapchain(context);
+        // Defer swapchain recreation to the start of the next render() so the freshly
+        // rendered HDR/tonemap frame remains intact for readbacks and captures.
+        m_framebufferResized = true;
+    } else if (suboptimalAcquire || presentRes == vk::Result::eSuboptimalKHR) {
+        // Only schedule recreation on eSuboptimalKHR when the surface extent actually
+        // changed, avoiding an infinite per-frame recreate loop on unmapped X11 or
+        // fractional-DPI Wayland/macOS surfaces.
+        bool extentChanged = false;
+        try {
+            const vk::SurfaceCapabilitiesKHR caps =
+                context.getPhysicalDevice().getSurfaceCapabilitiesKHR(context.getSurface());
+            const vk::Extent2D cur = swapchain.getExtent();
+            if (caps.currentExtent.width != 0xFFFFFFFFu &&
+                (caps.currentExtent.width != cur.width || caps.currentExtent.height != cur.height)) {
+                extentChanged = true;
+            }
+        } catch (const vk::SystemError&) {
+            extentChanged = true;
+        }
+        if (extentChanged) {
+            m_framebufferResized = true;
+        }
     } else if (presentRes != vk::Result::eSuccess) {
         SPDLOG_ERROR("Renderer: presentKHR failed: {}", vk::to_string(presentRes));
     }

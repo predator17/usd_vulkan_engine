@@ -56,22 +56,44 @@ set(SHADER_SOURCE_DIR "${CMAKE_SOURCE_DIR}/src/shaders")
 set(SPIRV_OUTPUT_DIR "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SPIRV_OUTPUT_DIR}")
 
-find_program(GLSLC_EXECUTABLE
-    NAMES glslc
-    HINTS
+set(_VULKAN_BIN_HINTS)
+if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+    list(APPEND _VULKAN_BIN_HINTS
         "$ENV{VULKAN_SDK}/bin"
-        "/mnt/wd_hdd_18t/rd/dependencies/vulkan/1.3.290.0/x86_64/bin"
+        "$ENV{VULKAN_SDK}/Bin"
+    )
+endif()
+if(WIN32)
+    if(DEFINED ENV{ProgramFiles} AND NOT "$ENV{ProgramFiles}" STREQUAL "")
+        list(APPEND _VULKAN_BIN_HINTS
+            "$ENV{ProgramFiles}/VulkanSDK/Bin"
+            "$ENV{ProgramFiles}/VulkanSDK/bin"
+        )
+    endif()
+elseif(APPLE)
+    list(APPEND _VULKAN_BIN_HINTS
+        "/opt/homebrew/bin"
+        "/usr/local/bin"
+    )
+    if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+        list(APPEND _VULKAN_BIN_HINTS "$ENV{HOME}/VulkanSDK/bin")
+    endif()
+elseif(UNIX)
+    list(APPEND _VULKAN_BIN_HINTS
         "/usr/bin"
         "/usr/local/bin"
+        "/opt/vulkan/bin"
+    )
+endif()
+
+find_program(GLSLC_EXECUTABLE
+    NAMES glslc
+    HINTS ${_VULKAN_BIN_HINTS}
 )
 
 find_program(GLSLANG_VALIDATOR_EXECUTABLE
     NAMES glslangValidator glslang
-    HINTS
-        "$ENV{VULKAN_SDK}/bin"
-        "/mnt/wd_hdd_18t/rd/dependencies/vulkan/1.3.290.0/x86_64/bin"
-        "/usr/bin"
-        "/usr/local/bin"
+    HINTS ${_VULKAN_BIN_HINTS}
 )
 
 if(GLSLC_EXECUTABLE)

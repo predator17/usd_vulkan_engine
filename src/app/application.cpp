@@ -29,8 +29,11 @@ Application* getAppFromWindow(GLFWwindow* window) {
     return g_application;
 }
 
-bool imguiWantsKeyboard() {
-    return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureKeyboard;
+bool imguiBlocksViewportHotkeys() {
+    if (ImGui::GetCurrentContext() == nullptr) {
+        return false;
+    }
+    return ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive();
 }
 
 bool imguiWantsTextInput() {
@@ -281,7 +284,7 @@ bool Application::initialize(const std::string& windowTitle,
     m_renderer->setCamera(m_camera.get());
 
     m_imguiContext = std::make_unique<ImGuiContext>();
-    if (!m_imguiContext->initialize(m_window, !headless)) {
+    if (!m_imguiContext->initialize(m_window, m_iniPersistenceEnabled && !headless)) {
         SPDLOG_ERROR("Failed to initialize ImGui context");
         shutdown();
         return false;
@@ -782,7 +785,7 @@ void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
         return;
     }
 
-    if (imguiWantsKeyboard()) {
+    if (imguiBlocksViewportHotkeys()) {
         return;
     }
 
