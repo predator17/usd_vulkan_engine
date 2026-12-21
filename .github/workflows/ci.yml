@@ -140,8 +140,11 @@ jobs:
           export VK_ICD_FILENAMES="${LVP_ICD}"
           vulkaninfo --summary
           xvfb-run -a ctest --preset linux-gcc-release -R "^usd_vk_render_tests$" --output-on-failure
+          xvfb-run -a ./build/linux-gcc-release/tests/usd_vk_gui_tests "[cli]"
           xvfb-run -a ./build/linux-gcc-release/src/app/usd_vulkan_engine \
             --headless --frames 2 --no-rt data/scenes/01_cornell_box_gi.usda
+          xvfb-run -a ./build/linux-gcc-release/src/app/usd_vulkan_engine \
+            --headless --frames 2 --no-rt data/scenes/06_curves_points_volumes.usda
 
   #============================================================================
   # Job 2: Windows 11 (MSVC 2022 + Ninja + Vulkan SDK + usd_vk_core_tests)
@@ -290,6 +293,7 @@ jobs:
               "README.md",
               "CONTRIBUTING.md",
               "THIRD_PARTY_LICENSES.md",
+              "data/external/README.md",
           ] + sorted(glob.glob("doc/**/*.md", recursive=True))
 
           link_re = re.compile(r'!?\[[^\]]*\]\(([^)]+)\)')
@@ -345,6 +349,7 @@ jobs:
               "data/scenes/03_materialx_nodegraph_showcase.usda",
               "data/scenes/04_usd_composition_instancing.usda",
               "data/scenes/05_lumen_gi_alcove_corridor.usda",
+              "data/scenes/06_curves_points_volumes.usda",
               "data/scenes/lib/prop_unit.usda",
               "data/scenes/lib/material_variants.usda",
           ]

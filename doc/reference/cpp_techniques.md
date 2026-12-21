@@ -927,7 +927,7 @@ graph TB
         U1["Layer Composition<br/>Opinion stacking"]
         U2["Prim Hierarchy<br/>Scene graph traversal"]
         U3["Value Resolution<br/>Composition arcs"]
-        U4["Instancing<br/>Reference/Instance/master"]
+        U4["Instancing<br/>Reference/Instance/prototype"]
         U5["Variants<br/>Selectable configurations"]
         U6["Inherits<br/>Non-composing composition"]
         U7["Specializes<br/>Class-based composition"]

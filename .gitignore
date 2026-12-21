@@ -1,66 +1,115 @@
 #==============================================================================
-# Build Directories
+# Build Directories (Linux, macOS, Windows, CLion, Visual Studio)
 #==============================================================================
 build/
 build-*/
+out/
 .cmake/
-cmake-build-debug*/
-cmake-build-release*/
+cmake-build-*/
 
 #==============================================================================
-# CPM.cmake (dependency manager)
-#==============================================================================
-.cpm-cache/
-
-#==============================================================================
-# CMake Generated Files
+# CMake, Ninja & CTest Generated Files
 #==============================================================================
 CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
 cmake_install.cmake
 cmake_check_install.cmake
 CTestTestfile.cmake
+Testing/
+Makefile
+build.ninja
+.ninja_deps
+.ninja_log
 compile_commands.json
+cpm-package-lock.cmake
 _deps/
 
 #==============================================================================
-# OpenUSD & Native Dependencies (built from source)
+# CPM.cmake & Native OpenUSD Stack
 #==============================================================================
+.cpm-cache/
 OpenUSD/
 
 #==============================================================================
-# External Downloaded Test Assets (keep manifest & metadata tracked)
+# External Downloaded Test Datasets & Manual Downloads
+# (Keep Tier-2 manifest & metadata tracked under data/external/)
 #==============================================================================
+data/downloads/
 data/external/*
 !data/external/.gitkeep
 !data/external/README.md
 !data/external/manifest.sha256
 
 #==============================================================================
-# Compiled Objects & Shaders
+# Compiled Objects, Libraries, Executables & Debug Symbols (Cross-Platform)
 #==============================================================================
 *.o
 *.obj
+*.d
 *.a
 *.lib
 *.so
+*.so.*
 *.dylib
 *.dll
 *.exe
-*.spv
+*.pdb
+*.ilk
+*.exp
+*.idb
 
 #==============================================================================
-# IDE & Agent State
+# Compiled Shaders, SPIR-V & GPU Pipeline/Material Caches
+#==============================================================================
+*.spv
+*.spv.d
+*.vkcache
+*.pipeline_cache
+.shader-cache/
+shader_cache/
+material_cache/
+
+#==============================================================================
+# Test Outputs, Captures, Runtime Logs & Crash Dumps
+#==============================================================================
+test_output/
+screenshots/
+captures/
+*.log
+*.tmp
+*.part
+imgui.ini
+imgui_log.txt
+core.[0-9]*
+vgcore.*
+
+#==============================================================================
+# IDEs, Editors & Local Agent State
 #==============================================================================
 .vscode/
+.vs/
 .idea/
+*.iml
 .claude/
+.cursor/
 .clangd/
+.cache/
+.ccls-cache/
+*.sln
+*.vcxproj*
+*.suo
+*.user
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+xcuserdata/
 *.swp
 *.swo
 *~
 
 #==============================================================================
-# OS Specific
+# OS Specific Metadata
 #==============================================================================
 .DS_Store
 .DS_Store?
@@ -69,9 +118,4 @@ data/external/*
 .Trashes
 ehthumbs.db
 Thumbs.db
-
-#==============================================================================
-# Logs & Runtime State
-#==============================================================================
-*.log
-imgui.ini
+Desktop.ini

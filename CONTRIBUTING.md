@@ -1,29 +1,35 @@
 # Contributing to `usd_vulkan_engine`
 
-Thank you for helping improve `usd_vulkan_engine`!
+Thank you for helping improve `usd_vulkan_engine`! All development targets the single canonical **`main`** branch.
 
 ---
 
-## 1. Development Environment & Platform Policy
+## 1. Development Environment & CI Matrix
 
-- **Primary Verified Target:** Native **Rocky Linux 9.9 (x86_64)**, `gcc-toolset-15` (GCC `15.2.1`, `-std=c++23`), `/usr/bin/cmake` (`3.31.8`, min `3.27`), Ninja, Vulkan `1.3/1.4` (`VK_LAYER_KHRONOS_validation` active).
+- **Primary Live-GPU Verified Target:** Native **Rocky Linux 9.9 (`x86_64`)**, `gcc-toolset-15` (GCC `15.2.1`, `-std=c++23`), `/usr/bin/cmake` (`3.31.8`, min `3.27`), Ninja, Vulkan `1.3/1.4` (`VK_LAYER_KHRONOS_validation` active).
+- **GitHub Actions CI Matrix (`main` branch, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):**
+  - **Linux (`ubuntu-24.04`, `linux-gcc-release`):** GCC + Ninja + LunarG Vulkan SDK + full OpenUSD/MaterialX stack + SPIR-V validation + `usd_vk_core_tests`, `usd_vk_usd_tests`, `xvfb-run` Mesa `llvmpipe` `usd_vk_render_tests`, CLI checks, and headless `--no-rt` smoke tests.
+  - **Windows 11 (`windows-latest`, `msvc-release`):** MSVC 2022+ x64 + Ninja + C++23 + Vulkan SDK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
+  - **macOS 15 (`macos-15`, `macos-release`):** AppleClang + Ninja + C++23 + LunarG Vulkan SDK / MoltenVK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
+  - **Docs & Assets Lint:** `CMakePresets.json` validation, relative Markdown link check across all tracked `.md` files, `bash -n scripts/*.sh`, and Tier-1 USD/MaterialX schema/header/budget verification (`<= 500 KiB`).
 - **Secondary Target:** WSL2 Rocky Linux 9/10 on Windows 11 (best-effort; keep X11/WSLg and non-RT fallback paths working).
-- Open an issue before starting large architectural changes (e.g., new render passes, native Windows/MSVC or macOS/MoltenVK ports, or USD schema additions).
+- Open an issue before starting large architectural changes (e.g., new render passes, external upscaler SDK integrations, or new USD schema extractors).
 
-See [`doc/building.md`](doc/building.md) for full toolchain setup.
+See [`doc/building.md`](doc/building.md) for full toolchain setup across all platforms.
 
 ---
 
 ## 2. Build & Verification Checklist
 
-Every pull request MUST pass the full clean build and verification checklist before merge:
+Every pull request targeting **`main`** MUST pass the full clean build and verification checklist before merge:
 
 ```bash
 # 1. Configure & build with zero compiler errors and zero warnings (GCC 15.2.1, C++23)
 /usr/bin/cmake --preset gcc15-release
 /usr/bin/cmake --build --preset gcc15-release
 
-# 2. Run all Catch2 / CTest suites with Vulkan validation enabled (must be 100% PASS, 0 validation errors)
+# 2. Run all 6 Catch2 / CTest suites with Vulkan validation enabled
+#    (must be 6/6 PASS — 152 cases / 5,771,280 assertions, 0 validation errors)
 /usr/bin/ctest --preset gcc15-release --output-on-failure
 
 # 3. Validate any added or modified .usda files with Pixar usdchecker --strict (0 errors, 0 warnings)
@@ -39,31 +45,31 @@ Include your host OS, compiler version, GPU model, and Vulkan driver version in 
 
 ## 3. Code & Architecture Standards
 
-- **C++23 & Warning Hygiene:** All targets compile with `-std=c++23 -Wall -Wextra` and must build with **0 warnings**. Check all `[[nodiscard]]` Vulkan-Hpp return values cleanly.
-- **Namespace Policy (`namespace usd_vk`):**
-  - All **new and refactored modules** (e.g., `src/core/`, `src/material/`, `src/ui/`, `src/render/texture_manager.*`, `src/render/material_pipeline_cache.*`, `src/render/gi/*`) MUST live in `namespace usd_vk`.
-  - Legacy top-level classes (`Application`, `Camera`, `Scene`, `USDStage`, `Mesh`, `VulkanContext`, `VulkanSwapchain`, `Renderer`) remain in the global namespace for source compatibility until migrated deliberately; do not introduce new global-namespace types.
-- **Clean Module Boundaries:**
-  - Keep `<pxr/...>` OpenUSD headers strictly encapsulated inside `src/usd/` (and `src/scene/scene.cpp`); never leak `<pxr/...>` into `src/scene/scene.hpp` or `src/render/`.
-  - Keep `MaterialX` headers encapsulated inside `src/material/` (pImpl pattern in `MaterialXCompiler`).
-  - Keep `VMA_IMPLEMENTATION` exclusively in `src/render/vma_impl.cpp` and `STB_IMAGE_IMPLEMENTATION` / `TINYEXR_IMPLEMENTATION` exclusively in `src/material/image_io_impl.cpp`.
+- **C++23 & Cross-Platform Warning Hygiene:** All targets compile with `-std=c++23` and `-Wall -Wextra` (GCC/Clang) or `/W4` (MSVC) and MUST build with **0 warnings**. Check all `[[nodiscard]]` Vulkan-Hpp return values cleanly.
+- **100% `namespace usd_vk` Policy:**
+  - **Every** engine class, struct, enum, and utility across ALL `src/` modules (`core`, `camera`, `animation`, `usd`, `scene`, `material`, `render`, `ui`, `app`) lives strictly inside **`namespace usd_vk`** (**0 global-namespace engine symbols**).
+  - Never introduce global-namespace engine types or free functions (outside `main()` and C/GLFW trampoline callbacks in anonymous namespaces).
+- **Strict Module Boundaries (Verified Zero Leaks):**
+  - Keep `<pxr/...>` OpenUSD headers strictly encapsulated inside `src/usd/` and `src/scene/scene.cpp`. Never include `<pxr/...>` in `src/scene/*.hpp`, `src/render/`, `src/ui/`, or `src/app/`.
+  - Keep `<MaterialX*>` headers strictly encapsulated inside `src/material/` (`MaterialXCompiler` pImpl and `bakeProceduralMaps`/`compileGBufferShader`). Never include `<MaterialX*>` in `src/render/` or `src/app/`.
+  - Keep `VMA_IMPLEMENTATION` exclusively in `src/render/vma_impl.cpp` and `STB_IMAGE_IMPLEMENTATION` / `STB_IMAGE_WRITE_IMPLEMENTATION` / `TINYEXR_IMPLEMENTATION` exclusively in `src/material/image_io_impl.cpp`.
 - **Vulkan Safety & Resource Ownership:**
-  - Allocate GPU buffers and images through **VMA** (`VulkanContext::getVmaAllocator()`).
-  - Keep creation, synchronization (`synchronization2` / per-frame fences / per-swapchain-image semaphores), resize recreation, and reverse-order destruction explicit and leak-free with **0 Vulkan validation errors**.
-  - Support both Hardware-RT (`VK_KHR_ray_query` + `VK_KHR_acceleration_structure`) and non-RT fallback (`--no-rt` / devices without RT extensions).
+  - Allocate GPU buffers and images through **VMA** (`usd_vk::VulkanContext::getVmaAllocator()`).
+  - Keep creation, synchronization (`synchronization2`, per-frame fences, per-swapchain-image present semaphores, timeline semaphores for async compute), real-time viewport resize (`0×0` minimize/restore + swapchain/GI/upscaler/ImGui recreation), and reverse-order destruction explicit and leak-free with **0 Vulkan validation errors**.
+  - Support both Hardware-RT (`VK_KHR_ray_query` + `VK_KHR_acceleration_structure`) and non-RT fallback (`--no-rt` / devices without RT extensions), as well as portable temp directories (`std::filesystem::temp_directory_path()`, never hardcoded `/tmp/`).
 - **No Placeholder / Theater Tests:**
   - Never mask failures behind `if (op())` skips or `REQUIRE(true)` stubs.
-  - Add real Catch2 v3 assertions covering core utilities, OpenUSD extraction, MaterialX/OpenPBR compilation, and headless GPU rendering / radiometric checks.
+  - Add real Catch2 v3 assertions covering core/camera utilities, OpenUSD extraction, MaterialX/OpenPBR/BCn/UDIM/upscaling, Vulkan GPU scalability passes, headless radiometric checks, and human-mimicking interactive GUI scenarios (`usd_vk_gui_tests`).
 - **Repository Hygiene:**
-  - Never commit build outputs (`build/`), compiled SPIR-V (`*.spv`), CPM caches (`.cpm-cache/`), native builds (`OpenUSD/`), `imgui.ini`, or Tier-2 external datasets (`data/external/*`, `data/downloads/*`).
-  - Keep Tier-1 committed synthetic assets under `data/` pure ASCII, MIT-compatible, and `< 500 KB` total.
+  - Never commit build outputs (`build/`, `out/`, `cmake-build-*/`), compiled SPIR-V (`*.spv`), CPM caches (`.cpm-cache/`), native builds (`OpenUSD/`), `imgui.ini`, or Tier-2 external datasets (`data/external/*`, `data/downloads/` — all explicitly gitignored in `.gitignore`).
+  - Keep Tier-1 committed synthetic assets under `data/` pure ASCII, MIT-compatible, `usdchecker --strict` clean, and `<= 500 KiB` total.
 
 ---
 
 ## 4. Documentation Expectations
 
-- Update [`README.md`](README.md) and the corresponding guides under `doc/` (`building.md`, `architecture.md`, `usd_and_materials.md`, `testing.md`, `TODO.md`, `THIRD_PARTY_LICENSES.md`) whenever CLI flags, dependencies, build steps, test suites, or rendering features change.
-- Never claim a feature works until it is verified by automated tests.
+- Update [`README.md`](README.md) and the corresponding guides under `doc/` (`building.md`, `architecture.md`, `usd_and_materials.md`, `testing.md`, `USD_TEST_DATASETS.md`, `TODO.md`, `THIRD_PARTY_LICENSES.md`) whenever CLI flags, presets, dependencies, test suites, or rendering features change.
+- Verify all relative Markdown links and GFM heading anchors resolve cleanly, and never claim a feature works until it is verified by automated tests.
 
 ---
 

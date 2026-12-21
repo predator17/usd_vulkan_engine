@@ -27,11 +27,11 @@ Fetched automatically via `CPM.cmake` into `.cpm-cache/` (gitignored).
 | **CPM.cmake** | `v0.43.2` | [cpm-cmake/CPM.cmake](https://github.com/cpm-cmake/CPM.cmake) | **MIT License** | Checked in at [`cmake/CPM.cmake`](cmake/CPM.cmake). |
 | **Vulkan-Headers** | `v1.4.370` | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | **Apache License 2.0 / MIT** | Header-only Vulkan C API definitions (`VK_HEADER_VERSION == 370`). |
 | **Vulkan-Hpp** | `v1.4.370` | [KhronosGroup/Vulkan-Hpp](https://github.com/KhronosGroup/Vulkan-Hpp) | **Apache License 2.0** | Lockstep C++23 bindings matching `Vulkan-Headers v1.4.370`. |
-| **Vulkan-Loader** | `v1.4.370` | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | **Apache License 2.0** (with permissive exceptions) | Built locally (`libvulkan.so.1.4.370`) with XCB/Xlib WSI enabled. |
+| **Vulkan-Loader** | `v1.4.370` | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | **Apache License 2.0** (with permissive exceptions) | Built locally (`libvulkan.so.1.4.370` / `vulkan-1.dll` / `libvulkan.dylib`): Linux XCB/Xlib WSI + optional Wayland (`USD_VK_ENABLE_WAYLAND=ON`), Windows Win32 WSI (`DYNAMIC_LINK_MSVC_RUNTIME_LIBRARY=ON`), macOS Cocoa/MoltenVK WSI. |
 | **VulkanMemoryAllocator (VMA)** | `v3.5.0` | [GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | **MIT License** | Header-only allocator compiled in `src/render/vma_impl.cpp`. |
 | **GLM** | `1.0.3` | [g-truc/glm](https://github.com/g-truc/glm) | **MIT License** (dual-licensed with The Happy Bunny License) | Header-only linear algebra; compiled with `GLM_FORCE_DEPTH_ZERO_TO_ONE` and `GLM_FORCE_RADIANS`. |
 | **spdlog** | `v1.17.0` | [gabime/spdlog](https://github.com/gabime/spdlog) | **MIT License** | Includes bundled `{fmt}` (`v12.1.0`, **MIT License**). |
-| **GLFW** | `3.5.1` | [glfw/glfw](https://github.com/glfw/glfw) | **zlib/libpng License** | Windowing & input library (`GLFW_INCLUDE_NONE`). |
+| **GLFW** | `3.5.1` | [glfw/glfw](https://github.com/glfw/glfw) | **zlib/libpng License** | Windowing & input library (`GLFW_INCLUDE_NONE`): Linux X11 + optional Wayland (`USD_VK_ENABLE_WAYLAND=ON`), Windows Win32 (`GLFW_BUILD_WIN32=ON`), macOS Cocoa (`GLFW_BUILD_COCOA=ON`). |
 | **Dear ImGui** | `v1.93.1` | [ocornut/imgui](https://github.com/ocornut/imgui) | **MIT License** | Includes `imgui_impl_glfw` and `imgui_impl_vulkan` (`PipelineInfoMain`). |
 | **ImGuiFileDialog** | `v0.6.8` | [aiekick/ImGuiFileDialog](https://github.com/aiekick/ImGuiFileDialog) | **MIT License** | File browser dialog for `.usd`/`.usda`/`.usdc`/`.usdz`/`.mtlx`. |
 | **Catch2** | `v3.16.1` | [catchorg/Catch2](https://github.com/catchorg/Catch2) | **Boost Software License 1.0 (BSL-1.0)** | Unit and integration testing framework (`USD_VULKAN_ENGINE_BUILD_TESTS=ON`). |
@@ -56,7 +56,7 @@ Fetched automatically via `CPM.cmake` into `.cpm-cache/` (gitignored).
 
 ### 4.1 Tier-1 Git-Committed Synthetic Verification Suite (`data/`)
 
-All files committed directly under `data/` (`data/spinning_cube.usda`, `data/walk_cycle.usda`, `data/scenes/01_cornell_box_gi.usda` through `data/scenes/05_lumen_gi_alcove_corridor.usda`, `data/scenes/lib/*`, and `data/materials/procedural_showcase.mtlx`) are original pure-ASCII synthetic test assets authored specifically for `usd_vulkan_engine`. They contain zero third-party binary blobs or EULA-restricted media and are released under this repository's **MIT License**.
+All files committed directly under `data/` (`data/spinning_cube.usda`, `data/walk_cycle.usda`, `data/scenes/01_cornell_box_gi.usda` through `data/scenes/06_curves_points_volumes.usda`, `data/scenes/lib/*`, and `data/materials/procedural_showcase.mtlx`) are original pure-ASCII synthetic test assets authored specifically for `usd_vulkan_engine`. They contain zero third-party binary blobs or EULA-restricted media and are released under this repository's **MIT License**.
 
 ### 4.2 Tier-2 Gitignored Industry Datasets (`data/external/`)
 
@@ -86,4 +86,4 @@ When Tier-2 datasets are installed locally, `scripts/download_usd_test_assets.sh
 
 - **GPU Vulkan ICD Driver:** Provided by the host graphics driver (verified on NVIDIA Driver `595.99.02` / GeForce RTX 3080, Vulkan `1.4.329`).
 - **Vulkan Validation Layers (`VK_LAYER_KHRONOS_validation`):** Provided by the host Vulkan SDK / `vulkan-validation-layers` package (**Apache License 2.0**).
-- **X11 / XCB Client Libraries & GCC Runtime (`libstdc++`):** Provided by the host Linux distribution (Rocky Linux 9.9).
+- **Platform Windowing & Runtime Libraries:** Provided by the host OS — Linux X11/XCB (plus optional Wayland when `USD_VK_ENABLE_WAYLAND=ON`) & GCC `libstdc++`, Windows Win32 & MSVC runtime, or macOS Cocoa & MoltenVK (**Apache License 2.0**).
