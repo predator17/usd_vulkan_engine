@@ -1,0 +1,100 @@
+#version 460
+
+// ============================================================================
+// FidelityFX-Style Robust Contrast-Adaptive Sharpening (RCAS) Compute Pass
+//  - Operates cleanly in linear HDR space via tone-mapped contrast weighting
+//  - Preserves highlight energy, suppresses noise, guarantees finite >= 0 output
+// ============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uUpscaledColor;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D uSharpenedOutput;
+
+layout(push_constant) uniform RcasPush {
+    uvec2 displaySize;
+    float sharpness; // [0.0, 1.0]
+    uint  flags;
+} pc;
+
+vec3 sanitizeHDR(vec3 c) {
+    bvec3 bad = bvec3(
+        isnan(c.x) || isinf(c.x),
+        isnan(c.y) || isinf(c.y),
+        isnan(c.z) || isinf(c.z));
+    c = mix(c, vec3(0.0), bad);
+    return clamp(c, vec3(0.0), vec3(65000.0));
+}
+
+float rcasLuma(vec3 c) {
+    // Tone-compressed green-weighted luma so HDR values > 1.0 sharpen smoothly
+    float raw = 0.5 * c.g + 0.25 * (c.r + c.b);
+    return raw / (1.0 + max(raw, 0.0));
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(pc.displaySize.x) || px.y >= int(pc.displaySize.y)) {
+        return;
+    }
+
+    ivec2 maxPx = ivec2(pc.displaySize) - ivec2(1);
+
+    vec3 e = sanitizeHDR(texelFetch(uUpscaledColor, px, 0).rgb);
+    float sharp = clamp(pc.sharpness, 0.0, 1.0);
+    if (sharp <= 1e-4) {
+        imageStore(uSharpenedOutput, px, vec4(e, 1.0));
+        return;
+    }
+
+    // 4-neighbor cross fetch:
+    //     b
+    //   d e f
+    //     h
+    vec3 b = sanitizeHDR(texelFetch(uUpscaledColor, clamp(px + ivec2( 0, -1), ivec2(0), maxPx), 0).rgb);
+    vec3 d = sanitizeHDR(texelFetch(uUpscaledColor, clamp(px + ivec2(-1,  0), ivec2(0), maxPx), 0).rgb);
+    vec3 f = sanitizeHDR(texelFetch(uUpscaledColor, clamp(px + ivec2( 1,  0), ivec2(0), maxPx), 0).rgb);
+    vec3 h = sanitizeHDR(texelFetch(uUpscaledColor, clamp(px + ivec2( 0,  1), ivec2(0), maxPx), 0).rgb);
+
+    float bL = rcasLuma(b);
+    float dL = rcasLuma(d);
+    float eL = rcasLuma(e);
+    float fL = rcasLuma(f);
+    float hL = rcasLuma(h);
+
+    // Local noise detection (attenuates sharpening in noisy regions)
+    float nz = 0.25 * (bL + dL + fL + hL) - eL;
+    float maxL5 = max(max(max(bL, dL), max(fL, hL)), eL);
+    float minL5 = min(min(min(bL, dL), min(fL, hL)), eL);
+    float rangeL = max(maxL5 - minL5, 1e-4);
+    float noiseWeight = 1.0 - 0.5 * clamp(abs(nz) / rangeL, 0.0, 1.0);
+
+    // Per-channel min/max of cross neighborhood in tone-compressed space
+    vec3 bT = b / (1.0 + b);
+    vec3 dT = d / (1.0 + d);
+    vec3 fT = f / (1.0 + f);
+    vec3 hT = h / (1.0 + h);
+
+    vec3 mn4 = min(min(bT, dT), min(fT, hT));
+    vec3 mx4 = max(max(bT, dT), max(fT, hT));
+
+    // Analytical maximum negative lobe weight that avoids clipping [0, 1]
+    vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-4));
+    vec3 hitMax = (mx4 - 1.0) / min(4.0 * mn4 - 4.0, vec3(-1e-4));
+    vec3 lobeRGB = max(-hitMin, hitMax);
+    float maxLobe = max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b));
+
+    // FidelityFX RCAS limit = 0.1875 (3/16) guarantees strictly positive denominator (1 + 4*w >= 0.25)
+    const float kRcasLimit = 0.1875;
+    float lobe = max(-kRcasLimit, min(maxLobe, 0.0)) * sharp * noiseWeight;
+
+    float rcpWeight = 1.0 / (1.0 + 4.0 * lobe);
+    vec3 sharpened = (lobe * (b + d + f + h) + e) * rcpWeight;
+
+    // Soft-clamp against extreme negative ringing while preserving HDR highlights
+    vec3 minNeighbor = min(min(min(b, d), min(f, h)), e);
+    vec3 maxNeighbor = max(max(max(b, d), max(f, h)), e);
+    sharpened = clamp(sharpened, minNeighbor * 0.85, maxNeighbor * 1.15);
+
+    imageStore(uSharpenedOutput, px, vec4(sanitizeHDR(sharpened), 1.0));
+}

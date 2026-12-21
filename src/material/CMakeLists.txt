@@ -41,9 +41,11 @@ target_link_libraries(usd_vk_material
         shaderc_shared
 )
 
-target_compile_options(usd_vk_material PRIVATE -Wall -Wextra)
+target_compile_options(usd_vk_material PRIVATE
+    "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+)
 
 # Suppress third-party warnings inside the dedicated stb_image / tinyexr implementation TU
 set_source_files_properties(image_io_impl.cpp PROPERTIES
-    COMPILE_OPTIONS "-w"
+    COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>"
 )

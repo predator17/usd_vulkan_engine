@@ -80,6 +80,19 @@ bool Material::compile(const MaterialXCompiler& compiler,
     return hasCompiledArtifact();
 }
 
+bool Material::compileGBuffer(const MaterialXCompiler& compiler,
+                              const MaterialXCompiler::CompileOptions& opts)
+{
+    if (!m_params.mtlxFilePath.empty()) {
+        m_gbufferArtifact = compiler.compileGBufferShader(
+            m_params.mtlxFilePath, m_params.mtlxMaterialName, opts);
+    } else {
+        const std::string xml = compiler.buildOpenPBRMaterialXDocument(m_params, m_name);
+        m_gbufferArtifact = compiler.compileGBufferFromXml(xml, m_name, {}, opts);
+    }
+    return hasCompiledGBufferArtifact();
+}
+
 uint64_t Material::getContentHash() const {
     if (m_artifact && m_artifact->contentHash != 0) {
         return m_artifact->contentHash;

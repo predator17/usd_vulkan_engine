@@ -84,6 +84,28 @@ struct MaterialCompileOptions {
     std::string targetColorSpace = "lin_rec709";
 };
 
+struct BakedProceduralMaps {
+    bool valid = false;
+    uint32_t resolution = 0;
+
+    bool hasBaseColor = false;
+    std::vector<float> baseColorRgbaFloat; // Linear RGBA32F (resolution * resolution * 4)
+
+    bool hasMetalness = false;
+    std::vector<uint8_t> metalnessRgba8;   // Linear RGBA8 (resolution * resolution * 4)
+
+    bool hasRoughness = false;
+    std::vector<uint8_t> roughnessRgba8;   // Linear RGBA8 (resolution * resolution * 4)
+
+    bool hasNormal = false;
+    std::vector<uint8_t> normalRgba8;      // Tangent-space [0..255] RGBA8 (resolution * resolution * 4)
+
+    bool hasFuzzWeight = false;
+    float averageFuzzWeight = 0.0f;
+
+    std::string errorMessage;
+};
+
 // ============================================================================
 // Official ASWF MaterialX v1.39.6 Vulkan ShaderGen + shaderc Compiler
 // ============================================================================
@@ -189,6 +211,41 @@ public:
     std::string compileSurfaceEvalGLSL(
         const OpenPBRParams& params,
         const std::string& functionName = "evalOpenPBRSurfaceParams") const;
+
+    /**
+     * @brief Compile a `.mtlx` file into a Vulkan 1.3 / GLSL 460 G-Buffer MRT shader pair
+     *        matching the engine's exact `gbuffer.vert` interface and 5-attachment G-Buffer layout.
+     *
+     * Uses official ASWF MaterialX v1.39.6 `VkShaderGenerator` + `VkResourceBindingContext`
+     * to emit real procedural nodegraph GLSL functions and compiles both stages via `shaderc`
+     * to SPIR-V 1.6.
+     */
+    MaterialCompiledArtifact compileGBufferShader(
+        const std::filesystem::path& mtlxFilePath,
+        const std::string& materialName = {},
+        const CompileOptions& opts = {}) const;
+
+    /**
+     * @brief Compile raw MaterialX XML into a Vulkan 1.3 / GLSL 460 G-Buffer MRT shader pair
+     *        matching `gbuffer.vert` and our 5-attachment deferred G-Buffer MRT layout.
+     */
+    MaterialCompiledArtifact compileGBufferFromXml(
+        const std::string& xmlSource,
+        const std::string& materialName = {},
+        const std::filesystem::path& baseDir = {},
+        const CompileOptions& opts = {}) const;
+
+    /**
+     * @brief Evaluate procedural MaterialX nodegraphs on CPU into texture maps (albedo, metalness,
+     *        roughness, tangent-space normal, average fuzz weight) for surface-cache / RT fallback.
+     *
+     * Encapsulates all MaterialX DAG traversal inside `usd_vk_material` so render-layer code
+     * never needs direct `<MaterialXCore/...>` includes.
+     */
+    BakedProceduralMaps bakeProceduralMaps(
+        const std::filesystem::path& mtlxFilePath,
+        const std::string& materialName = {},
+        uint32_t resolution = 256u) const;
 
     /**
      * @brief Inspect a `.mtlx` file and extract constant OpenPBR parameters, texture paths, and

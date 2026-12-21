@@ -56,11 +56,24 @@ public:
     bool compile(const MaterialXCompiler& compiler,
                  const MaterialXCompiler::CompileOptions& opts = {});
 
+    /**
+     * @brief Compile a specialized G-Buffer MRT shader for this material via `MaterialXCompiler`.
+     */
+    bool compileGBuffer(const MaterialXCompiler& compiler,
+                        const MaterialXCompiler::CompileOptions& opts = {});
+
     bool hasCompiledArtifact() const {
         return m_artifact.has_value() && m_artifact->success;
     }
     const MaterialCompiledArtifact* getCompiledArtifact() const {
         return m_artifact ? &(*m_artifact) : nullptr;
+    }
+
+    bool hasCompiledGBufferArtifact() const {
+        return m_gbufferArtifact.has_value() && m_gbufferArtifact->success;
+    }
+    const MaterialCompiledArtifact* getCompiledGBufferArtifact() const {
+        return m_gbufferArtifact ? &(*m_gbufferArtifact) : nullptr;
     }
 
     uint64_t getContentHash() const;
@@ -73,6 +86,7 @@ private:
     uint32_t m_shaderPipelineId = 0u;
     GpuOpenPBRMaterial m_gpuData = packGpuOpenPBRMaterial(m_params);
     std::optional<MaterialCompiledArtifact> m_artifact;
+    std::optional<MaterialCompiledArtifact> m_gbufferArtifact;
 };
 
 } // namespace usd_vk

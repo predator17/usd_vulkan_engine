@@ -1,9 +1,12 @@
 #include "render/material_pipeline_cache.hpp"
+#include "render/gi/gi_types.hpp"
 #include "render/shader_compiler.hpp"
 #include "render/vulkan_context.hpp"
 
 #include <spdlog/spdlog.h>
 
+#include <array>
+#include <cstddef>
 #include <fstream>
 #include <sstream>
 #include <utility>
@@ -127,17 +130,19 @@ MaterialPipelineCache::MaterialPipelineCache(MaterialPipelineCache&& other) noex
     , m_initialized(std::exchange(other.m_initialized, false))
     , m_diskCacheDir(std::move(other.m_diskCacheDir))
     , m_entries(std::move(other.m_entries))
+    , m_gbufferPipelines(std::move(other.m_gbufferPipelines))
     , m_stats(std::exchange(other.m_stats, MaterialCacheStats{}))
 {}
 
 MaterialPipelineCache& MaterialPipelineCache::operator=(MaterialPipelineCache&& other) noexcept {
     if (this != &other) {
         destroyAllModules();
-        m_device       = std::exchange(other.m_device, vk::Device());
-        m_initialized  = std::exchange(other.m_initialized, false);
-        m_diskCacheDir = std::move(other.m_diskCacheDir);
-        m_entries      = std::move(other.m_entries);
-        m_stats        = std::exchange(other.m_stats, MaterialCacheStats{});
+        m_device           = std::exchange(other.m_device, vk::Device());
+        m_initialized      = std::exchange(other.m_initialized, false);
+        m_diskCacheDir     = std::move(other.m_diskCacheDir);
+        m_entries          = std::move(other.m_entries);
+        m_gbufferPipelines = std::move(other.m_gbufferPipelines);
+        m_stats            = std::exchange(other.m_stats, MaterialCacheStats{});
     }
     return *this;
 }
@@ -176,7 +181,20 @@ void MaterialPipelineCache::setDiskCacheDirectory(const std::filesystem::path& d
     }
 }
 
+void MaterialPipelineCache::destroyAllPipelines() {
+    if (m_device) {
+        for (auto& [key, pipe] : m_gbufferPipelines) {
+            if (pipe) {
+                m_device.destroyPipeline(pipe);
+            }
+        }
+    }
+    m_gbufferPipelines.clear();
+    m_stats.cachedPipelines = 0;
+}
+
 void MaterialPipelineCache::destroyAllModules() {
+    destroyAllPipelines();
     if (m_device) {
         for (auto& [key, entry] : m_entries) {
             if (!entry) {
@@ -194,6 +212,13 @@ void MaterialPipelineCache::destroyAllModules() {
     }
     m_entries.clear();
     m_stats.cachedEntries = 0;
+}
+
+void MaterialPipelineCache::clearPipelines(VulkanContext& context) {
+    if (context.isInitialized() && context.getDevice()) {
+        context.waitIdle();
+    }
+    destroyAllPipelines();
 }
 
 void MaterialPipelineCache::clearMemoryCache(VulkanContext& context) {
@@ -278,8 +303,134 @@ const CachedMaterialShaders* MaterialPipelineCache::find(uint64_t contentHash) c
 
 MaterialCacheStats MaterialPipelineCache::getStats() const {
     MaterialCacheStats stats = m_stats;
-    stats.cachedEntries = m_entries.size();
+    stats.cachedEntries   = m_entries.size();
+    stats.cachedPipelines = m_gbufferPipelines.size();
     return stats;
+}
+
+vk::Pipeline MaterialPipelineCache::getOrCreateGBufferPipeline(
+    VulkanContext& context,
+    vk::RenderPass renderPass,
+    vk::PipelineLayout pipelineLayout,
+    uint64_t keyHash,
+    const std::vector<uint32_t>& vertSpirv,
+    const std::vector<uint32_t>& fragSpirv)
+{
+    if (!m_initialized && !initialize(context)) {
+        return vk::Pipeline();
+    }
+    if (!renderPass || !pipelineLayout || vertSpirv.empty() || fragSpirv.empty()) {
+        SPDLOG_ERROR("MaterialPipelineCache::getOrCreateGBufferPipeline: Invalid renderPass, pipelineLayout, or SPIR-V");
+        return vk::Pipeline();
+    }
+
+    if (keyHash == 0) {
+        constexpr uint64_t kFnvPrime = 1099511628211ull;
+        uint64_t h = 14695981039346656037ull;
+        for (uint32_t w : vertSpirv) {
+            h ^= static_cast<uint64_t>(w);
+            h *= kFnvPrime;
+        }
+        h ^= 0xA5A5A5A55A5A5A5Aull;
+        for (uint32_t w : fragSpirv) {
+            h ^= static_cast<uint64_t>(w);
+            h *= kFnvPrime;
+        }
+        keyHash = h;
+    }
+
+    const GBufferPipelineKey key{
+        keyHash,
+        static_cast<VkRenderPass>(renderPass),
+        static_cast<VkPipelineLayout>(pipelineLayout)
+    };
+
+    if (auto it = m_gbufferPipelines.find(key); it != m_gbufferPipelines.end()) {
+        ++m_stats.pipelineHits;
+        return it->second;
+    }
+
+    ++m_stats.pipelineMisses;
+
+    vk::ShaderModule vertMod;
+    vk::ShaderModule fragMod;
+    if (!createShaderModule(vertSpirv, vertMod) || !createShaderModule(fragSpirv, fragMod)) {
+        if (vertMod) m_device.destroyShaderModule(vertMod);
+        if (fragMod) m_device.destroyShaderModule(fragMod);
+        return vk::Pipeline();
+    }
+
+    // Exact vertex input layout matching GpuVertex & src/shaders/gbuffer.vert
+    vk::VertexInputBindingDescription binding{0, sizeof(GpuVertex), vk::VertexInputRate::eVertex};
+    std::array<vk::VertexInputAttributeDescription, 4> attribs = {
+        vk::VertexInputAttributeDescription{0, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(GpuVertex, posU)},
+        vk::VertexInputAttributeDescription{1, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(GpuVertex, normalV)},
+        vk::VertexInputAttributeDescription{2, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(GpuVertex, tangent)},
+        vk::VertexInputAttributeDescription{3, 0, vk::Format::eR32G32B32A32Sfloat, offsetof(GpuVertex, colorPad)},
+    };
+
+    std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {
+        vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eVertex, vertMod, "main"},
+        vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eFragment, fragMod, "main"},
+    };
+
+    vk::PipelineVertexInputStateCreateInfo vi{
+        {}, 1, &binding, static_cast<uint32_t>(attribs.size()), attribs.data()};
+    vk::PipelineInputAssemblyStateCreateInfo ia{{}, vk::PrimitiveTopology::eTriangleList, VK_FALSE};
+    vk::PipelineViewportStateCreateInfo vp{{}, 1, nullptr, 1, nullptr};
+    std::array<vk::DynamicState, 2> dynStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+    vk::PipelineDynamicStateCreateInfo dyn{{}, static_cast<uint32_t>(dynStates.size()), dynStates.data()};
+
+    vk::PipelineRasterizationStateCreateInfo rast{};
+    rast.setPolygonMode(vk::PolygonMode::eFill);
+    rast.setCullMode(vk::CullModeFlagBits::eNone);
+    rast.setFrontFace(vk::FrontFace::eCounterClockwise);
+    rast.setLineWidth(1.0f);
+
+    vk::PipelineMultisampleStateCreateInfo ms{{}, vk::SampleCountFlagBits::e1};
+
+    vk::PipelineDepthStencilStateCreateInfo ds{};
+    ds.setDepthTestEnable(VK_TRUE);
+    ds.setDepthWriteEnable(VK_TRUE);
+    ds.setDepthCompareOp(vk::CompareOp::eLessOrEqual);
+
+    // 5 MRT color attachments matching LumenGIPipeline's G-Buffer render pass
+    std::array<vk::PipelineColorBlendAttachmentState, 5> cbAtts{};
+    for (auto& a : cbAtts) {
+        a.setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                            vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
+    }
+    vk::PipelineColorBlendStateCreateInfo cb{
+        {}, VK_FALSE, vk::LogicOp::eCopy, static_cast<uint32_t>(cbAtts.size()), cbAtts.data()};
+
+    vk::GraphicsPipelineCreateInfo pci{};
+    pci.setStageCount(static_cast<uint32_t>(stages.size()));
+    pci.setPStages(stages.data());
+    pci.setPVertexInputState(&vi);
+    pci.setPInputAssemblyState(&ia);
+    pci.setPViewportState(&vp);
+    pci.setPRasterizationState(&rast);
+    pci.setPMultisampleState(&ms);
+    pci.setPDepthStencilState(&ds);
+    pci.setPColorBlendState(&cb);
+    pci.setPDynamicState(&dyn);
+    pci.setLayout(pipelineLayout);
+    pci.setRenderPass(renderPass);
+    pci.setSubpass(0);
+
+    auto [res, pipe] = m_device.createGraphicsPipeline(nullptr, pci);
+    m_device.destroyShaderModule(vertMod);
+    m_device.destroyShaderModule(fragMod);
+
+    if (res != vk::Result::eSuccess || !pipe) {
+        SPDLOG_ERROR("MaterialPipelineCache::getOrCreateGBufferPipeline: createGraphicsPipeline failed: {}",
+                     vk::to_string(res));
+        return vk::Pipeline();
+    }
+
+    m_gbufferPipelines[key] = pipe;
+    m_stats.cachedPipelines = m_gbufferPipelines.size();
+    return pipe;
 }
 
 const CachedMaterialShaders* MaterialPipelineCache::getOrCreateFromArtifact(

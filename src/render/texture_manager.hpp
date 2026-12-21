@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -29,18 +30,39 @@ struct TextureCreateParams {
     std::string debugName;
 };
 
+struct TextureResidencyStats {
+    uint64_t vramBudgetBytes      = 4ull * 1024ull * 1024ull * 1024ull; // 4 GiB default
+    uint64_t vramUsageBytes       = 0;
+    uint32_t residentTextureCount = 0;
+    uint32_t droppedMipLevels     = 0;
+    uint32_t maxTextureDimension  = 16384u;
+};
+
+struct UdimTextureSet {
+    std::string pattern;
+    std::map<uint32_t, uint32_t> tileSlots; // UDIM tile ID (1001..1099) -> bindless texture slot
+    uint32_t baseSlot = UINT32_MAX;
+
+    bool valid() const { return !tileSlots.empty(); }
+};
+
 struct GpuTexture {
     vk::Image image;
     VmaAllocation allocation = VK_NULL_HANDLE;
     vk::ImageView view;
     vk::Sampler sampler;
-    vk::Format format   = vk::Format::eUndefined;
-    uint32_t width      = 0;
-    uint32_t height     = 0;
-    uint32_t mipLevels  = 1;
-    uint32_t bindlessSlot = UINT32_MAX;
-    bool isHDR          = false;
-    bool isSRGB         = false;
+    vk::Format format         = vk::Format::eUndefined;
+    uint32_t width            = 0;
+    uint32_t height           = 0;
+    uint32_t originalWidth    = 0;
+    uint32_t originalHeight   = 0;
+    uint32_t mipLevels        = 1;
+    uint32_t firstResidentMip = 0;
+    uint32_t bindlessSlot     = UINT32_MAX;
+    uint64_t vramBytes        = 0;
+    bool isHDR                = false;
+    bool isSRGB               = false;
+    bool isCompressed         = false;
     std::string debugName;
     std::string sourcePath;
 
@@ -53,18 +75,23 @@ struct GpuTexture {
 };
 
 /**
- * @brief VMA-backed GPU Texture & HDRI Manager with bindless slot registration.
+ * @brief VMA-backed GPU Texture & HDRI Manager with bindless slot registration,
+ *        direct hardware BC7/BC6H compressed streaming (DDS DX10 & KTX2),
+ *        UDIM tile resolution, and virtual mip residency / VRAM budget enforcement.
  *
  * Supports:
+ *  - Hardware block-compressed BC7 (`eBc7UnormBlock` / `eBc7SrgbBlock`) &
+ *    BC6H (`eBc6HUfloatBlock` / `eBc6HSfloatBlock`) direct upload from DDS DX10 & KTX2
  *  - LDR PNG/JPG/TGA/BMP via `stb_image` v2.34 (`eR8G8B8A8Srgb` vs `eR8G8B8A8Unorm`)
  *  - Radiance `.hdr` via `stb_image` v2.34 (`eR16G16B16A16Sfloat` / `eR32G32B32A32Sfloat`)
  *  - OpenEXR `.exr` (float16 & float32) via `tinyexr` v1.0.13
- *  - Staging buffer upload, GPU blit mipmap chain generation (with CPU fallback for non-blit formats),
- *    anisotropic filtering, path deduplication, default fallback textures, and bindless descriptor export.
+ *  - UDIM `<UDIM>` & numbered (`1001..1099`) tile resolution & set loading
+ *  - Virtual mip residency cap & VRAM budget tracking (`firstResidentMip` clamping)
  */
 class TextureManager {
 public:
     static constexpr uint32_t kInvalidSlot = UINT32_MAX;
+    static constexpr uint64_t kDefaultVramBudgetBytes = 4ull * 1024ull * 1024ull * 1024ull;
 
     TextureManager() = default;
     ~TextureManager();
@@ -93,8 +120,26 @@ public:
     uint32_t getDefaultBlackSlot() const  { return m_defaultBlackSlot; }
     uint32_t getDefaultEnvSlot() const    { return m_defaultEnvSlot; }
 
+    // ========================================================================
+    // Virtual Mip Residency Cap & VRAM Budget Manager
+    // ========================================================================
+
+    void setVramBudgetBytes(uint64_t bytes) { m_vramBudgetBytes = bytes; }
+    uint64_t getVramBudgetBytes() const { return m_vramBudgetBytes; }
+    uint64_t getVramUsageBytes() const { return m_vramUsageBytes; }
+    uint32_t getResidentTextureCount() const { return static_cast<uint32_t>(m_textures.size()); }
+    uint32_t getDroppedMipLevelsCount() const { return m_droppedMipLevels; }
+    void setMaxTextureDimension(uint32_t maxDim) { m_maxTextureDimension = maxDim; }
+    uint32_t getMaxTextureDimension() const { return m_maxTextureDimension; }
+    TextureResidencyStats getResidencyStats() const;
+
+    // ========================================================================
+    // Texture Loading (Uncompressed, Compressed BC7/BC6H DDS/KTX2, UDIM)
+    // ========================================================================
+
     /**
-     * @brief Load an image or HDRI file from disk (auto-detects PNG/JPG/TGA/HDR/EXR).
+     * @brief Load an image, HDRI, or compressed DDS/KTX2 file from disk
+     *        (auto-detects DDS/KTX2/PNG/JPG/TGA/HDR/EXR).
      * @return Bindless texture slot index, or `kInvalidSlot` on failure.
      */
     uint32_t loadTexture(
@@ -103,7 +148,7 @@ public:
         const TextureCreateParams& params = {});
 
     /**
-     * @brief Decode and upload an image or HDRI directly from an in-memory byte buffer
+     * @brief Decode and upload an image, HDRI, or compressed DDS/KTX2 texture from memory
      *        (e.g. textures embedded inside `.usdz` archives read via OpenUSD ArResolver).
      * @return Bindless texture slot index, or `kInvalidSlot` on failure.
      */
@@ -112,6 +157,42 @@ public:
         const std::string& cacheKeyName,
         const uint8_t* data,
         size_t byteSize,
+        const TextureCreateParams& params = {});
+
+    /**
+     * @brief Direct hardware block-compressed upload from a DDS (DX10) or KTX2 memory buffer
+     *        (BC7 unorm/sRGB, BC6H ufloat/sfloat, plus BC1/BC3/BC4/BC5) with zero CPU decompression.
+     * @return Bindless texture slot index, or `kInvalidSlot` on failure.
+     */
+    uint32_t loadCompressedFromMemory(
+        VulkanContext& context,
+        const std::string& cacheKeyName,
+        const uint8_t* data,
+        size_t byteSize,
+        const TextureCreateParams& params = {});
+
+    /**
+     * @brief Direct hardware block-compressed upload from a DDS (DX10) or KTX2 file on disk.
+     * @return Bindless texture slot index, or `kInvalidSlot` on failure.
+     */
+    uint32_t loadCompressedFile(
+        VulkanContext& context,
+        const std::filesystem::path& path,
+        const TextureCreateParams& params = {});
+
+    /**
+     * @brief Resolve UDIM tile files matching `<UDIM>` or numbered `1001..1099` path patterns.
+     * @return Sorted map of UDIM tile ID (1001..1099) -> resolved filesystem path.
+     */
+    static std::map<uint32_t, std::filesystem::path> resolveUdimTiles(
+        const std::string& pathPattern);
+
+    /**
+     * @brief Resolve and upload all tiles in a UDIM texture set.
+     */
+    UdimTextureSet loadUdimTextureSet(
+        VulkanContext& context,
+        const std::string& pathPattern,
         const TextureCreateParams& params = {});
 
     /**
@@ -157,9 +238,38 @@ public:
     std::vector<vk::DescriptorImageInfo> getDescriptorImageInfos(uint32_t padToSlotCount = 0) const;
 
     static uint32_t computeMipLevels(uint32_t width, uint32_t height);
+    static bool isBlockCompressedFormat(vk::Format format);
+    static uint32_t getFormatBlockByteSize(vk::Format format);
+    static uint64_t computeImageVramBytes(
+        uint32_t width, uint32_t height, uint32_t mipLevels, vk::Format format);
 
 private:
+    struct CompressedMipSlice {
+        const uint8_t* data = nullptr;
+        size_t byteSize     = 0;
+        uint32_t width      = 0;
+        uint32_t height     = 0;
+    };
+
+    struct ParsedCompressedImage {
+        vk::Format format    = vk::Format::eUndefined;
+        uint32_t width       = 0;
+        uint32_t height      = 0;
+        uint32_t blockBytes  = 16;
+        bool isHDR           = false;
+        bool isSRGB          = false;
+        std::vector<CompressedMipSlice> mips;
+    };
+
     bool createDefaultTextures(VulkanContext& context);
+
+    uint32_t computeFirstResidentMip(
+        uint32_t width,
+        uint32_t height,
+        uint32_t availableMips,
+        vk::Format format,
+        bool generateMipmaps) const;
+
     uint32_t uploadImageInternal(
         VulkanContext& context,
         uint32_t width,
@@ -169,6 +279,12 @@ private:
         vk::DeviceSize byteSize,
         bool isHDR,
         bool isSRGB,
+        const TextureCreateParams& params,
+        const std::string& sourcePath);
+
+    uint32_t uploadCompressedInternal(
+        VulkanContext& context,
+        const ParsedCompressedImage& parsed,
         const TextureCreateParams& params,
         const std::string& sourcePath);
 
@@ -193,6 +309,11 @@ private:
     uint32_t m_defaultNormalSlot = kInvalidSlot;
     uint32_t m_defaultBlackSlot  = kInvalidSlot;
     uint32_t m_defaultEnvSlot    = kInvalidSlot;
+
+    uint64_t m_vramBudgetBytes     = kDefaultVramBudgetBytes;
+    uint64_t m_vramUsageBytes      = 0;
+    uint32_t m_droppedMipLevels    = 0;
+    uint32_t m_maxTextureDimension = 16384u;
 };
 
 } // namespace usd_vk

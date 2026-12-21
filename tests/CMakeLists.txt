@@ -86,7 +86,9 @@ function(add_usd_vk_material_test test_name)
         TEST_DATA_DIR="${TEST_DATA_DIR}"
         TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
     )
-    target_compile_options(${test_name} PRIVATE -Wall -Wextra)
+    target_compile_options(${test_name} PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+    )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -180,7 +182,10 @@ if(USD_TEST_SOURCES)
 endif()
 
 if(MATERIAL_TEST_SOURCES)
-    add_usd_vk_material_test(usd_vk_material_tests ${MATERIAL_TEST_SOURCES})
+    add_usd_vk_material_test(usd_vk_material_tests
+        ${MATERIAL_TEST_SOURCES}
+        "${CMAKE_SOURCE_DIR}/src/render/gi/temporal_upscaler.cpp"
+    )
 endif()
 
 if(RENDER_TEST_SOURCES)

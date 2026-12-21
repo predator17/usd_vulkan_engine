@@ -43,11 +43,14 @@ struct CachedMaterialShaders {
 };
 
 struct MaterialCacheStats {
-    uint64_t memoryHits   = 0;
-    uint64_t diskHits     = 0;
-    uint64_t misses       = 0;
-    uint64_t compilations = 0;
-    size_t cachedEntries  = 0;
+    uint64_t memoryHits      = 0;
+    uint64_t diskHits        = 0;
+    uint64_t misses          = 0;
+    uint64_t compilations    = 0;
+    size_t   cachedEntries   = 0;
+    uint64_t pipelineHits    = 0;
+    uint64_t pipelineMisses  = 0;
+    size_t   cachedPipelines = 0;
 };
 
 /**
@@ -73,12 +76,17 @@ public:
     const std::filesystem::path& getDiskCacheDirectory() const { return m_diskCacheDir; }
 
     /**
-     * @brief Destroy all cached `vk::ShaderModule`s in memory (keeps disk cache intact).
+     * @brief Destroy all cached `vk::ShaderModule`s and `vk::Pipeline`s in memory (keeps disk cache intact).
      */
     void clearMemoryCache(VulkanContext& context);
 
     /**
-     * @brief Destroy all GPU shader modules and reset cache state deterministically.
+     * @brief Destroy only cached G-Buffer `vk::Pipeline` objects (e.g. when G-Buffer RenderPass changes).
+     */
+    void clearPipelines(VulkanContext& context);
+
+    /**
+     * @brief Destroy all GPU shader modules, pipelines, and reset cache state deterministically.
      */
     void cleanup(VulkanContext& context);
 
@@ -123,10 +131,46 @@ public:
         const std::vector<std::string>& includeDirs = {},
         bool optimize = false);
 
+    /**
+     * @brief Create or retrieve a specialized G-Buffer MRT `vk::Pipeline` keyed by content hash
+     *        (and compatible `renderPass`/`pipelineLayout`), matching `GpuVertex` and 5 MRT attachments.
+     *
+     * Compiled `vk::Pipeline` objects are cached cleanly and destroyed automatically in `cleanup()`.
+     */
+    vk::Pipeline getOrCreateGBufferPipeline(
+        VulkanContext& context,
+        vk::RenderPass renderPass,
+        vk::PipelineLayout pipelineLayout,
+        uint64_t keyHash,
+        const std::vector<uint32_t>& vertSpirv,
+        const std::vector<uint32_t>& fragSpirv);
+
     const CachedMaterialShaders* find(uint64_t contentHash) const;
+    size_t getCachedPipelineCount() const { return m_gbufferPipelines.size(); }
     MaterialCacheStats getStats() const;
 
 private:
+    struct GBufferPipelineKey {
+        uint64_t contentHash = 0;
+        VkRenderPass renderPass = VK_NULL_HANDLE;
+        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+
+        bool operator==(const GBufferPipelineKey& other) const noexcept {
+            return contentHash == other.contentHash &&
+                   renderPass == other.renderPass &&
+                   pipelineLayout == other.pipelineLayout;
+        }
+    };
+
+    struct GBufferPipelineKeyHash {
+        size_t operator()(const GBufferPipelineKey& k) const noexcept {
+            size_t h = std::hash<uint64_t>{}(k.contentHash);
+            h ^= std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(k.renderPass)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            h ^= std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(k.pipelineLayout)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+
     bool createShaderModule(const std::vector<uint32_t>& spirv, vk::ShaderModule& outModule) const;
     bool tryLoadFromDisk(uint64_t contentHash,
                          const std::string& hashHex,
@@ -135,6 +179,7 @@ private:
     void saveToDisk(const std::string& hashHex,
                     const std::vector<uint32_t>& vertSpirv,
                     const std::vector<uint32_t>& fragSpirv) const;
+    void destroyAllPipelines();
     void destroyAllModules();
 
     vk::Device m_device;
@@ -142,6 +187,7 @@ private:
     std::filesystem::path m_diskCacheDir;
 
     std::unordered_map<uint64_t, std::unique_ptr<CachedMaterialShaders>> m_entries;
+    std::unordered_map<GBufferPipelineKey, vk::Pipeline, GBufferPipelineKeyHash> m_gbufferPipelines;
     MaterialCacheStats m_stats{};
 };
 
