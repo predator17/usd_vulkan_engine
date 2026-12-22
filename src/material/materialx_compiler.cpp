@@ -247,7 +247,9 @@ bool extractParamsFromSurfaceNode(
     }
 
     const std::string& category = surfaceNode->getCategory();
-    if (category != "open_pbr_surface" && category != "UsdPreviewSurface") {
+    if (category != "open_pbr_surface" &&
+        category != "UsdPreviewSurface" &&
+        category != "standard_surface") {
         return false;
     }
 
@@ -255,34 +257,46 @@ bool extractParamsFromSurfaceNode(
     outParams.mtlxFilePath     = sourcePath;
     outParams.mtlxMaterialName = materialName;
 
-    auto readFloat = [&](const mx::NodePtr& n, const char* name, float& dst) {
+    auto readFloat = [&](const mx::NodePtr& n, const char* name, float& dst) -> bool {
         if (mx::InputPtr inp = n->getInput(name)) {
             if (mx::ValuePtr val = inp->getValue(); val && val->isA<float>()) {
                 dst = val->asA<float>();
+                return true;
             }
         }
+        return false;
     };
-    auto readBool = [&](const mx::NodePtr& n, const char* name, bool& dst) {
+    auto readBool = [&](const mx::NodePtr& n, const char* name, bool& dst) -> bool {
         if (mx::InputPtr inp = n->getInput(name)) {
-            if (mx::ValuePtr val = inp->getValue(); val && val->isA<bool>()) {
-                dst = val->asA<bool>();
+            if (mx::ValuePtr val = inp->getValue(); val) {
+                if (val->isA<bool>()) {
+                    dst = val->asA<bool>();
+                    return true;
+                }
+                if (val->isA<int>()) {
+                    dst = (val->asA<int>() != 0);
+                    return true;
+                }
             }
         }
+        return false;
     };
-    auto readColor3 = [&](const mx::NodePtr& n, const char* name, glm::vec3& dst) {
+    auto readColor3 = [&](const mx::NodePtr& n, const char* name, glm::vec3& dst) -> bool {
         if (mx::InputPtr inp = n->getInput(name)) {
             if (mx::ValuePtr val = inp->getValue(); val && val->isA<mx::Color3>()) {
                 mx::Color3 c = val->asA<mx::Color3>();
                 dst = glm::vec3(c[0], c[1], c[2]);
+                return true;
             }
         }
+        return false;
     };
 
     bool anyProcedural = false;
-    auto inspectInputConnection = [&](const char* inputName, std::string* dstTexPath) {
+    auto inspectInputConnection = [&](const char* inputName, std::string* dstTexPath) -> bool {
         mx::InputPtr inp = surfaceNode->getInput(inputName);
         if (!inp) {
-            return;
+            return false;
         }
         mx::NodePtr connected = inp->getConnectedNode();
         if (!connected && inp->hasNodeGraphString()) {
@@ -301,7 +315,9 @@ bool extractParamsFromSurfaceNode(
             if (isProc) {
                 anyProcedural = true;
             }
+            return !texPath.empty();
         }
+        return false;
     };
 
     if (category == "UsdPreviewSurface") {
@@ -309,11 +325,7 @@ bool extractParamsFromSurfaceNode(
         readColor3(surfaceNode, "diffuseColor", usd.diffuseColor);
         readColor3(surfaceNode, "emissiveColor", usd.emissiveColor);
         readColor3(surfaceNode, "specularColor", usd.specularColor);
-        if (mx::InputPtr inp = surfaceNode->getInput("useSpecularWorkflow")) {
-            if (mx::ValuePtr val = inp->getValue(); val && val->isA<int>()) {
-                usd.useSpecularWorkflow = (val->asA<int>() != 0);
-            }
-        }
+        readBool(surfaceNode, "useSpecularWorkflow", usd.useSpecularWorkflow);
         readFloat(surfaceNode, "metallic", usd.metallic);
         readFloat(surfaceNode, "roughness", usd.roughness);
         readFloat(surfaceNode, "clearcoat", usd.clearcoat);
@@ -323,18 +335,120 @@ bool extractParamsFromSurfaceNode(
         readFloat(surfaceNode, "ior", usd.ior);
         readFloat(surfaceNode, "occlusion", usd.occlusion);
 
-        inspectInputConnection("diffuseColor", &usd.diffuseColorTex);
-        inspectInputConnection("metallic", &usd.metallicTex);
-        inspectInputConnection("roughness", &usd.roughnessTex);
+        const bool hasDiffTex  = inspectInputConnection("diffuseColor", &usd.diffuseColorTex);
+        const bool hasMetTex   = inspectInputConnection("metallic", &usd.metallicTex);
+        const bool hasRoughTex = inspectInputConnection("roughness", &usd.roughnessTex);
         inspectInputConnection("normal", &usd.normalTex);
-        inspectInputConnection("emissiveColor", &usd.emissiveColorTex);
-        inspectInputConnection("clearcoatRoughness", &usd.clearcoatRoughnessTex);
-        inspectInputConnection("opacity", &usd.opacityTex);
+        const bool hasEmTex    = inspectInputConnection("emissiveColor", &usd.emissiveColorTex);
+        const bool hasCoatRTex = inspectInputConnection("clearcoatRoughness", &usd.clearcoatRoughnessTex);
+        const bool hasSpecTex  = inspectInputConnection("specularColor", &usd.specularColorTex);
+        inspectInputConnection("ior", &usd.iorTex);
+        const bool hasOpacTex  = inspectInputConnection("opacity", &usd.opacityTex);
+
+        if (hasDiffTex)  usd.diffuseColor = glm::vec3(1.0f);
+        if (hasMetTex)   usd.metallic = 1.0f;
+        if (hasRoughTex) usd.roughness = 1.0f;
+        if (hasCoatRTex) usd.clearcoatRoughness = 1.0f;
+        if (hasSpecTex)  usd.specularColor = glm::vec3(1.0f);
+        if (hasOpacTex)  usd.opacity = 1.0f;
+        if (hasEmTex)    usd.emissiveColor = glm::vec3(1.0f);
 
         outParams = translateUsdPreviewSurfaceToOpenPBR(usd);
         outParams.mtlxFilePath       = sourcePath;
         outParams.mtlxMaterialName   = materialName;
         outParams.hasProceduralGraph = anyProcedural;
+        return true;
+    }
+
+    if (category == "standard_surface") {
+        readFloat(surfaceNode, "base", outParams.baseWeight);
+        readColor3(surfaceNode, "base_color", outParams.baseColor);
+        readFloat(surfaceNode, "diffuse_roughness", outParams.baseDiffuseRoughness);
+        readFloat(surfaceNode, "metalness", outParams.baseMetalness);
+
+        readFloat(surfaceNode, "specular", outParams.specularWeight);
+        readColor3(surfaceNode, "specular_color", outParams.specularColor);
+        readFloat(surfaceNode, "specular_roughness", outParams.specularRoughness);
+        readFloat(surfaceNode, "specular_IOR", outParams.specularIOR);
+        readFloat(surfaceNode, "specular_anisotropy", outParams.specularAnisotropy);
+        readFloat(surfaceNode, "specular_rotation", outParams.specularRotation);
+
+        readFloat(surfaceNode, "transmission", outParams.transmissionWeight);
+        readColor3(surfaceNode, "transmission_color", outParams.transmissionColor);
+        readFloat(surfaceNode, "transmission_depth", outParams.transmissionDepth);
+        readColor3(surfaceNode, "transmission_scatter", outParams.transmissionScatter);
+        readFloat(surfaceNode, "transmission_scatter_anisotropy", outParams.transmissionScatterAnisotropy);
+        readFloat(surfaceNode, "transmission_dispersion", outParams.transmissionDispersionAbbe);
+
+        readFloat(surfaceNode, "subsurface", outParams.subsurfaceWeight);
+        readColor3(surfaceNode, "subsurface_color", outParams.subsurfaceColor);
+        readFloat(surfaceNode, "subsurface_scale", outParams.subsurfaceRadius);
+        readColor3(surfaceNode, "subsurface_radius", outParams.subsurfaceRadiusScale);
+        readFloat(surfaceNode, "subsurface_anisotropy", outParams.subsurfaceScatterAnisotropy);
+
+        readFloat(surfaceNode, "coat", outParams.coatWeight);
+        readColor3(surfaceNode, "coat_color", outParams.coatColor);
+        readFloat(surfaceNode, "coat_roughness", outParams.coatRoughness);
+        readFloat(surfaceNode, "coat_anisotropy", outParams.coatAnisotropy);
+        readFloat(surfaceNode, "coat_IOR", outParams.coatIOR);
+
+        readFloat(surfaceNode, "sheen", outParams.fuzzWeight);
+        readColor3(surfaceNode, "sheen_color", outParams.fuzzColor);
+        readFloat(surfaceNode, "sheen_roughness", outParams.fuzzRoughness);
+
+        float tfThick = 0.0f;
+        if (readFloat(surfaceNode, "thin_film_thickness", tfThick) && tfThick > 0.0f) {
+            outParams.thinFilmWeight = 1.0f;
+            // standard_surface thin_film_thickness is in nanometers; OpenPBR uses micrometers
+            outParams.thinFilmThickness = tfThick * 0.001f;
+        }
+        readFloat(surfaceNode, "thin_film_IOR", outParams.thinFilmIOR);
+
+        // standard_surface emission is dimensionless linear radiance -> OpenPBR nits (* 100.0)
+        float stdEmission = 0.0f;
+        if (readFloat(surfaceNode, "emission", stdEmission)) {
+            outParams.emissionLuminance = stdEmission * 100.0f;
+        }
+        readColor3(surfaceNode, "emission_color", outParams.emissionColor);
+
+        glm::vec3 opCol(1.0f);
+        if (readColor3(surfaceNode, "opacity", opCol)) {
+            outParams.opacity = (opCol.r + opCol.g + opCol.b) / 3.0f;
+        } else {
+            readFloat(surfaceNode, "opacity", outParams.opacity);
+        }
+        readBool(surfaceNode, "thin_walled", outParams.thinWalled);
+
+        const bool hasBaseTex   = inspectInputConnection("base_color", &outParams.baseColorTex);
+        const bool hasMetTex    = inspectInputConnection("metalness", &outParams.metallicTex);
+        const bool hasRoughTex  = inspectInputConnection("specular_roughness", &outParams.roughnessTex);
+        inspectInputConnection("normal", &outParams.normalTex);
+        const bool hasEmTex     = inspectInputConnection("emission_color", &outParams.emissionTex);
+        const bool hasCoatRTex  = inspectInputConnection("coat_roughness", &outParams.coatRoughnessTex);
+        const bool hasTransTex  = inspectInputConnection("transmission", &outParams.transmissionTex);
+        const bool hasTransCTex = inspectInputConnection("transmission_color", &outParams.transmissionColorTex);
+        const bool hasSpecCTex  = inspectInputConnection("specular_color", &outParams.specularColorTex);
+        const bool hasOpacTex   = inspectInputConnection("opacity", &outParams.opacityTex);
+
+        // Reset textured multipliers to neutral 1.0 so GPU sampling does not attenuate texture maps
+        if (hasBaseTex)   outParams.baseColor = glm::vec3(1.0f);
+        if (hasMetTex)    outParams.baseMetalness = 1.0f;
+        if (hasRoughTex)  outParams.specularRoughness = 1.0f;
+        if (hasCoatRTex)  outParams.coatRoughness = 1.0f;
+        if (hasTransTex)  outParams.transmissionWeight = 1.0f;
+        if (hasTransCTex) outParams.transmissionColor = glm::vec3(1.0f);
+        if (hasSpecCTex)  outParams.specularColor = glm::vec3(1.0f);
+        if (hasEmTex)     outParams.emissionColor = glm::vec3(1.0f);
+        if (hasOpacTex)   outParams.opacity = 1.0f;
+
+        for (const mx::InputPtr& inp : surfaceNode->getInputs()) {
+            if (inp->hasNodeName() || inp->hasNodeGraphString()) {
+                inspectInputConnection(inp->getName().c_str(), nullptr);
+            }
+        }
+
+        outParams.hasProceduralGraph = anyProcedural;
+        outParams.sourceKind = anyProcedural ? MaterialSourceKind::MaterialXGraph : MaterialSourceKind::OpenPBR;
         return true;
     }
 
@@ -386,14 +500,27 @@ bool extractParamsFromSurfaceNode(
     readBool(surfaceNode, "geometry_thin_walled", outParams.thinWalled);
 
     // Inspect all inputs for texture bindings or procedural nodegraphs
-    inspectInputConnection("base_color", &outParams.baseColorTex);
-    inspectInputConnection("base_metalness", &outParams.metallicTex);
-    inspectInputConnection("specular_roughness", &outParams.roughnessTex);
+    const bool hasBaseTex   = inspectInputConnection("base_color", &outParams.baseColorTex);
+    const bool hasMetTex    = inspectInputConnection("base_metalness", &outParams.metallicTex);
+    const bool hasRoughTex  = inspectInputConnection("specular_roughness", &outParams.roughnessTex);
     inspectInputConnection("geometry_normal", &outParams.normalTex);
-    inspectInputConnection("emission_color", &outParams.emissionTex);
-    inspectInputConnection("coat_roughness", &outParams.coatRoughnessTex);
-    inspectInputConnection("transmission_weight", &outParams.transmissionTex);
-    inspectInputConnection("geometry_opacity", &outParams.opacityTex);
+    const bool hasEmTex     = inspectInputConnection("emission_color", &outParams.emissionTex);
+    const bool hasCoatRTex  = inspectInputConnection("coat_roughness", &outParams.coatRoughnessTex);
+    const bool hasTransTex  = inspectInputConnection("transmission_weight", &outParams.transmissionTex);
+    const bool hasTransCTex = inspectInputConnection("transmission_color", &outParams.transmissionColorTex);
+    const bool hasSpecCTex  = inspectInputConnection("specular_color", &outParams.specularColorTex);
+    const bool hasOpacTex   = inspectInputConnection("geometry_opacity", &outParams.opacityTex);
+
+    // Reset textured multipliers to neutral 1.0 so GPU shaders do not attenuate/zero texture maps!
+    if (hasBaseTex)   outParams.baseColor = glm::vec3(1.0f);
+    if (hasMetTex)    outParams.baseMetalness = 1.0f;
+    if (hasRoughTex)  outParams.specularRoughness = 1.0f;
+    if (hasCoatRTex)  outParams.coatRoughness = 1.0f;
+    if (hasTransTex)  outParams.transmissionWeight = 1.0f;
+    if (hasTransCTex) outParams.transmissionColor = glm::vec3(1.0f);
+    if (hasSpecCTex)  outParams.specularColor = glm::vec3(1.0f);
+    if (hasEmTex)     outParams.emissionColor = glm::vec3(1.0f);
+    if (hasOpacTex)   outParams.opacity = 1.0f;
 
     // Also inspect any remaining connected inputs to detect procedural graphs on fuzz/coat/etc.
     for (const mx::InputPtr& inp : surfaceNode->getInputs()) {
@@ -441,6 +568,15 @@ struct GpuInstanceData {
     uvec4 meta;
 };
 
+struct GpuSubMeshRef {
+    uint64_t vertexBDA;
+    uint64_t indexBDA;
+    uint     indexOffset;
+    uint     indexCount;
+    uint     materialIndex;
+    uint     flags;
+};
+
 struct GpuFrameUniforms {
     mat4  view;
     mat4  proj;
@@ -470,10 +606,14 @@ layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer {
     GpuInstanceData instances[];
 };
 
+layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer {
+    GpuSubMeshRef subMeshRefs[];
+};
+
 layout(push_constant) uniform GBufferPush {
     uint instanceId;
     uint materialId;
-    uint pad0;
+    uint useIndirectDraw;
     uint pad1;
 } push;
 
@@ -488,6 +628,7 @@ layout(location = 7) out flat uint outMaterialId;
 layout(location = 8) out flat float outDetSign;
 layout(location = 9) out vec3 outObjectPos;
 layout(location = 10) out vec3 outObjectNormal;
+layout(location = 11) out flat uint outInstanceId;
 
 void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
     float s = (N.z >= 0.0) ? 1.0 : -1.0;
@@ -498,14 +639,23 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
 }
 
 void main() {
-    GpuInstanceData inst = instances[push.instanceId];
+    uint instIdx = push.instanceId;
+    uint matIdx  = push.materialId;
+    if (push.useIndirectDraw != 0u) {
+        GpuSubMeshRef subRef = subMeshRefs[gl_InstanceIndex];
+        instIdx = subRef.flags >> 1u;
+        matIdx  = subRef.materialIndex;
+    }
+
+    GpuInstanceData inst = instances[instIdx];
 
     vec4 worldPos     = inst.model * vec4(inPosU.xyz, 1.0);
     vec4 prevWorldPos = inst.prevModel * vec4(inPosU.xyz, 1.0);
 
     mat3 model3 = mat3(inst.model);
-    float detSign = (determinant(model3) < 0.0) ? -1.0 : 1.0;
-    mat3 normalMat = transpose(inverse(model3));
+    float det3 = determinant(model3);
+    float detSign = (det3 < 0.0) ? -1.0 : 1.0;
+    mat3 normalMat = (abs(det3) > 1e-12) ? transpose(inverse(model3)) : mat3(1.0);
 
     vec3 rawN = normalMat * inNormalV.xyz;
     float nLen = length(rawN);
@@ -543,10 +693,11 @@ void main() {
     outVertColor    = inColorPad.rgb;
     outCurrClip     = unjitteredCurrClip;
     outPrevClip     = prevClip;
-    outMaterialId   = push.materialId;
+    outMaterialId   = matIdx;
     outDetSign      = detSign;
     outObjectPos    = inPosU.xyz;
     outObjectNormal = objN;
+    outInstanceId   = instIdx;
 }
 )GLSL";
 }
@@ -581,7 +732,9 @@ public:
             const std::string emLumExpr = shadergen.getUpstreamResult(node.getInput("emission_luminance"), context);
             const std::string opacityExpr = shadergen.getUpstreamResult(node.getInput("opacity"), context);
 
-            shadergen.emitLine("vec3 _mxBaseColor = max(" + baseColorExpr + ", vec3(0.0)) * clamp(" + baseWeightExpr + ", 0.0, 1.0) * max(inVertColor, vec3(0.0))", stage);
+            // Honor GI_MAT_FLAG_USE_VERTEX_COLOR (bit 5) and glass vs alpha-cutout flags (matching gbuffer.frag)
+            shadergen.emitLine("vec3 _mxVColMod = ((mat.flags.x & 32u) != 0u) ? max(inVertColor, vec3(0.0)) : vec3(1.0)", stage);
+            shadergen.emitLine("vec3 _mxBaseColor = max(" + baseColorExpr + ", vec3(0.0)) * clamp(" + baseWeightExpr + ", 0.0, 1.0) * _mxVColMod", stage);
             shadergen.emitLine("float _mxMetalness = clamp(" + metalExpr + ", 0.0, 1.0)", stage);
             shadergen.emitLine("float _mxRoughness = clamp(" + roughExpr + ", 0.02, 1.0)", stage);
             shadergen.emitLine("vec3 _mxRawN = " + normalExpr, stage);
@@ -589,10 +742,14 @@ public:
             shadergen.emitLine("vec3 _mxN = (_mxNLen > 1e-5) ? (_mxRawN / _mxNLen) : geoN", stage);
             shadergen.emitLine("vec3 _mxEmissive = _usdVkSanitizeColor(max(" + emColorExpr + ", vec3(0.0)) * max(" + emLumExpr + ", 0.0) * 0.01)", stage);
             shadergen.emitLine("float _mxOpacity = clamp(" + opacityExpr + ", 0.0, 1.0)", stage);
-            shadergen.emitLine("if (_mxOpacity < 0.25) { discard; }", stage, false);
+            shadergen.emitLine("bool _mxIsGlass = ((mat.flags.x & 8u) != 0u) || (mat.specularAnisoTransWeightDepth.z > 0.05)", stage);
+            shadergen.emitLine("bool _mxIsCutout = !_mxIsGlass && ((mat.flags.x & 16u) != 0u)", stage);
+            shadergen.emitLine("if (_mxIsCutout) { float _mxCutoff = (mat.subsurfaceColorPad.a > 1e-4) ? mat.subsurfaceColorPad.a : 0.25; if (_mxOpacity < _mxCutoff) { discard; } }", stage, false);
+            shadergen.emitLine("float _mxPackedMetalOrTrans = _mxMetalness", stage);
+            shadergen.emitLine("if (_mxIsGlass && _mxMetalness < 0.1) { float _mxEffTrans = max(clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0), 1.0 - _mxOpacity); if (_mxEffTrans > 0.02) { _mxPackedMetalOrTrans = -clamp(_mxEffTrans, 0.0, 1.0); } }", stage, false);
             shadergen.emitLine("outWorldPosDepth = vec4(inWorldPos, linearDepth)", stage);
             shadergen.emitLine("outNormalRough   = vec4(_mxN, _mxRoughness)", stage);
-            shadergen.emitLine("outAlbedoMetal   = vec4(_usdVkSanitizeColor(_mxBaseColor), _mxMetalness)", stage);
+            shadergen.emitLine("outAlbedoMetal   = vec4(_usdVkSanitizeColor(_mxBaseColor), _mxPackedMetalOrTrans)", stage);
             shadergen.emitLine("outEmissiveMatId = vec4(_mxEmissive, uintBitsToFloat(matIdx + 1u))", stage);
             shadergen.emitLine("outMotionGeoNorm = vec4(motion, _usdVkOctEncodeNormal(geoN))", stage);
             shadergen.emitLine("vec4 " + node.getOutput()->getVariable() + " = vec4(_mxBaseColor, _mxOpacity)", stage);
@@ -628,13 +785,17 @@ protected:
             resourceBindingCtx->initialize();
         }
 
-        // 1. Vulkan 1.3 / GLSL 460 directives & engine G-Buffer interface
+        // 1. Vulkan 1.3 / GLSL 460 directives & engine G-Buffer interface (aligned 1:1 with LumenGIPipeline Set 0)
         emitString("#version 460\n"
                    "#extension GL_EXT_nonuniform_qualifier : require\n"
                    "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n\n",
                    stage);
 
         emitString(R"GLSL(// Auto-generated MaterialX v1.39.6 Specialized G-Buffer MRT Fragment Shader
+const int _USD_VK_MAX_BINDLESS_TEXTURES = 8192;
+const int _USD_VK_UDIM_SLOT_FLAG        = 0x40000000;
+const int _USD_VK_UDIM_SLOT_INDEX_MASK  = 0x3FFFFFFF;
+
 struct GpuFrameUniforms {
     mat4  view;
     mat4  proj;
@@ -649,6 +810,20 @@ struct GpuFrameUniforms {
     vec4  giParams1;
     uvec4 counts;
     uvec4 flags;
+};
+
+struct GpuInstanceData {
+    mat4  model;
+    mat4  prevModel;
+    uvec4 meta;
+};
+
+struct GpuUdimTableEntry {
+    int tileSlots[120];
+    int fallbackSlot;
+    int pad0;
+    int pad1;
+    int pad2;
 };
 
 struct GpuOpenPBRMaterial {
@@ -680,6 +855,7 @@ layout(location = 7) in flat uint inMaterialId;
 layout(location = 8) in flat float inDetSign;
 layout(location = 9) in vec3 inObjectPos;
 layout(location = 10) in vec3 inObjectNormal;
+layout(location = 11) in flat uint inInstanceId;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     GpuFrameUniforms ubo;
@@ -689,13 +865,47 @@ layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer {
     GpuOpenPBRMaterial materials[];
 };
 
-layout(set = 0, binding = 5) uniform sampler2D bindlessTextures[256];
+layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer {
+    GpuInstanceData instances[];
+};
+
+layout(set = 0, binding = 5) uniform sampler2D bindlessTextures[];
+
+layout(std430, set = 0, binding = 6) readonly buffer UdimTableBuffer {
+    GpuUdimTableEntry udimSets[];
+};
 
 layout(location = 0) out vec4 outWorldPosDepth;
 layout(location = 1) out vec4 outNormalRough;
 layout(location = 2) out vec4 outAlbedoMetal;
 layout(location = 3) out vec4 outEmissiveMatId;
 layout(location = 4) out vec4 outMotionGeoNorm;
+
+mat4 _usdVkWorldMatrix = mat4(1.0);
+mat4 _usdVkWorldInvMatrix = mat4(1.0);
+
+int _usdVkResolveTextureSlot(int slotOrUdim, vec2 uv, int defaultSlot) {
+    if (slotOrUdim < 0) {
+        return defaultSlot;
+    }
+    if ((slotOrUdim & _USD_VK_UDIM_SLOT_FLAG) == 0) {
+        return (slotOrUdim < _USD_VK_MAX_BINDLESS_TEXTURES) ? slotOrUdim : defaultSlot;
+    }
+    uint setIdx = uint(slotOrUdim & _USD_VK_UDIM_SLOT_INDEX_MASK);
+    if (setIdx >= uint(udimSets.length())) {
+        return defaultSlot;
+    }
+    int uTile = int(floor(uv.x));
+    int vTile = int(floor(uv.y));
+    int tileSlot = -1;
+    if (uTile >= 0 && uTile < 10 && vTile >= 0 && vTile < 12) {
+        tileSlot = udimSets[setIdx].tileSlots[vTile * 10 + uTile];
+    }
+    if (tileSlot < 0) {
+        tileSlot = udimSets[setIdx].fallbackSlot;
+    }
+    return (tileSlot >= 0 && tileSlot < _USD_VK_MAX_BINDLESS_TEXTURES) ? tileSlot : defaultSlot;
+}
 
 vec3 _usdVkSanitizeColor(vec3 c) {
     bvec3 n = isnan(c);
@@ -743,39 +953,47 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
                 return static_cast<char>(std::tolower(c));
             });
             if (low.find("normal") != std::string::npos) {
-                return "(mat.texIndices0.w >= 0 && mat.texIndices0.w < 256) ? mat.texIndices0.w : 1";
+                return "_usdVkResolveTextureSlot(mat.texIndices0.w, inUV, 1)";
             }
             if (low.find("metal") != std::string::npos) {
-                return "(mat.texIndices0.y >= 0 && mat.texIndices0.y < 256) ? mat.texIndices0.y : 0";
+                return "_usdVkResolveTextureSlot(mat.texIndices0.y, inUV, 0)";
             }
             if (low.find("coat") != std::string::npos && low.find("rough") != std::string::npos) {
-                return "(mat.texIndices1.y >= 0 && mat.texIndices1.y < 256) ? mat.texIndices1.y : 0";
+                return "_usdVkResolveTextureSlot(mat.texIndices1.y, inUV, 0)";
             }
             if (low.find("rough") != std::string::npos) {
-                return "(mat.texIndices0.z >= 0 && mat.texIndices0.z < 256) ? mat.texIndices0.z : 0";
+                return "_usdVkResolveTextureSlot(mat.texIndices0.z, inUV, 0)";
             }
             if (low.find("emiss") != std::string::npos) {
-                return "(mat.texIndices1.x >= 0 && mat.texIndices1.x < 256) ? mat.texIndices1.x : 0";
+                return "_usdVkResolveTextureSlot(mat.texIndices1.x, inUV, 0)";
             }
             if (low.find("trans") != std::string::npos) {
-                return "(mat.texIndices1.z >= 0 && mat.texIndices1.z < 256) ? mat.texIndices1.z : 0";
+                return "_usdVkResolveTextureSlot(mat.texIndices1.z, inUV, 0)";
             }
             if (low.find("opac") != std::string::npos || low.find("alpha") != std::string::npos) {
-                return "(mat.texIndices1.w >= 0 && mat.texIndices1.w < 256) ? mat.texIndices1.w : 0";
+                return "_usdVkResolveTextureSlot(mat.texIndices1.w, inUV, 0)";
             }
-            return "(mat.texIndices0.x >= 0 && mat.texIndices0.x < 256) ? mat.texIndices0.x : 0";
+            return "_usdVkResolveTextureSlot(mat.texIndices0.x, inUV, 0)";
         };
 
         auto mapKnownPrivateUniform = [](const std::string& var) -> std::string {
-            if (var == mx::HW::WORLD_MATRIX || var == mx::HW::T_WORLD_MATRIX ||
-                var == mx::HW::WORLD_INVERSE_MATRIX || var == mx::HW::T_WORLD_INVERSE_MATRIX ||
-                var == mx::HW::WORLD_TRANSPOSE_MATRIX || var == mx::HW::T_WORLD_TRANSPOSE_MATRIX ||
-                var == mx::HW::WORLD_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::T_WORLD_INVERSE_TRANSPOSE_MATRIX) {
-                return "mat4(1.0)";
+            if (var == mx::HW::WORLD_MATRIX || var == mx::HW::T_WORLD_MATRIX) {
+                return "_usdVkWorldMatrix";
             }
-            if (var == mx::HW::VIEW_MATRIX || var == mx::HW::T_VIEW_MATRIX ||
-                var == mx::HW::WORLD_VIEW_MATRIX || var == mx::HW::T_WORLD_VIEW_MATRIX) {
+            if (var == mx::HW::WORLD_INVERSE_MATRIX || var == mx::HW::T_WORLD_INVERSE_MATRIX) {
+                return "_usdVkWorldInvMatrix";
+            }
+            if (var == mx::HW::WORLD_TRANSPOSE_MATRIX || var == mx::HW::T_WORLD_TRANSPOSE_MATRIX) {
+                return "transpose(_usdVkWorldMatrix)";
+            }
+            if (var == mx::HW::WORLD_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::T_WORLD_INVERSE_TRANSPOSE_MATRIX) {
+                return "transpose(_usdVkWorldInvMatrix)";
+            }
+            if (var == mx::HW::VIEW_MATRIX || var == mx::HW::T_VIEW_MATRIX) {
                 return "ubo.view";
+            }
+            if (var == mx::HW::WORLD_VIEW_MATRIX || var == mx::HW::T_WORLD_VIEW_MATRIX) {
+                return "(ubo.view * _usdVkWorldMatrix)";
             }
             if (var == mx::HW::VIEW_INVERSE_MATRIX || var == mx::HW::T_VIEW_INVERSE_MATRIX) {
                 return "ubo.invView";
@@ -798,9 +1016,11 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
             if (var == mx::HW::PROJ_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::T_PROJ_INVERSE_TRANSPOSE_MATRIX) {
                 return "transpose(ubo.invProj)";
             }
-            if (var == mx::HW::VIEW_PROJECTION_MATRIX || var == mx::HW::T_VIEW_PROJECTION_MATRIX ||
-                var == mx::HW::WORLD_VIEW_PROJECTION_MATRIX || var == mx::HW::T_WORLD_VIEW_PROJECTION_MATRIX) {
+            if (var == mx::HW::VIEW_PROJECTION_MATRIX || var == mx::HW::T_VIEW_PROJECTION_MATRIX) {
                 return "ubo.viewProj";
+            }
+            if (var == mx::HW::WORLD_VIEW_PROJECTION_MATRIX || var == mx::HW::T_WORLD_VIEW_PROJECTION_MATRIX) {
+                return "(ubo.viewProj * _usdVkWorldMatrix)";
             }
             if (var == mx::HW::VIEW_POSITION || var == mx::HW::T_VIEW_POSITION) {
                 return "(ubo.cameraPosTime.xyz)";
@@ -815,7 +1035,7 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
                 return "float(ubo.counts.w)";
             }
             if (var == mx::HW::ALPHA_THRESHOLD || var == mx::HW::T_ALPHA_THRESHOLD) {
-                return "0.25";
+                return "((mat.subsurfaceColorPad.a > 1e-4) ? mat.subsurfaceColorPad.a : 0.25)";
             }
             return {};
         };
@@ -835,7 +1055,7 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
                 if (port->getType() == mx::Type::FILENAME) {
                     const std::string slotVar = "_usdVkTexSlot_" + std::to_string(samplerSlots.size());
                     emitLine("int " + slotVar + " = 0", stage);
-                    emitLine("#define " + varName + " bindlessTextures[" + slotVar + "]", stage, false);
+                    emitLine("#define " + varName + " bindlessTextures[nonuniformEXT(" + slotVar + ")]", stage, false);
                     samplerSlots.push_back({slotVar, inferBindlessSlotExpr(port)});
                     continue;
                 }
@@ -884,6 +1104,12 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
     uint matIdx   = min(inMaterialId, matCount - 1u);
     GpuOpenPBRMaterial mat = materials[matIdx];
 
+    uint instCount = max(ubo.counts.z, 1u);
+    uint instIdx   = min(inInstanceId, instCount - 1u);
+    _usdVkWorldMatrix = instances[instIdx].model;
+    float _usdVkDet4 = determinant(_usdVkWorldMatrix);
+    _usdVkWorldInvMatrix = (abs(_usdVkDet4) > 1e-12) ? inverse(_usdVkWorldMatrix) : mat4(1.0);
+
     float nLen = length(inWorldNormal);
     vec3 geoN = (nLen > 1e-6) ? (inWorldNormal / nLen) : vec3(0.0, 1.0, 0.0);
     bool isFront = (inDetSign >= 0.0) ? gl_FrontFacing : !gl_FrontFacing;
@@ -906,9 +1132,12 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
     vec4 viewPos = ubo.view * vec4(inWorldPos, 1.0);
     float linearDepth = max(-viewPos.z, 1e-4);
 
-    vec2 currUV = (inCurrClip.xy / max(inCurrClip.w, 1e-5)) * 0.5 + 0.5;
-    vec2 prevUV = (inPrevClip.xy / max(inPrevClip.w, 1e-5)) * 0.5 + 0.5;
-    vec2 motion = currUV - prevUV;
+    vec2 motion = vec2(0.0);
+    if (inCurrClip.w > 1e-5 && inPrevClip.w > 1e-5) {
+        vec2 currUV = (inCurrClip.xy / inCurrClip.w) * 0.5 + 0.5;
+        vec2 prevUV = (inPrevClip.xy / inPrevClip.w) * 0.5 + 0.5;
+        motion = currUV - prevUV;
+    }
 )GLSL", stage);
 
         for (const auto& s : samplerSlots) {
@@ -1386,10 +1615,19 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
     if (cat == "heighttonormal") {
         auto scaleVal = evalBakeInput(node, "scale", one, ctx, depth);
         const float eps = 1.0f / 256.0f;
-        BakeEvalContext cxP = ctx; cxP.uv.x += eps;
-        BakeEvalContext cxM = ctx; cxM.uv.x -= eps;
-        BakeEvalContext cyP = ctx; cyP.uv.y += eps;
-        BakeEvalContext cyM = ctx; cyM.uv.y -= eps;
+        auto spherePosFromUv = [](const glm::vec2& uv) -> glm::vec3 {
+            const float theta = uv.x * glm::two_pi<float>();
+            const float phi = std::clamp(uv.y, 0.0f, 1.0f) * glm::pi<float>();
+            return glm::vec3(
+                       std::sin(phi) * std::cos(theta),
+                       std::cos(phi),
+                       std::sin(phi) * std::sin(theta)) *
+                   0.45f;
+        };
+        BakeEvalContext cxP = ctx; cxP.uv.x += eps; cxP.objPos = spherePosFromUv(cxP.uv);
+        BakeEvalContext cxM = ctx; cxM.uv.x -= eps; cxM.objPos = spherePosFromUv(cxM.uv);
+        BakeEvalContext cyP = ctx; cyP.uv.y += eps; cyP.objPos = spherePosFromUv(cyP.uv);
+        BakeEvalContext cyM = ctx; cyM.uv.y -= eps; cyM.objPos = spherePosFromUv(cyM.uv);
         const float hXP = evalBakeInput(node, "in", zero, cxP, depth).v.x;
         const float hXM = evalBakeInput(node, "in", zero, cxM, depth).v.x;
         const float hYP = evalBakeInput(node, "in", zero, cyP, depth).v.x;
@@ -1512,7 +1750,11 @@ MaterialXCompiler::MaterialXCompiler()
 MaterialXCompiler::~MaterialXCompiler() = default;
 
 bool MaterialXCompiler::isInitialized() const {
-    return m_impl && m_impl->initialized;
+    if (!m_impl) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+    return m_impl->initialized;
 }
 
 const std::filesystem::path& MaterialXCompiler::getStdlibPath() const {
@@ -1648,7 +1890,11 @@ std::vector<std::string> MaterialXCompiler::listMaterialsInFile(
     const std::filesystem::path& mtlxPath) const
 {
     std::vector<std::string> names;
-    if (!m_impl->initialized || mtlxPath.empty()) {
+    if (!m_impl || mtlxPath.empty()) {
+        return names;
+    }
+    std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+    if (!m_impl->initialized || !m_impl->stdLib) {
         return names;
     }
 
@@ -1788,10 +2034,20 @@ std::string MaterialXCompiler::buildOpenPBRMaterialXDocument(
             surfInp->setConnectedOutput(ngOut);
         };
 
-        bindImageInput(params.baseColorTex, "tex_base_color", "out_base_color", "base_color", "color3", "srgb_texture");
+        auto colorSpaceForColorTex = [](const std::string& texPath) -> const char* {
+            std::string ext = std::filesystem::path(texPath).extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (ext == ".exr" || ext == ".hdr") {
+                return "lin_rec709";
+            }
+            return "srgb_texture";
+        };
+
+        bindImageInput(params.baseColorTex, "tex_base_color", "out_base_color", "base_color", "color3", colorSpaceForColorTex(params.baseColorTex));
         bindImageInput(params.metallicTex, "tex_metallic", "out_metallic", "base_metalness", "float", "none");
         bindImageInput(params.roughnessTex, "tex_roughness", "out_roughness", "specular_roughness", "float", "none");
-        bindImageInput(params.emissionTex, "tex_emission", "out_emission", "emission_color", "color3", "srgb_texture");
+        bindImageInput(params.emissionTex, "tex_emission", "out_emission", "emission_color", "color3", colorSpaceForColorTex(params.emissionTex));
         bindImageInput(params.coatRoughnessTex, "tex_coat_rough", "out_coat_rough", "coat_roughness", "float", "none");
         bindImageInput(params.transmissionTex, "tex_transmission", "out_transmission", "transmission_weight", "float", "none");
         bindImageInput(params.opacityTex, "tex_opacity", "out_opacity", "geometry_opacity", "float", "none");
@@ -1890,7 +2146,11 @@ bool MaterialXCompiler::extractOpenPBRParams(
     const std::string& materialName,
     OpenPBRParams& outParams) const
 {
-    if (!m_impl->initialized || mtlxPath.empty()) {
+    if (!m_impl || mtlxPath.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+    if (!m_impl->initialized || !m_impl->stdLib) {
         return false;
     }
 
@@ -2007,12 +2267,11 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = sourceLabel;
 
+    // Caller MUST hold compileMutex
     if (!initialized || !stdLib) {
         artifact.errorMessage = "MaterialXCompiler is not initialized";
         return artifact;
     }
-
-    std::lock_guard<std::mutex> lock(compileMutex);
 
     try {
         // Validate the document with MaterialX stdlib imported
@@ -2210,11 +2469,6 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromFile(
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = mtlxPath.string();
 
-    if (!m_impl->initialized) {
-        artifact.errorMessage = "MaterialXCompiler is not initialized";
-        return artifact;
-    }
-
     std::error_code ec;
     if (!std::filesystem::exists(mtlxPath, ec) || ec) {
         artifact.errorMessage = "MaterialX file not found: " + mtlxPath.string();
@@ -2232,6 +2486,12 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromFile(
     const std::string rawXml = buffer.str();
     const uint64_t xmlHash = hashString64(rawXml);
 
+    std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+    if (!m_impl->initialized || !m_impl->stdLib) {
+        artifact.errorMessage = "MaterialXCompiler is not initialized";
+        return artifact;
+    }
+
     try {
         mx::DocumentPtr doc = mx::createDocument();
         doc->importLibrary(m_impl->stdLib);
@@ -2241,7 +2501,7 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromFile(
             readSearchPath.append(mx::FilePath(mtlxPath.parent_path().string()));
         }
         readSearchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
-        mx::readFromXmlFile(doc, mx::FilePath(mtlxPath.string()), readSearchPath);
+        mx::readFromXmlString(doc, rawXml, readSearchPath);
 
         return m_impl->compileDocumentInternal(
             *this, doc, materialName, mtlxPath.string(), mtlxPath.parent_path(), xmlHash, opts);
@@ -2261,17 +2521,18 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromXmlString(
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = "<inline_xml>";
 
-    if (!m_impl->initialized) {
-        artifact.errorMessage = "MaterialXCompiler is not initialized";
-        return artifact;
-    }
-
     if (xmlSource.empty()) {
         artifact.errorMessage = "Empty MaterialX XML source";
         return artifact;
     }
 
     const uint64_t xmlHash = hashString64(xmlSource);
+
+    std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+    if (!m_impl->initialized || !m_impl->stdLib) {
+        artifact.errorMessage = "MaterialXCompiler is not initialized";
+        return artifact;
+    }
 
     try {
         mx::DocumentPtr doc = mx::createDocument();
@@ -2338,12 +2599,11 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileGBufferDocumentInternal
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = sourceLabel;
 
+    // Caller MUST hold compileMutex
     if (!initialized || !stdLib) {
         artifact.errorMessage = "MaterialXCompiler is not initialized";
         return artifact;
     }
-
-    std::lock_guard<std::mutex> lock(compileMutex);
 
     try {
         std::string validationMsg;
@@ -2441,7 +2701,33 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileGBufferDocumentInternal
             wireSurfaceInputToGBufferNode(surfaceNode, "specular_roughness", gbufNode, "roughness", "float");
             wireSurfaceInputToGBufferNode(surfaceNode, "normal", gbufNode, "normal", "vector3");
             wireSurfaceInputToGBufferNode(surfaceNode, "emission_color", gbufNode, "emission_color", "color3");
-            wireSurfaceInputToGBufferNode(surfaceNode, "emission", gbufNode, "emission_luminance", "float");
+            // standard_surface emission is dimensionless linear radiance -> convert to OpenPBR nits (* 100.0)
+            if (mx::InputPtr emInp = surfaceNode->getInput("emission"); emInp && emInp->getType() == "float") {
+                if (emInp->hasNodeGraphString() || emInp->hasNodeName()) {
+                    const std::string mulName = gbufNodeName + "_em_nits";
+                    if (userDoc->getNode(mulName)) {
+                        userDoc->removeNode(mulName);
+                    }
+                    mx::NodePtr mulNode = userDoc->addNode("multiply", mulName, "float");
+                    wireSurfaceInputToGBufferNode(surfaceNode, "emission", mulNode, "in1", "float");
+                    mulNode->addInput("in2", "float")->setValue(100.0f);
+                    mx::InputPtr dstEm = gbufNode->getInput("emission_luminance");
+                    if (!dstEm) {
+                        dstEm = gbufNode->addInput("emission_luminance", "float");
+                    }
+                    dstEm->removeAttribute("value");
+                    dstEm->setNodeName(mulName);
+                } else if (mx::ValuePtr val = emInp->getValue(); val && val->isA<float>()) {
+                    mx::InputPtr dstEm = gbufNode->getInput("emission_luminance");
+                    if (!dstEm) {
+                        dstEm = gbufNode->addInput("emission_luminance", "float");
+                    }
+                    dstEm->setValue(val->asA<float>() * 100.0f);
+                }
+            }
+            if (mx::InputPtr opInp = surfaceNode->getInput("opacity"); opInp && opInp->getType() == "float") {
+                wireSurfaceInputToGBufferNode(surfaceNode, "opacity", gbufNode, "opacity", "float");
+            }
         } else {
             // Official OpenPBR v1.1.2 (`open_pbr_surface`) and compatible surface shaders
             wireSurfaceInputToGBufferNode(surfaceNode, "base_color", gbufNode, "base_color", "color3");
@@ -2577,11 +2863,6 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferShader(
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = mtlxFilePath.string();
 
-    if (!m_impl->initialized) {
-        artifact.errorMessage = "MaterialXCompiler is not initialized";
-        return artifact;
-    }
-
     std::error_code ec;
     if (!std::filesystem::exists(mtlxFilePath, ec) || ec) {
         artifact.errorMessage = "MaterialX file not found: " + mtlxFilePath.string();
@@ -2599,6 +2880,12 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferShader(
     const std::string rawXml = buffer.str();
     const uint64_t xmlHash = hashString64(rawXml);
 
+    std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+    if (!m_impl->initialized || !m_impl->stdLib) {
+        artifact.errorMessage = "MaterialXCompiler is not initialized";
+        return artifact;
+    }
+
     try {
         mx::DocumentPtr doc = mx::createDocument();
         doc->importLibrary(m_impl->stdLib);
@@ -2608,7 +2895,7 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferShader(
             readSearchPath.append(mx::FilePath(mtlxFilePath.parent_path().string()));
         }
         readSearchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
-        mx::readFromXmlFile(doc, mx::FilePath(mtlxFilePath.string()), readSearchPath);
+        mx::readFromXmlString(doc, rawXml, readSearchPath);
 
         return m_impl->compileGBufferDocumentInternal(
             *this, doc, materialName, mtlxFilePath.string(), mtlxFilePath.parent_path(), xmlHash, opts);
@@ -2628,16 +2915,18 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferFromXml(
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = "<inline_xml>";
 
-    if (!m_impl->initialized) {
-        artifact.errorMessage = "MaterialXCompiler is not initialized";
-        return artifact;
-    }
     if (xmlSource.empty()) {
         artifact.errorMessage = "Empty MaterialX XML source";
         return artifact;
     }
 
     const uint64_t xmlHash = hashString64(xmlSource);
+
+    std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+    if (!m_impl->initialized || !m_impl->stdLib) {
+        artifact.errorMessage = "MaterialXCompiler is not initialized";
+        return artifact;
+    }
 
     try {
         mx::DocumentPtr doc = mx::createDocument();
@@ -2673,14 +2962,22 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
         return result;
     }
 
+    std::filesystem::path stdlibRootCopy;
+    if (m_impl) {
+        std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+        if (m_impl->initialized) {
+            stdlibRootCopy = m_impl->stdlibRootDir;
+        }
+    }
+
     try {
         mx::DocumentPtr doc = mx::createDocument();
         mx::FileSearchPath searchPath;
         if (mtlxFilePath.has_parent_path()) {
             searchPath.append(mx::FilePath(mtlxFilePath.parent_path().string()));
         }
-        if (m_impl && m_impl->initialized) {
-            searchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
+        if (!stdlibRootCopy.empty()) {
+            searchPath.append(mx::FilePath(stdlibRootCopy.string()));
         }
         mx::readFromXmlFile(doc, mx::FilePath(mtlxFilePath.string()), searchPath);
 
@@ -2693,7 +2990,8 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
         }
         if (!surfaceNode) {
             for (const mx::NodePtr& n : doc->getNodes()) {
-                if (n->getCategory() == "open_pbr_surface" || n->getCategory() == "UsdPreviewSurface") {
+                const std::string& cat = n->getCategory();
+                if (cat == "open_pbr_surface" || cat == "standard_surface" || cat == "UsdPreviewSurface") {
                     if (materialName.empty() || n->getName().find(materialName) != std::string::npos) {
                         surfaceNode = n;
                         break;
@@ -2706,16 +3004,25 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
             return result;
         }
 
+        const std::string& surfCat = surfaceNode->getCategory();
+        const char* baseColorInpName = (surfCat == "UsdPreviewSurface") ? "diffuseColor" : "base_color";
+        const char* metalInpName = (surfCat == "UsdPreviewSurface")
+                                       ? "metallic"
+                                       : ((surfCat == "standard_surface") ? "metalness" : "base_metalness");
+        const char* roughInpName = (surfCat == "UsdPreviewSurface") ? "roughness" : "specular_roughness";
+        const char* normalInpName = (surfCat == "open_pbr_surface") ? "geometry_normal" : "normal";
+        const char* fuzzInpName = (surfCat == "standard_surface") ? "sheen" : "fuzz_weight";
+
         auto hasGraphInput = [&](const char* inputName) -> bool {
             mx::InputPtr inp = surfaceNode->getInput(inputName);
             return inp && (inp->hasNodeName() || inp->hasNodeGraphString());
         };
 
-        const bool bakeBaseColor = hasGraphInput("base_color");
-        const bool bakeMetal     = hasGraphInput("base_metalness");
-        const bool bakeRough     = hasGraphInput("specular_roughness");
-        const bool bakeNormal    = hasGraphInput("geometry_normal");
-        const bool bakeFuzz      = hasGraphInput("fuzz_weight");
+        const bool bakeBaseColor = hasGraphInput(baseColorInpName);
+        const bool bakeMetal     = hasGraphInput(metalInpName);
+        const bool bakeRough     = hasGraphInput(roughInpName);
+        const bool bakeNormal    = hasGraphInput(normalInpName);
+        const bool bakeFuzz      = hasGraphInput(fuzzInpName);
 
         if (!bakeBaseColor && !bakeMetal && !bakeRough && !bakeNormal && !bakeFuzz) {
             result.errorMessage = "Material '" + materialName + "' has no procedural graph inputs to bake";
@@ -2752,7 +3059,7 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     std::sin(phi) * std::sin(theta)) * 0.45f;
 
                 if (bakeBaseColor) {
-                    auto c = evalBakeInput(surfaceNode, "base_color",
+                    auto c = evalBakeInput(surfaceNode, baseColorInpName,
                                            BakeEvalValue{glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), 3},
                                            evalCtx, 0);
                     result.baseColorRgbaFloat[idx + 0] = std::max(c.v.r, 0.0f);
@@ -2761,7 +3068,7 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     result.baseColorRgbaFloat[idx + 3] = 1.0f;
                 }
                 if (bakeMetal) {
-                    auto m = evalBakeInput(surfaceNode, "base_metalness",
+                    auto m = evalBakeInput(surfaceNode, metalInpName,
                                            BakeEvalValue{glm::vec4(0.0f), 1},
                                            evalCtx, 0);
                     const uint8_t b = static_cast<uint8_t>(std::clamp(m.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -2771,7 +3078,7 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     result.metalnessRgba8[idx + 3] = 255u;
                 }
                 if (bakeRough) {
-                    auto r = evalBakeInput(surfaceNode, "specular_roughness",
+                    auto r = evalBakeInput(surfaceNode, roughInpName,
                                            BakeEvalValue{glm::vec4(0.3f), 1},
                                            evalCtx, 0);
                     const uint8_t b = static_cast<uint8_t>(std::clamp(r.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -2781,7 +3088,7 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     result.roughnessRgba8[idx + 3] = 255u;
                 }
                 if (bakeNormal) {
-                    auto n = evalBakeInput(surfaceNode, "geometry_normal",
+                    auto n = evalBakeInput(surfaceNode, normalInpName,
                                            BakeEvalValue{glm::vec4(0.5f, 0.5f, 1.0f, 1.0f), 3},
                                            evalCtx, 0);
                     result.normalRgba8[idx + 0] = static_cast<uint8_t>(std::clamp(n.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -2790,7 +3097,7 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     result.normalRgba8[idx + 3] = 255u;
                 }
                 if (bakeFuzz) {
-                    auto fz = evalBakeInput(surfaceNode, "fuzz_weight",
+                    auto fz = evalBakeInput(surfaceNode, fuzzInpName,
                                             BakeEvalValue{glm::vec4(0.0f), 1},
                                             evalCtx, 0);
                     fuzzAccum += std::clamp(fz.v.x, 0.0f, 1.0f);

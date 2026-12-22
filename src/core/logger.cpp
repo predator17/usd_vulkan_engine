@@ -50,7 +50,8 @@ bool Logger::isInitialized() {
     return s_logger != nullptr;
 }
 
-std::shared_ptr<spdlog::logger>& Logger::get() {
+std::shared_ptr<spdlog::logger> Logger::get() {
+    std::scoped_lock lock(s_loggerMutex);
     return s_logger;
 }
 

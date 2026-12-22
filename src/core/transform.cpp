@@ -88,23 +88,51 @@ Transform& Transform::operator=(Transform&& other) noexcept {
     return *this;
 }
 
+namespace {
+
+inline bool isFiniteVec3(const glm::vec3& v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+inline bool isFiniteQuat(const glm::quat& q) {
+    return std::isfinite(q.w) && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z);
+}
+
+} // namespace
+
 void Transform::setPosition(const glm::vec3& pos) {
+    if (!isFiniteVec3(pos)) {
+        return;
+    }
     m_position = pos;
     markDirty();
 }
 
 void Transform::setRotation(const glm::quat& rot) {
+    if (!isFiniteQuat(rot)) {
+        m_rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        markDirty();
+        return;
+    }
     const float len = glm::length(rot);
-    m_rotation = (len > 1e-6f) ? (rot / len) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    m_rotation = (std::isfinite(len) && len > 1e-6f)
+                     ? (rot / len)
+                     : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     markDirty();
 }
 
 void Transform::setScale(const glm::vec3& s) {
+    if (!isFiniteVec3(s)) {
+        return;
+    }
     m_scale = s;
     markDirty();
 }
 
 void Transform::setScale(float s) {
+    if (!std::isfinite(s)) {
+        return;
+    }
     m_scale = glm::vec3(s);
     markDirty();
 }
@@ -118,41 +146,68 @@ glm::mat4 Transform::getLocalMatrix() const {
 }
 
 glm::mat4 Transform::getWorldMatrix() const {
-    if (m_dirty) {
-        if (m_parent) {
-            m_worldMatrix = m_parent->getWorldMatrix() * getLocalMatrix();
-        } else {
-            m_worldMatrix = getLocalMatrix();
+    {
+        std::scoped_lock lock(m_cacheMutex);
+        if (!m_dirty) {
+            return m_worldMatrix;
         }
-        m_dirty = false;
     }
+
+    // Compute parent world matrix outside child's mutex to prevent hierarchical lock inversion
+    const glm::mat4 computed = m_parent
+                                   ? (m_parent->getWorldMatrix() * getLocalMatrix())
+                                   : getLocalMatrix();
+
+    std::scoped_lock lock(m_cacheMutex);
+    m_worldMatrix = computed;
+    m_dirty = false;
     return m_worldMatrix;
 }
 
 void Transform::translate(const glm::vec3& delta) {
+    if (!isFiniteVec3(delta)) {
+        return;
+    }
     m_position += delta;
     markDirty();
 }
 
 void Transform::rotate(const glm::quat& delta) {
-    const float len = glm::length(delta);
-    if (len <= 1e-6f) {
+    if (!isFiniteQuat(delta)) {
         return;
     }
-    m_rotation = glm::normalize(m_rotation * (delta / len));
-    markDirty();
+    const float len = glm::length(delta);
+    if (!std::isfinite(len) || len <= 1e-6f) {
+        return;
+    }
+    const glm::quat next = m_rotation * (delta / len);
+    const float nextLen = glm::length(next);
+    if (std::isfinite(nextLen) && nextLen > 1e-6f) {
+        m_rotation = next / nextLen;
+        markDirty();
+    }
 }
 
 void Transform::rotate(float angle, const glm::vec3& axis) {
-    const float axisLen = glm::length(axis);
-    if (axisLen <= 1e-6f) {
+    if (!std::isfinite(angle) || !isFiniteVec3(axis)) {
         return;
     }
-    m_rotation = glm::normalize(m_rotation * glm::angleAxis(angle, axis / axisLen));
-    markDirty();
+    const float axisLen = glm::length(axis);
+    if (!std::isfinite(axisLen) || axisLen <= 1e-6f) {
+        return;
+    }
+    const glm::quat next = m_rotation * glm::angleAxis(angle, axis / axisLen);
+    const float nextLen = glm::length(next);
+    if (std::isfinite(nextLen) && nextLen > 1e-6f) {
+        m_rotation = next / nextLen;
+        markDirty();
+    }
 }
 
 void Transform::scale(const glm::vec3& factor) {
+    if (!isFiniteVec3(factor)) {
+        return;
+    }
     m_scale *= factor;
     markDirty();
 }
@@ -218,8 +273,16 @@ void Transform::removeChild(Transform* child) {
     }
 }
 
+bool Transform::isDirty() const {
+    std::scoped_lock lock(m_cacheMutex);
+    return m_dirty;
+}
+
 void Transform::markDirty() {
-    m_dirty = true;
+    {
+        std::scoped_lock lock(m_cacheMutex);
+        m_dirty = true;
+    }
     for (auto* child : m_children) {
         if (child) {
             child->markDirty();

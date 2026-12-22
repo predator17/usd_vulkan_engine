@@ -89,4 +89,30 @@ private:
     std::optional<MaterialCompiledArtifact> m_gbufferArtifact;
 };
 
+/**
+ * @brief Fast cached CPU sampling of a representative dielectric IOR from an IOR texture
+ *        (supports single files and `<UDIM>` patterns in `.exr`, `.dds` BC4, `.png`/`.jpg`).
+ *
+ * Filters non-finite padding texels (NaN/Inf) and takes the median dielectric IOR in `[1.01, 2.5]`
+ * when present (falling back to clamped valid texels or `fallbackIor`), so textured `ior` maps
+ * (e.g. ALab workbench/wall/chalkboard `1.35`, plaster `1.45`, glass `1.49`) eliminate excessive
+ * `1.5` Fresnel without requiring an extra bindless texture slot.
+ */
+float sampleRepresentativeDielectricIor(const std::string& iorTexturePath,
+                                        float fallbackIor = 1.5f);
+
+/**
+ * @brief Fast cached CPU inspection of paired opacity + roughness textures (`.dds` BC4 or `.exr`,
+ *        including `<UDIM>` tiles) to distinguish matte/satin backlit translucent panels
+ *        (e.g. corrugated skylights: `opacity` in `[0.50, 0.985]` and `roughness >= 0.30`) from
+ *        smooth closed refractive glass (`opacity < 0.45` and `roughness < 0.25`).
+ *
+ * Returns true if valid texture statistics were inspected and updates `inOutThinWalled` /
+ * `inOutBacklitTranslucent` accordingly.
+ */
+bool refineTranslucentClassificationFromTextures(const std::string& opacityTexturePath,
+                                                 const std::string& roughnessTexturePath,
+                                                 bool& inOutThinWalled,
+                                                 bool& inOutBacklitTranslucent);
+
 } // namespace usd_vk

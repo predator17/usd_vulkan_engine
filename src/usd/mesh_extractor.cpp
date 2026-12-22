@@ -140,6 +140,167 @@ struct PrimvarData {
     }
 };
 
+inline bool isFiniteVec3(const glm::vec3& v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+inline glm::vec3 sanitizeVec3(const glm::vec3& v, const glm::vec3& fallback) {
+    return isFiniteVec3(v) ? v : fallback;
+}
+
+inline glm::vec2 sanitizeVec2(const glm::vec2& v, const glm::vec2& fallback = glm::vec2(0.0f)) {
+    return (std::isfinite(v.x) && std::isfinite(v.y)) ? v : fallback;
+}
+
+// 2D ear-clipping triangulation for arbitrary (possibly concave) n-gons (count > 4)
+// projected onto the polygon's Newell plane; falls back cleanly to fan triangulation if degenerate.
+void triangulatePolygonIndices(const std::vector<glm::vec3>& vertices,
+                               const std::vector<uint32_t>& polyVerts,
+                               bool isLeftHanded,
+                               std::vector<uint32_t>& outIndices) {
+    const size_t n = polyVerts.size();
+    if (n < 3) {
+        return;
+    }
+
+    auto emitTri = [&](uint32_t a, uint32_t b, uint32_t c) {
+        if (isLeftHanded) {
+            outIndices.push_back(a);
+            outIndices.push_back(c);
+            outIndices.push_back(b);
+        } else {
+            outIndices.push_back(a);
+            outIndices.push_back(b);
+            outIndices.push_back(c);
+        }
+    };
+
+    if (n <= 4) {
+        const uint32_t v0 = polyVerts[0];
+        for (size_t k = 1; k + 1 < n; ++k) {
+            emitTri(v0, polyVerts[k], polyVerts[k + 1]);
+        }
+        return;
+    }
+
+    // Compute Newell polygon normal to build a stable 2D projection basis
+    glm::vec3 polyNormal(0.0f);
+    for (size_t i = 0; i < n; ++i) {
+        const glm::vec3& curr = vertices[polyVerts[i]];
+        const glm::vec3& next = vertices[polyVerts[(i + 1) % n]];
+        polyNormal.x += (curr.y - next.y) * (curr.z + next.z);
+        polyNormal.y += (curr.z - next.z) * (curr.x + next.x);
+        polyNormal.z += (curr.x - next.x) * (curr.y + next.y);
+    }
+    const float nLen = glm::length(polyNormal);
+    if (!std::isfinite(nLen) || nLen <= 1e-8f) {
+        const uint32_t v0 = polyVerts[0];
+        for (size_t k = 1; k + 1 < n; ++k) {
+            emitTri(v0, polyVerts[k], polyVerts[k + 1]);
+        }
+        return;
+    }
+    polyNormal /= nLen;
+    const glm::vec3 refAxis = (std::abs(polyNormal.y) < 0.9f)
+                                  ? glm::vec3(0.0f, 1.0f, 0.0f)
+                                  : glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 axisU = glm::normalize(glm::cross(refAxis, polyNormal));
+    const glm::vec3 axisV = glm::cross(polyNormal, axisU);
+
+    std::vector<glm::vec2> pts2D(n);
+    for (size_t i = 0; i < n; ++i) {
+        const glm::vec3& p = vertices[polyVerts[i]];
+        pts2D[i] = glm::vec2(glm::dot(p, axisU), glm::dot(p, axisV));
+    }
+
+    auto cross2D = [](const glm::vec2& a, const glm::vec2& b, const glm::vec2& c) {
+        return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    };
+
+    // Determine 2D winding sign (positive = CCW)
+    float signedArea2 = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+        const glm::vec2& a = pts2D[i];
+        const glm::vec2& b = pts2D[(i + 1) % n];
+        signedArea2 += a.x * b.y - b.x * a.y;
+    }
+    const float windingSign = (signedArea2 >= 0.0f) ? 1.0f : -1.0f;
+
+    std::vector<size_t> rem(n);
+    for (size_t i = 0; i < n; ++i) {
+        rem[i] = i;
+    }
+
+    auto pointInTri2D = [&](const glm::vec2& p, const glm::vec2& a, const glm::vec2& b, const glm::vec2& c) {
+        const float c1 = cross2D(a, b, p) * windingSign;
+        const float c2 = cross2D(b, c, p) * windingSign;
+        const float c3 = cross2D(c, a, p) * windingSign;
+        return (c1 >= -1e-6f) && (c2 >= -1e-6f) && (c3 >= -1e-6f);
+    };
+
+    std::vector<uint32_t> clipped;
+    clipped.reserve((n - 2) * 3u);
+
+    size_t guard = n * n;
+    while (rem.size() > 3 && guard-- > 0) {
+        bool earFound = false;
+        const size_t m = rem.size();
+        for (size_t i = 0; i < m; ++i) {
+            const size_t iPrev = rem[(i + m - 1) % m];
+            const size_t iCurr = rem[i];
+            const size_t iNext = rem[(i + 1) % m];
+
+            const glm::vec2& a = pts2D[iPrev];
+            const glm::vec2& b = pts2D[iCurr];
+            const glm::vec2& c = pts2D[iNext];
+
+            if (cross2D(a, b, c) * windingSign <= 1e-7f) {
+                continue; // Reflex or collinear
+            }
+
+            bool containsOther = false;
+            for (size_t j = 0; j < m; ++j) {
+                const size_t idx = rem[j];
+                if (idx == iPrev || idx == iCurr || idx == iNext) {
+                    continue;
+                }
+                if (pointInTri2D(pts2D[idx], a, b, c)) {
+                    containsOther = true;
+                    break;
+                }
+            }
+            if (containsOther) {
+                continue;
+            }
+
+            clipped.push_back(polyVerts[iPrev]);
+            clipped.push_back(polyVerts[iCurr]);
+            clipped.push_back(polyVerts[iNext]);
+            rem.erase(rem.begin() + static_cast<std::ptrdiff_t>(i));
+            earFound = true;
+            break;
+        }
+        if (!earFound) {
+            break;
+        }
+    }
+
+    if (rem.size() == 3) {
+        clipped.push_back(polyVerts[rem[0]]);
+        clipped.push_back(polyVerts[rem[1]]);
+        clipped.push_back(polyVerts[rem[2]]);
+        for (size_t t = 0; t + 2 < clipped.size(); t += 3) {
+            emitTri(clipped[t], clipped[t + 1], clipped[t + 2]);
+        }
+    } else {
+        // Fallback to fan triangulation for self-intersecting / degenerate n-gons
+        const uint32_t v0 = polyVerts[0];
+        for (size_t k = 1; k + 1 < n; ++k) {
+            emitTri(v0, polyVerts[k], polyVerts[k + 1]);
+        }
+    }
+}
+
 bool readFloatPrimvar(const pxr::UsdGeomPrimvar& pv,
                       pxr::UsdTimeCode timeCode,
                       PrimvarData<float>& out) {
@@ -148,22 +309,36 @@ bool readFloatPrimvar(const pxr::UsdGeomPrimvar& pv,
     }
 
     pxr::VtFloatArray arr;
-    if (!pv.Get(&arr, timeCode) || arr.empty()) {
-        return false;
-    }
-
-    out.values.assign(arr.begin(), arr.end());
-    out.interp = parseInterpolation(pv.GetInterpolation());
-
-    if (pv.IsIndexed()) {
-        pxr::VtIntArray idxArr;
-        if (pv.GetIndices(&idxArr, timeCode) && !idxArr.empty()) {
-            out.indices.assign(idxArr.begin(), idxArr.end());
-            out.indexed = true;
+    if (pv.Get(&arr, timeCode) && !arr.empty()) {
+        out.values.assign(arr.begin(), arr.end());
+        out.interp = parseInterpolation(pv.GetInterpolation());
+        if (pv.IsIndexed()) {
+            pxr::VtIntArray idxArr;
+            if (pv.GetIndices(&idxArr, timeCode) && !idxArr.empty()) {
+                out.indices.assign(idxArr.begin(), idxArr.end());
+                out.indexed = true;
+            }
         }
+        return true;
     }
 
-    return true;
+    // Scalar constant primvar fallback (float / double)
+    float scalarF = 0.0f;
+    if (pv.Get(&scalarF, timeCode)) {
+        out.values = {scalarF};
+        out.interp = InterpMode::Constant;
+        out.indexed = false;
+        return true;
+    }
+    double scalarD = 0.0;
+    if (pv.Get(&scalarD, timeCode)) {
+        out.values = {static_cast<float>(scalarD)};
+        out.interp = InterpMode::Constant;
+        out.indexed = false;
+        return true;
+    }
+
+    return false;
 }
 
 bool readVec3Primvar(const pxr::UsdGeomPrimvar& pv,
@@ -174,25 +349,41 @@ bool readVec3Primvar(const pxr::UsdGeomPrimvar& pv,
     }
 
     pxr::VtVec3fArray arr;
-    if (!pv.Get(&arr, timeCode) || arr.empty()) {
-        return false;
-    }
-
-    out.values.resize(arr.size());
-    for (size_t i = 0; i < arr.size(); ++i) {
-        out.values[i] = glm::vec3(arr[i][0], arr[i][1], arr[i][2]);
-    }
-    out.interp = parseInterpolation(pv.GetInterpolation());
-
-    if (pv.IsIndexed()) {
-        pxr::VtIntArray idxArr;
-        if (pv.GetIndices(&idxArr, timeCode) && !idxArr.empty()) {
-            out.indices.assign(idxArr.begin(), idxArr.end());
-            out.indexed = true;
+    if (pv.Get(&arr, timeCode) && !arr.empty()) {
+        out.values.resize(arr.size());
+        for (size_t i = 0; i < arr.size(); ++i) {
+            out.values[i] = glm::vec3(arr[i][0], arr[i][1], arr[i][2]);
         }
+        out.interp = parseInterpolation(pv.GetInterpolation());
+        if (pv.IsIndexed()) {
+            pxr::VtIntArray idxArr;
+            if (pv.GetIndices(&idxArr, timeCode) && !idxArr.empty()) {
+                out.indices.assign(idxArr.begin(), idxArr.end());
+                out.indexed = true;
+            }
+        }
+        return true;
     }
 
-    return true;
+    // Scalar constant primvar fallback (GfVec3f / GfVec3d)
+    pxr::GfVec3f scalarV3f(0.0f);
+    if (pv.Get(&scalarV3f, timeCode)) {
+        out.values = {glm::vec3(scalarV3f[0], scalarV3f[1], scalarV3f[2])};
+        out.interp = InterpMode::Constant;
+        out.indexed = false;
+        return true;
+    }
+    pxr::GfVec3d scalarV3d(0.0);
+    if (pv.Get(&scalarV3d, timeCode)) {
+        out.values = {glm::vec3(static_cast<float>(scalarV3d[0]),
+                                static_cast<float>(scalarV3d[1]),
+                                static_cast<float>(scalarV3d[2]))};
+        out.interp = InterpMode::Constant;
+        out.indexed = false;
+        return true;
+    }
+
+    return false;
 }
 
 bool readVec2Primvar(const pxr::UsdGeomPrimvar& pv,
@@ -203,25 +394,40 @@ bool readVec2Primvar(const pxr::UsdGeomPrimvar& pv,
     }
 
     pxr::VtVec2fArray arr;
-    if (!pv.Get(&arr, timeCode) || arr.empty()) {
-        return false;
-    }
-
-    out.values.resize(arr.size());
-    for (size_t i = 0; i < arr.size(); ++i) {
-        out.values[i] = glm::vec2(arr[i][0], arr[i][1]);
-    }
-    out.interp = parseInterpolation(pv.GetInterpolation());
-
-    if (pv.IsIndexed()) {
-        pxr::VtIntArray idxArr;
-        if (pv.GetIndices(&idxArr, timeCode) && !idxArr.empty()) {
-            out.indices.assign(idxArr.begin(), idxArr.end());
-            out.indexed = true;
+    if (pv.Get(&arr, timeCode) && !arr.empty()) {
+        out.values.resize(arr.size());
+        for (size_t i = 0; i < arr.size(); ++i) {
+            out.values[i] = glm::vec2(arr[i][0], arr[i][1]);
         }
+        out.interp = parseInterpolation(pv.GetInterpolation());
+        if (pv.IsIndexed()) {
+            pxr::VtIntArray idxArr;
+            if (pv.GetIndices(&idxArr, timeCode) && !idxArr.empty()) {
+                out.indices.assign(idxArr.begin(), idxArr.end());
+                out.indexed = true;
+            }
+        }
+        return true;
     }
 
-    return true;
+    // Scalar constant primvar fallback (GfVec2f / GfVec2d)
+    pxr::GfVec2f scalarV2f(0.0f);
+    if (pv.Get(&scalarV2f, timeCode)) {
+        out.values = {glm::vec2(scalarV2f[0], scalarV2f[1])};
+        out.interp = InterpMode::Constant;
+        out.indexed = false;
+        return true;
+    }
+    pxr::GfVec2d scalarV2d(0.0);
+    if (pv.Get(&scalarV2d, timeCode)) {
+        out.values = {glm::vec2(static_cast<float>(scalarV2d[0]),
+                                static_cast<float>(scalarV2d[1]))};
+        out.interp = InterpMode::Constant;
+        out.indexed = false;
+        return true;
+    }
+
+    return false;
 }
 
 uint32_t floatBitsNormalizedZero(float v) {
@@ -422,8 +628,19 @@ bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh,
         meshMaterialPath = std::move(matPath);
     }
 
-    // Collect UsdGeomSubset face bindings (familyName = "materialBind")
+    // Collect UsdGeomSubset face bindings (familyName = "materialBind") & UsdGeomMesh holeIndices
     const size_t numFaces = faceVertexCounts.size();
+    std::vector<uint8_t> isHoleFace(numFaces, 0u);
+    {
+        pxr::VtIntArray holeIndices;
+        if (usdMesh.GetHoleIndicesAttr().Get(&holeIndices, timeCode)) {
+            for (int hIdx : holeIndices) {
+                if (hIdx >= 0 && static_cast<size_t>(hIdx) < numFaces) {
+                    isHoleFace[static_cast<size_t>(hIdx)] = 1u;
+                }
+            }
+        }
+    }
     std::vector<int32_t> faceToBucket(numFaces, -1);
     std::vector<SubsetBucket> buckets;
 
@@ -496,33 +713,43 @@ bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh,
         const size_t ptCount = points.size();
         vertices.resize(ptCount);
         originalPointIndices.resize(ptCount);
+        std::vector<uint8_t> pointFinite(ptCount, 1u);
         for (size_t i = 0; i < ptCount; ++i) {
-            vertices[i] = glm::vec3(points[i][0], points[i][1], points[i][2]);
+            const glm::vec3 p(points[i][0], points[i][1], points[i][2]);
+            if (isFiniteVec3(p)) {
+                vertices[i] = p;
+            } else {
+                vertices[i] = glm::vec3(0.0f);
+                pointFinite[i] = 0u;
+            }
             originalPointIndices[i] = static_cast<uint32_t>(i);
         }
 
         if (hasNormals) {
             normals.resize(ptCount);
             for (size_t i = 0; i < ptCount; ++i) {
-                normals[i] = normalsData.sample(0, 0, i, glm::vec3(0.0f, 1.0f, 0.0f));
+                normals[i] = sanitizeVec3(normalsData.sample(0, 0, i, glm::vec3(0.0f, 1.0f, 0.0f)),
+                                          glm::vec3(0.0f, 1.0f, 0.0f));
             }
         }
 
         uvs.resize(ptCount, glm::vec2(0.0f));
         if (hasUVs) {
             for (size_t i = 0; i < ptCount; ++i) {
-                uvs[i] = uvsData.sample(0, 0, i, glm::vec2(0.0f));
+                uvs[i] = sanitizeVec2(uvsData.sample(0, 0, i, glm::vec2(0.0f)));
             }
         }
 
         if (hasColors) {
             colors.resize(ptCount);
             for (size_t i = 0; i < ptCount; ++i) {
-                colors[i] = colorsData.sample(0, 0, i, glm::vec3(1.0f));
+                colors[i] = sanitizeVec3(colorsData.sample(0, 0, i, glm::vec3(1.0f)),
+                                         glm::vec3(1.0f));
             }
         }
 
-        // Fan-triangulate faces into their assigned subset buckets
+        // Triangulate non-hole faces into their assigned subset buckets
+        std::vector<uint32_t> polyVerts;
         size_t fvCursor = 0;
         for (size_t f = 0; f < numFaces; ++f) {
             const int count = faceVertexCounts[f];
@@ -530,29 +757,27 @@ bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh,
                 fvCursor += (count > 0) ? static_cast<size_t>(count) : 0;
                 continue;
             }
+            if (isHoleFace[f]) {
+                fvCursor += static_cast<size_t>(count);
+                continue;
+            }
 
-            const int32_t bIdx = (faceToBucket[f] >= 0) ? faceToBucket[f] : defaultBucketIdx;
-            auto& bucketIndices = buckets[static_cast<size_t>(bIdx)].indices;
+            polyVerts.clear();
+            polyVerts.reserve(static_cast<size_t>(count));
+            bool faceValid = true;
+            for (int c = 0; c < count; ++c) {
+                const int rawIdx = faceVertexIndices[fvCursor + static_cast<size_t>(c)];
+                if (rawIdx < 0 || static_cast<size_t>(rawIdx) >= ptCount || !pointFinite[static_cast<size_t>(rawIdx)]) {
+                    faceValid = false;
+                    break;
+                }
+                polyVerts.push_back(static_cast<uint32_t>(rawIdx));
+            }
 
-            const int idx0 = faceVertexIndices[fvCursor];
-            for (int k = 1; k + 1 < count; ++k) {
-                const int idx1 = faceVertexIndices[fvCursor + static_cast<size_t>(k)];
-                const int idx2 = faceVertexIndices[fvCursor + static_cast<size_t>(k + 1)];
-                if (idx0 < 0 || idx1 < 0 || idx2 < 0 ||
-                    static_cast<size_t>(idx0) >= ptCount ||
-                    static_cast<size_t>(idx1) >= ptCount ||
-                    static_cast<size_t>(idx2) >= ptCount) {
-                    continue;
-                }
-                if (isLeftHanded) {
-                    bucketIndices.push_back(static_cast<uint32_t>(idx0));
-                    bucketIndices.push_back(static_cast<uint32_t>(idx2));
-                    bucketIndices.push_back(static_cast<uint32_t>(idx1));
-                } else {
-                    bucketIndices.push_back(static_cast<uint32_t>(idx0));
-                    bucketIndices.push_back(static_cast<uint32_t>(idx1));
-                    bucketIndices.push_back(static_cast<uint32_t>(idx2));
-                }
+            if (faceValid) {
+                const int32_t bIdx = (faceToBucket[f] >= 0) ? faceToBucket[f] : defaultBucketIdx;
+                triangulatePolygonIndices(vertices, polyVerts, isLeftHanded,
+                                          buckets[static_cast<size_t>(bIdx)].indices);
             }
 
             fvCursor += static_cast<size_t>(count);
@@ -572,28 +797,48 @@ bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh,
                 fvCursor += (count > 0) ? static_cast<size_t>(count) : 0;
                 continue;
             }
+            if (isHoleFace[f]) {
+                fvCursor += static_cast<size_t>(count);
+                continue;
+            }
 
-            faceCornerVerts.clear();
-            faceCornerVerts.reserve(static_cast<size_t>(count));
-
+            // Pre-validate all face vertex indices & finiteness BEFORE inserting any split vertices
+            // so malformed faces never leave orphaned vertices in the vertex buffer.
             bool faceValid = true;
             for (int c = 0; c < count; ++c) {
-                const size_t fvIdx = fvCursor + static_cast<size_t>(c);
-                const int rawPtIdx = faceVertexIndices[fvIdx];
+                const int rawPtIdx = faceVertexIndices[fvCursor + static_cast<size_t>(c)];
                 if (rawPtIdx < 0 || static_cast<size_t>(rawPtIdx) >= ptCount) {
                     faceValid = false;
                     break;
                 }
+                const pxr::GfVec3f& p = points[static_cast<size_t>(rawPtIdx)];
+                if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) {
+                    faceValid = false;
+                    break;
+                }
+            }
+            if (!faceValid) {
+                fvCursor += static_cast<size_t>(count);
+                continue;
+            }
 
-                const uint32_t ptIdx = static_cast<uint32_t>(rawPtIdx);
+            faceCornerVerts.clear();
+            faceCornerVerts.reserve(static_cast<size_t>(count));
+
+            for (int c = 0; c < count; ++c) {
+                const size_t fvIdx = fvCursor + static_cast<size_t>(c);
+                const uint32_t ptIdx = static_cast<uint32_t>(faceVertexIndices[fvIdx]);
+
                 const glm::vec3 nVal = hasNormals
-                                           ? normalsData.sample(f, fvIdx, ptIdx, glm::vec3(0.0f, 1.0f, 0.0f))
+                                           ? sanitizeVec3(normalsData.sample(f, fvIdx, ptIdx, glm::vec3(0.0f, 1.0f, 0.0f)),
+                                                          glm::vec3(0.0f, 1.0f, 0.0f))
                                            : glm::vec3(0.0f);
                 const glm::vec2 uvVal = hasUVs
-                                            ? uvsData.sample(f, fvIdx, ptIdx, glm::vec2(0.0f))
+                                            ? sanitizeVec2(uvsData.sample(f, fvIdx, ptIdx, glm::vec2(0.0f)))
                                             : glm::vec2(0.0f);
                 const glm::vec3 colVal = hasColors
-                                             ? colorsData.sample(f, fvIdx, ptIdx, glm::vec3(1.0f))
+                                             ? sanitizeVec3(colorsData.sample(f, fvIdx, ptIdx, glm::vec3(1.0f)),
+                                                            glm::vec3(1.0f))
                                              : glm::vec3(1.0f);
 
                 SplitVertexKey key{};
@@ -629,25 +874,9 @@ bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh,
                 faceCornerVerts.push_back(it->second);
             }
 
-            if (faceValid) {
-                const int32_t bIdx = (faceToBucket[f] >= 0) ? faceToBucket[f] : defaultBucketIdx;
-                auto& bucketIndices = buckets[static_cast<size_t>(bIdx)].indices;
-
-                const uint32_t v0 = faceCornerVerts[0];
-                for (size_t k = 1; k + 1 < faceCornerVerts.size(); ++k) {
-                    const uint32_t v1 = faceCornerVerts[k];
-                    const uint32_t v2 = faceCornerVerts[k + 1];
-                    if (isLeftHanded) {
-                        bucketIndices.push_back(v0);
-                        bucketIndices.push_back(v2);
-                        bucketIndices.push_back(v1);
-                    } else {
-                        bucketIndices.push_back(v0);
-                        bucketIndices.push_back(v1);
-                        bucketIndices.push_back(v2);
-                    }
-                }
-            }
+            const int32_t bIdx = (faceToBucket[f] >= 0) ? faceToBucket[f] : defaultBucketIdx;
+            triangulatePolygonIndices(vertices, faceCornerVerts, isLeftHanded,
+                                      buckets[static_cast<size_t>(bIdx)].indices);
 
             fvCursor += static_cast<size_t>(count);
         }
@@ -1792,10 +2021,6 @@ bool MeshExtractor::extractPoints(const pxr::UsdGeomPoints& usdPoints,
         return false;
     }
 
-    // Optional point IDs (validated gracefully if authored)
-    pxr::VtInt64Array ids;
-    usdPoints.GetIdsAttr().Get(&ids, timeCode);
-
     const pxr::UsdGeomPrimvarsAPI primvarsAPI(usdPoints);
 
     // Widths: primvars:widths has precedence over widths attribute
@@ -1900,18 +2125,26 @@ bool MeshExtractor::extractPoints(const pxr::UsdGeomPoints& usdPoints,
     for (size_t i = 0; i < ptCount; ++i) {
         const pxr::GfVec3f& gp = points[i];
         const glm::vec3 center(gp[0], gp[1], gp[2]);
+        if (!isFiniteVec3(center)) {
+            continue;
+        }
 
-        const float width = widthsData.isValid()
-                                ? widthsData.sample(0, i, i, kDefaultPointWidth)
-                                : kDefaultPointWidth;
+        const float rawWidth = widthsData.isValid()
+                                   ? widthsData.sample(0, i, i, kDefaultPointWidth)
+                                   : kDefaultPointWidth;
+        const float width = std::isfinite(rawWidth) ? rawWidth : kDefaultPointWidth;
         const float radius = std::max(width * 0.5f, 1e-4f);
 
         const glm::mat3 basisRot = hasNormals
-                                       ? buildRotationFromYToNormal(normalsData.sample(0, i, i, glm::vec3(0.0f, 1.0f, 0.0f)))
+                                       ? buildRotationFromYToNormal(sanitizeVec3(
+                                             normalsData.sample(0, i, i, glm::vec3(0.0f, 1.0f, 0.0f)),
+                                             glm::vec3(0.0f, 1.0f, 0.0f)))
                                        : glm::mat3(1.0f);
 
         const glm::vec3 ptColor = hasColors
-                                      ? glm::max(colorsData.sample(0, i, i, glm::vec3(1.0f)), glm::vec3(0.0f))
+                                      ? glm::max(sanitizeVec3(colorsData.sample(0, i, i, glm::vec3(1.0f)),
+                                                              glm::vec3(1.0f)),
+                                                 glm::vec3(0.0f))
                                       : glm::vec3(1.0f);
 
         const uint32_t baseVert = static_cast<uint32_t>(vertices.size());

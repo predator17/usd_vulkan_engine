@@ -3,9 +3,12 @@
 #include "core/logger.hpp"
 
 #include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec4d.h>
+#include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/payload.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/reference.h>
 #include <pxr/usd/usd/attribute.h>
@@ -19,7 +22,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace usd_vk {
@@ -376,6 +385,267 @@ bool readColor3Input(const pxr::UsdShadeShader& shader,
     return readColor3FromAttr(input.GetAttr(), timeCode, outValue);
 }
 
+bool readVec4FromAttr(const pxr::UsdAttribute& attr,
+                      pxr::UsdTimeCode timeCode,
+                      float defaultW,
+                      glm::vec4& outValue) {
+    if (!attr.IsValid()) {
+        return false;
+    }
+    auto sanitize = [](const glm::vec4& v, const glm::vec4& fb) {
+        return glm::vec4(
+            std::isfinite(v.x) ? v.x : fb.x,
+            std::isfinite(v.y) ? v.y : fb.y,
+            std::isfinite(v.z) ? v.z : fb.z,
+            std::isfinite(v.w) ? v.w : fb.w);
+    };
+    const glm::vec4 fallback(defaultW, defaultW, defaultW, defaultW);
+
+    pxr::GfVec4f v4f(0.0f);
+    if (attr.Get(&v4f, timeCode)) {
+        outValue = sanitize(glm::vec4(v4f[0], v4f[1], v4f[2], v4f[3]), fallback);
+        return true;
+    }
+    pxr::GfVec4d v4d(0.0);
+    if (attr.Get(&v4d, timeCode)) {
+        outValue = sanitize(glm::vec4(static_cast<float>(v4d[0]),
+                                      static_cast<float>(v4d[1]),
+                                      static_cast<float>(v4d[2]),
+                                      static_cast<float>(v4d[3])),
+                            fallback);
+        return true;
+    }
+    pxr::GfVec3f v3f(0.0f);
+    if (attr.Get(&v3f, timeCode)) {
+        outValue = sanitize(glm::vec4(v3f[0], v3f[1], v3f[2], defaultW), fallback);
+        return true;
+    }
+    float fVal = 0.0f;
+    if (attr.Get(&fVal, timeCode) && std::isfinite(fVal)) {
+        outValue = glm::vec4(fVal, fVal, fVal, fVal);
+        return true;
+    }
+    return false;
+}
+
+bool readVec4Input(const pxr::UsdShadeShader& shader,
+                   const char* inputName,
+                   pxr::UsdTimeCode timeCode,
+                   float defaultW,
+                   glm::vec4& outValue) {
+    const pxr::UsdShadeInput input = shader.GetInput(pxr::TfToken(inputName));
+    if (!input || !input.GetAttr().IsValid()) {
+        return false;
+    }
+
+    if (input.HasConnectedSource()) {
+        const pxr::UsdShadeAttributeVector attrs = input.GetValueProducingAttributes();
+        for (const pxr::UsdAttribute& attr : attrs) {
+            if (attr.IsValid() && !attr.GetPrim().IsA<pxr::UsdShadeShader>()) {
+                if (readVec4FromAttr(attr, timeCode, defaultW, outValue)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    return readVec4FromAttr(input.GetAttr(), timeCode, defaultW, outValue);
+}
+
+// Fast zero-dependency BC4 DDS interior-block inspector for ALab textured opacity/roughness
+// maps so MaterialExtractor distinguishes matte backlit translucent panels (e.g. roof skylights)
+// from closed solid smooth refractive glass (e.g. chemistry flasks/beakers) right at extraction time.
+bool inspectBc4DdsOpacityRoughness(const std::string& opacityPattern,
+                                   const std::string& roughnessPattern,
+                                   bool& outThinWalled,
+                                   bool& outBacklitTranslucent) {
+    if (opacityPattern.empty() || roughnessPattern.empty() ||
+        !endsWithIgnoreCase(opacityPattern, ".dds") ||
+        !endsWithIgnoreCase(roughnessPattern, ".dds")) {
+        return false;
+    }
+
+    struct Bc4CacheEntry {
+        bool valid = false;
+        bool thinWalled = false;
+        bool backlitTranslucent = false;
+    };
+    const std::string cacheKey = opacityPattern + "|" + roughnessPattern;
+    static std::mutex s_bc4CacheMutex;
+    static std::unordered_map<std::string, Bc4CacheEntry> s_bc4Cache;
+    {
+        std::scoped_lock lock(s_bc4CacheMutex);
+        if (auto it = s_bc4Cache.find(cacheKey); it != s_bc4Cache.end()) {
+            if (!it->second.valid) {
+                return false;
+            }
+            outThinWalled = it->second.thinWalled;
+            outBacklitTranslucent = it->second.backlitTranslucent;
+            return true;
+        }
+    }
+
+    auto resolveDdsTiles = [](const std::string& pat) -> std::map<uint32_t, std::filesystem::path> {
+        std::map<uint32_t, std::filesystem::path> tiles;
+        const std::string low = toLowerAscii(pat);
+        if (low.find("<udim>") == std::string::npos) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(pat, ec) && !ec) {
+                tiles.emplace(1001u, std::filesystem::path(pat));
+            }
+            return tiles;
+        }
+        const std::filesystem::path fullP(pat);
+        const std::filesystem::path parent = fullP.parent_path();
+        const std::string fnamePat = fullP.filename().string();
+        const size_t tokPos = toLowerAscii(fnamePat).find("<udim>");
+        if (tokPos == std::string::npos || parent.empty()) {
+            return tiles;
+        }
+        const std::string prefix = fnamePat.substr(0, tokPos);
+        const std::string suffix = fnamePat.substr(tokPos + 6);
+        std::error_code ec;
+        if (!std::filesystem::is_directory(parent, ec) || ec) {
+            return tiles;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
+            if (ec || !entry.is_regular_file()) {
+                continue;
+            }
+            const std::string fn = entry.path().filename().string();
+            if (fn.size() != prefix.size() + 4u + suffix.size()) {
+                continue;
+            }
+            if (fn.compare(0, prefix.size(), prefix) != 0 ||
+                fn.compare(prefix.size() + 4u, suffix.size(), suffix) != 0) {
+                continue;
+            }
+            const std::string digits = fn.substr(prefix.size(), 4u);
+            if (!std::isdigit(static_cast<unsigned char>(digits[0])) ||
+                !std::isdigit(static_cast<unsigned char>(digits[1])) ||
+                !std::isdigit(static_cast<unsigned char>(digits[2])) ||
+                !std::isdigit(static_cast<unsigned char>(digits[3]))) {
+                continue;
+            }
+            const uint32_t tid = static_cast<uint32_t>(std::stoul(digits));
+            if (tid >= 1001u && tid <= 1999u) {
+                tiles.emplace(tid, entry.path());
+            }
+        }
+        return tiles;
+    };
+
+    auto readBc4Interior = [](const std::filesystem::path& p, std::vector<float>& outVals) -> bool {
+        outVals.clear();
+        std::ifstream ifs(p, std::ios::binary);
+        if (!ifs.is_open()) {
+            return false;
+        }
+        uint8_t hdr[148]{};
+        ifs.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+        if (ifs.gcount() < 148 || std::memcmp(hdr, "DDS ", 4) != 0 || std::memcmp(hdr + 84, "DX10", 4) != 0) {
+            return false;
+        }
+        uint32_t h = 0, w = 0, dxgi = 0;
+        std::memcpy(&h, hdr + 12, sizeof(uint32_t));
+        std::memcpy(&w, hdr + 16, sizeof(uint32_t));
+        std::memcpy(&dxgi, hdr + 128, sizeof(uint32_t));
+        if (dxgi != 80u || w == 0u || h == 0u) {
+            return false;
+        }
+        const uint64_t bw = std::max<uint64_t>(1u, (static_cast<uint64_t>(w) + 3u) / 4u);
+        const uint64_t bh = std::max<uint64_t>(1u, (static_cast<uint64_t>(h) + 3u) / 4u);
+        const uint64_t totalBlocks = bw * bh;
+        const uint64_t mip0Bytes = totalBlocks * 8u;
+        if (mip0Bytes > 64ull * 1024ull * 1024ull) {
+            return false;
+        }
+        std::vector<uint8_t> mip0(static_cast<size_t>(mip0Bytes));
+        ifs.read(reinterpret_cast<char*>(mip0.data()), static_cast<std::streamsize>(mip0Bytes));
+        if (ifs.gcount() < static_cast<std::streamsize>(mip0Bytes)) {
+            return false;
+        }
+        constexpr uint64_t kGrid = 24u;
+        outVals.reserve(static_cast<size_t>(kGrid * kGrid));
+        for (uint64_t gy = 0; gy < kGrid; ++gy) {
+            const uint64_t by = std::min(bh - 1u, ((2u * gy + 1u) * bh) / (2u * kGrid));
+            for (uint64_t gx = 0; gx < kGrid; ++gx) {
+                const uint64_t bx = std::min(bw - 1u, ((2u * gx + 1u) * bw) / (2u * kGrid));
+                const uint64_t bi = by * bw + bx;
+                const uint8_t r0 = mip0[static_cast<size_t>(bi * 8u)];
+                const uint8_t r1 = mip0[static_cast<size_t>(bi * 8u + 1u)];
+                if (std::abs(static_cast<int>(r0) - static_cast<int>(r1)) > 24) {
+                    outVals.push_back(-1.0f);
+                } else {
+                    outVals.push_back(0.5f * static_cast<float>(static_cast<int>(r0) + static_cast<int>(r1)) / 255.0f);
+                }
+            }
+        }
+        return !outVals.empty();
+    };
+
+    const auto opTiles = resolveDdsTiles(opacityPattern);
+    const auto rgTiles = resolveDdsTiles(roughnessPattern);
+    size_t clearCount = 0u;
+    size_t backlitCount = 0u;
+    size_t pairs = 0u;
+    std::vector<float> opVals;
+    std::vector<float> rgVals;
+    for (const auto& [tid, opPath] : opTiles) {
+        if (pairs >= 32u) {
+            break;
+        }
+        auto it = rgTiles.find(tid);
+        if (it == rgTiles.end()) {
+            continue;
+        }
+        if (!readBc4Interior(opPath, opVals) || !readBc4Interior(it->second, rgVals)) {
+            continue;
+        }
+        ++pairs;
+        const size_t n = std::min(opVals.size(), rgVals.size());
+        for (size_t i = 0; i < n; ++i) {
+            const float o = opVals[i];
+            const float r = rgVals[i];
+            if (o < 0.0f || r < 0.0f || (o <= 0.004f && r <= 0.004f)) {
+                continue;
+            }
+            if (o < 0.45f && r < 0.25f) {
+                ++clearCount;
+            } else if (o >= 0.50f && o <= 0.985f && r >= 0.30f) {
+                ++backlitCount;
+            }
+        }
+    }
+
+    Bc4CacheEntry entry{};
+    if (pairs > 0u && (clearCount > 0u || backlitCount > 0u)) {
+        entry.valid = true;
+        if (backlitCount >= 32u && backlitCount >= 3u * clearCount) {
+            entry.backlitTranslucent = true;
+            entry.thinWalled = true;
+        } else if (clearCount > 0u) {
+            entry.backlitTranslucent = false;
+            entry.thinWalled = false;
+        } else {
+            entry.backlitTranslucent = (backlitCount > 0u);
+            entry.thinWalled = entry.backlitTranslucent;
+        }
+    }
+
+    {
+        std::scoped_lock lock(s_bc4CacheMutex);
+        s_bc4Cache.emplace(cacheKey, entry);
+    }
+    if (!entry.valid) {
+        return false;
+    }
+    outThinWalled = entry.thinWalled;
+    outBacklitTranslucent = entry.backlitTranslucent;
+    return true;
+}
+
 std::string getShaderIdString(const pxr::UsdShadeShader& shader) {
     if (!shader) {
         return {};
@@ -455,17 +725,33 @@ void classifyTextureMetadata(UsdTextureInfo& info, bool isColorSlot) {
         return;
     }
 
-    // Color-semantic maps (baseColor, emission)
+    // Color-semantic maps (baseColor, emission, specularColor, transmissionColor)
+    if (cs == "acescg" || cs == "lin_ap1" || cs == "aces_cg") {
+        info.colorSpace = UsdTextureColorSpace::ACEScg;
+        info.isAcesCgCandidate = true;
+        return;
+    }
+
     if (isHdr) {
+        if (cs == "raw" || cs == "linear") {
+            info.colorSpace = UsdTextureColorSpace::Raw;
+            info.isAcesCgCandidate = false;
+            return;
+        }
+        if (cs == "srgb" || cs == "srgb_texture") {
+            info.colorSpace = UsdTextureColorSpace::SRGB;
+            info.isAcesCgCandidate = false;
+            return;
+        }
         info.colorSpace = UsdTextureColorSpace::LinearHDR;
         const bool explicitlyNonAces =
-            (cs == "srgb" || cs == "srgb_texture" || cs == "lin_rec709" ||
-             cs == "lin_srgb" || cs == "rec709");
+            (cs == "lin_rec709" || cs == "lin_srgb" || cs == "rec709" ||
+             cs == "lin_rec709_scene" || cs == "none");
         info.isAcesCgCandidate = info.isExr && !explicitlyNonAces;
         return;
     }
 
-    if (cs == "raw" || cs == "linear" || cs == "lin_rec709" || cs == "lin_srgb") {
+    if (cs == "raw" || cs == "linear" || cs == "lin_rec709" || cs == "lin_srgb" || cs == "rec709") {
         info.colorSpace = UsdTextureColorSpace::Raw;
     } else {
         // Default 8-bit LDR color maps (e.g. .jpg/.png with unset or "auto" sourceColorSpace) to sRGB
@@ -647,6 +933,16 @@ bool findUpstreamTextureInfo(const pxr::UsdShadeInput& input,
                     outInfo.sourceColorSpace = std::move(attrColorSpace);
                 }
 
+                // Extract UsdUVTexture inputs:scale (default 1,1,1,1) and inputs:bias (default 0,0,0,0)
+                glm::vec4 texScale(1.0f, 1.0f, 1.0f, 1.0f);
+                if (readVec4Input(srcShader, "scale", timeCode, 1.0f, texScale)) {
+                    outInfo.scale = texScale;
+                }
+                glm::vec4 texBias(0.0f, 0.0f, 0.0f, 0.0f);
+                if (readVec4Input(srcShader, "bias", timeCode, 0.0f, texBias)) {
+                    outInfo.bias = texBias;
+                }
+
                 outInfo.uvPrimvarName = findTextureUvPrimvarName(srcShader, timeCode);
                 classifyTextureMetadata(outInfo, isColorSlot);
                 return true;
@@ -665,8 +961,8 @@ bool findUpstreamTextureInfo(const pxr::UsdShadeInput& input,
             }
         }
 
-        // Look through single-step pass-through nodes (e.g., ND_normalmap, ND_separate3, ND_extract, ND_convert)
-        for (const char* passInputName : {"in", "in1", "input", "color"}) {
+        // Look through single-step pass-through nodes (e.g., ND_normalmap, ND_separate3, ND_extract, ND_convert, ND_multiply, ND_mix)
+        for (const char* passInputName : {"in", "in1", "in2", "input", "color", "fg", "bg"}) {
             if (const pxr::UsdShadeInput passInput = srcShader.GetInput(pxr::TfToken(passInputName))) {
                 if (passInput.HasConnectedSource()) {
                     if (findUpstreamTextureInfo(passInput, timeCode, isColorSlot, outInfo,
@@ -681,7 +977,7 @@ bool findUpstreamTextureInfo(const pxr::UsdShadeInput& input,
     return false;
 }
 
-// Check if a Material prim has an actual external .mtlx layer or SdfReference in its prim stack
+// Check if a Material prim has an actual external .mtlx layer, SdfReference, or SdfPayload in its prim stack
 bool detectExternalMtlxReference(const pxr::UsdPrim& prim,
                                  std::string& outFilePath,
                                  std::string& outMaterialName) {
@@ -714,12 +1010,33 @@ bool detectExternalMtlxReference(const pxr::UsdPrim& prim,
                 const std::string& asset = ref.GetAssetPath();
                 if (!asset.empty() && endsWithIgnoreCase(asset, ".mtlx")) {
                     if (layer) {
-                        outFilePath = normalizePathString(layer->ComputeAbsolutePath(asset));
+                        const std::string anchored = anchorRelativePathToLayer(layer, asset);
+                        outFilePath = !anchored.empty() ? anchored : asset;
                     } else {
                         outFilePath = asset;
                     }
                     if (!ref.GetPrimPath().IsEmpty()) {
                         outMaterialName = ref.GetPrimPath().GetName();
+                    }
+                    return true;
+                }
+            }
+        }
+
+        if (spec->HasPayloads()) {
+            std::vector<pxr::SdfPayload> payloads;
+            spec->GetPayloadList().ApplyEditsToList(&payloads);
+            for (const pxr::SdfPayload& payload : payloads) {
+                const std::string& asset = payload.GetAssetPath();
+                if (!asset.empty() && endsWithIgnoreCase(asset, ".mtlx")) {
+                    if (layer) {
+                        const std::string anchored = anchorRelativePathToLayer(layer, asset);
+                        outFilePath = !anchored.empty() ? anchored : asset;
+                    } else {
+                        outFilePath = asset;
+                    }
+                    if (!payload.GetPrimPath().IsEmpty()) {
+                        outMaterialName = payload.GetPrimPath().GetName();
                     }
                     return true;
                 }
@@ -794,7 +1111,9 @@ void inspectConnectedInputs(const pxr::UsdShadeShader& shader,
 
         const bool isColorSlot =
             (baseName == "base_color" || baseName == "diffuseColor" ||
-             baseName == "emission_color" || baseName == "emissiveColor");
+             baseName == "emission_color" || baseName == "emissiveColor" ||
+             baseName == "transmission_color" ||
+             baseName == "specular_color" || baseName == "specularColor");
 
         std::unordered_set<std::string> visited;
         UsdTextureInfo texInfo;
@@ -821,10 +1140,18 @@ void inspectConnectedInputs(const pxr::UsdShadeShader& shader,
             } else if (baseName == "coat_roughness" || baseName == "clearcoatRoughness") {
                 data.coatRoughnessTexture = texInfo.path;
                 data.coatRoughnessTextureInfo = texInfo;
-            } else if (baseName == "transmission_weight" || baseName == "transmission_color" ||
-                       baseName == "transmission") {
+            } else if (baseName == "transmission_weight" || baseName == "transmission") {
                 data.transmissionTexture = texInfo.path;
                 data.transmissionTextureInfo = texInfo;
+            } else if (baseName == "transmission_color") {
+                data.transmissionColorTexture = texInfo.path;
+                data.transmissionColorTextureInfo = texInfo;
+            } else if (baseName == "specular_color" || baseName == "specularColor") {
+                data.specularColorTexture = texInfo.path;
+                data.specularColorTextureInfo = texInfo;
+            } else if (baseName == "ior" || baseName == "specular_ior" || baseName == "specular_IOR") {
+                data.iorTexture = texInfo.path;
+                data.iorTextureInfo = texInfo;
             } else if (baseName == "geometry_opacity" || baseName == "opacity") {
                 data.opacityTexture = texInfo.path;
                 data.opacityTextureInfo = texInfo;
@@ -921,9 +1248,12 @@ void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
     readFloatInput(shader, "thin_film_thickness", timeCode, data.thinFilmThickness);
     readFloatInput(shader, "thin_film_ior", timeCode, data.thinFilmIOR);
 
-    // Emission lobe
+    // Emission lobe (always normalized to OpenPBR physical nits: 100 nits = 1.0 linear radiance)
     if (!readFloatInput(shader, "emission_luminance", timeCode, data.emissionLuminance) && isStdSurf) {
-        readFloatInput(shader, "emission", timeCode, data.emissionLuminance);
+        float stdEmission = 0.0f;
+        if (readFloatInput(shader, "emission", timeCode, stdEmission)) {
+            data.emissionLuminance = stdEmission * 100.0f;
+        }
     }
     readColor3Input(shader, "emission_color", timeCode, data.emissionColor);
 
@@ -954,6 +1284,19 @@ void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
     if (!data.roughnessTexture.empty() && data.isInputConnected("specular_roughness")) {
         data.specularRoughness = 1.0f;
     }
+    if (!data.coatRoughnessTexture.empty() && data.isInputConnected("coat_roughness")) {
+        data.coatRoughness = 1.0f;
+    }
+    if (!data.transmissionTexture.empty() &&
+        (data.isInputConnected("transmission_weight") || data.isInputConnected("transmission"))) {
+        data.transmissionWeight = 1.0f;
+    }
+    if (!data.transmissionColorTexture.empty() && data.isInputConnected("transmission_color")) {
+        data.transmissionColor = glm::vec3(1.0f);
+    }
+    if (!data.specularColorTexture.empty() && data.isInputConnected("specular_color")) {
+        data.specularColor = glm::vec3(1.0f);
+    }
     if (!data.emissionTexture.empty() && data.isInputConnected("emission_color")) {
         data.emissionColor = glm::vec3(1.0f);
     }
@@ -962,13 +1305,14 @@ void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
         data.geometryOpacity = 1.0f;
     }
 
-    // Classify transparency: alpha cutout vs dielectric glass / transmissive
-    data.isAlphaCutout = (data.opacityThreshold > 0.0f);
+    // OpenPBR separates refractive transmission (transmission_weight) from cutout/presence (geometry_opacity):
+    // Classify dielectric glass ONLY from transmissionWeight/transmissionTexture; geometry_opacity < 1 or
+    // opacityTexture with transmissionWeight == 0 is alpha-cutout/presence (not solid refractive glass!).
     const bool hasOpenPbrTrans = (data.transmissionWeight > 0.05f) || !data.transmissionTexture.empty();
-    const bool hasOpacityTrans = (data.geometryOpacity < 0.999f) || !data.opacityTexture.empty();
-    const bool isDielectric = (data.specularIOR > 1.05f) &&
-                              (!data.metallicTexture.empty() || data.baseMetalness < 0.2f);
-    data.isDielectricGlass = !data.isAlphaCutout && (hasOpenPbrTrans || (hasOpacityTrans && isDielectric));
+    const bool hasOpacityPresence = (data.geometryOpacity < 0.999f) || !data.opacityTexture.empty();
+    data.isDielectricGlass = hasOpenPbrTrans;
+    data.isBacklitTranslucent = false;
+    data.isAlphaCutout = (data.opacityThreshold > 0.0f) || (!hasOpenPbrTrans && hasOpacityPresence);
 
     // Vertex color (primvars:displayColor) modulation:
     // - True when base_color is driven by UsdPrimvarReader("displayColor") / ND_geompropvalue("displayColor")
@@ -1018,25 +1362,22 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
     glm::vec3 emissiveColor(0.0f, 0.0f, 0.0f);
     const bool hasEmissive = readColor3Input(shader, "emissiveColor", timeCode, emissiveColor);
 
-    int useSpecularWorkflow = 0;
-    {
-        const pxr::UsdShadeInput wfInput = shader.GetInput(pxr::TfToken("useSpecularWorkflow"));
-        if (wfInput && wfInput.GetAttr().IsValid()) {
-            wfInput.Get(&useSpecularWorkflow, timeCode);
-        }
-    }
-    glm::vec3 previewSpecColor(1.0f, 1.0f, 1.0f);
+    bool useSpecularWorkflow = false;
+    readBoolInput(shader, "useSpecularWorkflow", timeCode, useSpecularWorkflow);
+
+    glm::vec3 previewSpecColor(0.0f, 0.0f, 0.0f); // UsdPreviewSurface spec default (0,0,0)
     const bool hasSpecColor = readColor3Input(shader, "specularColor", timeCode, previewSpecColor);
 
     if (onlyUnauthoredConnectedSlots) {
         // Fill preview fallback ONLY for inputs that are graph-driven on the OpenPBR shader
-        if (hasDiffuse && data.isInputConnected("base_color")) {
+        // and NOT already backed by an extracted texture (never clobber neutral 1.0 multipliers!).
+        if (hasDiffuse && data.baseColorTexture.empty() && data.isInputConnected("base_color")) {
             data.baseColor = diffuseColor;
         }
-        if (hasMetallic && data.isInputConnected("base_metalness")) {
+        if (hasMetallic && data.metallicTexture.empty() && data.isInputConnected("base_metalness")) {
             data.baseMetalness = metallic;
         }
-        if (hasRoughness && data.isInputConnected("specular_roughness")) {
+        if (hasRoughness && data.roughnessTexture.empty() && data.isInputConnected("specular_roughness")) {
             data.specularRoughness = roughness;
         }
         return;
@@ -1046,27 +1387,58 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
     data.baseWeight = 1.0f;
     data.baseColor = hasDiffuse ? diffuseColor : glm::vec3(0.18f, 0.18f, 0.18f);
     data.baseDiffuseRoughness = 0.0f;
-    data.baseMetalness = (useSpecularWorkflow != 0) ? 0.0f : (hasMetallic ? metallic : 0.0f);
+    data.specularRoughness = hasRoughness ? std::clamp(roughness, 0.0f, 1.0f) : 0.5f;
+    data.specularIOR = hasIOR ? std::max(ior, 1.0f) : 1.5f;
 
-    data.specularWeight = 1.0f;
-    data.specularColor = (useSpecularWorkflow != 0 && hasSpecColor)
-                             ? previewSpecColor
-                             : glm::vec3(1.0f, 1.0f, 1.0f);
-    data.specularRoughness = hasRoughness ? roughness : 0.5f;
-    data.specularIOR = hasIOR ? ior : 1.5f;
+    if (!useSpecularWorkflow) {
+        data.baseMetalness = hasMetallic ? std::clamp(metallic, 0.0f, 1.0f) : 0.0f;
+        data.specularWeight = 1.0f;
+        data.specularColor = glm::vec3(1.0f, 1.0f, 1.0f);
+    } else {
+        // Specular workflow: dielectric F0 <= 0.16 -> derived IOR + normalized tint;
+        // high-F0 (> 0.16) -> smooth metallic conductor blend.
+        const glm::vec3 specClamped = hasSpecColor
+                                          ? glm::clamp(previewSpecColor, glm::vec3(0.0f), glm::vec3(1.0f))
+                                          : glm::vec3(0.0f);
+        const float maxSpec = std::max({specClamped.r, specClamped.g, specClamped.b});
+        if (maxSpec <= 1e-5f) {
+            data.baseMetalness = 0.0f;
+            data.specularWeight = 0.0f;
+            data.specularColor = glm::vec3(1.0f);
+        } else if (maxSpec <= 0.16f) {
+            const float sqrtF0 = std::sqrt(maxSpec);
+            const float derivedIOR = (1.0f + sqrtF0) / std::max(1.0f - sqrtF0, 1e-3f);
+            data.baseMetalness = 0.0f;
+            data.specularWeight = 1.0f;
+            data.specularIOR = std::clamp(derivedIOR, 1.0f, 3.0f);
+            data.specularColor = specClamped / maxSpec;
+        } else {
+            const float metalBlend = std::clamp((maxSpec - 0.16f) / (0.45f - 0.16f), 0.0f, 1.0f);
+            const float dielectricF0 = std::min(maxSpec, 0.16f);
+            const float sqrtF0 = std::sqrt(dielectricF0);
+            const float derivedIOR = (1.0f + sqrtF0) / std::max(1.0f - sqrtF0, 1e-3f);
+            data.baseMetalness = metalBlend;
+            data.baseColor = glm::mix(data.baseColor, specClamped, metalBlend);
+            data.specularWeight = 1.0f;
+            data.specularIOR = std::clamp(glm::mix(derivedIOR, 1.5f, metalBlend), 1.0f, 3.0f);
+            data.specularColor = glm::mix(specClamped / maxSpec, glm::vec3(1.0f), metalBlend);
+        }
+    }
 
-    data.coatWeight = hasClearcoat ? clearcoat : 0.0f;
-    data.coatRoughness = hasClearcoatRough ? clearcoatRoughness : 0.01f;
-    data.coatIOR = 1.5f;
+    data.coatWeight = hasClearcoat ? std::clamp(clearcoat, 0.0f, 1.0f) : 0.0f;
+    data.coatRoughness = hasClearcoatRough ? std::clamp(clearcoatRoughness, 0.0f, 1.0f) : 0.01f;
+    data.coatIOR = std::max(data.specularIOR, 1.0f);
 
-    data.geometryOpacity = hasOpacity ? opacity : 1.0f;
-    data.opacityThreshold = hasOpacityThresh ? opacityThreshold : 0.0f;
+    data.geometryOpacity = hasOpacity ? std::clamp(opacity, 0.0f, 1.0f) : 1.0f;
+    data.opacityThreshold = hasOpacityThresh ? std::clamp(opacityThreshold, 0.0f, 1.0f) : 0.0f;
 
+    // Normalize UsdPreviewSurface linear scene radiance into OpenPBR nits (* 100.0f) consistently
     if (hasEmissive) {
-        const float maxComp = std::max({emissiveColor.r, emissiveColor.g, emissiveColor.b});
+        const glm::vec3 emPos = glm::max(emissiveColor, glm::vec3(0.0f));
+        const float maxComp = std::max({emPos.r, emPos.g, emPos.b});
         if (maxComp > 0.0f) {
-            data.emissionColor = emissiveColor / maxComp;
-            data.emissionLuminance = maxComp;
+            data.emissionColor = emPos / maxComp;
+            data.emissionLuminance = maxComp * 100.0f;
         } else {
             data.emissionColor = glm::vec3(0.0f);
             data.emissionLuminance = 0.0f;
@@ -1086,24 +1458,32 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
     if (!data.roughnessTexture.empty() && data.isInputConnected("roughness")) {
         data.specularRoughness = 1.0f;
     }
+    if (!data.coatRoughnessTexture.empty() && data.isInputConnected("clearcoatRoughness")) {
+        data.coatRoughness = 1.0f;
+    }
+    if (!data.specularColorTexture.empty() && data.isInputConnected("specularColor")) {
+        data.specularWeight = 1.0f;
+        data.specularColor = glm::vec3(1.0f);
+    }
     if (!data.opacityTexture.empty() && data.isInputConnected("opacity")) {
         data.geometryOpacity = 1.0f;
     }
     if (!data.emissionTexture.empty() && data.isInputConnected("emissiveColor")) {
         data.emissionColor = glm::vec3(1.0f);
-        data.emissionLuminance = 1.0f;
+        data.emissionLuminance = 100.0f;
     }
 
-    // Classify UsdPreviewSurface opacity into binary alpha-cutout vs refractive dielectric glass:
-    // - opacityThreshold > 0 => binary alpha cutout (decals / foliage masks)
-    // - opacityThreshold == 0 + (opacity < 1 or opacityTexture) + dielectric (ior > 1.05, low/textured metalness)
-    //   => dielectric glass (thin-walled transparent panes, beakers, goggles lenses, clear plastics).
-    //   Note: For textured opacity maps (ALab packs opaque frames op=1 and glass panes op=0..0.3 in one UDIM map),
-    //   leave transmissionWeight = 0 so opaque texels stay opaque while shader computes effTrans = 1 - op per texel.
-    //   For constant low opacity (no opacityTexture), map transmissionWeight = 1 - opacity directly.
+    // Classify UsdPreviewSurface opacity into:
+    //  1. Binary alpha cutout (`opacityThreshold > 0`)
+    //  2. Matte/satin thin-walled backlit translucent panels (e.g. corrugated fiberglass skylights:
+    //     opacity in [0.50, 0.98], roughness >= 0.30, dielectric) -> `isBacklitTranslucent = true, geometryThinWalled = true`
+    //  3. Smooth closed solid refractive glass (roughness < 0.25, e.g. double-walled chemistry flasks/beakers)
+    //     -> `isDielectricGlass = true, geometryThinWalled = false` (enables Snell refraction + rim caustics!)
+    data.isBacklitTranslucent = false;
     if (data.opacityThreshold > 0.0f) {
         data.isAlphaCutout = true;
         data.isDielectricGlass = false;
+        data.geometryThinWalled = false;
     } else {
         data.isAlphaCutout = false;
         const bool hasOpacityTrans = (data.geometryOpacity < 0.999f) || !data.opacityTexture.empty();
@@ -1111,19 +1491,47 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
                                   (!data.metallicTexture.empty() || data.baseMetalness < 0.2f);
         if (hasOpacityTrans && isDielectric) {
             data.isDielectricGlass = true;
-            data.geometryThinWalled = true;
             if (data.opacityTexture.empty()) {
                 data.transmissionWeight = std::clamp(1.0f - data.geometryOpacity, 0.0f, 1.0f);
                 data.transmissionColor = glm::mix(
                     glm::vec3(1.0f),
                     glm::clamp(data.baseColor, glm::vec3(0.0f), glm::vec3(1.0f)),
                     0.35f);
+                const bool isMatteTranslucent =
+                    (data.geometryOpacity >= 0.50f && data.geometryOpacity <= 0.98f &&
+                     data.specularRoughness >= 0.30f && data.baseMetalness < 0.2f);
+                if (isMatteTranslucent) {
+                    data.isBacklitTranslucent = true;
+                    data.geometryThinWalled = true;
+                } else {
+                    // Keep solid refractive glass (thinWalled = false) when smooth (roughness < 0.25)
+                    data.geometryThinWalled = (data.specularRoughness >= 0.25f);
+                }
             } else {
                 data.transmissionWeight = 0.0f;
                 data.transmissionColor = glm::vec3(1.0f);
+                // Do NOT blindly force geometryThinWalled = true on solid textured glass meshes!
+                data.geometryThinWalled = false;
+                if (data.roughnessTexture.empty()) {
+                    if (data.specularRoughness >= 0.30f) {
+                        data.isBacklitTranslucent = true;
+                        data.geometryThinWalled = true;
+                    } else if (data.specularRoughness >= 0.25f) {
+                        data.geometryThinWalled = true;
+                    }
+                } else {
+                    bool thinWalled = false;
+                    bool backlitTranslucent = false;
+                    if (inspectBc4DdsOpacityRoughness(
+                            data.opacityTexture, data.roughnessTexture, thinWalled, backlitTranslucent)) {
+                        data.geometryThinWalled = thinWalled;
+                        data.isBacklitTranslucent = backlitTranslucent;
+                    }
+                }
             }
         } else {
             data.isDielectricGlass = false;
+            data.geometryThinWalled = false;
         }
     }
 
@@ -1395,15 +1803,20 @@ UsdMaterialData MaterialExtractor::extract(const pxr::UsdShadeMaterial& material
     }
 
     // 4. Classify source mode and extract shader parameters
-    const bool hasOpenPBR = mtlxSurfaceShader &&
-                            (isOpenPBRShaderId(mtlxShaderId) || isStandardSurfaceShaderId(mtlxShaderId));
+    const bool hasMtlxOpenPBR = mtlxSurfaceShader &&
+                                (isOpenPBRShaderId(mtlxShaderId) || isStandardSurfaceShaderId(mtlxShaderId));
+    const bool hasUniversalOpenPBR = universalSurfaceShader &&
+                                     (isOpenPBRShaderId(universalShaderId) || isStandardSurfaceShaderId(universalShaderId));
+    const pxr::UsdShadeShader activeOpenPBRShader =
+        hasMtlxOpenPBR ? mtlxSurfaceShader : (hasUniversalOpenPBR ? universalSurfaceShader : pxr::UsdShadeShader());
+    const bool hasOpenPBR = static_cast<bool>(activeOpenPBRShader);
     const bool hasPreview = universalSurfaceShader && (universalShaderId == "UsdPreviewSurface");
 
     if (hasExternalMtlxRef) {
         data.sourceType = UsdMaterialSourceType::MaterialXFile;
         if (hasOpenPBR) {
-            data.shaderPrimPath = mtlxSurfaceShader.GetPath().GetString();
-            extractOpenPBRInputs(mtlxSurfaceShader, timeCode, data);
+            data.shaderPrimPath = activeOpenPBRShader.GetPath().GetString();
+            extractOpenPBRInputs(activeOpenPBRShader, timeCode, data);
             if (hasPreview) {
                 extractUsdPreviewSurfaceFallback(universalSurfaceShader, timeCode, data, true);
             }
@@ -1413,8 +1826,8 @@ UsdMaterialData MaterialExtractor::extract(const pxr::UsdShadeMaterial& material
         }
     } else if (hasOpenPBR) {
         data.sourceType = UsdMaterialSourceType::OpenPBR;
-        data.shaderPrimPath = mtlxSurfaceShader.GetPath().GetString();
-        extractOpenPBRInputs(mtlxSurfaceShader, timeCode, data);
+        data.shaderPrimPath = activeOpenPBRShader.GetPath().GetString();
+        extractOpenPBRInputs(activeOpenPBRShader, timeCode, data);
         if (hasPreview) {
             extractUsdPreviewSurfaceFallback(universalSurfaceShader, timeCode, data, true);
         }

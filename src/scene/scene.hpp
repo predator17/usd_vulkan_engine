@@ -58,14 +58,28 @@ struct SceneCamera {
     float focalLength = 50.0f;          ///< Focal length in mm
     float horizontalAperture = 20.955f; ///< Horizontal filmback aperture in mm
     float verticalAperture = 15.2908f;  ///< Vertical filmback aperture in mm
+    float horizontalApertureOffset = 0.0f; ///< Horizontal aperture offset in mm
+    float verticalApertureOffset = 0.0f;   ///< Vertical aperture offset in mm
     float fovYDegrees = 45.0f;          ///< Vertical field of view in degrees
     float fovXDegrees = 60.0f;          ///< Horizontal field of view in degrees
     float nearClip = 0.1f;              ///< Near clipping distance in meters
     float farClip = 1000.0f;            ///< Far clipping distance in meters
+    float orthoWidth = 0.0f;            ///< Orthographic horizontal world extent in meters (when isOrthographic)
+    float orthoHeight = 0.0f;           ///< Orthographic vertical world extent in meters (when isOrthographic)
     bool isOrthographic = false;
 
     glm::mat4 getViewMatrix() const {
-        return glm::lookAt(position, position + forward, up);
+        const float fwdLen = glm::length(forward);
+        const glm::vec3 safeFwd = (fwdLen > 1e-6f) ? (forward / fwdLen) : glm::vec3(0.0f, 0.0f, -1.0f);
+        glm::vec3 safeUp = up;
+        if (glm::length(glm::cross(safeFwd, safeUp)) <= 1e-5f) {
+            safeUp = (std::abs(safeFwd.y) < 0.99f)
+                         ? glm::vec3(0.0f, 1.0f, 0.0f)
+                         : glm::vec3(0.0f, 0.0f, -1.0f);
+        } else {
+            safeUp = glm::normalize(safeUp);
+        }
+        return glm::lookAt(position, position + safeFwd, safeUp);
     }
 };
 
@@ -94,6 +108,7 @@ struct SceneInstance {
     bool isSkinned = false;
     bool isDynamicGeometry = false;
     bool visible = true;
+    uint8_t shadowExcludeGroupMask = 0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
 };
 
 /**
@@ -216,6 +231,7 @@ struct MeshData {
     bool isSkinned = false;
     bool isDynamicGeometry = false;
     bool visible = true;
+    uint8_t shadowExcludeGroupMask = 0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
 
     // Accessor helpers matching Mesh interface
     const std::vector<glm::vec3>& getVertices() const { return vertices; }
@@ -364,6 +380,10 @@ public:
     uint64_t getTotalCurveVertexCount() const { return m_totalCurveVertexCount; }
     uint64_t getTotalCurveSegmentCount() const { return m_totalCurveSegmentCount; }
 
+    // UsdLux shadow-linking exclusion groups (up to 8 distinct bitmask groups across lights/instances)
+    static constexpr uint32_t kMaxShadowExcludeGroups = 8u;
+    uint32_t getShadowExcludeGroupCount() const { return m_shadowExcludeGroupCount; }
+
     // Bounds
     const usd_vk::Bounds& getBounds() const { return m_bounds; }
     const glm::vec3& getMinBounds() const { return m_minBounds; }
@@ -403,6 +423,7 @@ private:
     bool m_gpuSkinningEnabled = false;
     uint64_t m_totalCurveVertexCount = 0;
     uint64_t m_totalCurveSegmentCount = 0;
+    uint32_t m_shadowExcludeGroupCount = 0;
 
     std::vector<MeshData> m_meshes;
     std::vector<Mesh> m_prototypes;

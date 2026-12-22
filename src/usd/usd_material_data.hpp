@@ -24,7 +24,8 @@ enum class UsdTextureColorSpace : uint32_t {
     Auto = 0,       ///< Authored as "auto" or unspecified; infer from file format / channel semantics
     Raw = 1,        ///< Explicitly linear / raw data ("raw", or non-color data maps)
     SRGB = 2,       ///< Explicitly sRGB encoded ("sRGB")
-    LinearHDR = 3   ///< Floating-point linear HDR / EXR (candidate for ACEScg -> Linear Rec.709 conversion on color maps)
+    LinearHDR = 3,  ///< Floating-point linear HDR / EXR (candidate for ACEScg -> Linear Rec.709 conversion on color maps)
+    ACEScg = 4      ///< Explicitly authored ACEScg / lin_ap1 color space
 };
 
 /**
@@ -44,15 +45,21 @@ enum class UsdTextureChannel : uint32_t {
  */
 struct UsdTextureInfo {
     std::string path;
-    std::string sourceColorSpace; ///< Raw authored token/string ("raw", "sRGB", "auto", or empty)
+    std::string sourceColorSpace; ///< Raw authored token/string ("raw", "sRGB", "auto", "acescg", or empty)
     std::string uvPrimvarName;    ///< UV primvar requested by this texture's UsdPrimvarReader (e.g. "st", "perfuv")
     UsdTextureColorSpace colorSpace = UsdTextureColorSpace::Auto;
     UsdTextureChannel channel = UsdTextureChannel::RGB;
+    glm::vec4 scale{1.0f, 1.0f, 1.0f, 1.0f}; ///< UsdUVTexture inputs:scale (default 1,1,1,1)
+    glm::vec4 bias{0.0f, 0.0f, 0.0f, 0.0f};  ///< UsdUVTexture inputs:bias (default 0,0,0,0)
     bool isUdim = false;
     bool isExr = false;
-    bool isAcesCgCandidate = false; ///< True for color-semantic EXR maps (baseColor/emission) unless marked sRGB/Rec.709
+    bool isAcesCgCandidate = false; ///< True for color-semantic EXR maps (baseColor/emission) unless marked raw/linear/sRGB/Rec.709
 
     bool isValid() const { return !path.empty(); }
+    bool hasScaleOrBias() const {
+        return scale.x != 1.0f || scale.y != 1.0f || scale.z != 1.0f || scale.w != 1.0f ||
+               bias.x != 0.0f || bias.y != 0.0f || bias.z != 0.0f || bias.w != 0.0f;
+    }
 };
 
 /**
@@ -146,10 +153,11 @@ struct UsdMaterialData {
     // Geometry controls & transparency classification
     float geometryOpacity = 1.0f;
     bool geometryThinWalled = false;
-    float opacityThreshold = 0.0f;  ///< From UsdPreviewSurface alpha cutoff (0 = disabled)
-    bool isDielectricGlass = false; ///< True for refractive/thin-walled dielectric glass (not binary cutout)
-    bool isAlphaCutout = false;     ///< True for binary alpha-cutout surfaces (opacityThreshold > 0)
-    bool useVertexColor = false;    ///< True when mesh primvars:displayColor should modulate baseColor
+    float opacityThreshold = 0.0f;      ///< From UsdPreviewSurface alpha cutoff (0 = disabled)
+    bool isDielectricGlass = false;     ///< True for refractive/thin-walled dielectric glass (not binary cutout)
+    bool isAlphaCutout = false;         ///< True for binary alpha-cutout surfaces (opacityThreshold > 0 or OpenPBR presence)
+    bool isBacklitTranslucent = false;  ///< True for matte/satin thin-walled backlit translucent panels (e.g. skylights)
+    bool useVertexColor = false;        ///< True when mesh primvars:displayColor should modulate baseColor
 
     // -------------------------------------------------------------------------
     // Resolved Texture File Paths (empty if unbound) & Detailed Metadata
@@ -163,6 +171,9 @@ struct UsdMaterialData {
     std::string emissionTexture;
     std::string coatRoughnessTexture;
     std::string transmissionTexture;
+    std::string transmissionColorTexture;
+    std::string specularColorTexture;
+    std::string iorTexture;
     std::string opacityTexture;
     std::string occlusionTexture;
 
@@ -173,6 +184,9 @@ struct UsdMaterialData {
     UsdTextureInfo emissionTextureInfo;
     UsdTextureInfo coatRoughnessTextureInfo;
     UsdTextureInfo transmissionTextureInfo;
+    UsdTextureInfo transmissionColorTextureInfo;
+    UsdTextureInfo specularColorTextureInfo;
+    UsdTextureInfo iorTextureInfo;
     UsdTextureInfo opacityTextureInfo;
     UsdTextureInfo occlusionTextureInfo;
 
@@ -187,6 +201,9 @@ struct UsdMaterialData {
                emissionTextureInfo.isUdim ||
                coatRoughnessTextureInfo.isUdim ||
                transmissionTextureInfo.isUdim ||
+               transmissionColorTextureInfo.isUdim ||
+               specularColorTextureInfo.isUdim ||
+               iorTextureInfo.isUdim ||
                opacityTextureInfo.isUdim ||
                occlusionTextureInfo.isUdim;
     }
@@ -195,11 +212,13 @@ struct UsdMaterialData {
      * @brief Returns true if this material emits non-zero light energy.
      */
     bool isEmissive() const {
+        if (emissionLuminance <= 0.0f) {
+            return false;
+        }
         if (!emissionTexture.empty()) {
             return true;
         }
-        return emissionLuminance > 0.0f &&
-               (emissionColor.r > 0.0f || emissionColor.g > 0.0f || emissionColor.b > 0.0f);
+        return emissionColor.r > 0.0f || emissionColor.g > 0.0f || emissionColor.b > 0.0f;
     }
 
     /**

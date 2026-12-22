@@ -67,11 +67,29 @@ Color Color::fromHex(const std::string& hex) {
     return fromHex(value);
 }
 
+namespace {
+
+inline float clampUnitSanitized(float v) {
+    if (std::isnan(v)) {
+        return 0.0f;
+    }
+    return std::clamp(v, 0.0f, 1.0f);
+}
+
+inline float clampNonNegativeFinite(float v) {
+    if (!std::isfinite(v) || v < 0.0f) {
+        return 0.0f;
+    }
+    return v;
+}
+
+} // namespace
+
 uint32_t Color::toHex() const {
-    const uint32_t r = static_cast<uint32_t>(std::round(std::clamp(m_r, 0.0f, 1.0f) * 255.0f));
-    const uint32_t g = static_cast<uint32_t>(std::round(std::clamp(m_g, 0.0f, 1.0f) * 255.0f));
-    const uint32_t b = static_cast<uint32_t>(std::round(std::clamp(m_b, 0.0f, 1.0f) * 255.0f));
-    const uint32_t a = static_cast<uint32_t>(std::round(std::clamp(m_a, 0.0f, 1.0f) * 255.0f));
+    const uint32_t r = static_cast<uint32_t>(std::round(clampUnitSanitized(m_r) * 255.0f));
+    const uint32_t g = static_cast<uint32_t>(std::round(clampUnitSanitized(m_g) * 255.0f));
+    const uint32_t b = static_cast<uint32_t>(std::round(clampUnitSanitized(m_b) * 255.0f));
+    const uint32_t a = static_cast<uint32_t>(std::round(clampUnitSanitized(m_a) * 255.0f));
     return (r << 24) | (g << 16) | (b << 8) | a;
 }
 
@@ -81,15 +99,21 @@ float Color::luminance() const {
 }
 
 Color Color::toLinear() const {
-    const glm::vec3 safeRgb = glm::max(toRGB(), glm::vec3(0.0f));
+    const glm::vec3 safeRgb(
+        clampNonNegativeFinite(m_r),
+        clampNonNegativeFinite(m_g),
+        clampNonNegativeFinite(m_b));
     const glm::vec3 linear = glm::convertSRGBToLinear(safeRgb);
-    return Color(linear.r, linear.g, linear.b, m_a);
+    return Color(linear.r, linear.g, linear.b, clampUnitSanitized(m_a));
 }
 
 Color Color::toSRGB() const {
-    const glm::vec3 safeRgb = glm::max(toRGB(), glm::vec3(0.0f));
+    const glm::vec3 safeRgb(
+        clampNonNegativeFinite(m_r),
+        clampNonNegativeFinite(m_g),
+        clampNonNegativeFinite(m_b));
     const glm::vec3 srgb = glm::convertLinearToSRGB(safeRgb);
-    return Color(srgb.r, srgb.g, srgb.b, m_a);
+    return Color(srgb.r, srgb.g, srgb.b, clampUnitSanitized(m_a));
 }
 
 Color Color::clamped() const {
@@ -107,10 +131,10 @@ Color Color::lerp(const Color& a, const Color& b, float t) {
 
 Color Color::clamp(const Color& c) {
     return Color(
-        std::clamp(c.m_r, 0.0f, 1.0f),
-        std::clamp(c.m_g, 0.0f, 1.0f),
-        std::clamp(c.m_b, 0.0f, 1.0f),
-        std::clamp(c.m_a, 0.0f, 1.0f)
+        clampUnitSanitized(c.m_r),
+        clampUnitSanitized(c.m_g),
+        clampUnitSanitized(c.m_b),
+        clampUnitSanitized(c.m_a)
     );
 }
 

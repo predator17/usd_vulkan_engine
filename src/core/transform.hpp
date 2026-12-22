@@ -4,6 +4,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <mutex>
 #include <vector>
 
 namespace usd_vk {
@@ -45,7 +46,7 @@ public:
     void addChild(Transform* child);
     void removeChild(Transform* child);
 
-    bool isDirty() const { return m_dirty; }
+    bool isDirty() const;
     void markDirty();
     void update();
 
@@ -62,6 +63,7 @@ private:
     Transform* m_parent = nullptr;
     std::vector<Transform*> m_children;
 
+    mutable std::mutex m_cacheMutex;
     mutable bool m_dirty = true;
     mutable glm::mat4 m_worldMatrix{1.0f};
 };

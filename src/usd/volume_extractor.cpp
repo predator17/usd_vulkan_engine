@@ -127,6 +127,32 @@ float smoothstep01(float edge0, float edge1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+std::string anchorPathToLayer(const pxr::SdfLayerHandle& layer, const std::string& raw) {
+    if (!layer || raw.empty()) {
+        return {};
+    }
+    const std::string absPath = layer->ComputeAbsolutePath(raw);
+    if (!absPath.empty() && std::filesystem::path(absPath).is_absolute()) {
+        std::error_code ec;
+        const std::filesystem::path p = std::filesystem::weakly_canonical(absPath, ec);
+        return ec ? std::filesystem::path(absPath).lexically_normal().string() : p.string();
+    }
+    std::string layerPath = layer->GetRealPath();
+    if (layerPath.empty() && !layer->IsAnonymous()) {
+        const std::string& ident = layer->GetIdentifier();
+        if (!ident.empty() && std::filesystem::path(ident).is_absolute()) {
+            layerPath = ident;
+        }
+    }
+    if (!layerPath.empty()) {
+        const std::filesystem::path joined = std::filesystem::path(layerPath).parent_path() / raw;
+        std::error_code ec;
+        const std::filesystem::path p = std::filesystem::weakly_canonical(joined, ec);
+        return ec ? joined.lexically_normal().string() : p.string();
+    }
+    return {};
+}
+
 std::string resolveAssetAttributePath(const pxr::UsdAttribute& attr, pxr::UsdTimeCode timeCode) {
     if (!attr.IsValid()) {
         return {};
@@ -143,16 +169,26 @@ std::string resolveAssetAttributePath(const pxr::UsdAttribute& attr, pxr::UsdTim
         return {};
     }
     if (std::filesystem::path(raw).is_absolute()) {
-        return raw;
+        std::error_code ec;
+        const std::filesystem::path p = std::filesystem::weakly_canonical(raw, ec);
+        return ec ? raw : p.string();
     }
 
-    for (const auto& spec : attr.GetPropertyStack()) {
-        if (spec && spec->GetLayer()) {
-            const std::string absPath = spec->GetLayer()->ComputeAbsolutePath(raw);
-            if (!absPath.empty()) {
-                std::error_code ec;
-                const std::filesystem::path p = std::filesystem::weakly_canonical(absPath, ec);
-                return ec ? absPath : p.string();
+    for (const auto& spec : attr.GetPropertyStack(timeCode)) {
+        if (spec && spec->GetLayer() && !spec->GetLayer()->IsAnonymous()) {
+            const std::string anchored = anchorPathToLayer(spec->GetLayer(), raw);
+            if (!anchored.empty()) {
+                return anchored;
+            }
+        }
+    }
+    if (pxr::UsdPrim prim = attr.GetPrim()) {
+        if (pxr::UsdStagePtr stage = prim.GetStage()) {
+            if (pxr::SdfLayerHandle rootLayer = stage->GetRootLayer()) {
+                const std::string anchored = anchorPathToLayer(rootLayer, raw);
+                if (!anchored.empty()) {
+                    return anchored;
+                }
             }
         }
     }
@@ -325,7 +361,8 @@ void synthesizeProceduralVolume(SceneVolume& volume,
                 volume.densityGrid[idx] = std::isfinite(density) ? density : 0.0f;
                 maxDensity = std::max(maxDensity, volume.densityGrid[idx]);
 
-                if (wantEmission && density > 1e-4f) {
+                // Decouple emission from density so pure-emissive volumes (densityScale == 0) still emit
+                if (wantEmission && (density > 1e-4f || densityScale <= 1e-6f)) {
                     // Warm inner emissive core concentrated toward the lower/center plume
                     const float coreDist = glm::length((warpedP - glm::vec3(0.0f, -0.18f, 0.0f)) *
                                                        glm::vec3(1.25f, 1.1f, 1.25f));
@@ -405,7 +442,10 @@ bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume,
     outVolume.name = prim.GetName().GetString();
     outVolume.primPath = prim.GetPath().GetString();
     outVolume.transform = worldTransform;
-    outVolume.invTransform = glm::inverse(worldTransform);
+    const float det = glm::determinant(worldTransform);
+    outVolume.invTransform = (std::isfinite(det) && std::abs(det) > 1e-12f)
+                                 ? glm::inverse(worldTransform)
+                                 : glm::mat4(1.0f);
 
     // 1. Extract local bounds from extent attribute (fallback to [-1, 1]^3)
     usd_vk::Bounds localBounds;
@@ -542,10 +582,17 @@ bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume,
 
     // Seed deterministically from primPath + local bounds + optional vol:seed
     uint32_t seed = hashString(outVolume.primPath) ^ vdbVersionSeed;
+    auto safeScaledU32 = [](float v) -> uint32_t {
+        if (!std::isfinite(v)) {
+            return 0u;
+        }
+        const double scaled = std::round(std::clamp(static_cast<double>(v) * 1000.0, 0.0, 4.0e9));
+        return static_cast<uint32_t>(scaled);
+    };
     const glm::vec3 bSize = localBounds.getSize();
-    seed ^= hashU32(static_cast<uint32_t>(std::round(bSize.x * 1000.0f)) * 73856093u ^
-                    static_cast<uint32_t>(std::round(bSize.y * 1000.0f)) * 19349663u ^
-                    static_cast<uint32_t>(std::round(bSize.z * 1000.0f)) * 83492791u);
+    seed ^= hashU32(safeScaledU32(bSize.x) * 73856093u ^
+                    safeScaledU32(bSize.y) * 19349663u ^
+                    safeScaledU32(bSize.z) * 83492791u);
     int authoredSeed = 0;
     if (readIntAttrAny(prim, {"vol:seed", "seed"}, timeCode, authoredSeed)) {
         seed = hashU32(static_cast<uint32_t>(authoredSeed));

@@ -14,6 +14,9 @@ void Timer::start() {
 }
 
 void Timer::stop() {
+    if (!m_running) {
+        return;
+    }
     m_end = std::chrono::steady_clock::now();
     m_running = false;
 }

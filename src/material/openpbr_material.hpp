@@ -21,11 +21,13 @@ enum class MaterialSourceKind : uint32_t {
     UsdPreviewSurface = 2
 };
 
-inline constexpr uint32_t kOpenPBRFlagThinWalled   = 1u << 0;
-inline constexpr uint32_t kOpenPBRFlagProcedural   = 1u << 1;
-inline constexpr uint32_t kOpenPBRFlagEmissive     = 1u << 2;
-inline constexpr uint32_t kOpenPBRFlagTransmissive = 1u << 3;
-inline constexpr uint32_t kOpenPBRFlagAlphaCutout  = 1u << 4;
+inline constexpr uint32_t kOpenPBRFlagThinWalled         = 1u << 0;
+inline constexpr uint32_t kOpenPBRFlagProcedural         = 1u << 1;
+inline constexpr uint32_t kOpenPBRFlagEmissive           = 1u << 2;
+inline constexpr uint32_t kOpenPBRFlagTransmissive       = 1u << 3;
+inline constexpr uint32_t kOpenPBRFlagAlphaCutout        = 1u << 4;
+// Note: bit 5 (1u << 5) is reserved for kGiMatFlagUseVertexColor in gi_types.hpp / gi_common.glsl
+inline constexpr uint32_t kOpenPBRFlagBacklitTranslucent = 1u << 6;
 
 inline constexpr int32_t kUnboundTextureSlot = -1;
 
@@ -96,9 +98,12 @@ struct OpenPBRParams {
     glm::vec3 emissionColor = glm::vec3(1.0f, 1.0f, 1.0f);
 
     // Geometry parameters
-    float opacity     = 1.0f;
-    bool thinWalled   = false;
-    float normalScale = 1.0f;
+    float opacity            = 1.0f;
+    float opacityThreshold   = 0.0f;
+    bool thinWalled          = false;
+    bool isAlphaCutout       = false;
+    bool isBacklitTranslucent = false;
+    float normalScale        = 1.0f;
 
     // Texture asset paths (empty = unbound / constant value)
     std::string baseColorTex;
@@ -108,6 +113,9 @@ struct OpenPBRParams {
     std::string emissionTex;
     std::string coatRoughnessTex;
     std::string transmissionTex;
+    std::string transmissionColorTex;
+    std::string specularColorTex;
+    std::string iorTex;
     std::string opacityTex;
 
     // MaterialX binding metadata
@@ -117,18 +125,24 @@ struct OpenPBRParams {
     MaterialSourceKind sourceKind = MaterialSourceKind::OpenPBR;
 
     bool isEmissive() const {
-        return emissionLuminance > 0.0f &&
-               (emissionColor.r > 0.0f || emissionColor.g > 0.0f || emissionColor.b > 0.0f);
+        if (emissionLuminance <= 0.0f) {
+            return false;
+        }
+        if (!emissionTex.empty()) {
+            return true;
+        }
+        return emissionColor.r > 0.0f || emissionColor.g > 0.0f || emissionColor.b > 0.0f;
     }
 
     bool isTransmissive() const {
-        return transmissionWeight > 1e-4f || opacity < 0.999f;
+        return transmissionWeight > 1e-4f || isBacklitTranslucent;
     }
 
     bool hasAnyTextures() const {
         return !baseColorTex.empty() || !metallicTex.empty() || !roughnessTex.empty() ||
                !normalTex.empty() || !emissionTex.empty() || !coatRoughnessTex.empty() ||
-               !transmissionTex.empty() || !opacityTex.empty();
+               !transmissionTex.empty() || !transmissionColorTex.empty() ||
+               !specularColorTex.empty() || !iorTex.empty() || !opacityTex.empty();
     }
 
     /**
@@ -211,8 +225,13 @@ struct OpenPBRParams {
         mixVec3(emissionColor);
 
         mixFloat(opacity);
+        mixFloat(opacityThreshold);
         const uint8_t thinFlag = thinWalled ? 1u : 0u;
         mixBytes(&thinFlag, sizeof(thinFlag));
+        const uint8_t cutoutFlag = isAlphaCutout ? 1u : 0u;
+        mixBytes(&cutoutFlag, sizeof(cutoutFlag));
+        const uint8_t backlitFlag = isBacklitTranslucent ? 1u : 0u;
+        mixBytes(&backlitFlag, sizeof(backlitFlag));
         mixFloat(normalScale);
 
         mixStr(baseColorTex);
@@ -222,6 +241,9 @@ struct OpenPBRParams {
         mixStr(emissionTex);
         mixStr(coatRoughnessTex);
         mixStr(transmissionTex);
+        mixStr(transmissionColorTex);
+        mixStr(specularColorTex);
+        mixStr(iorTex);
         mixStr(opacityTex);
 
         mixStr(mtlxFilePath);
@@ -385,7 +407,7 @@ inline GpuOpenPBRMaterial packGpuOpenPBRMaterial(
 
     gpu.subsurfaceColorPad = glm::vec4(
         glm::clamp(p.subsurfaceColor, glm::vec3(0.0f), glm::vec3(1.0f)),
-        0.0f);
+        (p.isAlphaCutout || p.opacityThreshold > 0.0f) ? std::clamp(p.opacityThreshold, 0.0f, 1.0f) : 0.0f);
 
     gpu.texIndices0 = glm::ivec4(
         slots.baseColorTex,
@@ -400,19 +422,25 @@ inline GpuOpenPBRMaterial packGpuOpenPBRMaterial(
         slots.opacityTex);
 
     uint32_t bitFlags = 0u;
-    if (p.thinWalled) {
+    if (p.thinWalled || p.isBacklitTranslucent) {
         bitFlags |= kOpenPBRFlagThinWalled;
     }
     if (p.hasProceduralGraph) {
         bitFlags |= kOpenPBRFlagProcedural;
     }
-    if (p.isEmissive() || slots.emissionTex != kUnboundTextureSlot) {
+    if (p.isEmissive() || (slots.emissionTex != kUnboundTextureSlot && p.emissionLuminance > 0.0f)) {
         bitFlags |= kOpenPBRFlagEmissive;
     }
-    if (p.isTransmissive() || slots.transmissionTex != kUnboundTextureSlot) {
+    const bool hasTrans = p.isTransmissive() || slots.transmissionTex != kUnboundTextureSlot;
+    if (hasTrans) {
         bitFlags |= kOpenPBRFlagTransmissive;
     }
-    if (slots.opacityTex != kUnboundTextureSlot) {
+    if (p.isBacklitTranslucent) {
+        bitFlags |= kOpenPBRFlagBacklitTranslucent;
+    }
+    if (p.isAlphaCutout || p.opacityThreshold > 0.0f ||
+        slots.opacityTex != kUnboundTextureSlot ||
+        (!hasTrans && p.opacity < 0.999f)) {
         bitFlags |= kOpenPBRFlagAlphaCutout;
     }
 
@@ -456,6 +484,8 @@ struct UsdPreviewSurfaceParams {
     std::string normalTex;
     std::string emissiveColorTex;
     std::string clearcoatRoughnessTex;
+    std::string specularColorTex;
+    std::string iorTex;
     std::string opacityTex;
 };
 
@@ -464,11 +494,11 @@ struct UsdPreviewSurfaceParams {
  *
  * Preserves:
  *  - Metallic workflow F0 / IOR semantics (`baseMetalness`, `specularIOR`, `specularRoughness`).
- *  - Specular workflow conversion: maps specular F0 reflectance into OpenPBR dielectric IOR + specular tint
- *    (or conductor blend when F0 exceeds dielectric bounds).
+ *  - Specular workflow conversion: maps dielectric F0 (<= 0.16) into OpenPBR IOR + normalized tint,
+ *    and smoothly blends high-F0 (> 0.16) specular colors into conductor `baseMetalness` / `baseColor`.
  *  - Clearcoat lobe (`coatWeight`, `coatRoughness`, `coatIOR`, `coatDarkening`).
- *  - Linear HDR emissive decomposition (`emissionColor * emissionLuminance == emissiveColor` exactly).
- *  - Opacity & optional dielectric transmission mode.
+ *  - Linear HDR emissive conversion into OpenPBR nits (`1.0 linear scene radiance == 100.0 nits`).
+ *  - Opacity, alpha-cutout threshold, backlit translucent panels, & dielectric transmission mode.
  */
 inline OpenPBRParams translateUsdPreviewSurfaceToOpenPBR(const UsdPreviewSurfaceParams& src) {
     OpenPBRParams out{};
@@ -491,24 +521,33 @@ inline OpenPBRParams translateUsdPreviewSurfaceToOpenPBR(const UsdPreviewSurface
         out.specularWeight = 1.0f;
         out.specularColor  = glm::vec3(1.0f);
     } else {
-        // Specular workflow: derive dielectric F0 -> IOR and tint (or metallic transition at high F0)
+        // Specular workflow: dielectric F0 <= 0.16 -> IOR + normalized tint;
+        // high-F0 > 0.16 -> smooth conductor metalness blend so metals don't collapse to plastic.
         const glm::vec3 specClamped = glm::clamp(src.specularColor, glm::vec3(0.0f), glm::vec3(1.0f));
         const float maxSpec = std::max({specClamped.r, specClamped.g, specClamped.b});
         if (maxSpec <= 1e-5f) {
             out.baseMetalness  = 0.0f;
             out.specularWeight = 0.0f;
             out.specularColor  = glm::vec3(1.0f);
-        } else {
-            // Convert normal-incidence specular reflectance F0 to dielectric IOR:
-            // F0 = ((n - 1) / (n + 1))^2  =>  n = (1 + sqrt(F0)) / (1 - sqrt(F0))
-            const float f0 = std::clamp(maxSpec, 0.0f, 0.99f);
-            const float sqrtF0 = std::sqrt(f0);
+        } else if (maxSpec <= 0.16f) {
+            // Dielectric F0 = ((n - 1) / (n + 1))^2  =>  n = (1 + sqrt(F0)) / (1 - sqrt(F0))
+            const float sqrtF0 = std::sqrt(maxSpec);
             const float derivedIOR = (1.0f + sqrtF0) / std::max(1.0f - sqrtF0, 1e-3f);
-
             out.baseMetalness  = 0.0f;
             out.specularWeight = 1.0f;
             out.specularIOR    = std::clamp(derivedIOR, 1.0f, 3.0f);
             out.specularColor  = specClamped / maxSpec;
+        } else {
+            // Conductor transition: blend smoothly from high-IOR dielectric (0.16) to full conductor (>= 0.45)
+            const float metalness = std::clamp((maxSpec - 0.16f) / (0.45f - 0.16f), 0.0f, 1.0f);
+            const float dielectricF0 = std::min(maxSpec, 0.16f);
+            const float sqrtF0 = std::sqrt(dielectricF0);
+            const float derivedIOR = (1.0f + sqrtF0) / std::max(1.0f - sqrtF0, 1e-3f);
+            out.baseMetalness  = metalness;
+            out.baseColor      = glm::mix(out.baseColor, specClamped, metalness);
+            out.specularWeight = 1.0f;
+            out.specularIOR    = std::clamp(glm::mix(derivedIOR, 1.5f, metalness), 1.0f, 3.0f);
+            out.specularColor  = glm::mix(specClamped / maxSpec, glm::vec3(1.0f), metalness);
         }
     }
 
@@ -523,30 +562,44 @@ inline OpenPBRParams translateUsdPreviewSurfaceToOpenPBR(const UsdPreviewSurface
     out.fuzzWeight     = 0.0f;
     out.thinFilmWeight = 0.0f;
 
-    // Linear HDR emission decomposition: emissionColor * emissionLuminance == emissiveColor
+    // Linear HDR emission decomposition converted to OpenPBR nits (1.0 scene radiance == 100.0 nits)
     const glm::vec3 emissivePos = glm::max(src.emissiveColor, glm::vec3(0.0f));
     const float maxEmissive = std::max({emissivePos.r, emissivePos.g, emissivePos.b});
     if (maxEmissive > 0.0f) {
-        out.emissionLuminance = maxEmissive;
+        out.emissionLuminance = maxEmissive * 100.0f;
         out.emissionColor     = emissivePos / maxEmissive;
+    } else if (!src.emissiveColorTex.empty()) {
+        out.emissionLuminance = 100.0f;
+        out.emissionColor     = glm::vec3(1.0f);
     } else {
         out.emissionLuminance = 0.0f;
         out.emissionColor     = glm::vec3(1.0f);
     }
 
-    // Opacity & transmission
+    // Opacity, alpha-cutout, backlit translucent panel, & transmission classification
     const float clampedOpacity = std::clamp(src.opacity, 0.0f, 1.0f);
-    if (src.mapTransparentToTransmission && src.opacityThreshold <= 0.0f && clampedOpacity < 0.999f) {
+    out.opacityThreshold = std::clamp(src.opacityThreshold, 0.0f, 1.0f);
+    out.isAlphaCutout    = (out.opacityThreshold > 0.0f);
+    out.thinWalled       = false;
+    out.isBacklitTranslucent = false;
+
+    if (src.mapTransparentToTransmission && !out.isAlphaCutout && clampedOpacity < 0.999f) {
         out.transmissionWeight = 1.0f - clampedOpacity;
         out.transmissionColor  = glm::vec3(1.0f);
         out.transmissionDepth  = 0.0f;
         out.opacity            = 1.0f;
+        if (out.specularRoughness >= 0.30f && clampedOpacity >= 0.50f && clampedOpacity <= 0.98f &&
+            out.baseMetalness < 0.2f) {
+            out.isBacklitTranslucent = true;
+            out.thinWalled = true;
+        } else {
+            out.thinWalled = (out.specularRoughness >= 0.25f);
+        }
     } else {
         out.transmissionWeight = 0.0f;
         out.opacity            = clampedOpacity;
     }
 
-    out.thinWalled  = false;
     out.normalScale = std::max(src.normalScale, 0.0f);
 
     // Texture paths
@@ -556,6 +609,8 @@ inline OpenPBRParams translateUsdPreviewSurfaceToOpenPBR(const UsdPreviewSurface
     out.normalTex        = src.normalTex;
     out.emissionTex      = src.emissiveColorTex;
     out.coatRoughnessTex = src.clearcoatRoughnessTex;
+    out.specularColorTex = src.specularColorTex;
+    out.iorTex           = src.iorTex;
     out.opacityTex       = src.opacityTex;
 
     return out;

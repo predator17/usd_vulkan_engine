@@ -16,7 +16,7 @@ public:
     static void shutdown();
 
     static bool isInitialized();
-    static std::shared_ptr<spdlog::logger>& get();
+    static std::shared_ptr<spdlog::logger> get();
 
     static void setLevel(spdlog::level::level_enum level);
     static spdlog::level::level_enum getLevel();
@@ -40,7 +40,7 @@ public:
     template <typename... Args>
         requires(sizeof...(Args) > 0)
     static void trace(fmt::format_string<Args...> fmtStr, Args&&... args) {
-        if (auto& logger = get()) {
+        if (auto logger = get()) {
             logger->trace(fmtStr, std::forward<Args>(args)...);
         }
     }
@@ -48,7 +48,7 @@ public:
     template <typename... Args>
         requires(sizeof...(Args) > 0)
     static void debug(fmt::format_string<Args...> fmtStr, Args&&... args) {
-        if (auto& logger = get()) {
+        if (auto logger = get()) {
             logger->debug(fmtStr, std::forward<Args>(args)...);
         }
     }
@@ -56,7 +56,7 @@ public:
     template <typename... Args>
         requires(sizeof...(Args) > 0)
     static void info(fmt::format_string<Args...> fmtStr, Args&&... args) {
-        if (auto& logger = get()) {
+        if (auto logger = get()) {
             logger->info(fmtStr, std::forward<Args>(args)...);
         }
     }
@@ -64,7 +64,7 @@ public:
     template <typename... Args>
         requires(sizeof...(Args) > 0)
     static void warn(fmt::format_string<Args...> fmtStr, Args&&... args) {
-        if (auto& logger = get()) {
+        if (auto logger = get()) {
             logger->warn(fmtStr, std::forward<Args>(args)...);
         }
     }
@@ -72,7 +72,7 @@ public:
     template <typename... Args>
         requires(sizeof...(Args) > 0)
     static void error(fmt::format_string<Args...> fmtStr, Args&&... args) {
-        if (auto& logger = get()) {
+        if (auto logger = get()) {
             logger->error(fmtStr, std::forward<Args>(args)...);
         }
     }
@@ -80,14 +80,14 @@ public:
     template <typename... Args>
         requires(sizeof...(Args) > 0)
     static void critical(fmt::format_string<Args...> fmtStr, Args&&... args) {
-        if (auto& logger = get()) {
+        if (auto logger = get()) {
             logger->critical(fmtStr, std::forward<Args>(args)...);
         }
     }
 
 private:
     static void logMessage(spdlog::level::level_enum level, std::string_view msg) {
-        if (auto& logger = get()) {
+        if (auto logger = get()) {
             logger->log(level, msg);
         }
     }

@@ -28,6 +28,11 @@ public:
     explicit ScopedTimer(double& output);
     ~ScopedTimer();
 
+    ScopedTimer(const ScopedTimer&) = delete;
+    ScopedTimer& operator=(const ScopedTimer&) = delete;
+    ScopedTimer(ScopedTimer&&) = delete;
+    ScopedTimer& operator=(ScopedTimer&&) = delete;
+
 private:
     const char* m_name = nullptr;
     double* m_output = nullptr;

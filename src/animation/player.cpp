@@ -15,17 +15,29 @@ AnimationPlayer::AnimationPlayer(double startTimeCode,
 void AnimationPlayer::setTimeCodeRange(double startTimeCode,
                                        double endTimeCode,
                                        double timeCodesPerSecond) {
+    if (!std::isfinite(startTimeCode)) {
+        startTimeCode = 0.0;
+    }
+    if (!std::isfinite(endTimeCode)) {
+        endTimeCode = startTimeCode;
+    }
     if (endTimeCode < startTimeCode) {
         std::swap(startTimeCode, endTimeCode);
     }
     m_startTimeCode = startTimeCode;
     m_endTimeCode = endTimeCode;
     setTimeCodesPerSecond(timeCodesPerSecond);
-    m_currentTimeCode = std::clamp(m_currentTimeCode, m_startTimeCode, m_endTimeCode);
+    if (!std::isfinite(m_currentTimeCode)) {
+        m_currentTimeCode = m_startTimeCode;
+    } else {
+        m_currentTimeCode = std::clamp(m_currentTimeCode, m_startTimeCode, m_endTimeCode);
+    }
 }
 
 void AnimationPlayer::setTimeCodesPerSecond(double timeCodesPerSecond) {
-    m_timeCodesPerSecond = (timeCodesPerSecond > 0.0) ? timeCodesPerSecond : 24.0;
+    m_timeCodesPerSecond = (std::isfinite(timeCodesPerSecond) && timeCodesPerSecond > 0.0)
+                               ? timeCodesPerSecond
+                               : 24.0;
 }
 
 void AnimationPlayer::play() {
@@ -46,26 +58,41 @@ void AnimationPlayer::togglePlayback() {
 }
 
 void AnimationPlayer::setSpeed(double speed) {
+    if (!std::isfinite(speed)) {
+        return;
+    }
     m_speed = std::clamp(speed, -10.0, 10.0);
 }
 
 void AnimationPlayer::seekTimeCode(double timeCode) {
+    if (!std::isfinite(timeCode)) {
+        return;
+    }
     m_currentTimeCode = std::clamp(timeCode, m_startTimeCode, m_endTimeCode);
 }
 
 void AnimationPlayer::seekSeconds(double seconds) {
+    if (!std::isfinite(seconds)) {
+        return;
+    }
     seekTimeCode(secondsToTimeCode(seconds));
 }
 
 void AnimationPlayer::seekNormalized(double t) {
+    if (!std::isfinite(t)) {
+        return;
+    }
     const double clamped = std::clamp(t, 0.0, 1.0);
     m_currentTimeCode = m_startTimeCode + clamped * (m_endTimeCode - m_startTimeCode);
 }
 
 void AnimationPlayer::stepFrames(int deltaFrames) {
+    if (deltaFrames == 0) {
+        return;
+    }
     const double target = m_currentTimeCode + static_cast<double>(deltaFrames);
     const double span = m_endTimeCode - m_startTimeCode;
-    if (m_loop && span > 0.0) {
+    if (m_loop && span > 0.0 && std::isfinite(span)) {
         double wrapped = std::fmod(target - m_startTimeCode, span);
         if (wrapped < 0.0) {
             wrapped += span;
@@ -77,12 +104,25 @@ void AnimationPlayer::stepFrames(int deltaFrames) {
 }
 
 double AnimationPlayer::update(double deltaSeconds) {
-    if (!m_playing || deltaSeconds <= 0.0 || !hasAnimation()) {
+    if (!m_playing || !std::isfinite(deltaSeconds) || deltaSeconds <= 0.0 || !hasAnimation()) {
         return m_currentTimeCode;
     }
 
     const double span = m_endTimeCode - m_startTimeCode;
-    m_currentTimeCode += deltaSeconds * m_timeCodesPerSecond * m_speed;
+    if (!std::isfinite(span) || span <= 0.0) {
+        return m_currentTimeCode;
+    }
+
+    const double step = deltaSeconds * m_timeCodesPerSecond * m_speed;
+    if (!std::isfinite(step)) {
+        return m_currentTimeCode;
+    }
+
+    const double nextTc = m_currentTimeCode + step;
+    if (!std::isfinite(nextTc)) {
+        return m_currentTimeCode;
+    }
+    m_currentTimeCode = nextTc;
 
     if (m_currentTimeCode > m_endTimeCode) {
         if (m_loop) {
