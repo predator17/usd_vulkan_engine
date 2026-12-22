@@ -1137,7 +1137,10 @@ TEST_CASE("ALab Compat: Bare-relative <UDIM> anchoring, useVertexColor flag, and
 }
 
 TEST_CASE("ALab Live Stage-B Fur Playback Benchmark (hidden verification)", "[.alab_live_fur]") {
-    const std::string alabTailored = "/home/predator/rd/assets/alab/alab_tailored/ALab/entry_tailored_realtime.usda";
+    std::string alabTailored = "data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda";
+    if (!std::filesystem::exists(alabTailored)) {
+        alabTailored = "/mnt/wd_hdd_18t/rd/assets/alab/alab_tailored/ALab/entry_tailored_realtime.usda";
+    }
     if (!std::filesystem::exists(alabTailored)) {
         SKIP("ALab tailored Stage B entry_tailored_realtime.usda not present");
     }
@@ -1192,7 +1195,10 @@ TEST_CASE("ALab Live Stage-B Fur Playback Benchmark (hidden verification)", "[.a
 }
 
 TEST_CASE("ALab Live Smoke: Load real ALab Stage A entry.usda (hidden benchmark/verification)", "[.alab_live]") {
-    const std::string alabEntry = "/home/predator/rd/assets/alab/alab_techvars/ALab/entry.usda";
+    std::string alabEntry = "data/external/alab/alab_techvars/ALab/entry.usda";
+    if (!std::filesystem::exists(alabEntry)) {
+        alabEntry = "/mnt/wd_hdd_18t/rd/assets/alab/alab_techvars/ALab/entry.usda";
+    }
     if (!std::filesystem::exists(alabEntry)) {
         SKIP("ALab Stage A entry.usda not present on this machine");
     }

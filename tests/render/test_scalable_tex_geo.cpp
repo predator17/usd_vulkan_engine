@@ -358,8 +358,12 @@ TEST_CASE("OpenEXR Decoding: Layered rgb.R 1-ch, rgb.R/G/B 3-ch, ACEScg matrix, 
     }
 
     // 6. Opportunistic read-only verification on real ALab tiled/mipmapped 1-ch & 3-ch EXRs if installed on host
-    const fs::path alabRoot("/home/predator/rd/assets/alab/alab_techvars/ALab");
+    fs::path alabRoot("data/external/alab/alab_techvars/ALab");
     std::error_code ec;
+    if (!fs::is_directory(alabRoot, ec) || ec) {
+        ec.clear();
+        alabRoot = fs::path("/mnt/wd_hdd_18t/rd/assets/alab/alab_techvars/ALab");
+    }
     if (fs::is_directory(alabRoot, ec) && !ec) {
         fs::path sample1Ch;
         fs::path sample3Ch;

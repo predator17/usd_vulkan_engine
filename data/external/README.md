@@ -34,11 +34,11 @@ See [`doc/USD_TEST_DATASETS.md`](../../doc/USD_TEST_DATASETS.md) for the complet
 
 ## ASWF ALab (`v2.3.0` / `v2.2.0` Non-3DGS) External Setup & Tailoring
 
-Production **ASWF DPEL ALab** archives (`101 GiB` compressed → `99 GiB` pristine `alab_full/` + `11 GiB` Stage A `alab_techvars/`, with all 3D Gaussian Splatting files excluded) are stored **externally** (e.g., on local NVMe storage) and linked into the workspace via a **gitignored symlink** (`data/external/alab`, explicitly excluded in `.gitignore` along with `data/external/alab/` and `*.zip`):
+Production **ASWF DPEL ALab** archives (`101 GiB` compressed → `99 GiB` pristine `alab_full/` + `11 GiB` Stage A `alab_techvars/`, with all 3D Gaussian Splatting files excluded) are stored **externally** (at `/mnt/wd_hdd_18t/rd/assets/alab`) and linked into the workspace via a **gitignored symlink** (`data/external/alab`, explicitly excluded in `.gitignore` along with `data/external/alab/` and `*.zip`):
 
 ```bash
-# Example external NVMe symlink (gitignored — never committed)
-ln -sfn /path/to/assets/alab data/external/alab
+# Link external ALab storage into the workspace (gitignored — never committed)
+ln -sfn /mnt/wd_hdd_18t/rd/assets/alab data/external/alab
 
 # Tailor pristine Stage B (alab_full: 99 GiB 4K EXR + 23 GiB baked_procedurals)
 # into a 3.0 GiB disk / 2.36 GiB active texture VRAM RTX 3080 real-time assembly

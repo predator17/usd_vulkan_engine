@@ -104,7 +104,7 @@ For portal-gated packages (e.g., Pixar EULA downloads, Intel Sponza web links, D
 
 ## 6. Production Stress-Test: ASWF ALab (v2.3.0 / v2.2.0 Non-3DGS) & RTX 3080 Tailoring Pipeline
 
-`usd_vulkan_engine` is end-to-end verified on the complete non-3DGS **ASWF DPEL Netflix Animation Studios / Animal Logic ALab** production scene (`v2.3.0` + `v2.2.0` packages, licensed under the **ASWF Digital Assets License v1.1**). ALab is **never committed or vendored** — it resides externally on local NVMe storage and is linked via the explicitly gitignored symlink `data/external/alab`.
+`usd_vulkan_engine` is end-to-end verified on the complete non-3DGS **ASWF DPEL Netflix Animation Studios / Animal Logic ALab** production scene (`v2.3.0` + `v2.2.0` packages, licensed under the **ASWF Digital Assets License v1.1**). ALab is **never committed or vendored** — it resides externally at `/mnt/wd_hdd_18t/rd/assets/alab` and is linked via the explicitly gitignored symlink `data/external/alab`.
 
 ### 6.1 Pristine Non-3DGS Package Breakdown (`101 GiB` Archives → `99 GiB` `alab_full/`)
 
@@ -124,8 +124,8 @@ For portal-gated packages (e.g., Pixar EULA downloads, Intel Sponza web links, D
 To run the full `99 GiB` Stage-B ALab (4K hero assets + 23 GiB animated fur/cloth) at interactive frame rates inside **10 GB VRAM** without modifying the pristine source tree, run [`scripts/tailor_alab.py`](../scripts/tailor_alab.py), which automatically compiles and loads the zero-dependency C++20 block compressor [`scripts/bc_encode.cpp`](../scripts/bc_encode.cpp):
 
 ```bash
-# Link external NVMe ALab directory (gitignored)
-ln -sfn /path/to/assets/alab data/external/alab
+# Link external ALab directory (gitignored)
+ln -sfn /mnt/wd_hdd_18t/rd/assets/alab data/external/alab
 
 # Tailor Stage B (alab_full/ -> alab_tailored/): 99 GiB -> 3.0 GiB disk (33x reduction)
 python3 scripts/tailor_alab.py \
