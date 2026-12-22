@@ -27,8 +27,12 @@ void main() {
     gl_Position = ubo.proj * ubo.view * worldPos;
     fragColor = inColor;
 
-    // Inverse-transpose normal matrix handles non-uniform scale accurately
-    mat3 normalMatrix = transpose(inverse(mat3(push.model)));
-    fragNormal = normalize(normalMatrix * inNormal);
+    // Inverse-transpose normal matrix handles non-uniform scale accurately (guard singular/zero-scale)
+    mat3 model3 = mat3(push.model);
+    float det3 = determinant(model3);
+    mat3 normalMatrix = (abs(det3) > 1e-12) ? transpose(inverse(model3)) : mat3(1.0);
+    vec3 nrm = normalMatrix * inNormal;
+    float nLen = length(nrm);
+    fragNormal = (nLen > 1e-6) ? (nrm / nLen) : vec3(0.0, 1.0, 0.0);
     fragWorldPos = worldPos.xyz;
 }

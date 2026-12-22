@@ -53,8 +53,9 @@ void main() {
     vec4 prevWorldPos = inst.prevModel * vec4(inPosU.xyz, 1.0);
 
     mat3 model3 = mat3(inst.model);
-    float detSign = (determinant(model3) < 0.0) ? -1.0 : 1.0;
-    mat3 normalMat = transpose(inverse(model3));
+    float det3 = determinant(model3);
+    float detSign = (det3 < 0.0) ? -1.0 : 1.0;
+    mat3 normalMat = (abs(det3) > 1e-12) ? transpose(inverse(model3)) : mat3(1.0);
 
     vec3 rawN = normalMat * inNormalV.xyz;
     float nLen = length(rawN);

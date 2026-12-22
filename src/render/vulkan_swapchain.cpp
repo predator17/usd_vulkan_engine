@@ -209,7 +209,20 @@ bool VulkanSwapchain::createInternal(VulkanContext& context,
     }
 
     createInfo.setPreTransform(capabilities.currentTransform);
-    createInfo.setCompositeAlpha(vk::CompositeAlphaFlagBitsKHR::eOpaque);
+    vk::CompositeAlphaFlagBitsKHR compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
+    constexpr std::array<vk::CompositeAlphaFlagBitsKHR, 4> kCompositeAlphaPrefs = {
+        vk::CompositeAlphaFlagBitsKHR::eOpaque,
+        vk::CompositeAlphaFlagBitsKHR::ePreMultiplied,
+        vk::CompositeAlphaFlagBitsKHR::ePostMultiplied,
+        vk::CompositeAlphaFlagBitsKHR::eInherit,
+    };
+    for (auto candidate : kCompositeAlphaPrefs) {
+        if (capabilities.supportedCompositeAlpha & candidate) {
+            compositeAlpha = candidate;
+            break;
+        }
+    }
+    createInfo.setCompositeAlpha(compositeAlpha);
     createInfo.setPresentMode(presentMode);
     createInfo.setClipped(VK_TRUE);
     createInfo.setOldSwapchain(oldSwapchain);
@@ -403,7 +416,7 @@ bool VulkanSwapchain::createRenderPass(VulkanContext& context) {
     depthAttachment.setFormat(m_depthFormat);
     depthAttachment.setSamples(vk::SampleCountFlagBits::e1);
     depthAttachment.setLoadOp(vk::AttachmentLoadOp::eClear);
-    depthAttachment.setStoreOp(vk::AttachmentStoreOp::eDontCare);
+    depthAttachment.setStoreOp(vk::AttachmentStoreOp::eStore);
     depthAttachment.setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
     depthAttachment.setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
     depthAttachment.setInitialLayout(vk::ImageLayout::eUndefined);

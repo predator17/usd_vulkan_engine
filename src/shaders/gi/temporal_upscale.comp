@@ -171,10 +171,11 @@ void main() {
             boxMax = max(boxMax, ycocg);
 
             // Sub-pixel distance from display pixel center to jittered render texel center
+            // Tight Gaussian kernel preserves crisp fine text & micro-detail during TAAU 0.67x upscaling
             vec2 sampleCenter = vec2(sp) + 0.5;
             vec2 dist = sampleCenter - unjitteredCoord;
             float d2  = dot(dist, dist);
-            float w   = exp(-2.25 * d2);
+            float w   = exp(-3.6 * d2);
             reconAccum  += twRgb * w;
             reconWeight += w;
         }

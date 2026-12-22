@@ -54,6 +54,22 @@ public:
     void beginFrame(vk::CommandBuffer cmd, uint32_t frameIdx);
 
     /**
+     * @brief Require explicit `markFrameSubmitted(frameIdx)` before `collectResults(..., waitForResults=true)`
+     *        issues `VK_QUERY_RESULT_WAIT_BIT` (prevents indefinite hangs after aborted submissions).
+     */
+    void setRequireExplicitSubmit(bool required) { m_requireExplicitSubmit = required; }
+
+    /**
+     * @brief Mark `frameIdx` as successfully submitted to the GPU queue.
+     */
+    void markFrameSubmitted(uint32_t frameIdx);
+
+    /**
+     * @brief Cancel an unsubmitted/aborted frame slot so queries are never waited on.
+     */
+    void cancelFrame(uint32_t frameIdx);
+
+    /**
      * @brief Record a GPU start timestamp for a named pass scope.
      */
     void beginScope(vk::CommandBuffer cmd, uint32_t frameIdx, std::string_view name);
@@ -91,6 +107,7 @@ private:
         std::vector<uint32_t>      openStack;
         uint32_t                   nextQuery  = 0u;
         bool                       frameBegun = false;
+        bool                       submitted  = false;
     };
 
     void destroyPools(vk::Device device);
@@ -104,6 +121,7 @@ private:
     uint32_t               m_timestampValidBits  = 0u;
     bool                   m_initialized         = false;
     bool                   m_supported           = false;
+    bool                   m_requireExplicitSubmit = false;
 
     double                     m_totalGpuMs = 0.0;
     std::vector<GpuPassTiming> m_lastResults;

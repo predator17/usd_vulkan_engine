@@ -32,5 +32,27 @@ void main() {
 
     float minD = min(min(d00.x, d10.x), min(d01.x, d11.x));
     float maxD = max(max(d00.y, d10.y), max(d01.y, d11.y));
+
+    // Conservative non-power-of-two reduction: include extra border row/column on odd source extents
+    bool extraX = (dstCoord.x == push.params.x - 1) && ((push.srcDim.x & 1) != 0) && (push.srcDim.x > 1);
+    bool extraY = (dstCoord.y == push.params.y - 1) && ((push.srcDim.y & 1) != 0) && (push.srcDim.y > 1);
+    if (extraX) {
+        vec2 d20 = imageLoad(srcMipImg, clamp(base + ivec2(2, 0), ivec2(0), srcMax)).rg;
+        vec2 d21 = imageLoad(srcMipImg, clamp(base + ivec2(2, 1), ivec2(0), srcMax)).rg;
+        minD = min(minD, min(d20.x, d21.x));
+        maxD = max(maxD, max(d20.y, d21.y));
+    }
+    if (extraY) {
+        vec2 d02 = imageLoad(srcMipImg, clamp(base + ivec2(0, 2), ivec2(0), srcMax)).rg;
+        vec2 d12 = imageLoad(srcMipImg, clamp(base + ivec2(1, 2), ivec2(0), srcMax)).rg;
+        minD = min(minD, min(d02.x, d12.x));
+        maxD = max(maxD, max(d02.y, d12.y));
+        if (extraX) {
+            vec2 d22 = imageLoad(srcMipImg, clamp(base + ivec2(2, 2), ivec2(0), srcMax)).rg;
+            minD = min(minD, d22.x);
+            maxD = max(maxD, d22.y);
+        }
+    }
+
     imageStore(dstMipImg, dstCoord, vec4(minD, maxD, 0.0, 0.0));
 }

@@ -4,6 +4,7 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : enable
 
 #define GI_USE_RAY_QUERY 1
 #define GI_HAS_BINDLESS_TEXTURES 1
@@ -37,13 +38,19 @@ layout(push_constant) uniform CachePush {
 
 #include "gi/gi_rt_helpers.glsl"
 
-// Lock-free atomic insert or refresh of a world-space surface card into the spatial hash table
+// Lock-free atomic insert or refresh of a world-space surface card into the spatial hash table.
+// Strictly invoked ONLY in Pass 3a (never concurrently with Pass 3b eviction -> zero data race!).
+// Preserves linear-probe chains across SURFACE_CACHE_TOMBSTONE (0xFFFFFFFEu) slots.
 void registerSurfaceCell(vec3 worldPos, vec3 geoN, vec3 albedo, vec3 emissive, float rough, uint matIdx, uint frameIdx) {
     uint key = packSurfaceCacheKey(worldPos, geoN, ubo.sceneCenterCell);
-    if (key == 0u) {
+    if (key == 0u || key == SURFACE_CACHE_TOMBSTONE || key == 0xFFFFFFFFu) {
         return;
     }
     uint bucket = surfaceCacheBucket(key);
+    uint reclaimSlot = 0xFFFFFFFFu;
+    uint reclaimExpected = 0u;
+
+    // Pass 1: probe entire chain to avoid duplicate entries across tombstones or in-flight writes
     for (uint probe = 0u; probe < 8u; ++probe) {
         uint slot = (bucket + probe) & SURFACE_CACHE_MASK;
         uint existing = cacheCells[slot].keyAndMeta.x;
@@ -52,20 +59,36 @@ void registerSurfaceCell(vec3 worldPos, vec3 geoN, vec3 albedo, vec3 emissive, f
             cacheCells[slot].keyAndMeta.y = frameIdx;
             return;
         }
+        if (existing == 0xFFFFFFFFu) {
+            // Another thread in this dispatch is actively writing this probe chain; skip to prevent duplicates
+            return;
+        }
+        if (existing == SURFACE_CACHE_TOMBSTONE && reclaimSlot == 0xFFFFFFFFu) {
+            reclaimSlot = slot;
+            reclaimExpected = SURFACE_CACHE_TOMBSTONE;
+        }
         if (existing == 0u) {
-            // Claim slot exclusively with transient sentinel 0xFFFFFFFFu (readers skip sentinel without spin-wait)
-            uint prev = atomicCompSwap(cacheCells[slot].keyAndMeta.x, 0u, 0xFFFFFFFFu);
-            if (prev == 0u) {
-                cacheCells[slot].keyAndMeta.y  = frameIdx;
-                cacheCells[slot].keyAndMeta.z  = 0u; // 0 = brand-new slot; Pass 3b must ignore stale ping-pong prev buffer
-                cacheCells[slot].keyAndMeta.w  = packUnorm4x8(vec4(clamp(albedo, vec3(0.0), vec3(1.0)), 1.0));
-                cacheCells[slot].worldPosMat   = vec4(worldPos, uintBitsToFloat(matIdx));
-                cacheCells[slot].normalRough   = vec4(geoN, rough);
-                cacheCells[slot].emissivePad   = vec4(emissive, 0.0);
-                memoryBarrierBuffer();
-                atomicExchange(cacheCells[slot].keyAndMeta.x, key);
-                return;
+            if (reclaimSlot == 0xFFFFFFFFu) {
+                reclaimSlot = slot;
+                reclaimExpected = 0u;
             }
+            break;
+        }
+    }
+
+    if (reclaimSlot != 0xFFFFFFFFu) {
+        // Claim empty/tombstone slot exclusively with transient sentinel 0xFFFFFFFFu
+        uint prev = atomicCompSwap(cacheCells[reclaimSlot].keyAndMeta.x, reclaimExpected, 0xFFFFFFFFu);
+        if (prev == reclaimExpected) {
+            cacheCells[reclaimSlot].keyAndMeta.y  = frameIdx;
+            cacheCells[reclaimSlot].keyAndMeta.z  = 0u; // 0 = brand-new slot; Pass 3b ignores stale ping-pong prev buffer
+            cacheCells[reclaimSlot].keyAndMeta.w  = packUnorm4x8(vec4(clamp(albedo, vec3(0.0), vec3(1.0)), 1.0));
+            cacheCells[reclaimSlot].worldPosMat   = vec4(worldPos, uintBitsToFloat(matIdx));
+            cacheCells[reclaimSlot].normalRough   = vec4(geoN, rough);
+            cacheCells[reclaimSlot].emissivePad   = vec4(emissive, 0.0);
+            memoryBarrierBuffer();
+            atomicExchange(cacheCells[reclaimSlot].keyAndMeta.x, key);
+            return;
         }
     }
 }
@@ -88,6 +111,7 @@ vec4 lookupPrevCacheTotal(vec3 worldPos, vec3 geoN) {
         if (existing == 0u) {
             break;
         }
+        // Keep probing across SURFACE_CACHE_TOMBSTONE (0xFFFFFFFEu) and transient 0xFFFFFFFFu
     }
     return vec4(0.0);
 }
@@ -125,27 +149,40 @@ void main() {
         if (matIdRaw == 0u) {
             return;
         }
-        uint matIdx = matIdRaw - 1u;
-        vec3 geoN   = octDecodeNormal(motGeo.zw);
-        vec3 diffAlb = albMet.rgb * (1.0 - albMet.a);
+        // P0-2: Never seed transparent dielectric glass (albMet.a < 0) as opaque diffuse GI cards!
+        if (albMet.a < 0.0) {
+            return;
+        }
+        uint matIdx  = matIdRaw - 1u;
+        vec3 geoN    = octDecodeNormal(motGeo.zw);
+        float metal  = clamp(albMet.a, 0.0, 1.0);
+        vec3 diffAlb = albMet.rgb * (1.0 - metal);
 
         registerSurfaceCell(wpDepth.xyz, geoN, diffAlb, emMat.rgb, nRough.w, matIdx, frameIdx);
 
-        // Shoot 1 world-space discovery ray to immediately register off-screen geometry (e.g. sunlit entry floor)
-        vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
+        // Shoot 2 world-space discovery rays in Pass 3a (strictly barriered before Pass 3b!)
+        // to register off-screen geometry (e.g. sunlit entry floors/walls) with zero Pass 3b races.
         float bias = max(ubo.giParams0.w, 1e-5);
         float tMin = max(bias * 0.5, 1e-5);
         vec3 rayOrig = wpDepth.xyz + geoN * bias;
-        HitSurface hit;
-        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, hit)) {
-            vec3 hitDiffAlb = hit.albedo * (1.0 - hit.metalness);
-            registerSurfaceCell(hit.worldPos, hit.geoNormal, hitDiffAlb, hit.emissive, hit.roughness, hit.materialIndex, frameIdx);
+        uint domeExMask = getDomeShadowExcludeMask();
+        [[dont_unroll]]
+        for (int dRay = 0; dRay < 2; ++dRay) {
+            vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
+            HitSurface hit;
+            if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, domeExMask, hit)) {
+                if (hit.transWeight < 0.15 && !hit.isBacklit) {
+                    vec3 hitDiffAlb = hit.albedo * (1.0 - clamp(hit.metalness, 0.0, 1.0));
+                    registerSurfaceCell(hit.worldPos, hit.geoNormal, hitDiffAlb, hit.emissive, hit.roughness, hit.materialIndex, frameIdx);
+                }
+            }
         }
         return;
     }
 
     // ------------------------------------------------------------------------
     // Pass 3b: Persistent World-Space Multi-Bounce Radiance Update
+    //          (Read-only hash table lookups + tombstone eviction ONLY; zero concurrent inserts!)
     // ------------------------------------------------------------------------
     uint slot = gl_GlobalInvocationID.x;
     if (slot >= SURFACE_CACHE_CAPACITY) {
@@ -153,52 +190,69 @@ void main() {
     }
 
     uint key = cacheCells[slot].keyAndMeta.x;
-    if (key == 0u || key == 0xFFFFFFFFu) {
+    if (key == 0u || key == SURFACE_CACHE_TOMBSTONE || key == 0xFFFFFFFFu) {
         cacheTotalCurr[slot]    = vec4(0.0);
         cacheIndirectCurr[slot] = vec4(0.0);
         return;
     }
 
     uint lastStamp = cacheCells[slot].keyAndMeta.y;
-    if (frameIdx > lastStamp + 32u) {
-        // Evict stale cell cleanly
-        cacheCells[slot].keyAndMeta = uvec4(0u);
+    if (frameIdx > lastStamp + 64u) {
+        // Evict stale cell using TOMBSTONE sentinel (0xFFFFFFFEu) so linear-probe chains stay intact!
+        atomicExchange(cacheCells[slot].keyAndMeta.x, SURFACE_CACHE_TOMBSTONE);
         cacheTotalCurr[slot]        = vec4(0.0);
         cacheIndirectCurr[slot]     = vec4(0.0);
         return;
     }
 
     vec3 worldPos = cacheCells[slot].worldPosMat.xyz;
-    vec3 geoN     = normalize(cacheCells[slot].normalRough.xyz);
+    vec3 rawN     = cacheCells[slot].normalRough.xyz;
+    float nLen    = length(rawN);
+    if (nLen < 1e-5) {
+        cacheTotalCurr[slot]    = vec4(0.0);
+        cacheIndirectCurr[slot] = vec4(0.0);
+        return;
+    }
+    vec3 geoN     = rawN / nLen;
     vec3 albedo   = unpackUnorm4x8(cacheCells[slot].keyAndMeta.w).rgb;
     vec3 emissive = cacheCells[slot].emissivePad.rgb;
 
     uint rng = initRng(uvec2(slot & 1023u, slot >> 10u), frameIdx, 71u);
 
-    // 1. Direct lighting at this world-space surface card (exact hardware RT shadow rays!)
+    // 1. Direct lighting at this world-space surface card (full-sweep RIS -> 0% candidate miss!)
     vec3 directIrrad = evalDirectDiffuseIrradiance(worldPos, geoN, geoN, rng);
     vec3 directLo    = emissive + (albedo * OPENPBR_INV_PI) * directIrrad;
 
-    // 2. Multi-bounce indirect lighting (4 cosine-weighted hemisphere RT rays reading previous-frame cache!)
+    // 2. Multi-bounce indirect lighting (4 stratified 2x2 cosine-weighted hemisphere RT rays!)
     const int kBounceRays = 4;
     vec3 bounceAccum = vec3(0.0);
     float bias = max(ubo.giParams0.w, 1e-5);
     float tMin = max(bias * 0.5, 1e-5);
     vec3 rayOrig = worldPos + geoN * bias;
+    uint domeExMask = getDomeShadowExcludeMask();
 
+    [[dont_unroll]]
     for (int r = 0; r < kBounceRays; ++r) {
-        vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
+        vec2 strata = vec2(float(r & 1), float((r >> 1) & 1));
+        vec2 xi = (strata + nextFloat2(rng)) * 0.5;
+        vec3 rayDir = sampleCosineHemisphere(xi, geoN);
         HitSurface hit;
-        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, hit)) {
-            vec4 prevHitCache = lookupPrevCacheTotal(hit.worldPos, hit.geoNormal);
-            vec3 hitDiffAlb = hit.albedo * (1.0 - hit.metalness);
+        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, domeExMask, hit)) {
+            bool hitBacklit = hit.isBacklit && (hit.transWeight > 0.02);
+            vec4 prevHitCache = hitBacklit ? vec4(0.0) : lookupPrevCacheTotal(hit.worldPos, hit.geoNormal);
+            vec3 hitDiffAlb = hit.albedo * (1.0 - clamp(hit.metalness, 0.0, 1.0));
             if (prevHitCache.a > 0.5) {
                 bounceAccum += prevHitCache.rgb;
             } else {
-                // First time seeing this off-screen surface: evaluate direct+emissive immediately and register it!
-                vec3 hDirect = evalDirectDiffuseIrradiance(hit.worldPos, hit.geoNormal, hit.shadingNormal, rng);
+                // Single consolidated evalDirectDiffuseIrradiance call site (fast NVVM compile!)
+                vec3 evalPos = hitBacklit ? (hit.worldPos - hit.geoNormal * max(bias * 2.0, 0.002)) : hit.worldPos;
+                vec3 evalGeo = hitBacklit ? -hit.geoNormal : hit.geoNormal;
+                vec3 evalShd = hitBacklit ? -hit.geoNormal : hit.shadingNormal;
+                vec3 hDirect = evalDirectDiffuseIrradiance(evalPos, evalGeo, evalShd, rng);
+                if (hitBacklit) {
+                    hDirect = (hDirect + evalEnvironmentRadiance(evalGeo) * OPENPBR_PI) * vec3(0.76, 0.67, 0.50);
+                }
                 bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
-                registerSurfaceCell(hit.worldPos, hit.geoNormal, hitDiffAlb, hit.emissive, hit.roughness, hit.materialIndex, frameIdx);
             }
         } else {
             bounceAccum += evalEnvironmentRadiance(rayDir);
@@ -214,13 +268,14 @@ void main() {
 
     uint sampleCount = cacheCells[slot].keyAndMeta.z;
     bool isBrandNew  = (sampleCount == 0u);
-    cacheCells[slot].keyAndMeta.z = min(sampleCount + 1u, 1000000u);
+    uint nextCount   = min(sampleCount + 1u, 1000000u);
+    cacheCells[slot].keyAndMeta.z = nextCount;
 
     vec4 prevTotal = isBrandNew ? vec4(0.0) : cacheTotalPrev[slot];
     vec4 prevInd   = isBrandNew ? vec4(0.0) : cacheIndirectPrev[slot];
 
-    // Fast adaptive EMA: immediate initialization on first sample, responsive convergence for dynamic lighting
-    float alpha = (isBrandNew || prevTotal.a < 0.5) ? 1.0 : 0.25;
+    // P0-2: Smooth adaptive EMA (1/N fast warmup -> 0.05 steady-state eliminates 20% whole-room GI pumping!)
+    float alpha = (isBrandNew || prevTotal.a < 0.5) ? 1.0 : max(1.0 / float(nextCount), 0.05);
     vec3 blendedTotal = mix(prevTotal.rgb, totalLo, alpha);
     vec3 blendedInd   = mix(prevInd.rgb, indirectLo, alpha);
 

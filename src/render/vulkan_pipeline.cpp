@@ -61,8 +61,8 @@ bool VulkanPipeline::attachVertexShader(VulkanContext& context, Shader& shader) 
         SPDLOG_ERROR("VulkanPipeline: Invalid vertex shader");
         return false;
     }
-    if (m_hasVertexShader && !m_usesShaderObjects) {
-        SPDLOG_ERROR("VulkanPipeline: Vertex shader already set via legacy SPIR-V module");
+    if (!m_usesShaderObjects && (m_hasVertexShader || m_hasFragmentShader)) {
+        SPDLOG_ERROR("VulkanPipeline: Cannot mix Shader objects with legacy SPIR-V modules");
         return false;
     }
     m_device = context.getDevice();
@@ -77,8 +77,8 @@ bool VulkanPipeline::attachFragmentShader(VulkanContext& context, Shader& shader
         SPDLOG_ERROR("VulkanPipeline: Invalid fragment shader");
         return false;
     }
-    if (m_hasFragmentShader && !m_usesShaderObjects) {
-        SPDLOG_ERROR("VulkanPipeline: Fragment shader already set via legacy SPIR-V module");
+    if (!m_usesShaderObjects && (m_hasVertexShader || m_hasFragmentShader)) {
+        SPDLOG_ERROR("VulkanPipeline: Cannot mix Shader objects with legacy SPIR-V modules");
         return false;
     }
     m_device = context.getDevice();
@@ -159,7 +159,7 @@ bool VulkanPipeline::checkForShaderReload(VulkanContext& context, const Pipeline
 
 bool VulkanPipeline::createVertexShaderModule(VulkanContext& context,
                                               const std::vector<uint32_t>& spirvCode) {
-    if (spirvCode.empty() || m_hasVertexShader) {
+    if (spirvCode.empty() || m_hasVertexShader || m_usesShaderObjects) {
         return false;
     }
 
@@ -183,7 +183,7 @@ bool VulkanPipeline::createVertexShaderModule(VulkanContext& context,
 
 bool VulkanPipeline::createFragmentShaderModule(VulkanContext& context,
                                                 const std::vector<uint32_t>& spirvCode) {
-    if (spirvCode.empty() || m_hasFragmentShader) {
+    if (spirvCode.empty() || m_hasFragmentShader || m_usesShaderObjects) {
         return false;
     }
 
@@ -427,13 +427,11 @@ void VulkanPipeline::destroyResources(vk::Device device) {
         if (m_descriptorSetLayout) {
             device.destroyDescriptorSetLayout(m_descriptorSetLayout);
         }
-        if (!m_usesShaderObjects) {
-            if (m_vertexShaderModule) {
-                device.destroyShaderModule(m_vertexShaderModule);
-            }
-            if (m_fragmentShaderModule) {
-                device.destroyShaderModule(m_fragmentShaderModule);
-            }
+        if (m_vertexShaderModule) {
+            device.destroyShaderModule(m_vertexShaderModule);
+        }
+        if (m_fragmentShaderModule) {
+            device.destroyShaderModule(m_fragmentShaderModule);
         }
     }
 

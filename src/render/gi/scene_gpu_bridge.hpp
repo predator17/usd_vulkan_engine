@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace usd_vk {
@@ -53,12 +54,13 @@ struct DrawSubMeshCommand {
 };
 
 struct SceneSyncFlags {
-    bool geometryRebuilt    = false;
-    bool transformsUpdated  = false;
-    bool descriptorsDirty   = false;
-    bool cullInstancesDirty = false;
-    bool clearSurfaceCache  = false;
-    bool resetHistory       = false;
+    bool geometryRebuilt      = false;
+    bool transformsUpdated    = false;
+    bool descriptorsDirty     = false;
+    bool bindlessTexturesDirty = false;
+    bool cullInstancesDirty   = false;
+    bool clearSurfaceCache    = false;
+    bool resetHistory         = false;
 };
 
 /**
@@ -85,7 +87,7 @@ public:
     bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
     bool hasGpuSkinnedMeshes() const { return m_gpuSkinner.getRegisteredMeshCount() > 0u; }
     bool hasPendingGpuSkinning() const { return m_pendingGpuSkinning && m_gpuSkinner.getRegisteredMeshCount() > 0u; }
-    void recordGpuSkinningAndRefit(vk::CommandBuffer cmd);
+    void recordGpuSkinningAndRefit(vk::CommandBuffer cmd, uint32_t frameSlot = 0u);
 
     // MaterialX Custom Procedural G-Buffer Shader Specialization controls
     void setMaterialXLiveShadersEnabled(bool enabled);
@@ -239,6 +241,9 @@ private:
     VulkanBuffer m_instanceBuffer;
     VulkanBuffer m_subMeshRefBuffer;
     VulkanBuffer m_udimTableBuffer;
+
+    std::unordered_set<uint32_t> m_activeMaterialTexSlots;
+    std::unordered_set<uint32_t> m_activeLightTexSlots;
 
     uint32_t m_materialCount           = 0;
     uint32_t m_defaultMaterialIndex    = 0;

@@ -126,11 +126,12 @@ public:
     bool canDispatchAsyncComputeCull(const VulkanContext& context, const SceneGpuBridge& bridge) const;
 
     /**
-     * @brief Record GPU frustum culling on an async compute command buffer (with queue ownership release if needed).
+     * @brief Record GPU frustum culling on an async compute command buffer.
      */
     void recordAsyncComputeCull(vk::CommandBuffer computeCmd,
                                 const VulkanContext& context,
-                                const glm::mat4& unjitteredViewProj);
+                                const glm::mat4& unjitteredViewProj,
+                                uint32_t frameSlot = 0u);
 
     /**
      * @brief Update descriptor sets when scene buffers, textures, or TLAS changed.

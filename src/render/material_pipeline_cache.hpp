@@ -149,6 +149,15 @@ public:
     size_t getCachedPipelineCount() const { return m_gbufferPipelines.size(); }
     MaterialCacheStats getStats() const;
 
+    /**
+     * @brief Compute deterministic 64-bit content hash for a `.mtlx` file + material name
+     *        WITHOUT compiling or allocating any GPU `VkShaderModule`s.
+     */
+    static uint64_t computeFileContentHash(
+        const std::filesystem::path& mtlxPath,
+        const std::string& materialName = {},
+        const MaterialXCompiler::CompileOptions& opts = {});
+
 private:
     struct GBufferPipelineKey {
         uint64_t contentHash = 0;
@@ -174,11 +183,8 @@ private:
     bool createShaderModule(const std::vector<uint32_t>& spirv, vk::ShaderModule& outModule) const;
     bool tryLoadFromDisk(uint64_t contentHash,
                          const std::string& hashHex,
-                         std::vector<uint32_t>& outVertSpirv,
-                         std::vector<uint32_t>& outFragSpirv) const;
-    void saveToDisk(const std::string& hashHex,
-                    const std::vector<uint32_t>& vertSpirv,
-                    const std::vector<uint32_t>& fragSpirv) const;
+                         CachedMaterialShaders& outEntry) const;
+    void saveToDisk(const CachedMaterialShaders& entry) const;
     void destroyAllPipelines();
     void destroyAllModules();
 

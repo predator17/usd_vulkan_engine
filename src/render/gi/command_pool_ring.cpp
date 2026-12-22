@@ -198,7 +198,7 @@ void ThreadedCommandRecorder::workerLoop(uint32_t workerIndex) {
                 SPDLOG_ERROR("ThreadedCommandRecorder: Worker {} threw unknown exception", workerIndex);
             }
 
-            m_currentJob.workerSucceeded[workerIndex] = ok;
+            m_currentJob.workerSucceeded[workerIndex] = ok ? 1u : 0u;
         }
 
         {
@@ -233,7 +233,7 @@ std::vector<vk::CommandBuffer> ThreadedCommandRecorder::recordParallel(
         m_currentJob.batchCount      = batchCount;
         m_currentJob.inheritanceInfo = inheritanceInfo;
         m_currentJob.recordFn        = &recordFn;
-        m_currentJob.workerSucceeded.assign(activeWorkers, false);
+        m_currentJob.workerSucceeded.assign(activeWorkers, 0u);
         m_remainingTasks = m_workerCount;
         ++m_jobGeneration;
     }
@@ -247,7 +247,7 @@ std::vector<vk::CommandBuffer> ThreadedCommandRecorder::recordParallel(
 
     recorded.reserve(activeWorkers);
     for (uint32_t w = 0; w < activeWorkers; ++w) {
-        if (m_currentJob.workerSucceeded[w]) {
+        if (m_currentJob.workerSucceeded[w] != 0u) {
             recorded.push_back(m_frameRings[frameSlot].workers[w].secondaryCmd);
         }
     }

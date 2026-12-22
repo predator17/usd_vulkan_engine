@@ -75,7 +75,7 @@ private:
         uint32_t                         batchCount      = 0u;
         vk::CommandBufferInheritanceInfo inheritanceInfo{};
         const RecordBatchFn*             recordFn        = nullptr;
-        std::vector<bool>                workerSucceeded;
+        std::vector<uint8_t>             workerSucceeded;
     };
 
     void workerLoop(uint32_t workerIndex);

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -180,6 +181,7 @@ private:
 
     VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
     std::unique_ptr<DebugCallbackState> m_debugState;
+    mutable std::unique_ptr<std::mutex> m_singleTimeCmdMutex;
 };
 
 } // namespace usd_vk

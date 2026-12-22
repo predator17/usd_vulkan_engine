@@ -3,6 +3,7 @@
 #include <vulkan/vulkan.hpp>
 #include <vk_mem_alloc.h>
 #include <cstdint>
+#include <vector>
 
 namespace usd_vk {
 
@@ -30,7 +31,8 @@ public:
                    VmaMemoryUsage memoryUsage,
                    VmaAllocationCreateFlags allocFlags = 0,
                    vk::MemoryPropertyFlags requiredFlags = {},
-                   vk::MemoryPropertyFlags preferredFlags = {});
+                   vk::MemoryPropertyFlags preferredFlags = {},
+                   const std::vector<uint32_t>& concurrentQueueFamilies = {});
 
     bool uploadViaStaging(VulkanContext& context, const void* data,
                           vk::DeviceSize size, vk::DeviceSize dstOffset = 0);

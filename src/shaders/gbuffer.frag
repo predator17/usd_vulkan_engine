@@ -34,8 +34,12 @@ layout(location = 4) out vec4 outMotionGeoNorm; // xy = motionUV (curr - prev), 
 void main() {
     // Compute UV screen-space gradients in uniform control flow BEFORE any branches,
     // alpha-cutout discard, or UDIM fract(uv) so mip selection stays artifact-free at UDIM seams.
-    vec2 uvDdx = dFdx(inUV);
-    vec2 uvDdy = dFdy(inUV);
+    // Scale gradients by renderScale when TemporalUpscaler renders below display resolution
+    // (shifts hardware mip LOD by log2(renderScale) so TAAU resolves razor-sharp fine text!).
+    uint rsFixed = (ubo.flags.w >> 8u) & 0xFFFFu;
+    float uvGradScale = (rsFixed > 0u) ? clamp(float(rsFixed) * (1.0 / 1024.0), 0.5, 1.0) : 1.0;
+    vec2 uvDdx = dFdx(inUV) * uvGradScale;
+    vec2 uvDdy = dFdy(inUV) * uvGradScale;
 
     uint matCount = max(ubo.counts.y, 1u);
     uint matIdx   = min(inMaterialId, matCount - 1u);
@@ -63,14 +67,19 @@ void main() {
     }
     vec3 N = geoN;
 
-    // Classify dielectric glass vs binary alpha-cutout (P0-3)
-    bool isGlass  = ((mat.flags.x & OPENPBR_FLAG_TRANSMISSIVE) != 0u) ||
-                    (mat.specularAnisoTransWeightDepth.z > 0.05);
-    bool isCutout = !isGlass && ((mat.flags.x & OPENPBR_FLAG_ALPHA_CUTOUT) != 0u);
+    // Classify dielectric glass vs backlit translucent skylight vs binary alpha-cutout (P0-3 / P0-4 / #192)
+    bool isBacklit = (mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
+    bool isGlass   = !isBacklit && (
+                         ((mat.flags.x & OPENPBR_FLAG_TRANSMISSIVE) != 0u) ||
+                         (mat.specularAnisoTransWeightDepth.z > 0.05) ||
+                         hasSceneTexture(mat.texIndices1.z));
+    bool isCutout  = !isGlass && !isBacklit && ((mat.flags.x & OPENPBR_FLAG_ALPHA_CUTOUT) != 0u);
 
     bool hasOpTex = hasSceneTexture(mat.texIndices1.w);
     float opTexVal = hasOpTex
-                         ? clamp(sampleSceneTextureGrad(mat.texIndices1.w, inUV, uvDdx, uvDdy).r, 0.0, 1.0)
+                         ? clamp(extractTexChannel(
+                               sampleSceneTextureGrad(mat.texIndices1.w, inUV, uvDdx, uvDdy),
+                               mat.flags.x, GI_MAT_CHAN_SHIFT_OPACITY), 0.0, 1.0)
                          : 1.0;
     float effAlpha = opTexVal * clamp(mat.transmissionColorOpacity.a, 0.0, 1.0);
 
@@ -93,7 +102,7 @@ void main() {
         N = normalize(T * tsN.x + B * tsN.y + geoN * tsN.z);
     }
 
-    // Base color, metalness, roughness with bindless / multi-UDIM texture modulation
+    // Base color, metalness, roughness, coatRoughness, transmission with bindless / multi-UDIM + channel swizzles
     // Multiply by vertex displayColor ONLY when explicitly requested by USD material (avoids Houdini groom debug colors!)
     vec3 vColMod = ((mat.flags.x & GI_MAT_FLAG_USE_VERTEX_COLOR) != 0u) ? max(inVertColor, vec3(0.0)) : vec3(1.0);
     vec3 baseColor = max(mat.baseColorWeight.rgb, vec3(0.0)) * vColMod;
@@ -103,23 +112,53 @@ void main() {
 
     float metalness = clamp(mat.baseRoughMetalSpecWeightIor.y, 0.0, 1.0);
     if (hasSceneTexture(mat.texIndices0.y)) {
-        metalness = clamp(metalness * clamp(sampleSceneTextureGrad(mat.texIndices0.y, inUV, uvDdx, uvDdy).r, 0.0, 1.0), 0.0, 1.0);
+        float mSample = clamp(extractTexChannel(
+            sampleSceneTextureGrad(mat.texIndices0.y, inUV, uvDdx, uvDdy),
+            mat.flags.x, GI_MAT_CHAN_SHIFT_METALLIC), 0.0, 1.0);
+        metalness = clamp(metalness * mSample, 0.0, 1.0);
     }
 
     float roughness = clamp(mat.specularColorRoughness.a, 0.02, 1.0);
     if (hasSceneTexture(mat.texIndices0.z)) {
-        roughness = clamp(roughness * clamp(sampleSceneTextureGrad(mat.texIndices0.z, inUV, uvDdx, uvDdy).r, 0.0, 1.0), 0.02, 1.0);
+        float rSample = clamp(extractTexChannel(
+            sampleSceneTextureGrad(mat.texIndices0.z, inUV, uvDdx, uvDdy),
+            mat.flags.x, GI_MAT_CHAN_SHIFT_ROUGHNESS), 0.0, 1.0);
+        roughness = clamp(roughness * rSample, 0.02, 1.0);
     }
 
-    // Encode per-texel dielectric glass transmission into signed RGBA16F outAlbedoMetal.a (< 0)
-    // so mixed UDIM glass+mullion/beaker-label materials shade glass panes with RT transmission
-    // and opaque markings/frames with full opaque OpenPBR BSDF (zero extra G-Buffer attachments!)
+    // Optional coatRoughnessTex modulation (when specular roughness is untextured and clearcoat dominates)
+    if (mat.coatColorWeight.a > 0.25 && hasSceneTexture(mat.texIndices1.y) && !hasSceneTexture(mat.texIndices0.z)) {
+        float crSample = clamp(extractTexChannel(
+            sampleSceneTextureGrad(mat.texIndices1.y, inUV, uvDdx, uvDdy),
+            mat.flags.x, GI_MAT_CHAN_SHIFT_COAT_ROUGH), 0.02, 1.0);
+        roughness = openpbrCoatEffectiveRoughness(roughness, clamp(mat.coatRoughIorDarkAniso.x * crSample, 0.02, 1.0),
+                                                  clamp(mat.coatColorWeight.a, 0.0, 1.0));
+    }
+
+    // Sample optional transmissionWeight texture (OpenPBR transmission_weight map)
+    float transTexWeight = clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    if (hasSceneTexture(mat.texIndices1.z)) {
+        float tSample = clamp(extractTexChannel(
+            sampleSceneTextureGrad(mat.texIndices1.z, inUV, uvDdx, uvDdy),
+            mat.flags.x, GI_MAT_CHAN_SHIFT_TRANSMISSION), 0.0, 1.0);
+        transTexWeight = clamp(((transTexWeight > 1e-4) ? transTexWeight : 1.0) * tSample, 0.0, 1.0);
+    }
+
+    // Encode per-texel dielectric glass / backlit skylight transmission into signed RGBA16F outAlbedoMetal.a (< 0)
+    // so mixed UDIM glass+mullion/beaker-label and roof-skylight+opaque-beam materials shade cleanly per texel!
     float packedMetalOrTrans = metalness;
     if (isGlass && metalness < 0.1) {
-        float effTrans = max(clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0),
+        float effTrans = max(transTexWeight,
                              hasOpTex ? (1.0 - effAlpha) : (1.0 - clamp(mat.transmissionColorOpacity.a, 0.0, 1.0)));
         if (effTrans > 0.02) {
             packedMetalOrTrans = -clamp(effTrans, 0.0, 1.0);
+        }
+    } else if (isBacklit && metalness < 0.1) {
+        // For corrugated translucent skylight panels (e.g. bigPlasticPanels_M_geo opacity ~ 0.938..0.953 vs opaque roof 1.0),
+        // encode negative translucent fraction ONLY on partial-opacity texels (effAlpha < 0.99) so opaque roof struts stay solid!
+        if (effAlpha < 0.99) {
+            float backlitFrac = clamp(max(1.0 - effAlpha, 0.03), 0.03, 0.99);
+            packedMetalOrTrans = -backlitFrac;
         }
     }
 
@@ -136,10 +175,16 @@ void main() {
     vec4 viewPos = ubo.view * vec4(inWorldPos, 1.0);
     float linearDepth = max(-viewPos.z, 1e-4);
 
-    // Screen-space UV motion vector (currUV - prevUV)
-    vec2 currUV = (inCurrClip.xy / max(inCurrClip.w, 1e-5)) * 0.5 + 0.5;
-    vec2 prevUV = (inPrevClip.xy / max(inPrevClip.w, 1e-5)) * 0.5 + 0.5;
-    vec2 motion = currUV - prevUV;
+    // Screen-space UV motion vector (currUV - prevUV) with near-plane prevClip.w <= 0 guard (P2)
+    vec2 motion = vec2(0.0);
+    if (inCurrClip.w > 1e-4 && inPrevClip.w > 1e-4) {
+        vec2 currUV = (inCurrClip.xy / inCurrClip.w) * 0.5 + 0.5;
+        vec2 prevUV = (inPrevClip.xy / inPrevClip.w) * 0.5 + 0.5;
+        motion = currUV - prevUV;
+        if (any(isnan(motion)) || any(isinf(motion))) {
+            motion = vec2(0.0);
+        }
+    }
 
     outWorldPosDepth = vec4(inWorldPos, linearDepth);
     outNormalRough   = vec4(N, roughness);

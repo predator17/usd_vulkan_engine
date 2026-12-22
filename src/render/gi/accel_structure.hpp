@@ -73,7 +73,13 @@ public:
      * pre-allocated persistent update scratch buffer with zero per-frame allocations and
      * emits an acceleration-structure build memory barrier after recording.
      */
-    bool refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t prototypeId);
+    bool refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t prototypeId, uint32_t frameSlot = 0u);
+
+    /**
+     * @brief Record an in-place GPU TLAS rebuild on `cmd` after dynamic BLAS refits so TLAS
+     *        bounding boxes stay 100% in sync on the same frame (zero 1-frame stale AABB lag).
+     */
+    bool recordTLASUpdate(vk::CommandBuffer cmd, uint32_t frameSlot = 0u);
 
     /**
      * @brief Build or rebuild the TLAS from the current frame's scene instances.
@@ -119,7 +125,10 @@ private:
     void destroyEntry(vk::Device device, AccelStructureEntry& entry);
     bool ensureScratchBuffer(VulkanContext& context, vk::DeviceSize requiredSize,
                              vk::DeviceAddress& outAlignedAddr);
-    bool ensureUpdateScratchBuffer(VulkanContext& context, vk::DeviceSize requiredSize);
+    bool ensureUpdateScratchBuffers(VulkanContext& context, vk::DeviceSize requiredSize);
+    bool ensureTlasUpdateScratchBuffers(VulkanContext& context, vk::DeviceSize requiredSize);
+
+    static constexpr uint32_t kUpdateScratchRingSize = 2u;
 
     vk::Device    m_device;
     DispatchTable m_dispatch{};
@@ -129,8 +138,14 @@ private:
     AccelStructureEntry              m_tlas;
     VulkanBuffer                     m_instanceBuffer;
     VulkanBuffer                     m_scratchBuffer;
-    VulkanBuffer                     m_updateScratchBuffer;
-    vk::DeviceAddress                m_updateScratchAddr = 0;
+    VulkanBuffer                     m_updateScratchBuffers[kUpdateScratchRingSize];
+    vk::DeviceAddress                m_updateScratchAddrs[kUpdateScratchRingSize] = {0, 0};
+    VulkanBuffer                     m_tlasUpdateScratchBuffers[kUpdateScratchRingSize];
+    vk::DeviceAddress                m_tlasUpdateScratchAddrs[kUpdateScratchRingSize] = {0, 0};
+    uint32_t                         m_tlasInstanceCount = 0u;
+    vk::DeviceAddress                m_tlasInstanceBDA   = 0;
+    vk::DeviceSize                   m_tlasBuildScratchSize = 0;
+    bool                             m_hasDynamicBlas    = false;
 
     bool m_initialized            = false;
     bool m_rtActive               = false;

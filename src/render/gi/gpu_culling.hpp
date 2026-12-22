@@ -67,7 +67,7 @@ public:
     GpuFrustumCuller(GpuFrustumCuller&&) = delete;
     GpuFrustumCuller& operator=(GpuFrustumCuller&&) = delete;
 
-    bool initialize(VulkanContext& context, uint32_t initialCapacity = 1024u);
+    bool initialize(VulkanContext& context, uint32_t initialCapacity = 1024u, uint32_t framesInFlight = 2u);
     void cleanup(VulkanContext& context);
 
     bool isInitialized() const { return m_initialized; }
@@ -78,25 +78,35 @@ public:
     bool uploadInstances(VulkanContext& context, const std::vector<GpuCullInstance>& instances);
 
     /**
-     * @brief Record count reset, compute culling dispatch, and indirect-draw/transfer memory barrier.
+     * @brief Record count reset, compute culling dispatch, and indirect-draw/transfer memory barrier
+     *        into `frameSlot`'s ring-buffered indirect/count buffers.
      */
-    void recordCull(vk::CommandBuffer cmd, const glm::mat4& viewProj, bool enableCulling = true);
+    void recordCull(vk::CommandBuffer cmd,
+                    const glm::mat4& viewProj,
+                    bool enableCulling = true,
+                    uint32_t frameSlot = 0u);
 
-    vk::Buffer getIndirectBuffer() const { return m_indirectBuffer.getBuffer(); }
-    vk::Buffer getDrawCountBuffer() const { return m_countBuffer.getBuffer(); }
+    vk::Buffer getIndirectBuffer(uint32_t frameSlot = 0u) const {
+        return m_indirectBuffers.empty() ? vk::Buffer() : m_indirectBuffers[frameSlot % m_framesInFlight].getBuffer();
+    }
+    vk::Buffer getDrawCountBuffer(uint32_t frameSlot = 0u) const {
+        return m_countBuffers.empty() ? vk::Buffer() : m_countBuffers[frameSlot % m_framesInFlight].getBuffer();
+    }
     uint32_t   getMaxDrawCount() const { return m_instanceCount; }
     uint32_t   getInstanceCount() const { return m_instanceCount; }
     uint32_t   getCapacity() const { return m_capacity; }
+    uint32_t   getFramesInFlight() const { return m_framesInFlight; }
 
     /**
      * @brief Synchronously read back the visible draw count from GPU for telemetry/testing.
      */
-    GpuCullStats readbackStats(VulkanContext& context) const;
+    GpuCullStats readbackStats(VulkanContext& context, uint32_t frameSlot = 0u) const;
 
     /**
      * @brief Synchronously read back the compacted `VkDrawIndexedIndirectCommand` entries.
      */
-    std::vector<VkDrawIndexedIndirectCommand> readbackIndirectCommands(VulkanContext& context) const;
+    std::vector<VkDrawIndexedIndirectCommand> readbackIndirectCommands(
+        VulkanContext& context, uint32_t frameSlot = 0u) const;
 
     /**
      * @brief Extract 6 normalized inward-pointing frustum planes from `proj * view`
@@ -116,20 +126,22 @@ private:
     bool createPipeline(VulkanContext& context);
     void updateDescriptors();
 
-    vk::Device              m_device;
-    vk::DescriptorSetLayout m_descriptorSetLayout;
-    vk::DescriptorPool      m_descriptorPool;
-    vk::DescriptorSet       m_descriptorSet;
-    vk::PipelineLayout      m_pipelineLayout;
-    vk::Pipeline            m_pipeline;
+    vk::Device                     m_device;
+    vk::DescriptorSetLayout        m_descriptorSetLayout;
+    vk::DescriptorPool             m_descriptorPool;
+    std::vector<vk::DescriptorSet> m_descriptorSets;
+    vk::PipelineLayout             m_pipelineLayout;
+    vk::Pipeline                   m_pipeline;
 
-    VulkanBuffer m_instanceBuffer;
-    VulkanBuffer m_indirectBuffer;
-    VulkanBuffer m_countBuffer;
+    VulkanBuffer              m_instanceBuffer;
+    std::vector<VulkanBuffer> m_indirectBuffers;
+    std::vector<VulkanBuffer> m_countBuffers;
+    std::vector<uint32_t>     m_concurrentQueueFamilies;
 
-    uint32_t m_capacity      = 0u;
-    uint32_t m_instanceCount = 0u;
-    bool     m_initialized   = false;
+    uint32_t m_framesInFlight = 1u;
+    uint32_t m_capacity       = 0u;
+    uint32_t m_instanceCount  = 0u;
+    bool     m_initialized    = false;
 };
 
 } // namespace usd_vk

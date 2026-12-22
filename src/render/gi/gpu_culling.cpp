@@ -163,7 +163,7 @@ GpuFrustumCuller::~GpuFrustumCuller() {
     }
 }
 
-bool GpuFrustumCuller::initialize(VulkanContext& context, uint32_t initialCapacity) {
+bool GpuFrustumCuller::initialize(VulkanContext& context, uint32_t initialCapacity, uint32_t framesInFlight) {
     if (m_initialized) {
         cleanup(context);
     }
@@ -173,22 +173,36 @@ bool GpuFrustumCuller::initialize(VulkanContext& context, uint32_t initialCapaci
         return false;
     }
 
-    m_device        = context.getDevice();
-    m_capacity      = 0u;
-    m_instanceCount = 0u;
+    m_device         = context.getDevice();
+    m_framesInFlight = std::max(framesInFlight, 1u);
+    m_capacity       = 0u;
+    m_instanceCount  = 0u;
+    m_concurrentQueueFamilies.clear();
+    if (context.hasDedicatedComputeQueue() &&
+        context.getComputeQueueFamilyIndex() != context.getGraphicsQueueFamilyIndex()) {
+        m_concurrentQueueFamilies = {
+            context.getGraphicsQueueFamilyIndex(),
+            context.getComputeQueueFamilyIndex()
+        };
+    }
 
-    // 4-byte atomic draw count buffer (used by compute, fillBuffer, indirect draw count, readback)
-    if (!m_countBuffer.createVma(
-            context,
-            sizeof(uint32_t),
-            vk::BufferUsageFlagBits::eStorageBuffer |
-                vk::BufferUsageFlagBits::eIndirectBuffer |
-                vk::BufferUsageFlagBits::eTransferSrc |
-                vk::BufferUsageFlagBits::eTransferDst,
-            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
-        SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate draw count buffer");
-        cleanup(context);
-        return false;
+    // Per-frame-in-flight 4-byte atomic draw count buffers (zero cross-frame WAR hazard!)
+    m_countBuffers.resize(m_framesInFlight);
+    for (uint32_t i = 0u; i < m_framesInFlight; ++i) {
+        if (!m_countBuffers[i].createVma(
+                context,
+                sizeof(uint32_t),
+                vk::BufferUsageFlagBits::eStorageBuffer |
+                    vk::BufferUsageFlagBits::eIndirectBuffer |
+                    vk::BufferUsageFlagBits::eTransferSrc |
+                    vk::BufferUsageFlagBits::eTransferDst,
+                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+                0, {}, {}, m_concurrentQueueFamilies)) {
+            SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate draw count buffer {}", i);
+            m_initialized = true;
+            cleanup(context);
+            return false;
+        }
     }
 
     if (!createPipeline(context) || !ensureBufferCapacity(context, std::max(initialCapacity, 64u))) {
@@ -198,8 +212,10 @@ bool GpuFrustumCuller::initialize(VulkanContext& context, uint32_t initialCapaci
     }
 
     m_initialized = true;
-    SPDLOG_INFO("GpuFrustumCuller: Initialized (capacity={} draws, drawIndirectCount={})",
-                m_capacity, context.supportsDrawIndirectCount() ? "ON" : "FALLBACK");
+    SPDLOG_INFO("GpuFrustumCuller: Initialized (capacity={} draws, framesInFlight={}, concurrentAsync={}, drawIndirectCount={})",
+                m_capacity, m_framesInFlight,
+                m_concurrentQueueFamilies.size() >= 2u ? "ON" : "OFF",
+                context.supportsDrawIndirectCount() ? "ON" : "FALLBACK");
     return true;
 }
 
@@ -223,17 +239,21 @@ void GpuFrustumCuller::cleanup(VulkanContext& context) {
     m_pipeline            = vk::Pipeline();
     m_pipelineLayout      = vk::PipelineLayout();
     m_descriptorPool      = vk::DescriptorPool();
-    m_descriptorSet       = vk::DescriptorSet();
+    m_descriptorSets.clear();
     m_descriptorSetLayout = vk::DescriptorSetLayout();
 
     m_instanceBuffer.cleanup(context);
-    m_indirectBuffer.cleanup(context);
-    m_countBuffer.cleanup(context);
+    for (auto& b : m_indirectBuffers) b.cleanup(context);
+    for (auto& b : m_countBuffers)    b.cleanup(context);
+    m_indirectBuffers.clear();
+    m_countBuffers.clear();
+    m_concurrentQueueFamilies.clear();
 
-    m_device        = vk::Device();
-    m_capacity      = 0u;
-    m_instanceCount = 0u;
-    m_initialized   = false;
+    m_device         = vk::Device();
+    m_framesInFlight = 1u;
+    m_capacity       = 0u;
+    m_instanceCount  = 0u;
+    m_initialized    = false;
 }
 
 bool GpuFrustumCuller::createPipeline(VulkanContext& context) {
@@ -253,9 +273,9 @@ bool GpuFrustumCuller::createPipeline(VulkanContext& context) {
         return false;
     }
 
-    vk::DescriptorPoolSize poolSize{vk::DescriptorType::eStorageBuffer, 3u};
+    vk::DescriptorPoolSize poolSize{vk::DescriptorType::eStorageBuffer, 3u * m_framesInFlight};
     vk::DescriptorPoolCreateInfo poolInfo{};
-    poolInfo.setMaxSets(1u);
+    poolInfo.setMaxSets(m_framesInFlight);
     poolInfo.setPoolSizeCount(1u);
     poolInfo.setPPoolSizes(&poolSize);
     if (m_device.createDescriptorPool(&poolInfo, nullptr, &m_descriptorPool) != vk::Result::eSuccess) {
@@ -263,12 +283,15 @@ bool GpuFrustumCuller::createPipeline(VulkanContext& context) {
         return false;
     }
 
+    std::vector<vk::DescriptorSetLayout> layouts(m_framesInFlight, m_descriptorSetLayout);
+    m_descriptorSets.resize(m_framesInFlight);
     vk::DescriptorSetAllocateInfo allocInfo{};
     allocInfo.setDescriptorPool(m_descriptorPool);
-    allocInfo.setDescriptorSetCount(1u);
-    allocInfo.setPSetLayouts(&m_descriptorSetLayout);
-    if (m_device.allocateDescriptorSets(&allocInfo, &m_descriptorSet) != vk::Result::eSuccess) {
-        SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate descriptor set");
+    allocInfo.setDescriptorSetCount(m_framesInFlight);
+    allocInfo.setPSetLayouts(layouts.data());
+    if (m_device.allocateDescriptorSets(&allocInfo, m_descriptorSets.data()) != vk::Result::eSuccess) {
+        SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate descriptor sets");
+        m_descriptorSets.clear();
         return false;
     }
 
@@ -312,7 +335,14 @@ bool GpuFrustumCuller::createPipeline(VulkanContext& context) {
 }
 
 bool GpuFrustumCuller::ensureBufferCapacity(VulkanContext& context, uint32_t requiredCount) {
-    if (requiredCount <= m_capacity && m_instanceBuffer.isInitialized() && m_indirectBuffer.isInitialized()) {
+    bool allIndirectReady = (m_indirectBuffers.size() == m_framesInFlight);
+    for (const auto& b : m_indirectBuffers) {
+        if (!b.isInitialized()) {
+            allIndirectReady = false;
+            break;
+        }
+    }
+    if (requiredCount <= m_capacity && m_instanceBuffer.isInitialized() && allIndirectReady) {
         return true;
     }
 
@@ -322,7 +352,10 @@ bool GpuFrustumCuller::ensureBufferCapacity(VulkanContext& context, uint32_t req
 
     const uint32_t newCap = std::max(requiredCount, std::max(m_capacity * 2u, 64u));
     m_instanceBuffer.cleanup(context);
-    m_indirectBuffer.cleanup(context);
+    for (auto& b : m_indirectBuffers) {
+        b.cleanup(context);
+    }
+    m_indirectBuffers.resize(m_framesInFlight);
 
     const vk::DeviceSize instBytes = static_cast<vk::DeviceSize>(newCap) * sizeof(GpuCullInstance);
     const vk::DeviceSize indBytes  = static_cast<vk::DeviceSize>(newCap) * sizeof(VkDrawIndexedIndirectCommand);
@@ -331,21 +364,27 @@ bool GpuFrustumCuller::ensureBufferCapacity(VulkanContext& context, uint32_t req
             context,
             instBytes,
             vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
-            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+            0, {}, {}, m_concurrentQueueFamilies)) {
         SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate cull instance buffer ({} entries)", newCap);
+        m_capacity = 0u;
         return false;
     }
 
-    if (!m_indirectBuffer.createVma(
-            context,
-            indBytes,
-            vk::BufferUsageFlagBits::eStorageBuffer |
-                vk::BufferUsageFlagBits::eIndirectBuffer |
-                vk::BufferUsageFlagBits::eTransferSrc |
-                vk::BufferUsageFlagBits::eTransferDst,
-            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
-        SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate indirect command buffer ({} entries)", newCap);
-        return false;
+    for (uint32_t i = 0u; i < m_framesInFlight; ++i) {
+        if (!m_indirectBuffers[i].createVma(
+                context,
+                indBytes,
+                vk::BufferUsageFlagBits::eStorageBuffer |
+                    vk::BufferUsageFlagBits::eIndirectBuffer |
+                    vk::BufferUsageFlagBits::eTransferSrc |
+                    vk::BufferUsageFlagBits::eTransferDst,
+                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+                0, {}, {}, m_concurrentQueueFamilies)) {
+            SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate indirect command buffer {} ({} entries)", i, newCap);
+            m_capacity = 0u;
+            return false;
+        }
     }
 
     m_capacity = newCap;
@@ -354,35 +393,42 @@ bool GpuFrustumCuller::ensureBufferCapacity(VulkanContext& context, uint32_t req
 }
 
 void GpuFrustumCuller::updateDescriptors() {
-    if (!m_device || !m_descriptorSet || !m_instanceBuffer.isInitialized() ||
-        !m_indirectBuffer.isInitialized() || !m_countBuffer.isInitialized()) {
+    if (!m_device || m_descriptorSets.size() != m_framesInFlight ||
+        !m_instanceBuffer.isInitialized() ||
+        m_indirectBuffers.size() != m_framesInFlight ||
+        m_countBuffers.size() != m_framesInFlight) {
         return;
     }
 
     vk::DescriptorBufferInfo instInfo{m_instanceBuffer.getBuffer(), 0, VK_WHOLE_SIZE};
-    vk::DescriptorBufferInfo indInfo{m_indirectBuffer.getBuffer(), 0, VK_WHOLE_SIZE};
-    vk::DescriptorBufferInfo cntInfo{m_countBuffer.getBuffer(), 0, sizeof(uint32_t)};
+    for (uint32_t i = 0u; i < m_framesInFlight; ++i) {
+        if (!m_descriptorSets[i] || !m_indirectBuffers[i].isInitialized() || !m_countBuffers[i].isInitialized()) {
+            continue;
+        }
+        vk::DescriptorBufferInfo indInfo{m_indirectBuffers[i].getBuffer(), 0, VK_WHOLE_SIZE};
+        vk::DescriptorBufferInfo cntInfo{m_countBuffers[i].getBuffer(), 0, sizeof(uint32_t)};
 
-    std::array<vk::WriteDescriptorSet, 3> writes{};
-    writes[0].setDstSet(m_descriptorSet);
-    writes[0].setDstBinding(0u);
-    writes[0].setDescriptorCount(1u);
-    writes[0].setDescriptorType(vk::DescriptorType::eStorageBuffer);
-    writes[0].setPBufferInfo(&instInfo);
+        std::array<vk::WriteDescriptorSet, 3> writes{};
+        writes[0].setDstSet(m_descriptorSets[i]);
+        writes[0].setDstBinding(0u);
+        writes[0].setDescriptorCount(1u);
+        writes[0].setDescriptorType(vk::DescriptorType::eStorageBuffer);
+        writes[0].setPBufferInfo(&instInfo);
 
-    writes[1].setDstSet(m_descriptorSet);
-    writes[1].setDstBinding(1u);
-    writes[1].setDescriptorCount(1u);
-    writes[1].setDescriptorType(vk::DescriptorType::eStorageBuffer);
-    writes[1].setPBufferInfo(&indInfo);
+        writes[1].setDstSet(m_descriptorSets[i]);
+        writes[1].setDstBinding(1u);
+        writes[1].setDescriptorCount(1u);
+        writes[1].setDescriptorType(vk::DescriptorType::eStorageBuffer);
+        writes[1].setPBufferInfo(&indInfo);
 
-    writes[2].setDstSet(m_descriptorSet);
-    writes[2].setDstBinding(2u);
-    writes[2].setDescriptorCount(1u);
-    writes[2].setDescriptorType(vk::DescriptorType::eStorageBuffer);
-    writes[2].setPBufferInfo(&cntInfo);
+        writes[2].setDstSet(m_descriptorSets[i]);
+        writes[2].setDstBinding(2u);
+        writes[2].setDescriptorCount(1u);
+        writes[2].setDescriptorType(vk::DescriptorType::eStorageBuffer);
+        writes[2].setPBufferInfo(&cntInfo);
 
-    m_device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0u, nullptr);
+        m_device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0u, nullptr);
+    }
 }
 
 bool GpuFrustumCuller::uploadInstances(VulkanContext& context,
@@ -396,6 +442,9 @@ bool GpuFrustumCuller::uploadInstances(VulkanContext& context,
         m_instanceCount = 0u;
         return true;
     }
+
+    // Synchronize before overwriting m_instanceBuffer even when capacity already suffices (P0-10)
+    context.waitIdle();
 
     const uint32_t count = static_cast<uint32_t>(instances.size());
     if (!ensureBufferCapacity(context, count)) {
@@ -457,13 +506,55 @@ bool GpuFrustumCuller::isAabbVisible(const std::array<glm::vec4, 6>& planes,
 
 void GpuFrustumCuller::recordCull(vk::CommandBuffer cmd,
                                   const glm::mat4& viewProj,
-                                  bool enableCulling) {
-    if (!m_initialized || !cmd) {
+                                  bool enableCulling,
+                                  uint32_t frameSlot) {
+    if (!m_initialized || !cmd || m_countBuffers.empty() || m_indirectBuffers.empty() || m_descriptorSets.empty()) {
         return;
     }
 
+    const uint32_t slot = frameSlot % m_framesInFlight;
+    vk::Buffer countBuf    = m_countBuffers[slot].getBuffer();
+    vk::Buffer indirectBuf = m_indirectBuffers[slot].getBuffer();
+
+    // Pre-cull WAR barrier: ensure any prior indirect draw / transfer / compute read of this slot finishes before overwrite (P0-10)
+    std::array<vk::BufferMemoryBarrier, 2> warBarriers{};
+    warBarriers[0].setSrcAccessMask(
+        vk::AccessFlagBits::eIndirectCommandRead |
+        vk::AccessFlagBits::eTransferRead |
+        vk::AccessFlagBits::eShaderRead |
+        vk::AccessFlagBits::eShaderWrite);
+    warBarriers[0].setDstAccessMask(
+        vk::AccessFlagBits::eTransferWrite | vk::AccessFlagBits::eShaderWrite);
+    warBarriers[0].setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+    warBarriers[0].setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+    warBarriers[0].setBuffer(countBuf);
+    warBarriers[0].setOffset(0u);
+    warBarriers[0].setSize(sizeof(uint32_t));
+
+    warBarriers[1].setSrcAccessMask(
+        vk::AccessFlagBits::eIndirectCommandRead |
+        vk::AccessFlagBits::eTransferRead |
+        vk::AccessFlagBits::eShaderRead |
+        vk::AccessFlagBits::eShaderWrite);
+    warBarriers[1].setDstAccessMask(vk::AccessFlagBits::eShaderWrite);
+    warBarriers[1].setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+    warBarriers[1].setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+    warBarriers[1].setBuffer(indirectBuf);
+    warBarriers[1].setOffset(0u);
+    warBarriers[1].setSize(VK_WHOLE_SIZE);
+
+    cmd.pipelineBarrier(
+        vk::PipelineStageFlagBits::eDrawIndirect |
+            vk::PipelineStageFlagBits::eTransfer |
+            vk::PipelineStageFlagBits::eComputeShader,
+        vk::PipelineStageFlagBits::eTransfer |
+            vk::PipelineStageFlagBits::eComputeShader,
+        {}, 0u, nullptr,
+        static_cast<uint32_t>(warBarriers.size()), warBarriers.data(),
+        0u, nullptr);
+
     // Zero atomic draw counter on GPU
-    cmd.fillBuffer(m_countBuffer.getBuffer(), 0u, sizeof(uint32_t), 0u);
+    cmd.fillBuffer(countBuf, 0u, sizeof(uint32_t), 0u);
 
     if (m_instanceCount == 0u) {
         vk::BufferMemoryBarrier zeroBarrier{};
@@ -472,7 +563,7 @@ void GpuFrustumCuller::recordCull(vk::CommandBuffer cmd,
             vk::AccessFlagBits::eIndirectCommandRead | vk::AccessFlagBits::eTransferRead);
         zeroBarrier.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
         zeroBarrier.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
-        zeroBarrier.setBuffer(m_countBuffer.getBuffer());
+        zeroBarrier.setBuffer(countBuf);
         zeroBarrier.setOffset(0u);
         zeroBarrier.setSize(sizeof(uint32_t));
         cmd.pipelineBarrier(
@@ -488,7 +579,7 @@ void GpuFrustumCuller::recordCull(vk::CommandBuffer cmd,
     preBarrier.setDstAccessMask(vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
     preBarrier.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
     preBarrier.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
-    preBarrier.setBuffer(m_countBuffer.getBuffer());
+    preBarrier.setBuffer(countBuf);
     preBarrier.setOffset(0u);
     preBarrier.setSize(sizeof(uint32_t));
     cmd.pipelineBarrier(
@@ -504,7 +595,7 @@ void GpuFrustumCuller::recordCull(vk::CommandBuffer cmd,
     pc.pad0          = 0u;
 
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_pipeline);
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_pipelineLayout, 0u, 1u, &m_descriptorSet, 0u, nullptr);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_pipelineLayout, 0u, 1u, &m_descriptorSets[slot], 0u, nullptr);
     cmd.pushConstants(m_pipelineLayout, vk::ShaderStageFlagBits::eCompute, 0u, sizeof(pc), &pc);
 
     const uint32_t groupCount = (m_instanceCount + 63u) / 64u;
@@ -525,15 +616,20 @@ void GpuFrustumCuller::recordCull(vk::CommandBuffer cmd,
         {}, 1u, &postBarrier, 0u, nullptr, 0u, nullptr);
 }
 
-GpuCullStats GpuFrustumCuller::readbackStats(VulkanContext& context) const {
+GpuCullStats GpuFrustumCuller::readbackStats(VulkanContext& context, uint32_t frameSlot) const {
     GpuCullStats stats{};
     stats.totalInstances = m_instanceCount;
-    if (!m_initialized || m_instanceCount == 0u || !m_countBuffer.isInitialized()) {
+    if (!m_initialized || m_instanceCount == 0u || m_countBuffers.empty()) {
+        return stats;
+    }
+
+    const uint32_t slot = frameSlot % m_framesInFlight;
+    if (!m_countBuffers[slot].isInitialized()) {
         return stats;
     }
 
     uint32_t visible = 0u;
-    if (m_countBuffer.readback(context, &visible, sizeof(uint32_t), 0u)) {
+    if (m_countBuffers[slot].readback(context, &visible, sizeof(uint32_t), 0u)) {
         stats.visibleInstances = std::min(visible, m_instanceCount);
         stats.culledInstances  = m_instanceCount - stats.visibleInstances;
     }
@@ -541,17 +637,22 @@ GpuCullStats GpuFrustumCuller::readbackStats(VulkanContext& context) const {
 }
 
 std::vector<VkDrawIndexedIndirectCommand> GpuFrustumCuller::readbackIndirectCommands(
-    VulkanContext& context) const {
+    VulkanContext& context, uint32_t frameSlot) const {
     std::vector<VkDrawIndexedIndirectCommand> cmds;
-    const GpuCullStats stats = readbackStats(context);
-    if (stats.visibleInstances == 0u || !m_indirectBuffer.isInitialized()) {
+    const GpuCullStats stats = readbackStats(context, frameSlot);
+    if (stats.visibleInstances == 0u || m_indirectBuffers.empty()) {
+        return cmds;
+    }
+
+    const uint32_t slot = frameSlot % m_framesInFlight;
+    if (!m_indirectBuffers[slot].isInitialized()) {
         return cmds;
     }
 
     cmds.resize(stats.visibleInstances);
     const vk::DeviceSize bytes =
         static_cast<vk::DeviceSize>(stats.visibleInstances) * sizeof(VkDrawIndexedIndirectCommand);
-    if (!m_indirectBuffer.readback(context, cmds.data(), bytes, 0u)) {
+    if (!m_indirectBuffers[slot].readback(context, cmds.data(), bytes, 0u)) {
         cmds.clear();
     }
     return cmds;

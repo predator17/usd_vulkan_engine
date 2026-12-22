@@ -4,6 +4,7 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : enable
 
 #define GI_USE_RAY_QUERY 1
 #define GI_HAS_BINDLESS_TEXTURES 1
@@ -58,7 +59,7 @@ vec4 lookupSurfaceCacheIndirect(vec3 worldPos, vec3 geoN) {
     return vec4(0.0);
 }
 
-// Fast Screen-Space Hi-Z trace against previous-frame lit HDR buffer (Lumen Step 1)
+// Fast Screen-Space Hi-Z trace against CURRENT Hi-Z/G-Buffer, then reprojected via prevViewProj into prevLitHdr (P0-3)
 bool traceScreenSpaceHiZ(vec3 worldOrigin, vec3 rayDir, float maxDist, out vec3 outRadiance) {
     outRadiance = vec3(0.0);
     if ((ubo.flags.z & FRAME_FLAG_SSGI_ENABLED) == 0u ||
@@ -69,12 +70,12 @@ bool traceScreenSpaceHiZ(vec3 worldOrigin, vec3 rayDir, float maxDist, out vec3 
 
     const int kSteps = 12;
     float stepLen = min(maxDist, 2.5) / float(kSteps);
-    vec3 prevP = worldOrigin;
 
     for (int s = 1; s <= kSteps; ++s) {
         float t = stepLen * float(s) * float(s) / float(kSteps); // Quadratic step distribution near surface
         vec3 sampleP = worldOrigin + rayDir * (0.04 + t);
-        vec4 clipP   = ubo.prevViewProj * vec4(sampleP, 1.0);
+        // Project with CURRENT viewProj to test against CURRENT frame's hizPyramid & gWorldPosDepth!
+        vec4 clipP   = ubo.viewProj * vec4(sampleP, 1.0);
         if (clipP.w <= 1e-4) {
             return false;
         }
@@ -93,21 +94,48 @@ bool traceScreenSpaceHiZ(vec3 worldOrigin, vec3 rayDir, float maxDist, out vec3 
                 float distToSurf = length(gWp.xyz - sampleP);
                 vec3 surfN = octDecodeNormal(textureLod(gMotionGeoNorm, uv, 0.0).zw);
                 if (distToSurf < 0.08 && dot(surfN, -rayDir) > 0.15) {
-                    outRadiance = sanitizeColor(textureLod(prevLitHdr, uv, 0.0).rgb);
+                    // Reproject confirmed hit surface into previous frame's lit HDR buffer (jitter-compensated)
+                    vec4 prevClip = ubo.prevViewProj * vec4(gWp.xyz, 1.0);
+                    if (prevClip.w <= 1e-4) {
+                        return false;
+                    }
+                    vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5 - ubo.jitterParams.zw;
+                    if (any(lessThan(prevUv, vec2(0.005))) || any(greaterThan(prevUv, vec2(0.995)))) {
+                        return false;
+                    }
+                    // Clamp extreme view-dependent specular spikes so diffuse SSGI stays temporally rock-solid
+                    vec3 hitRad = sanitizeColor(textureLod(prevLitHdr, prevUv, 0.0).rgb);
+                    float lum = openpbrLuminance(hitRad);
+                    if (lum > 10.0) {
+                        hitRad *= (10.0 + log(1.0 + lum - 10.0)) / lum;
+                    }
+                    outRadiance = hitRad;
                     return true;
                 }
             }
         }
-        prevP = sampleP;
     }
     return false;
 }
 
-// Shade a hardware-RT hit point with exact Direct + Emission + Multi-Bounce Surface Cache
+// Shade a hardware-RT hit point with exact Direct + Emission + Backlit Skylight + Multi-Bounce Surface Cache
+// Single evalDirectDiffuseIrradiance call site keeps NVVM shader compilation fast and register-lean.
 vec3 shadeHardwareHit(const HitSurface hit, inout uint rng) {
     vec3 hitDiffAlb = hit.albedo * (1.0 - hit.metalness);
-    vec3 directIrrad = evalDirectDiffuseIrradiance(hit.worldPos, hit.geoNormal, hit.shadingNormal, rng);
-    vec3 bounce1 = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * directIrrad;
+    bool useBacklitSide = hit.isBacklit && (hit.transWeight > 0.02);
+    float bBias = max(ubo.giParams0.w, 1e-5);
+    vec3 evalPos = useBacklitSide ? (hit.worldPos - hit.geoNormal * max(bBias * 2.0, 0.002)) : hit.worldPos;
+    vec3 evalGeoN = useBacklitSide ? -hit.geoNormal : hit.geoNormal;
+    vec3 evalShdN = useBacklitSide ? -hit.geoNormal : hit.shadingNormal;
+
+    vec3 directIrrad = evalDirectDiffuseIrradiance(evalPos, evalGeoN, evalShdN, rng);
+    vec3 bounce1;
+    if (useBacklitSide) {
+        vec3 skyIrrad = evalEnvironmentRadiance(evalGeoN) * OPENPBR_PI;
+        bounce1 = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * (directIrrad + skyIrrad) * vec3(0.76, 0.67, 0.50);
+    } else {
+        bounce1 = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * directIrrad;
+    }
 
     vec4 multiBounce = lookupSurfaceCacheIndirect(hit.worldPos, hit.geoNormal);
     vec3 total = bounce1 + (multiBounce.a > 0.5 ? multiBounce.rgb : vec3(0.0));
@@ -146,15 +174,23 @@ void main() {
     uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
 
     GpuOpenPBRMaterial mat = materials[matIdx];
+    bool isBacklit = (mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
+    bool isBacklitPanelTexel = isBacklit && (albMet.a < 0.0);
+
     // Apply texture-evaluated G-Buffer values into mat (unpacking signed glass transmission if albMet.a < 0)
     float localMetal = clamp(albMet.a, 0.0, 1.0);
-    float localTrans = (albMet.a < 0.0)
-                           ? clamp(-albMet.a, 0.0, 1.0)
-                           : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    float localTrans = isBacklit
+                           ? 0.0
+                           : ((albMet.a < 0.0)
+                                  ? clamp(-albMet.a, 0.0, 1.0)
+                                  : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0));
     mat.baseColorWeight.rgb           = albMet.rgb;
     mat.baseRoughMetalSpecWeightIor.y = localMetal;
     mat.specularColorRoughness.a      = nRough.w;
     mat.specularAnisoTransWeightDepth.z = localTrans;
+    if ((mat.flags.x & GI_MAT_FLAG_FUZZ_TINT_ALBEDO) != 0u) {
+        mat.fuzzColorWeight.rgb = mix(albMet.rgb, vec3(1.0), 0.12);
+    }
 
     vec3 P    = wpDepth.xyz;
     vec3 N    = normalize(nRough.xyz);
@@ -187,14 +223,28 @@ void main() {
     }
 
     // ------------------------------------------------------------------------
-    // 2. Direct Lighting (Full 8-Lobe OpenPBR v1.1.2 + Hardware RT Shadows / RIS)
+    // 2. Direct Lighting (Full 8-Lobe OpenPBR v1.1.2 + Full-Sweep RIS + Backlit Skylight!)
     //    Note: Crisp emissive (emMat.rgb) is added AFTER denoising in lumen_atrous.comp!
     // ------------------------------------------------------------------------
     vec3 directLight = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, true, rng));
+
+    // Thin-walled backlit translucent skylight scattering (#192 #3/#4):
+    // Evaluate sun + dome sky illuminating the exterior back-face (-geoN) and transmit warm
+    // diffuse scattered radiance through corrugated fiberglass skylight panels!
+    if (isBacklitPanelTexel) {
+        float bBias = max(ubo.giParams0.w, 1e-5);
+        vec3 backOrig = P - geoN * max(bBias * 2.0, 0.002);
+        vec3 backDirectIrrad = evalDirectDiffuseIrradiance(backOrig, -geoN, -geoN, rng);
+        vec3 backSkyIrrad    = evalEnvironmentRadiance(-geoN) * OPENPBR_PI;
+        vec3 skylightTint    = mix(albMet.rgb, vec3(1.0, 0.88, 0.66), 0.45);
+        vec3 backlitRadiance = skylightTint * OPENPBR_INV_PI * (backDirectIrrad + backSkyIrrad) * 0.62;
+        directLight += sanitizeColor(backlitRadiance);
+    }
+
     if (ubo.counts.x > 4u) {
         float dirLum = openpbrLuminance(directLight);
-        if (dirLum > 40.0) {
-            directLight *= (40.0 + log(1.0 + dirLum - 40.0)) / dirLum;
+        if (dirLum > 60.0) {
+            directLight *= (60.0 + log(1.0 + dirLum - 60.0)) / dirLum;
         }
     }
     vec3 directEmissive = directLight;
@@ -258,16 +308,18 @@ void main() {
     float tMin    = max(bias * 0.5, 1e-5);
     float maxDist = max(ubo.giParams0.y, 1.0);
     vec3  rayOrig = P + geoN * bias;
+    uint  domeExMask = getDomeShadowExcludeMask();
 
     vec3 indirectDiffIrrad = vec3(0.0);
     bool needsDiffuse = (metalness < 0.99) && (transWeight < 0.99) && (baseWeight > 1e-3 || fuzzWeight > 1e-3);
 
     if (needsDiffuse) {
-        uint diffRays = clamp(ubo.flags.w, 1u, 4u);
+        uint diffRays = clamp(ubo.flags.w & 0xFFu, 1u, 4u);
         uint gridSide = (diffRays >= 4u) ? 2u : 1u;
         vec3 sumRad = vec3(0.0);
+        [[dont_unroll]]
         for (uint r = 0u; r < diffRays; ++r) {
-            vec2 xi = nextFloat2(rng);
+            vec2 xi = lowDiscrepancyXi(73u + r * 13u);
             if (gridSide == 2u) {
                 vec2 strata = vec2(float(r & 1u), float((r >> 1u) & 1u));
                 xi = (strata + xi) * 0.5;
@@ -281,8 +333,8 @@ void main() {
             bool ssHit = traceScreenSpaceHiZ(rayOrig, Ldiff, maxDist, rayRad);
             if (!ssHit) {
                 HitSurface hit;
-                // Diffuse GI rays pass through transparent window/skylight glass so exterior sky & sun flood interiors
-                if (traceClosestHit(rayOrig, Ldiff, tMin, maxDist, true, true, hit)) {
+                // Diffuse GI rays pass through transparent window glass & dome-excluded sky shells
+                if (traceClosestHit(rayOrig, Ldiff, tMin, maxDist, true, true, domeExMask, hit)) {
                     rayRad = shadeHardwareHit(hit, rng);
                 } else {
                     rayRad = evalEnvironmentRadiance(Ldiff);
@@ -290,8 +342,8 @@ void main() {
             }
             // Soft-knee firefly suppression on indirect diffuse rays (prevents extreme emitter spikes)
             float rayLum = openpbrLuminance(rayRad);
-            if (rayLum > 14.0) {
-                rayRad *= (14.0 + log(1.0 + rayLum - 14.0)) / rayLum;
+            if (rayLum > 18.0) {
+                rayRad *= (18.0 + log(1.0 + rayLum - 18.0)) / rayLum;
             }
             sumRad += rayRad;
         }
@@ -312,149 +364,223 @@ void main() {
     float fuzzDirAlb = (fuzzWeight > 0.0) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRough) : 0.0;
     float belowFuzz  = max(1.0 - fuzzWeight * fuzzDirAlb, 0.0);
 
-    // 4a. Base Specular / Metal / Thin-Film GGX VNDF Ray
-    if (specWeight > 1e-3) {
-        vec3 specT = T;
-        vec3 specB = B;
-        openpbrRotateTangentFrame(N, specT, specB, specRot);
-        float effRough = openpbrCoatEffectiveRoughness(specRough, coatRough, coatWeight);
-        vec2  alpha    = openpbrAnisotropyAlpha(effRough, specAniso);
-        float avgAlpha = sqrt(alpha.x * alpha.y);
-        vec3  Vloc     = openpbrToLocal(V, specT, specB, N);
-        vec3  Hloc     = openpbrSampleGgxVNDF(nextFloat2(rng), Vloc, alpha);
-        vec3  Lloc     = reflect(-Vloc, Hloc);
-        vec3  Lspec    = openpbrToWorld(Lloc, specT, specB, N);
+    // 4a & 4b. Consolidated Base Specular + Clearcoat GGX Reflection Loop (1 traceClosestHit + 1 shadeHardwareHit site!)
+    [[dont_unroll]]
+    for (int reflPass = 0; reflPass < 2; ++reflPass) {
+        vec3 reflDir = vec3(0.0);
+        vec3 reflWeight = vec3(0.0);
+        bool doTrace = false;
+        bool checkChrome = false;
 
-        if (dot(Lspec, N) > 1e-4) {
-            vec3 H = normalize(V + Lspec);
-            float VdotH = clamp(dot(V, H), 0.0, 1.0);
-            float etaS  = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
-            float f0Diel = openpbrIorToF0(etaS);
+        if (reflPass == 0 && specWeight > 1e-3) {
+            vec3 specT = T;
+            vec3 specB = B;
+            openpbrRotateTangentFrame(N, specT, specB, specRot);
+            float effRough = openpbrCoatEffectiveRoughness(specRough, coatRough, coatWeight);
+            vec2  alpha    = openpbrAnisotropyAlpha(effRough, specAniso);
+            float avgAlpha = sqrt(alpha.x * alpha.y);
+            vec3  Vloc     = openpbrToLocal(V, specT, specB, N);
+            vec3  Hloc     = openpbrSampleGgxVNDF(lowDiscrepancyXi(107u), Vloc, alpha);
+            vec3  Lloc     = reflect(-Vloc, Hloc);
+            vec3  Lspec    = openpbrToWorld(Lloc, specT, specB, N);
 
-            vec3 Fdielectric = vec3(openpbrFresnelDielectric(VdotH, etaS));
-            if (thinFilmW > 0.0 && thinFilmUm > 0.0) {
-                vec3 FairyD = openpbrFresnelAiry(VdotH, thinFilmUm, thinFilmIor, etaS, false, vec3(0.0), vec3(0.0));
-                Fdielectric = mix(Fdielectric, FairyD, thinFilmW);
+            if (dot(Lspec, N) > 1e-4) {
+                vec3 H = normalize(V + Lspec);
+                float VdotH = clamp(dot(V, H), 0.0, 1.0);
+                float etaS  = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
+                float f0Diel = openpbrIorToF0(etaS);
+
+                vec3 Fdielectric = vec3(openpbrFresnelDielectric(VdotH, etaS));
+                if (thinFilmW > 0.0 && thinFilmUm > 0.0) {
+                    vec3 FairyD = openpbrFresnelAiry(VdotH, thinFilmUm, thinFilmIor, etaS, false, vec3(0.0), vec3(0.0));
+                    Fdielectric = mix(Fdielectric, FairyD, thinFilmW);
+                }
+                vec3 msDiel = openpbrGgxMultiScatter(NdotV, avgAlpha, vec3(f0Diel));
+
+                vec3 metalF0  = clamp(baseWeight * albMet.rgb, vec3(0.0), vec3(1.0));
+                vec3 metalF82 = clamp(mat.specularColorRoughness.rgb, vec3(0.0), vec3(1.0));
+                vec3 Fmetal   = openpbrFresnelConductorF82(VdotH, metalF0, metalF82);
+                if (thinFilmW > 0.0 && thinFilmUm > 0.0) {
+                    vec3 FairyM = openpbrFresnelAiry(VdotH, thinFilmUm, thinFilmIor, 1.0, true, metalF0, metalF82);
+                    Fmetal = mix(Fmetal, FairyM, thinFilmW);
+                }
+                vec3 msMetal = openpbrGgxMultiScatter(NdotV, avgAlpha, metalF0);
+
+                float G1L  = openpbrGgxG1(Lloc, alpha);
+                reflWeight = mix(mat.specularColorRoughness.rgb * Fdielectric * msDiel,
+                                 Fmetal * msMetal,
+                                 metalness) * specWeight * G1L * belowCoat * belowFuzz;
+                reflDir     = Lspec;
+                doTrace     = true;
+                checkChrome = (specRough < 0.15);
             }
-            vec3 msDiel = openpbrGgxMultiScatter(NdotV, avgAlpha, vec3(f0Diel));
-
-            vec3 metalF0  = clamp(baseWeight * albMet.rgb, vec3(0.0), vec3(1.0));
-            vec3 metalF82 = clamp(mat.specularColorRoughness.rgb, vec3(0.0), vec3(1.0));
-            vec3 Fmetal   = openpbrFresnelConductorF82(VdotH, metalF0, metalF82);
-            if (thinFilmW > 0.0 && thinFilmUm > 0.0) {
-                vec3 FairyM = openpbrFresnelAiry(VdotH, thinFilmUm, thinFilmIor, 1.0, true, metalF0, metalF82);
-                Fmetal = mix(Fmetal, FairyM, thinFilmW);
+        } else if (reflPass == 1 && coatWeight > 1e-3) {
+            vec2 coatAlpha = openpbrAnisotropyAlpha(coatRough, mat.coatRoughIorDarkAniso.w);
+            vec3 Vloc = openpbrToLocal(V, T, B, N);
+            vec3 Hloc = openpbrSampleGgxVNDF(lowDiscrepancyXi(119u), Vloc, coatAlpha);
+            vec3 Lloc = reflect(-Vloc, Hloc);
+            vec3 Lcoat = openpbrToWorld(Lloc, T, B, N);
+            if (dot(Lcoat, N) > 1e-4) {
+                vec3 H = normalize(V + Lcoat);
+                float VdotH = clamp(dot(V, H), 0.0, 1.0);
+                float Fcoat = openpbrFresnelDielectric(VdotH, coatIor);
+                float G1L   = openpbrGgxG1(Lloc, coatAlpha);
+                reflWeight  = vec3(belowFuzz * coatWeight * Fcoat * G1L);
+                reflDir     = Lcoat;
+                doTrace     = true;
             }
-            vec3 msMetal = openpbrGgxMultiScatter(NdotV, avgAlpha, metalF0);
+        }
 
-            float G1L = openpbrGgxG1(Lloc, alpha);
-            vec3 reflWeight = mix(mat.specularColorRoughness.rgb * Fdielectric * msDiel,
-                                  Fmetal * msMetal,
-                                  metalness) * specWeight * G1L * belowCoat * belowFuzz;
-
+        if (doTrace) {
             vec3 reflRad = vec3(0.0);
             HitSurface hit;
-            if (traceClosestHit(rayOrig, Lspec, tMin, maxDist, true, hit)) {
+            // Reflection rays from transmissive glass skip internal glass walls so glassware reflects bright room & skylights!
+            bool skipGlassOnRefl = (transWeight > 0.15);
+            if (traceClosestHit(rayOrig, reflDir, tMin, maxDist, true, skipGlassOnRefl, 0u, hit)) {
                 reflRad = shadeHardwareHit(hit, rng);
-                // Smooth mirror chrome reflects crisp direct+env of hit surfaces too
-                if (specRough < 0.15 && hit.metalness > 0.5) {
-                    vec3 hitR = reflect(Lspec, hit.shadingNormal);
+                if (checkChrome && hit.metalness > 0.5) {
+                    vec3 hitR = reflect(reflDir, hit.shadingNormal);
                     reflRad += hit.albedo * evalEnvironmentRadiance(hitR);
                 }
             } else {
-                reflRad = evalEnvironmentRadiance(Lspec);
+                reflRad = evalEnvironmentRadiance(reflDir);
             }
             indirectSpec += reflWeight * reflRad;
         }
     }
 
-    // 4b. Clearcoat GGX Reflection Ray
-    if (coatWeight > 1e-3) {
-        vec2 coatAlpha = openpbrAnisotropyAlpha(coatRough, mat.coatRoughIorDarkAniso.w);
-        vec3 Vloc = openpbrToLocal(V, T, B, N);
-        vec3 Hloc = openpbrSampleGgxVNDF(nextFloat2(rng), Vloc, coatAlpha);
-        vec3 Lloc = reflect(-Vloc, Hloc);
-        vec3 Lcoat = openpbrToWorld(Lloc, T, B, N);
-        if (dot(Lcoat, N) > 1e-4) {
-            vec3 H = normalize(V + Lcoat);
-            float VdotH = clamp(dot(V, H), 0.0, 1.0);
-            float Fcoat = openpbrFresnelDielectric(VdotH, coatIor);
-            float G1L   = openpbrGgxG1(Lloc, coatAlpha);
-            vec3 coatRad = vec3(0.0);
-            HitSurface hit;
-            if (traceClosestHit(rayOrig, Lcoat, tMin, maxDist, true, hit)) {
-                coatRad = shadeHardwareHit(hit, rng);
-            } else {
-                coatRad = evalEnvironmentRadiance(Lcoat);
-            }
-            indirectSpec += belowFuzz * coatWeight * Fcoat * G1L * coatRad;
-        }
-    }
-
-    // 4c. Dielectric Transmission / Refraction Ray (Dual-interface solid glass or thin-walled!)
-    if (transWeight > 1e-3 && metalness < 0.99) {
+    // 4c. Iterative Multi-Interface Refractive Glass Transmission Loop (up to 8 walls, P0-4 / #192 #4!)
+    //     shadeHardwareHit() is invoked strictly ONCE AFTER the loop so NVVM compiles in <1s with zero register explosion!
+    if (transWeight > 1e-3 && metalness < 0.99 && !isBacklit) {
         float etaS  = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
         float Frefl = openpbrFresnelDielectric(NdotV, etaS);
-        vec3  tOrig = P - geoN * bias;
+
+        // Tiny transmission ray offset (<= 0.2 mm) prevents tunneling through 1-2 mm hollow flask walls!
+        float tEps    = min(bias * 0.1, 2e-4);
+        float tRayMin = max(tEps * 0.5, 1e-5);
 
         vec2 alpha = openpbrAnisotropyAlpha(specRough, specAniso);
         vec3 Vloc  = openpbrToLocal(V, T, B, N);
-        vec3 Hloc  = openpbrSampleGgxVNDF(nextFloat2(rng), Vloc, alpha);
+        vec3 Hloc  = openpbrSampleGgxVNDF(lowDiscrepancyXi(131u), Vloc, alpha);
         vec3 H     = openpbrToWorld(Hloc, T, B, N);
 
-        vec3 refractDir;
+        vec3 curDir;
         if (thinWalled) {
-            refractDir = normalize(-V + (H - N) * specRough * 0.5);
+            curDir = normalize(-V + (H - N) * specRough * 0.5);
         } else {
-            refractDir = refract(-V, H, 1.0 / max(etaS, 1.001));
-            if (dot(refractDir, refractDir) < 1e-6) {
-                refractDir = reflect(-V, H);
+            curDir = refract(-V, H, 1.0 / max(etaS, 1.001));
+            if (dot(curDir, curDir) < 1e-6) {
+                curDir = reflect(-V, H);
             } else {
-                refractDir = normalize(refractDir);
+                curDir = normalize(curDir);
             }
         }
 
-        vec3 transRad = vec3(0.0);
-        HitSurface innerHit;
-        // Thin-walled glass (e.g. hollow beakers / double-pane windows) passes through subsequent glass layers
-        if (traceClosestHit(tOrig, refractDir, tMin, maxDist, false, thinWalled, innerHit)) {
-            if (!thinWalled && !innerHit.frontFace) {
-                // Exiting solid glass back-face -> second Snell refraction into background!
-                vec3 backN = -innerHit.shadingNormal;
-                vec3 exitDir = refract(refractDir, backN, max(etaS, 1.001));
-                if (dot(exitDir, exitDir) < 1e-6) {
-                    exitDir = refractDir; // Graceful grazing TIR pass-through
-                } else {
-                    exitDir = normalize(exitDir);
-                }
-                vec3 exitOrig = innerHit.worldPos + innerHit.geoNormal * bias;
-                HitSurface bgHit;
-                if (traceClosestHit(exitOrig, exitDir, tMin, maxDist, true, false, bgHit)) {
-                    transRad = shadeHardwareHit(bgHit, rng);
-                } else {
-                    transRad = evalEnvironmentRadiance(exitDir);
-                }
-            } else {
-                transRad = shadeHardwareHit(innerHit, rng);
+        vec3 curOrig        = P - geoN * tEps;
+        vec3 pathThroughput = vec3(1.0);
+        vec3 transRad       = vec3(0.0);
+        bool terminated     = false;
+        bool hasOpaqueExit  = false;
+        HitSurface exitHit;
+
+        [[dont_unroll]]
+        for (int gBounce = 0; gBounce < 8; ++gBounce) {
+            HitSurface gHit;
+            if (!traceClosestHit(curOrig, curDir, tRayMin, maxDist, false, false, 0u, gHit)) {
+                transRad += pathThroughput * evalEnvironmentRadiance(curDir);
+                terminated = true;
+                break;
             }
-        } else {
-            transRad = evalEnvironmentRadiance(refractDir);
+
+            bool hitIsGlass = !gHit.isBacklit &&
+                              ((((gHit.mat.flags.x & OPENPBR_FLAG_TRANSMISSIVE) != 0u) || gHit.transWeight > 0.05) &&
+                               (gHit.metalness < 0.1));
+
+            // Opaque wall, opaque white volumetric tick mark (transWeight < 0.35), or emissive display behind glass -> shade crisply post-loop!
+            if (!hitIsGlass || gHit.transWeight < 0.35) {
+                if (dot(gHit.geoNormal, -curDir) < 0.0) {
+                    gHit.geoNormal     = -gHit.geoNormal;
+                    gHit.shadingNormal = -gHit.shadingNormal;
+                }
+                if (dot(gHit.shadingNormal, gHit.geoNormal) < 0.0) {
+                    gHit.shadingNormal = -gHit.shadingNormal;
+                }
+                exitHit       = gHit;
+                hasOpaqueExit = true;
+                terminated    = true;
+                break;
+            }
+
+            // Determine entry vs exit at this glass wall using outward world geometric normal
+            bool entering    = (dot(gHit.geoNormal, curDir) < 0.0);
+            vec3 ifaceGeoN   = entering ? gHit.geoNormal : -gHit.geoNormal;
+            vec3 ifaceN      = (dot(gHit.shadingNormal, ifaceGeoN) >= 0.0) ? gHit.shadingNormal : -gHit.shadingNormal;
+            bool hitThinWall = (gHit.mat.flags.x & OPENPBR_FLAG_THIN_WALLED) != 0u;
+            float hitIor     = max(gHit.mat.baseRoughMetalSpecWeightIor.w, 1.001);
+            float hitRough   = clamp(gHit.roughness, 0.02, 1.0);
+
+            // Subtle Beer-Lambert edge tint on solid glass slab exit (crystal-clear centers, subtle edge depth)
+            if (!entering && !hitThinWall) {
+                float slabDist = min(gHit.hitT, 0.15);
+                vec3 edgeTint = mix(vec3(1.0), clamp(gHit.mat.transmissionColorOpacity.rgb, vec3(0.55), vec3(1.0)), 0.30);
+                pathThroughput *= pow(edgeTint, vec3(slabDist * 3.5 + 0.02));
+            }
+
+            // Lightweight frosted/semi-opaque film blend without invoking nested ray queries inside the loop
+            if (gHit.transWeight < 0.92) {
+                float opaqueFrac = clamp(1.0 - gHit.transWeight, 0.0, 1.0);
+                vec4 sc = lookupSurfaceCacheIndirect(gHit.worldPos, ifaceGeoN);
+                vec3 markRad = gHit.emissive + gHit.albedo * (evalEnvironmentRadiance(ifaceN) * 0.45 + (sc.a > 0.5 ? sc.rgb : vec3(0.0)));
+                transRad += pathThroughput * opaqueFrac * markRad;
+                pathThroughput *= gHit.transWeight;
+            }
+
+            // Compute next refracted direction across this glass interface
+            if (!hitThinWall) {
+                float etaRatio = entering ? (1.0 / hitIor) : hitIor;
+                vec3 nextDir = refract(curDir, ifaceN, etaRatio);
+                if (dot(nextDir, nextDir) < 1e-6) {
+                    vec3 tirDir = reflect(curDir, ifaceN);
+                    transRad += pathThroughput * 0.25 * evalEnvironmentRadiance(tirDir);
+                    pathThroughput *= 0.75;
+                } else {
+                    curDir = normalize(nextDir);
+                }
+            } else if (hitRough > 0.08) {
+                vec3 rT, rB;
+                openpbrBuildONB(ifaceN, rT, rB);
+                vec2 rXi = nextFloat2(rng) - vec2(0.5);
+                curDir = normalize(curDir + (rT * rXi.x + rB * rXi.y) * hitRough * 0.25);
+            }
+
+            curOrig = gHit.worldPos - ifaceGeoN * tEps;
+            if (max(pathThroughput.r, max(pathThroughput.g, pathThroughput.b)) < 0.01) {
+                terminated = true;
+                break;
+            }
+        }
+
+        if (hasOpaqueExit) {
+            transRad += pathThroughput * shadeHardwareHit(exitHit, rng);
+        } else if (!terminated) {
+            transRad += pathThroughput * evalEnvironmentRadiance(curDir);
         }
 
         vec3 transAtten = belowFuzz * belowCoat * (1.0 - metalness) * transWeight * (1.0 - Frefl) * transColor;
         indirectSpec += transAtten * transRad;
     }
 
-    // 4d. Fuzz / Microfiber Velvet Sheen Indirect Contribution
+    // 4d. Fuzz / Microfiber Velvet Sheen Indirect Contribution (occluded indoor GI only — zero outdoor sky crevice sparkle!)
     if (fuzzWeight > 1e-3) {
-        vec3 fuzzIrrad = indirectDiffIrrad * OPENPBR_INV_PI + evalEnvironmentRadiance(N) * 0.25;
+        vec3 fuzzIrrad = indirectDiffIrrad * OPENPBR_INV_PI;
         indirectSpec += fuzzWeight * fuzzColor * fuzzDirAlb * fuzzIrrad;
     }
 
-    // Soft-knee firefly luminance suppression on indirect specular / glass / reflections (P0-1)
-    float specLum = openpbrLuminance(indirectSpec);
-    if (specLum > 24.0) {
-        indirectSpec *= (24.0 + log(1.0 + specLum - 24.0)) / specLum;
+    // Soft-knee firefly luminance suppression on indirect specular (generous ceiling for clear glass emissives!)
+    float specKnee = (transWeight > 0.15 && specRough < 0.12) ? 120.0 : 28.0;
+    float specLum  = openpbrLuminance(indirectSpec);
+    if (specLum > specKnee) {
+        indirectSpec *= (specKnee + log(1.0 + specLum - specKnee)) / specLum;
     }
 
     imageStore(outDirectEmissive, px, vec4(sanitizeColor(directEmissive), 1.0));

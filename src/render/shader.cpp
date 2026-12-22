@@ -3,6 +3,7 @@
 #include "vulkan_context.hpp"
 
 #include <spdlog/spdlog.h>
+#include <cstring>
 #include <fstream>
 #include <utility>
 
@@ -110,8 +111,29 @@ std::string Shader::resolveShaderPath(const std::string& path) {
         return path;
     }
 
-    // Extract filename (and relative suffix without leading "shaders/" or "src/shaders/")
+    // Preserve shader subdirectory suffix (e.g. "gi/lumen_gather.comp") after any leading
+    // "src/shaders/" or "shaders/" prefix before falling back to bare filename.
     fs::path filename = inputPath.filename();
+    std::vector<fs::path> relCandidates;
+    {
+        const std::string generic = inputPath.generic_string();
+        constexpr const char* kMarkers[] = {"src/shaders/", "shaders/"};
+        for (const char* marker : kMarkers) {
+            const size_t pos = generic.rfind(marker);
+            if (pos != std::string::npos) {
+                const std::string sub = generic.substr(pos + std::strlen(marker));
+                if (!sub.empty()) {
+                    relCandidates.emplace_back(sub);
+                }
+                break;
+            }
+        }
+        if (inputPath.is_relative() && inputPath != filename) {
+            relCandidates.push_back(inputPath);
+        }
+        relCandidates.push_back(filename);
+    }
+
     std::vector<fs::path> searchRoots;
 
     // Executable directory (cross-platform: Windows / macOS / Linux)
@@ -136,10 +158,12 @@ std::string Shader::resolveShaderPath(const std::string& path) {
         searchRoots.push_back(cwd / ".." / "src" / "shaders");
     }
 
-    for (const auto& root : searchRoots) {
-        fs::path candidate = root / filename;
-        if (fs::exists(candidate, ec) && !ec) {
-            return fs::weakly_canonical(candidate, ec).string();
+    for (const auto& rel : relCandidates) {
+        for (const auto& root : searchRoots) {
+            fs::path candidate = root / rel;
+            if (fs::exists(candidate, ec) && !ec) {
+                return fs::weakly_canonical(candidate, ec).string();
+            }
         }
     }
 

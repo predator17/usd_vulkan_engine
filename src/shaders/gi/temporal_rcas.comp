@@ -78,9 +78,11 @@ void main() {
     vec3 mn4 = min(min(bT, dT), min(fT, hT));
     vec3 mx4 = max(max(bT, dT), max(fT, hT));
 
-    // Analytical maximum negative lobe weight that avoids clipping [0, 1]
+    // Analytical maximum negative lobe weight that avoids clipping [0, 1] (exact FidelityFX RCAS):
+    //   Lower clip (0): w >= -mn4 / (4*mx4)
+    //   Upper clip (1): w >= (1 - mx4) / (4*mn4 - 4)   [<= 0 since numerator >= 0, denominator < 0]
     vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-4));
-    vec3 hitMax = (mx4 - 1.0) / min(4.0 * mn4 - 4.0, vec3(-1e-4));
+    vec3 hitMax = (1.0 - mx4) / min(4.0 * mn4 - 4.0, vec3(-1e-4));
     vec3 lobeRGB = max(-hitMin, hitMax);
     float maxLobe = max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b));
 

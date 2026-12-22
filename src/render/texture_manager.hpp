@@ -3,11 +3,13 @@
 #include <vulkan/vulkan.hpp>
 #include <vk_mem_alloc.h>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace usd_vk {
@@ -29,9 +31,18 @@ struct TextureCreateParams {
     bool clampNonNegative        = false; // Clamp EXR color values >= 0 (removes mip resize negative ringing)
     bool clampUnitRange          = false; // Clamp EXR scalar data values to [0, 1] (roughness/metallic/ao/opacity)
     bool isNormalMap             = false; // Remap (0,0,0) UV gutters to flat (0.5,0.5,1.0) and renormalize when downsampling
+    std::array<float, 4> valueScale = {1.0f, 1.0f, 1.0f, 1.0f}; // Optional UsdUVTexture scale (non-normal maps only)
+    std::array<float, 4> valueBias  = {0.0f, 0.0f, 0.0f, 0.0f}; // Optional UsdUVTexture bias  (non-normal maps only)
     vk::SamplerAddressMode addressModeU = vk::SamplerAddressMode::eRepeat;
     vk::SamplerAddressMode addressModeV = vk::SamplerAddressMode::eRepeat;
     std::string debugName;
+
+    bool hasValueTransform() const {
+        return valueScale[0] != 1.0f || valueScale[1] != 1.0f ||
+               valueScale[2] != 1.0f || valueScale[3] != 1.0f ||
+               valueBias[0]  != 0.0f || valueBias[1]  != 0.0f ||
+               valueBias[2]  != 0.0f || valueBias[3]  != 0.0f;
+    }
 };
 
 struct TextureResidencyStats {
@@ -62,8 +73,9 @@ struct GpuTexture {
     uint32_t originalHeight   = 0;
     uint32_t mipLevels        = 1;
     uint32_t firstResidentMip = 0;
-    uint32_t bindlessSlot     = UINT32_MAX;
-    uint64_t vramBytes        = 0;
+    uint32_t bindlessSlot       = UINT32_MAX;
+    uint64_t vramBytes          = 0;
+    uint64_t allocatedVramBytes = 0;
     bool isHDR                = false;
     bool isSRGB               = false;
     bool isCompressed         = false;
@@ -134,13 +146,33 @@ public:
     }
     uint64_t getVramBudgetBytes() const { return m_vramBudgetBytes; }
     uint64_t getVramUsageBytes() const { return m_vramUsageBytes; }
-    uint32_t getResidentTextureCount() const { return static_cast<uint32_t>(m_textures.size()); }
+    uint32_t getResidentTextureCount() const;
     uint32_t getDroppedMipLevelsCount() const { return m_droppedMipLevels; }
     void setMaxTextureDimension(uint32_t maxDim) { m_maxTextureDimension = maxDim; }
     uint32_t getMaxTextureDimension() const { return m_maxTextureDimension; }
+    void setMaxBindlessSlots(uint32_t maxSlots) { m_maxBindlessSlots = std::max(maxSlots, 4u); }
+    uint32_t getMaxBindlessSlots() const { return m_maxBindlessSlots; }
     void setConvertExrAcesCgToLinearSrgb(bool enabled) { m_convertExrAcesCgToLinearSrgb = enabled; }
     bool getConvertExrAcesCgToLinearSrgb() const { return m_convertExrAcesCgToLinearSrgb; }
     TextureResidencyStats getResidencyStats() const;
+
+    /**
+     * @brief Destroy all non-default VMA textures & clear path cache, returning to the 4 built-in defaults.
+     *        Used on scene unload to reclaim 100% of scene texture VRAM immediately.
+     */
+    void resetToDefaults(VulkanContext& context);
+
+    /**
+     * @brief Destroy VMA images for every non-default texture slot NOT present in `usedSlots`,
+     *        recycling freed slots and purging stale cache entries (eliminates variant/rebuild VRAM leaks).
+     * @return Number of evicted textures.
+     */
+    uint32_t evictUnreferenced(VulkanContext& context, const std::unordered_set<uint32_t>& usedSlots);
+
+    /**
+     * @brief Lookup an already-cached texture slot by explicit cache key (e.g. baked MaterialX maps).
+     */
+    uint32_t findCachedSlot(const std::string& cacheKey, const TextureCreateParams& params = {}) const;
 
     /**
      * @brief Compute safe default texture VRAM budget from device-local heap size:
@@ -251,25 +283,29 @@ public:
 
     /**
      * @brief Create a GPU texture directly from an RGBA8 CPU pixel buffer.
+     *        When `cacheKey` is non-empty, deduplicates uploads across scene rebuilds.
      */
     uint32_t createTextureRGBA8(
         VulkanContext& context,
         uint32_t width,
         uint32_t height,
         const uint8_t* rgbaPixels,
-        const TextureCreateParams& params = {});
+        const TextureCreateParams& params = {},
+        const std::string& cacheKey = {});
 
     /**
      * @brief Create a GPU HDR texture directly from an RGBA32F CPU pixel buffer.
      *
      * Uploads as `eR16G16B16A16Sfloat` by default or `eR32G32B32A32Sfloat` when `params.preferFloat32` is true.
+     * When `cacheKey` is non-empty, deduplicates uploads across scene rebuilds.
      */
     uint32_t createTextureRGBAFloat(
         VulkanContext& context,
         uint32_t width,
         uint32_t height,
         const float* rgbaFloatPixels,
-        const TextureCreateParams& params = {});
+        const TextureCreateParams& params = {},
+        const std::string& cacheKey = {});
 
     const GpuTexture* getTexture(uint32_t slot) const;
     size_t getTextureCount() const { return m_textures.size(); }
@@ -278,9 +314,12 @@ public:
      * @brief Export `vk::DescriptorImageInfo` array for Phase 3C bindless descriptor set updates.
      *
      * All entries use `vk::ImageLayout::eShaderReadOnlyOptimal`. If `padToSlotCount > m_textures.size()`,
-     * remaining slots are padded with the default white texture descriptor.
+     * remaining slots are padded with the default white texture descriptor. If `maxSlotCount > 0`,
+     * the returned array is strictly capped to `<= maxSlotCount` entries.
      */
-    std::vector<vk::DescriptorImageInfo> getDescriptorImageInfos(uint32_t padToSlotCount = 0) const;
+    std::vector<vk::DescriptorImageInfo> getDescriptorImageInfos(
+        uint32_t padToSlotCount = 0,
+        uint32_t maxSlotCount = 0) const;
 
     static uint32_t computeMipLevels(uint32_t width, uint32_t height);
     static bool isBlockCompressedFormat(vk::Format format);
@@ -382,6 +421,9 @@ private:
         bool supportsLinearFilter,
         const TextureCreateParams& params);
 
+    bool hasAvailableSlot() const;
+    uint32_t commitTextureSlot(GpuTexture&& tex);
+    bool isDefaultSlot(uint32_t slot) const;
     void destroyTexture(GpuTexture& tex);
     void destroyAllInternal();
 
@@ -390,6 +432,7 @@ private:
     bool m_initialized = false;
 
     std::vector<GpuTexture> m_textures;
+    std::vector<uint32_t> m_freeSlots;
     std::unordered_map<std::string, uint32_t> m_pathCache;
     std::unordered_map<uint64_t, vk::Sampler> m_samplerCache;
 
@@ -402,6 +445,7 @@ private:
     uint64_t m_vramUsageBytes      = 0;
     uint32_t m_droppedMipLevels    = 0;
     uint32_t m_maxTextureDimension = 16384u;
+    uint32_t m_maxBindlessSlots    = 8192u;
     bool     m_vramBudgetExplicitlySet      = false;
     bool     m_convertExrAcesCgToLinearSrgb = false;
 };

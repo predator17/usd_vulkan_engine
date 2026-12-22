@@ -160,6 +160,8 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_lastShaderReloadStatus(std::move(other.m_lastShaderReloadStatus))
     , m_prevViewProj(std::exchange(other.m_prevViewProj, glm::mat4(1.0f)))
     , m_prevCameraPos(std::exchange(other.m_prevCameraPos, glm::vec3(0.0f)))
+    , m_prevCameraForward(std::exchange(other.m_prevCameraForward, glm::vec3(0.0f, 0.0f, -1.0f)))
+    , m_prevJitterUV(std::exchange(other.m_prevJitterUV, glm::vec2(0.0f)))
     , m_hasPrevViewProj(std::exchange(other.m_hasPrevViewProj, false))
     , m_cameraFovY(std::exchange(other.m_cameraFovY, 45.0f))
     , m_cameraNearClip(std::exchange(other.m_cameraNearClip, 0.05f))
@@ -230,6 +232,8 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_lastShaderReloadStatus = std::move(other.m_lastShaderReloadStatus);
         m_prevViewProj = std::exchange(other.m_prevViewProj, glm::mat4(1.0f));
         m_prevCameraPos = std::exchange(other.m_prevCameraPos, glm::vec3(0.0f));
+        m_prevCameraForward = std::exchange(other.m_prevCameraForward, glm::vec3(0.0f, 0.0f, -1.0f));
+        m_prevJitterUV = std::exchange(other.m_prevJitterUV, glm::vec2(0.0f));
         m_hasPrevViewProj = std::exchange(other.m_hasPrevViewProj, false);
         m_cameraFovY = std::exchange(other.m_cameraFovY, 45.0f);
         m_cameraNearClip = std::exchange(other.m_cameraNearClip, 0.05f);
@@ -333,6 +337,8 @@ bool Renderer::initialize(VulkanContext& context) {
     if (!m_gpuProfiler->initialize(context, MAX_FRAMES_IN_FLIGHT, 64u, /*useComputeQueue=*/false)) {
         SPDLOG_WARN("Renderer: GpuProfiler initialization failed; GPU timestamps disabled");
         m_gpuProfiler.reset();
+    } else {
+        m_gpuProfiler->setRequireExplicitSubmit(true);
     }
     m_profilerSlotRecorded.fill(false);
 
@@ -865,8 +871,11 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
 
     // Apply 16-phase Halton (2, 3) sub-pixel camera jitter ONLY when TemporalUpscaler is active
     ubo.proj = projUnjittered;
+    glm::vec2 currJitterUV{0.0f, 0.0f};
     if (m_giPipeline && m_giPipeline->isUpscalerActive()) {
         const uint32_t frameIdx = m_giPipeline->getAccumulatedFrameIndex();
+        const glm::vec2 jitterPx = TemporalUpscaler::computeJitterPixels(frameIdx);
+        currJitterUV = glm::vec2(jitterPx.x / rw, jitterPx.y / rh);
         const glm::vec2 jitterNDC = TemporalUpscaler::computeJitterNDC(
             frameIdx, renderExtent.width, renderExtent.height);
         ubo.proj[2][0] += jitterNDC.x;
@@ -877,8 +886,20 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
     ubo.invProj  = glm::inverse(ubo.proj);
     ubo.viewProj = ubo.proj * ubo.view;
 
-    if (!m_hasPrevViewProj || glm::length(cameraPos - m_prevCameraPos) > 2.5f) {
-        ubo.prevViewProj = unjitteredVP;
+    glm::vec3 camFwd(-ubo.view[0][2], -ubo.view[1][2], -ubo.view[2][2]);
+    const float fwdLen = glm::length(camFwd);
+    camFwd = (fwdLen > 1e-6f) ? (camFwd / fwdLen) : glm::vec3(0.0f, 0.0f, -1.0f);
+
+    // Scene-scaled camera-cut threshold prevents false history resets during normal large-scene camera orbits
+    const float sceneExtent = m_sceneBridge ? std::max(m_sceneBridge->getSceneExtent(), 1.0f) : 5.0f;
+    const float cutDist     = std::max(sceneExtent * 1.25f, 15.0f);
+    const bool cameraCut = !m_hasPrevViewProj ||
+                           (glm::length(cameraPos - m_prevCameraPos) > cutDist) ||
+                           (glm::dot(camFwd, m_prevCameraForward) < 0.7071f);
+
+    if (cameraCut) {
+        ubo.prevViewProj  = unjitteredVP;
+        m_prevJitterUV    = currJitterUV;
         m_hasPrevViewProj = true;
         if (m_giPipeline) {
             m_giPipeline->resetTemporalHistory();
@@ -887,8 +908,11 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
         ubo.prevViewProj = m_prevViewProj;
     }
 
-    m_prevViewProj  = unjitteredVP;
-    m_prevCameraPos = cameraPos;
+    ubo.jitterParams    = glm::vec4(currJitterUV, m_prevJitterUV);
+    m_prevViewProj      = unjitteredVP;
+    m_prevCameraPos     = cameraPos;
+    m_prevCameraForward = camFwd;
+    m_prevJitterUV      = currJitterUV;
 
     ubo.cameraPosTime  = glm::vec4(cameraPos, time);
     ubo.viewportParams = glm::vec4(rw, rh, 1.0f / rw, 1.0f / rh);
@@ -941,11 +965,16 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
         bitFlags |= usd_vk::kFrameFlagDenoiseEnabled;
     }
 
+    const float renderScale = std::clamp(rw / std::max(dw, 1.0f), 0.5f, 1.0f);
+    const uint32_t rsFixed  = static_cast<uint32_t>(std::lround(renderScale * 1024.0f));
+    const uint32_t packedRaysAndScale =
+        (std::clamp(m_giSettings.raysPerPixel, 1u, 8u) & 0xFFu) | ((rsFixed & 0xFFFFu) << 8u);
+
     ubo.flags = glm::uvec4(
         static_cast<uint32_t>(m_giSettings.renderMode),
         static_cast<uint32_t>(m_giSettings.debugView),
         bitFlags,
-        std::clamp(m_giSettings.raysPerPixel, 1u, 8u)
+        packedRaysAndScale
     );
 
     return ubo;
@@ -998,9 +1027,10 @@ void Renderer::render(VulkanContext& context, float time) {
     // Synchronize OpenUSD Scene -> GPU SSBOs, Bindless Textures, MaterialX, Skinning, Volumes & BLAS/TLAS
     if (m_sceneBridge) {
         const auto syncFlags = m_sceneBridge->syncScene(context, m_scene);
-        if (syncFlags.descriptorsDirty || m_descriptorsDirty) {
+        if (syncFlags.descriptorsDirty || syncFlags.bindlessTexturesDirty || m_descriptorsDirty) {
             if (m_giPipeline) {
-                const bool rewriteBindless = syncFlags.geometryRebuilt || m_descriptorsDirty;
+                const bool rewriteBindless =
+                    syncFlags.geometryRebuilt || syncFlags.bindlessTexturesDirty || m_descriptorsDirty;
                 m_giPipeline->updateSceneDescriptors(context, *m_sceneBridge, rewriteBindless);
             }
             m_descriptorsDirty = false;
@@ -1102,7 +1132,7 @@ void Renderer::render(VulkanContext& context, float time) {
         m_giPipeline->canDispatchAsyncComputeCull(context, *m_sceneBridge)) {
         vk::CommandBuffer computeCmd = m_asyncCompute->beginComputeCommands(m_currentFrame);
         if (computeCmd) {
-            m_giPipeline->recordAsyncComputeCull(computeCmd, context, unjitteredViewProj);
+            m_giPipeline->recordAsyncComputeCull(computeCmd, context, unjitteredViewProj, m_currentFrame);
             asyncComputeSignalVal = m_asyncCompute->submitCompute(
                 m_currentFrame,
                 m_lastGraphicsTimelineVal,
@@ -1123,9 +1153,9 @@ void Renderer::render(VulkanContext& context, float time) {
         return;
     }
 
+    m_profilerSlotRecorded[m_currentFrame] = false;
     if (m_gpuProfiler) {
         m_gpuProfiler->beginFrame(cmd, m_currentFrame);
-        m_profilerSlotRecorded[m_currentFrame] = true;
     }
 
     if (useGIPipeline) {
@@ -1287,8 +1317,17 @@ void Renderer::render(VulkanContext& context, float time) {
     }
 
     if (submitRes != vk::Result::eSuccess) {
+        if (m_gpuProfiler) {
+            m_gpuProfiler->cancelFrame(m_currentFrame);
+        }
+        m_profilerSlotRecorded[m_currentFrame] = false;
         SPDLOG_ERROR("Renderer: graphicsQueue.submit failed: {}", vk::to_string(submitRes));
         return;
+    }
+
+    if (m_gpuProfiler) {
+        m_gpuProfiler->markFrameSubmitted(m_currentFrame);
+        m_profilerSlotRecorded[m_currentFrame] = true;
     }
 
     // Present swapchain image
@@ -1723,6 +1762,10 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
         }
     }
 
+    if (m_sceneBridge) {
+        m_sceneBridge->clearMaterialGBufferPipelines(context);
+    }
+
     if (m_giPipeline && m_giPipeline->isInitialized()) {
         if (!m_giPipeline->resize(context, m_renderPass, newExtent)) {
             SPDLOG_ERROR("Renderer: Failed to resize LumenGIPipeline");
@@ -1746,6 +1789,7 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
     }
 
     m_hasPrevViewProj = false;
+    m_prevJitterUV    = glm::vec2(0.0f);
     m_minimized = false;
     m_framebufferResized = false;
     context.setFramebufferResized(false);

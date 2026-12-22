@@ -1,4 +1,5 @@
 #include "render/gi/scene_gpu_bridge.hpp"
+#include "material/material.hpp"
 #include "render/vulkan_context.hpp"
 
 #include <glm/gtc/constants.hpp>
@@ -6,9 +7,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <unordered_map>
 
 namespace usd_vk {
@@ -57,24 +60,27 @@ OpenPBRParams convertUsdMaterialToOpenPBR(const UsdMaterialData& src) {
     p.thinFilmThickness = src.thinFilmThickness;
     p.thinFilmIOR       = src.thinFilmIOR;
 
-    // Unify radiometric units: OpenPBR emissionLuminance is in physical nits (100 nits = 1.0 scene radiance),
-    // while UsdPreviewSurface emissiveColor is already in scene radiance units -> convert to nits (* 100.0).
-    p.emissionColor = src.emissionColor;
-    p.emissionLuminance = (src.sourceType == UsdMaterialSourceType::UsdPreviewSurface)
-                              ? (src.emissionLuminance * 100.0f)
-                              : src.emissionLuminance;
+    // OpenUSD UsdMaterialData::emissionLuminance is unified in physical OpenPBR nits (100 nits = 1.0 scene radiance)
+    p.emissionColor     = src.emissionColor;
+    p.emissionLuminance = src.emissionLuminance;
 
-    p.opacity    = src.geometryOpacity;
-    p.thinWalled = src.geometryThinWalled;
+    p.opacity              = src.geometryOpacity;
+    p.opacityThreshold     = src.opacityThreshold;
+    p.thinWalled           = src.geometryThinWalled;
+    p.isAlphaCutout        = src.isAlphaCutout;
+    p.isBacklitTranslucent = src.isBacklitTranslucent;
 
-    p.baseColorTex     = src.baseColorTexture;
-    p.metallicTex      = src.metallicTexture;
-    p.roughnessTex     = src.roughnessTexture;
-    p.normalTex        = src.normalTexture;
-    p.emissionTex      = src.emissionTexture;
-    p.coatRoughnessTex = src.coatRoughnessTexture;
-    p.transmissionTex  = src.transmissionTexture;
-    p.opacityTex       = src.opacityTexture;
+    p.baseColorTex         = src.baseColorTexture;
+    p.metallicTex          = src.metallicTexture;
+    p.roughnessTex         = src.roughnessTexture;
+    p.normalTex            = src.normalTexture;
+    p.emissionTex          = src.emissionTexture;
+    p.coatRoughnessTex     = src.coatRoughnessTexture;
+    p.transmissionTex      = src.transmissionTexture;
+    p.transmissionColorTex = src.transmissionColorTexture;
+    p.specularColorTex     = src.specularColorTexture;
+    p.iorTex               = src.iorTexture;
+    p.opacityTex           = src.opacityTexture;
 
     p.mtlxFilePath       = src.mtlxFilePath;
     p.mtlxMaterialName   = src.mtlxMaterialName;
@@ -134,6 +140,73 @@ VolumetricSettings makeVolumetricSettings(const SceneVolume& vol) {
     return vs;
 }
 
+void recordActiveTexSlot(int32_t slotOrUdim,
+                         const std::vector<GpuUdimTableEntry>& udimEntries,
+                         std::unordered_set<uint32_t>& outSlots) {
+    if (slotOrUdim < 0) {
+        return;
+    }
+    if (isUdimSlot(slotOrUdim)) {
+        const uint32_t idx = decodeUdimSetIndex(slotOrUdim);
+        if (idx < udimEntries.size()) {
+            const auto& entry = udimEntries[idx];
+            if (entry.fallbackSlot >= 0) {
+                outSlots.insert(static_cast<uint32_t>(entry.fallbackSlot));
+            }
+            for (uint32_t t = 0u; t < kUdimMaxTilesPerSet; ++t) {
+                if (entry.tileSlots[t] >= 0) {
+                    outSlots.insert(static_cast<uint32_t>(entry.tileSlots[t]));
+                }
+            }
+        }
+    } else {
+        outSlots.insert(static_cast<uint32_t>(slotOrUdim));
+    }
+}
+
+uint32_t encodeUsdTexChannel(UsdTextureChannel ch) {
+    switch (ch) {
+        case UsdTextureChannel::G: return 1u;
+        case UsdTextureChannel::B: return 2u;
+        case UsdTextureChannel::A: return 3u;
+        case UsdTextureChannel::R:
+        case UsdTextureChannel::RGB:
+        case UsdTextureChannel::RGBA:
+        default:                   return 0u;
+    }
+}
+
+float extractUsdScalarChannel(const glm::vec4& v, UsdTextureChannel ch) {
+    switch (ch) {
+        case UsdTextureChannel::G: return v.g;
+        case UsdTextureChannel::B: return v.b;
+        case UsdTextureChannel::A: return v.a;
+        case UsdTextureChannel::R:
+        case UsdTextureChannel::RGB:
+        case UsdTextureChannel::RGBA:
+        default:                   return v.r;
+    }
+}
+
+bool hasNonZeroTexBias(const UsdTextureInfo& info) {
+    return std::abs(info.bias.x) > 1e-5f || std::abs(info.bias.y) > 1e-5f ||
+           std::abs(info.bias.z) > 1e-5f || std::abs(info.bias.w) > 1e-5f;
+}
+
+bool matchesFurOrKnitHint(const std::string& str) {
+    if (str.empty()) return false;
+    std::string lower = str;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower.find("alfro") != std::string::npos ||
+           lower.find("fur") != std::string::npos ||
+           lower.find("hair") != std::string::npos ||
+           lower.find("fuzz") != std::string::npos ||
+           lower.find("sweater") != std::string::npos ||
+           lower.find("weave") != std::string::npos ||
+           lower.find("knit") != std::string::npos;
+}
+
 } // namespace
 
 SceneGpuBridge::~SceneGpuBridge() = default;
@@ -144,6 +217,7 @@ bool SceneGpuBridge::initialize(VulkanContext& context, bool enableRT) {
     }
 
     m_maxBindlessTextures = std::min(context.getMaxBindlessTextures(), kMaxBindlessTextures);
+    m_textureManager.setMaxBindlessSlots(m_maxBindlessTextures);
 
     if (!m_textureManager.initialize(context)) {
         SPDLOG_ERROR("SceneGpuBridge: Failed to initialize TextureManager");
@@ -166,7 +240,7 @@ bool SceneGpuBridge::initialize(VulkanContext& context, bool enableRT) {
         return false;
     }
 
-    if (!m_gpuSkinner.initialize(context, 128u)) {
+    if (!m_gpuSkinner.initialize(context, 128u, 2u)) {
         SPDLOG_WARN("SceneGpuBridge: Failed to initialize GpuSkinner; GPU skinning unavailable");
     }
 
@@ -206,6 +280,8 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_drawCommands.clear();
     m_materialGBufferShaders.clear();
     m_materialNonOpaque.clear();
+    m_activeMaterialTexSlots.clear();
+    m_activeLightTexSlots.clear();
     m_lastScenePtr              = nullptr;
     m_lastGeometryRevision      = UINT64_MAX;
     m_lastDynamicVertexRevision = UINT64_MAX;
@@ -288,20 +364,27 @@ bool SceneGpuBridge::hasActiveVolumes() const {
     return false;
 }
 
-void SceneGpuBridge::recordGpuSkinningAndRefit(vk::CommandBuffer cmd) {
+void SceneGpuBridge::recordGpuSkinningAndRefit(vk::CommandBuffer cmd, uint32_t frameSlot) {
     if (!m_initialized || !cmd || !m_gpuSkinner.isInitialized() || m_gpuSkinner.getRegisteredMeshCount() == 0u) {
         return;
     }
 
-    m_gpuSkinner.recordSkinning(cmd);
+    m_gpuSkinner.recordSkinning(cmd, frameSlot);
 
     const std::vector<uint32_t> skinnedIds = m_gpuSkinner.getRegisteredPrototypeIds();
 
     if (m_accelStructures.isRayTracingActive()) {
+        bool refittedAny = false;
         for (uint32_t protoId : skinnedIds) {
             if (m_accelStructures.isPrototypeDynamic(protoId)) {
-                m_accelStructures.refitPrototypeBLAS(cmd, protoId);
+                if (m_accelStructures.refitPrototypeBLAS(cmd, protoId, frameSlot)) {
+                    refittedAny = true;
+                }
             }
+        }
+        // Keep TLAS bounding boxes synchronized with freshly refitted BLASes on the same frame
+        if (refittedAny) {
+            (void)m_accelStructures.recordTLASUpdate(cmd, frameSlot);
         }
     }
 
@@ -326,10 +409,12 @@ void SceneGpuBridge::recordGpuSkinningAndRefit(vk::CommandBuffer cmd) {
         if (copiedAny) {
             vk::MemoryBarrier barrier{};
             barrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
-            barrier.setDstAccessMask(vk::AccessFlagBits::eVertexAttributeRead);
+            barrier.setDstAccessMask(vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead);
             cmd.pipelineBarrier(
                 vk::PipelineStageFlagBits::eTransfer,
-                vk::PipelineStageFlagBits::eVertexInput,
+                vk::PipelineStageFlagBits::eVertexInput |
+                    vk::PipelineStageFlagBits::eComputeShader |
+                    vk::PipelineStageFlagBits::eFragmentShader,
                 {}, 1u, &barrier, 0u, nullptr, 0u, nullptr);
         }
     }
@@ -457,22 +542,72 @@ void SceneGpuBridge::destroyVolumes(VulkanContext& context) {
 }
 
 void SceneGpuBridge::updateSceneBoundsMetrics(const Scene& scene) {
-    const glm::vec3 bMin   = scene.getMinBounds();
-    const glm::vec3 bMax   = scene.getMaxBounds();
-    const glm::vec3 rawExt = glm::max(bMax - bMin, glm::vec3(1e-4f));
-    m_sceneCenter          = 0.5f * (bMin + bMax);
+    const glm::vec3 rawMin = scene.getMinBounds();
+    const glm::vec3 rawMax = scene.getMaxBounds();
+    const glm::vec3 rawExt = glm::max(rawMax - rawMin, glm::vec3(1e-4f));
+    const float rawSpan    = std::max({rawExt.x, rawExt.y, rawExt.z});
 
-    const float rawSpan = std::max({rawExt.x, rawExt.y, rawExt.z});
-    m_sceneExtent       = rawSpan;
+    // Exclude giant exterior skydome / backdrop shells (e.g. 10km dmp_skydome_alab01) from
+    // Surface Cache origin & cell-size computation so interior rooms keep crisp <= 7.5 cm cards
+    // instead of collapsing the entire room into 6 giant multi-meter voxels!
+    glm::vec3 coreMin(std::numeric_limits<float>::max());
+    glm::vec3 coreMax(std::numeric_limits<float>::lowest());
+    uint32_t coreCount = 0u;
 
-    // Keep cellSize <= 0.075m for standard scenes up to ~30m (strictly < 0.10m thin-wall partition),
-    // while scaling cleanly for miniature (millimeter-scale) and large (>32m) scenes.
-    if (rawSpan < 0.5f) {
-        m_surfaceCacheCellSize = std::max(rawSpan / 64.0f, 1e-5f);
-    } else if (rawSpan <= 32.0f) {
-        m_surfaceCacheCellSize = std::clamp(rawSpan / 220.0f, 0.05f, 0.075f);
+    auto isSkyBackdropName = [](const std::string& p) -> bool {
+        if (p.empty()) return false;
+        std::string lower = p;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return lower.find("skydome") != std::string::npos ||
+               lower.find("sky_dome") != std::string::npos ||
+               lower.find("skybox") != std::string::npos ||
+               lower.find("dmp_sky") != std::string::npos;
+    };
+
+    const auto& instances = scene.getInstances();
+    if (rawSpan > 50.0f && instances.size() >= 4u) {
+        for (const auto& inst : instances) {
+            if (!inst.visible || !inst.worldBounds.isValid()) {
+                continue;
+            }
+            if (isSkyBackdropName(inst.primPath) || isSkyBackdropName(inst.prototypePath)) {
+                continue;
+            }
+            const glm::vec3 iExt = inst.worldBounds.getMax() - inst.worldBounds.getMin();
+            const float iSpan = std::max({iExt.x, iExt.y, iExt.z});
+            // Skip extreme backdrop outlier shells (> 100m AND > 45% of bloated rawSpan)
+            if (iSpan > 100.0f && iSpan > 0.45f * rawSpan) {
+                continue;
+            }
+            coreMin = glm::min(coreMin, inst.worldBounds.getMin());
+            coreMax = glm::max(coreMax, inst.worldBounds.getMax());
+            ++coreCount;
+        }
+    }
+
+    const glm::vec3 effMin = (coreCount > 0u) ? coreMin : rawMin;
+    const glm::vec3 effMax = (coreCount > 0u) ? coreMax : rawMax;
+    const glm::vec3 effExt = glm::max(effMax - effMin, glm::vec3(1e-4f));
+    const float coreSpan   = std::max({effExt.x, effExt.y, effExt.z});
+
+    m_sceneCenter = 0.5f * (effMin + effMax);
+    m_sceneExtent = coreSpan;
+
+    // Keep cellSize <= 0.075m for standard rooms up to ~36m (512 * 0.075m = 38.4m 9-bit coverage),
+    // while scaling cleanly for miniature (<0.5m) and huge (>36m) scenes.
+    if (coreSpan < 0.5f) {
+        m_surfaceCacheCellSize = std::max(coreSpan / 64.0f, 1e-4f);
+    } else if (coreSpan <= 36.0f) {
+        m_surfaceCacheCellSize = std::clamp(coreSpan / 220.0f, 0.05f, 0.075f);
     } else {
-        m_surfaceCacheCellSize = rawSpan / 440.0f;
+        m_surfaceCacheCellSize = coreSpan / 440.0f;
+    }
+
+    if (coreCount > 0u && rawSpan > coreSpan * 1.5f) {
+        SPDLOG_INFO("SceneGpuBridge: Core scene bounds center=({:.2f},{:.2f},{:.2f}) coreSpan={:.2f}m (rawSpan={:.2f}m excl. sky/backdrop) cellSize={:.4f}m",
+                    m_sceneCenter.x, m_sceneCenter.y, m_sceneCenter.z,
+                    coreSpan, rawSpan, m_surfaceCacheCellSize);
     }
 }
 
@@ -510,16 +645,35 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
     if (!scene || !scene->isLoaded()) {
         if (m_lastScenePtr != nullptr || !m_prototypes.empty() || !m_volumes.empty()) {
             context.waitIdle();
+            m_materialCache.clearPipelines(context);
             destroyVolumes(context);
             m_gpuSkinner.clearMeshes(context);
             m_accelStructures.destroyTLAS(context);
             m_accelStructures.destroyAllBLAS(context);
             destroyPrototypes(context);
+            m_textureManager.resetToDefaults(context);
+            m_activeMaterialTexSlots.clear();
+            m_activeLightTexSlots.clear();
+
+            m_materialBuffer.cleanup(context);
+            m_lightBuffer.cleanup(context);
+            m_instanceBuffer.cleanup(context);
+            m_subMeshRefBuffer.cleanup(context);
+            m_udimTableBuffer.cleanup(context);
+            (void)uploadDummyBuffers(context);
+
             m_drawCommands.clear();
             m_materialGBufferShaders.clear();
             m_materialNonOpaque.clear();
+            m_materialCount             = 0;
+            m_proceduralMaterialCount   = 0;
             m_instanceCount             = 0;
             m_lightCount                = 0;
+            m_udimSetCount              = 0;
+            m_udimTileCount             = 0;
+            m_totalTriangleCount        = 0;
+            m_prototypeTriangleCount    = 0;
+            m_domeEnvTexSlot            = -1;
             m_pendingGpuSkinning        = false;
             m_lastScenePtr              = nullptr;
             m_lastGeometryRevision      = UINT64_MAX;
@@ -527,6 +681,7 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             m_lastTransformRevision     = UINT64_MAX;
             flags.geometryRebuilt       = true;
             flags.descriptorsDirty      = true;
+            flags.bindlessTexturesDirty = true;
             flags.cullInstancesDirty    = true;
             flags.clearSurfaceCache     = true;
             flags.resetHistory          = true;
@@ -565,11 +720,12 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
         if (!rebuildVolumes(context, *scene)) {
             SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU volumes");
         }
-        flags.geometryRebuilt    = true;
-        flags.descriptorsDirty   = true;
-        flags.cullInstancesDirty = true;
-        flags.clearSurfaceCache  = true;
-        flags.resetHistory       = true;
+        flags.geometryRebuilt       = true;
+        flags.descriptorsDirty      = true;
+        flags.bindlessTexturesDirty = true;
+        flags.cullInstancesDirty    = true;
+        flags.clearSurfaceCache     = true;
+        flags.resetHistory          = true;
     } else if (dynVtxDirty) {
         // P1-3 Fast path: update ONLY dirty dynamic geocache vertices in-place inside m_mergedVertexBuffer
         // + refit their BLASes without touching materials, static VBs/IBs, static BLASes, or SurfaceCache!
@@ -608,7 +764,7 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             updateVolumeTransforms(*scene);
         }
 
-        // Upload animated skinning palettes when GPU compute skinning is active
+        // Upload animated skinning palettes into all ring slots (syncScene already waited idle)
         if (effectiveGpuSkinning && m_gpuSkinner.isInitialized() && m_gpuSkinner.getRegisteredMeshCount() > 0u) {
             bool anyUploaded = false;
             for (const auto& sm : scene->getGpuSkinnedMeshes()) {
@@ -617,7 +773,11 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
                 }
                 const uint32_t pid = static_cast<uint32_t>(sm.prototypeId);
                 if (m_gpuSkinner.hasSkinnedMesh(pid) && !sm.skinningMatrices.empty()) {
-                    if (m_gpuSkinner.uploadJointMatrices(context, pid, sm.skinningMatrices)) {
+                    bool okAll = true;
+                    for (uint32_t f = 0u; f < 2u; ++f) {
+                        okAll = m_gpuSkinner.uploadJointMatrices(context, pid, sm.skinningMatrices, f) && okAll;
+                    }
+                    if (okAll) {
                         anyUploaded = true;
                     }
                 }
@@ -630,6 +790,16 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
         flags.transformsUpdated  = true;
         flags.descriptorsDirty   = true;
         flags.cullInstancesDirty = true;
+    }
+
+    // Evict any GPU textures no longer referenced by active materials or lights (eliminates rebuild/variant VRAM leaks!)
+    if (geomDirty || xfDirty) {
+        std::unordered_set<uint32_t> usedSlots = m_activeMaterialTexSlots;
+        usedSlots.insert(m_activeLightTexSlots.begin(), m_activeLightTexSlots.end());
+        if (m_textureManager.evictUnreferenced(context, usedSlots) > 0u) {
+            flags.descriptorsDirty      = true;
+            flags.bindlessTexturesDirty = true;
+        }
     }
 
     m_lastScenePtr              = scene;
@@ -660,13 +830,15 @@ bool SceneGpuBridge::bakeProceduralMaterialX(VulkanContext& context,
         return false;
     }
 
+    const std::string keyBase = "mtlx_bake:" + mtlxPath + "|" + mtlxMatName;
+
     if (baked.hasBaseColor && !baked.baseColorRgbaFloat.empty()) {
         TextureCreateParams tp{};
         tp.colorSpace      = TextureColorSpace::Linear;
         tp.generateMipmaps = true;
         tp.debugName       = "mtlx_bake_albedo_" + mtlxMatName;
         const uint32_t slot = m_textureManager.createTextureRGBAFloat(
-            context, baked.resolution, baked.resolution, baked.baseColorRgbaFloat.data(), tp);
+            context, baked.resolution, baked.resolution, baked.baseColorRgbaFloat.data(), tp, keyBase + "|albedo");
         if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
             inOutSlots.baseColorTex = static_cast<int32_t>(slot);
             inOutParams.baseColor   = glm::vec3(1.0f);
@@ -678,7 +850,7 @@ bool SceneGpuBridge::bakeProceduralMaterialX(VulkanContext& context,
         tp.generateMipmaps = true;
         tp.debugName       = "mtlx_bake_metal_" + mtlxMatName;
         const uint32_t slot = m_textureManager.createTextureRGBA8(
-            context, baked.resolution, baked.resolution, baked.metalnessRgba8.data(), tp);
+            context, baked.resolution, baked.resolution, baked.metalnessRgba8.data(), tp, keyBase + "|metal");
         if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
             inOutSlots.metallicTex    = static_cast<int32_t>(slot);
             inOutParams.baseMetalness = 1.0f;
@@ -690,7 +862,7 @@ bool SceneGpuBridge::bakeProceduralMaterialX(VulkanContext& context,
         tp.generateMipmaps = true;
         tp.debugName       = "mtlx_bake_rough_" + mtlxMatName;
         const uint32_t slot = m_textureManager.createTextureRGBA8(
-            context, baked.resolution, baked.resolution, baked.roughnessRgba8.data(), tp);
+            context, baked.resolution, baked.resolution, baked.roughnessRgba8.data(), tp, keyBase + "|rough");
         if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
             inOutSlots.roughnessTex       = static_cast<int32_t>(slot);
             inOutParams.specularRoughness = 1.0f;
@@ -700,9 +872,10 @@ bool SceneGpuBridge::bakeProceduralMaterialX(VulkanContext& context,
         TextureCreateParams tp{};
         tp.colorSpace      = TextureColorSpace::Linear;
         tp.generateMipmaps = true;
+        tp.isNormalMap     = true;
         tp.debugName       = "mtlx_bake_normal_" + mtlxMatName;
         const uint32_t slot = m_textureManager.createTextureRGBA8(
-            context, baked.resolution, baked.resolution, baked.normalRgba8.data(), tp);
+            context, baked.resolution, baked.resolution, baked.normalRgba8.data(), tp, keyBase + "|normal");
         if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
             inOutSlots.normalTex = static_cast<int32_t>(slot);
         }
@@ -727,12 +900,30 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
     m_materialGBufferShaders.resize(usdMaterials.size() + 1u);
     m_materialNonOpaque.clear();
     m_materialNonOpaque.reserve(usdMaterials.size() + 1u);
+    m_activeMaterialTexSlots.clear();
     m_proceduralMaterialCount = 0;
 
     std::vector<GpuUdimTableEntry> udimEntries;
     std::unordered_map<std::string, int32_t> udimCache;
     uint32_t totalUdimTiles = 0u;
     const bool globalAcesCgExr = m_textureManager.getConvertExrAcesCgToLinearSrgb();
+
+    // Detect fur/hair/knit materials from material name, primPath, or referencing mesh primPaths
+    std::vector<uint8_t> matHasFurOrKnitHint(usdMaterials.size(), 0u);
+    for (size_t i = 0; i < usdMaterials.size(); ++i) {
+        if (matchesFurOrKnitHint(usdMaterials[i].name) ||
+            matchesFurOrKnitHint(usdMaterials[i].primPath) ||
+            matchesFurOrKnitHint(usdMaterials[i].shaderPrimPath)) {
+            matHasFurOrKnitHint[i] = 1u;
+        }
+    }
+    for (const auto& inst : scene.getInstances()) {
+        if (inst.materialIndex >= 0 &&
+            static_cast<size_t>(inst.materialIndex) < matHasFurOrKnitHint.size() &&
+            matchesFurOrKnitHint(inst.primPath)) {
+            matHasFurOrKnitHint[static_cast<size_t>(inst.materialIndex)] = 1u;
+        }
+    }
 
     auto makeTexParams = [&](const UsdTextureInfo& texInfo,
                              TextureColorSpace defaultCs,
@@ -750,27 +941,154 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         tp.flipVertically  = true; // OpenUSD UsdUVTexture uses bottom-left (0,0) UV origin
         // ACEScg -> Linear Rec.709 ONLY on color textures (baseColor/emission), NEVER on data maps
         tp.convertExrAcesCgToLinearSrgb =
-            isColorSemantic && globalAcesCgExr &&
-            (texInfo.colorSpace != UsdTextureColorSpace::SRGB);
+            isColorSemantic &&
+            ((texInfo.colorSpace == UsdTextureColorSpace::ACEScg) ||
+             (globalAcesCgExr && texInfo.colorSpace != UsdTextureColorSpace::SRGB));
         // Clamp EXR negative mip-ringing cleanly: albedo/emission >= 0, scalar data in [0, 1]
         tp.clampNonNegative = isColorSemantic;
         tp.clampUnitRange   = !isColorSemantic;
         tp.isNormalMap      = isNormalMap;
+        // Apply non-zero UsdUVTexture bias on non-normal textures (pure scale with bias==0 is folded into OpenPBRParams
+        // so both compressed DDS and uncompressed maps share a single GPU texture slot!)
+        if (!isNormalMap && hasNonZeroTexBias(texInfo)) {
+            tp.valueScale = {texInfo.scale.x, texInfo.scale.y, texInfo.scale.z, texInfo.scale.w};
+            tp.valueBias  = {texInfo.bias.x,  texInfo.bias.y,  texInfo.bias.z,  texInfo.bias.w};
+        }
         return tp;
     };
 
-    // Parallel CPU pre-decode pass for disk-backed textures & UDIM tiles (10x+ faster on ALab!)
+    // ========================================================================
+    // Phase 1: Resolve MaterialX overrides, procedural bakes, IOR maps,
+    //          translucent classification & UsdUVTexture scale BEFORE batch load
+    // ========================================================================
+    struct StagedMaterial {
+        OpenPBRParams       params;
+        OpenPBRTextureSlots slots;
+        uint32_t            shaderPipelineId   = 0u;
+        bool                isBacklit          = false;
+        bool                fuzzTintFromAlbedo = false;
+    };
+    std::vector<StagedMaterial> staged(usdMaterials.size());
+
+    for (size_t i = 0; i < usdMaterials.size(); ++i) {
+        const UsdMaterialData& usdMat = usdMaterials[i];
+        auto& st = staged[i];
+        st.params = convertUsdMaterialToOpenPBR(usdMat);
+
+        if (!usdMat.mtlxFilePath.empty() && m_mtlxCompiler.isInitialized()) {
+            const std::string matName = !usdMat.mtlxMaterialName.empty()
+                                            ? usdMat.mtlxMaterialName
+                                            : usdMat.name;
+            OpenPBRParams mtlxParams{};
+            if (m_mtlxCompiler.extractOpenPBRParams(usdMat.mtlxFilePath, matName, mtlxParams)) {
+                st.params                  = mtlxParams;
+                st.params.mtlxFilePath     = usdMat.mtlxFilePath;
+                st.params.mtlxMaterialName = matName;
+                if (usdMat.hasProceduralGraph) {
+                    st.params.hasProceduralGraph = true;
+                }
+            }
+
+            // Compute deterministic shaderPipelineId WITHOUT compiling 2 unused VkShaderModules per .mtlx (P1-3)
+            st.shaderPipelineId = static_cast<uint32_t>(
+                MaterialPipelineCache::computeFileContentHash(usdMat.mtlxFilePath, matName) & 0xFFFFFFFFu);
+
+            if (st.params.hasProceduralGraph || usdMat.hasProceduralGraph) {
+                auto& gbufEntry              = m_materialGBufferShaders[i];
+                gbufEntry.mtlxPath           = usdMat.mtlxFilePath;
+                gbufEntry.mtlxMatName        = matName;
+                gbufEntry.hasProceduralGraph = true;
+
+                if (bakeProceduralMaterialX(context, usdMat.mtlxFilePath, matName, st.params, st.slots)) {
+                    ++m_proceduralMaterialCount;
+                    st.params.hasProceduralGraph = true;
+                    st.params.sourceKind         = MaterialSourceKind::MaterialXGraph;
+                }
+            }
+        }
+
+        // Sample representative dielectric IOR from textured IOR maps (eliminates 1.5 Fresnel on matte 1.35 surfaces)
+        const std::string& iorTexPath = !st.params.iorTex.empty() ? st.params.iorTex : usdMat.iorTexture;
+        if (!iorTexPath.empty()) {
+            st.params.specularIOR = sampleRepresentativeDielectricIor(iorTexPath, st.params.specularIOR);
+        }
+
+        // Refine matte/satin backlit translucent panels (skylights) vs smooth closed refractive glass from textures
+        st.isBacklit = usdMat.isBacklitTranslucent || st.params.isBacklitTranslucent;
+        if (!st.params.opacityTex.empty()) {
+            (void)refineTranslucentClassificationFromTextures(
+                st.params.opacityTex, st.params.roughnessTex, st.params.thinWalled, st.isBacklit);
+        }
+        st.params.isBacklitTranslucent = st.isBacklit;
+
+        // Fold pure UsdUVTexture inputs:scale (when bias == 0) into OpenPBRParams (works on BOTH DDS & EXR/PNG!)
+        // Normal maps are NEVER folded (USD authors scale=(2,2,2), bias=(-1,-1,-1) for [0,1]->[-1,1] decode).
+        if (st.slots.baseColorTex == kUnboundTextureSlot && !st.params.baseColorTex.empty() &&
+            usdMat.baseColorTextureInfo.hasScaleOrBias() && !hasNonZeroTexBias(usdMat.baseColorTextureInfo)) {
+            st.params.baseColor *= glm::max(glm::vec3(usdMat.baseColorTextureInfo.scale), glm::vec3(0.0f));
+        }
+        if (st.slots.emissionTex == kUnboundTextureSlot && !st.params.emissionTex.empty() &&
+            usdMat.emissionTextureInfo.hasScaleOrBias() && !hasNonZeroTexBias(usdMat.emissionTextureInfo)) {
+            st.params.emissionColor *= glm::max(glm::vec3(usdMat.emissionTextureInfo.scale), glm::vec3(0.0f));
+        }
+        if (st.slots.metallicTex == kUnboundTextureSlot && !st.params.metallicTex.empty() &&
+            usdMat.metallicTextureInfo.hasScaleOrBias() && !hasNonZeroTexBias(usdMat.metallicTextureInfo)) {
+            const float s = std::max(extractUsdScalarChannel(usdMat.metallicTextureInfo.scale, usdMat.metallicTextureInfo.channel), 0.0f);
+            st.params.baseMetalness = std::clamp(st.params.baseMetalness * s, 0.0f, 1.0f);
+        }
+        if (st.slots.roughnessTex == kUnboundTextureSlot && !st.params.roughnessTex.empty() &&
+            usdMat.roughnessTextureInfo.hasScaleOrBias() && !hasNonZeroTexBias(usdMat.roughnessTextureInfo)) {
+            const float s = std::max(extractUsdScalarChannel(usdMat.roughnessTextureInfo.scale, usdMat.roughnessTextureInfo.channel), 0.0f);
+            st.params.specularRoughness = std::clamp(st.params.specularRoughness * s, 0.02f, 1.0f);
+        }
+        if (st.slots.opacityTex == kUnboundTextureSlot && !st.params.opacityTex.empty() &&
+            usdMat.opacityTextureInfo.hasScaleOrBias() && !hasNonZeroTexBias(usdMat.opacityTextureInfo)) {
+            const float s = std::max(extractUsdScalarChannel(usdMat.opacityTextureInfo.scale, usdMat.opacityTextureInfo.channel), 0.0f);
+            st.params.opacity = std::clamp(st.params.opacity * s, 0.0f, 1.0f);
+        }
+        if (st.slots.coatRoughnessTex == kUnboundTextureSlot && !st.params.coatRoughnessTex.empty() &&
+            usdMat.coatRoughnessTextureInfo.hasScaleOrBias() && !hasNonZeroTexBias(usdMat.coatRoughnessTextureInfo)) {
+            const float s = std::max(extractUsdScalarChannel(usdMat.coatRoughnessTextureInfo.scale, usdMat.coatRoughnessTextureInfo.channel), 0.0f);
+            st.params.coatRoughness = std::clamp(st.params.coatRoughness * s, 0.0f, 1.0f);
+        }
+        if (st.slots.transmissionTex == kUnboundTextureSlot && !st.params.transmissionTex.empty() &&
+            usdMat.transmissionTextureInfo.hasScaleOrBias() && !hasNonZeroTexBias(usdMat.transmissionTextureInfo)) {
+            const float s = std::max(extractUsdScalarChannel(usdMat.transmissionTextureInfo.scale, usdMat.transmissionTextureInfo.channel), 0.0f);
+            const float baseT = (st.params.transmissionWeight > 1e-4f) ? st.params.transmissionWeight : 1.0f;
+            st.params.transmissionWeight = std::clamp(baseT * s, 0.0f, 1.0f);
+        }
+
+        // Physical OpenPBR velvet/fuzz sheen for BasisCurves fur & knitwear when unauthored.
+        // Tint from sampled G-Buffer albedo in shader (GI_MAT_FLAG_FUZZ_TINT_ALBEDO) so textured
+        // crimson knitwear (scalar baseColor=(1,1,1)) keeps rich deep crimson instead of washing pink!
+        if (matHasFurOrKnitHint[i] != 0u &&
+            st.params.fuzzWeight <= 1e-4f &&
+            st.params.baseMetalness < 0.1f &&
+            !usdMat.isDielectricGlass &&
+            !st.isBacklit) {
+            st.params.fuzzWeight    = 0.15f;
+            st.params.fuzzRoughness = 0.70f;
+            st.params.fuzzColor     = glm::vec3(1.0f);
+            st.fuzzTintFromAlbedo   = true;
+        }
+    }
+
+    // ========================================================================
+    // Phase 2: Parallel CPU pre-decode pass ONLY for final unbound disk textures
+    //          (deferred until AFTER .mtlx overrides & procedural bakes -> 0 orphan VRAM!)
+    // ========================================================================
     {
         std::vector<TextureManager::TextureBatchLoadItem> batchItems;
         batchItems.reserve(usdMaterials.size() * 3u);
         std::unordered_map<std::string, std::map<uint32_t, std::filesystem::path>> resolvedUdimDirCache;
 
-        auto enqueuePath = [&](const std::string& path,
+        auto enqueuePath = [&](int32_t alreadyBoundSlot,
+                               const std::string& path,
                                const UsdTextureInfo& texInfo,
                                TextureColorSpace defaultCs,
                                bool isColorSemantic,
                                bool isNormalMap = false) {
-            if (path.empty() || scene.findEmbeddedAsset(path) != nullptr) {
+            if (alreadyBoundSlot != kUnboundTextureSlot || path.empty() || scene.findEmbeddedAsset(path) != nullptr) {
                 return;
             }
             const TextureCreateParams tp = makeTexParams(texInfo, defaultCs, isColorSemantic, isNormalMap);
@@ -793,15 +1111,17 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
             }
         };
 
-        for (const UsdMaterialData& usdMat : usdMaterials) {
-            enqueuePath(usdMat.baseColorTexture, usdMat.baseColorTextureInfo, TextureColorSpace::SRGB, true);
-            enqueuePath(usdMat.metallicTexture, usdMat.metallicTextureInfo, TextureColorSpace::Linear, false);
-            enqueuePath(usdMat.roughnessTexture, usdMat.roughnessTextureInfo, TextureColorSpace::Linear, false);
-            enqueuePath(usdMat.normalTexture, usdMat.normalTextureInfo, TextureColorSpace::Linear, false, true);
-            enqueuePath(usdMat.emissionTexture, usdMat.emissionTextureInfo, TextureColorSpace::SRGB, true);
-            enqueuePath(usdMat.coatRoughnessTexture, usdMat.coatRoughnessTextureInfo, TextureColorSpace::Linear, false);
-            enqueuePath(usdMat.transmissionTexture, usdMat.transmissionTextureInfo, TextureColorSpace::Linear, false);
-            enqueuePath(usdMat.opacityTexture, usdMat.opacityTextureInfo, TextureColorSpace::Linear, false);
+        for (size_t i = 0; i < usdMaterials.size(); ++i) {
+            const UsdMaterialData& usdMat = usdMaterials[i];
+            const auto& st = staged[i];
+            enqueuePath(st.slots.baseColorTex,     st.params.baseColorTex,     usdMat.baseColorTextureInfo,     TextureColorSpace::SRGB,   true);
+            enqueuePath(st.slots.metallicTex,      st.params.metallicTex,      usdMat.metallicTextureInfo,      TextureColorSpace::Linear, false);
+            enqueuePath(st.slots.roughnessTex,     st.params.roughnessTex,     usdMat.roughnessTextureInfo,     TextureColorSpace::Linear, false);
+            enqueuePath(st.slots.normalTex,        st.params.normalTex,        usdMat.normalTextureInfo,        TextureColorSpace::Linear, false, true);
+            enqueuePath(st.slots.emissionTex,      st.params.emissionTex,      usdMat.emissionTextureInfo,      TextureColorSpace::SRGB,   true);
+            enqueuePath(st.slots.coatRoughnessTex, st.params.coatRoughnessTex, usdMat.coatRoughnessTextureInfo, TextureColorSpace::Linear, false);
+            enqueuePath(st.slots.transmissionTex,  st.params.transmissionTex,  usdMat.transmissionTextureInfo,  TextureColorSpace::Linear, false);
+            enqueuePath(st.slots.opacityTex,       st.params.opacityTex,       usdMat.opacityTextureInfo,       TextureColorSpace::Linear, false);
         }
 
         if (!batchItems.empty()) {
@@ -822,10 +1142,18 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
 
         const bool isUdim = texInfo.isUdim || TextureManager::isUdimPattern(path);
         if (isUdim) {
-            const std::string udimKey =
+            std::string udimKey =
                 path + "|cs=" + std::to_string(static_cast<uint32_t>(tp.colorSpace)) +
                 "|aces=" + (tp.convertExrAcesCgToLinearSrgb ? "1" : "0") +
+                "|cnn=" + (tp.clampNonNegative ? "1" : "0") +
+                "|c01=" + (tp.clampUnitRange ? "1" : "0") +
                 "|nrm=" + (tp.isNormalMap ? "1" : "0");
+            if (!tp.isNormalMap && tp.hasValueTransform()) {
+                udimKey += "|vs=" + std::to_string(tp.valueScale[0]) + "," + std::to_string(tp.valueScale[1]) + "," +
+                           std::to_string(tp.valueScale[2]) + "," + std::to_string(tp.valueScale[3]) +
+                           "|vb=" + std::to_string(tp.valueBias[0]) + "," + std::to_string(tp.valueBias[1]) + "," +
+                           std::to_string(tp.valueBias[2]) + "," + std::to_string(tp.valueBias[3]);
+            }
             if (auto it = udimCache.find(udimKey); it != udimCache.end()) {
                 return it->second;
             }
@@ -874,96 +1202,94 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         return static_cast<int32_t>(slot);
     };
 
+    // ========================================================================
+    // Phase 3: Bind texture slots, record active slots for VRAM eviction, pack GPU materials
+    // ========================================================================
     for (size_t i = 0; i < usdMaterials.size(); ++i) {
         const UsdMaterialData& usdMat = usdMaterials[i];
-        OpenPBRParams params = convertUsdMaterialToOpenPBR(usdMat);
-        OpenPBRTextureSlots slots{};
-        uint32_t shaderPipelineId = 0u;
+        auto& st = staged[i];
 
-        if (!usdMat.mtlxFilePath.empty() && m_mtlxCompiler.isInitialized()) {
-            const std::string matName = !usdMat.mtlxMaterialName.empty()
-                                            ? usdMat.mtlxMaterialName
-                                            : usdMat.name;
-            OpenPBRParams mtlxParams{};
-            if (m_mtlxCompiler.extractOpenPBRParams(usdMat.mtlxFilePath, matName, mtlxParams)) {
-                params = mtlxParams;
-                params.mtlxFilePath     = usdMat.mtlxFilePath;
-                params.mtlxMaterialName = matName;
-                if (usdMat.hasProceduralGraph) {
-                    params.hasProceduralGraph = true;
-                }
-            }
-
-            if (const CachedMaterialShaders* cached = m_materialCache.getOrCompileFromFile(
-                    context, m_mtlxCompiler, usdMat.mtlxFilePath, matName)) {
-                shaderPipelineId = static_cast<uint32_t>(cached->contentHash & 0xFFFFFFFFu);
-            }
-
-            if (params.hasProceduralGraph || usdMat.hasProceduralGraph) {
-                auto& gbufEntry              = m_materialGBufferShaders[i];
-                gbufEntry.mtlxPath           = usdMat.mtlxFilePath;
-                gbufEntry.mtlxMatName        = matName;
-                gbufEntry.hasProceduralGraph = true;
-
-                if (bakeProceduralMaterialX(context, usdMat.mtlxFilePath, matName, params, slots)) {
-                    ++m_proceduralMaterialCount;
-                    params.hasProceduralGraph = true;
-                    params.sourceKind         = MaterialSourceKind::MaterialXGraph;
-                }
-            }
+        if (st.slots.baseColorTex == kUnboundTextureSlot && !st.params.baseColorTex.empty()) {
+            st.slots.baseColorTex = loadTexSlot(st.params.baseColorTex, usdMat.baseColorTextureInfo, TextureColorSpace::SRGB, true);
+        }
+        if (st.slots.metallicTex == kUnboundTextureSlot && !st.params.metallicTex.empty()) {
+            st.slots.metallicTex = loadTexSlot(st.params.metallicTex, usdMat.metallicTextureInfo, TextureColorSpace::Linear, false);
+        }
+        if (st.slots.roughnessTex == kUnboundTextureSlot && !st.params.roughnessTex.empty()) {
+            st.slots.roughnessTex = loadTexSlot(st.params.roughnessTex, usdMat.roughnessTextureInfo, TextureColorSpace::Linear, false);
+        }
+        if (st.slots.normalTex == kUnboundTextureSlot && !st.params.normalTex.empty()) {
+            st.slots.normalTex = loadTexSlot(st.params.normalTex, usdMat.normalTextureInfo, TextureColorSpace::Linear, false, true);
+        }
+        if (st.slots.emissionTex == kUnboundTextureSlot && !st.params.emissionTex.empty()) {
+            st.slots.emissionTex = loadTexSlot(st.params.emissionTex, usdMat.emissionTextureInfo, TextureColorSpace::SRGB, true);
+        }
+        if (st.slots.coatRoughnessTex == kUnboundTextureSlot && !st.params.coatRoughnessTex.empty()) {
+            st.slots.coatRoughnessTex = loadTexSlot(st.params.coatRoughnessTex, usdMat.coatRoughnessTextureInfo, TextureColorSpace::Linear, false);
+        }
+        if (st.slots.transmissionTex == kUnboundTextureSlot && !st.params.transmissionTex.empty()) {
+            st.slots.transmissionTex = loadTexSlot(st.params.transmissionTex, usdMat.transmissionTextureInfo, TextureColorSpace::Linear, false);
+        }
+        if (st.slots.opacityTex == kUnboundTextureSlot && !st.params.opacityTex.empty()) {
+            st.slots.opacityTex = loadTexSlot(st.params.opacityTex, usdMat.opacityTextureInfo, TextureColorSpace::Linear, false);
         }
 
-        if (slots.baseColorTex == kUnboundTextureSlot && !params.baseColorTex.empty()) {
-            slots.baseColorTex = loadTexSlot(params.baseColorTex, usdMat.baseColorTextureInfo, TextureColorSpace::SRGB, true);
-        }
-        if (slots.metallicTex == kUnboundTextureSlot && !params.metallicTex.empty()) {
-            slots.metallicTex = loadTexSlot(params.metallicTex, usdMat.metallicTextureInfo, TextureColorSpace::Linear, false);
-        }
-        if (slots.roughnessTex == kUnboundTextureSlot && !params.roughnessTex.empty()) {
-            slots.roughnessTex = loadTexSlot(params.roughnessTex, usdMat.roughnessTextureInfo, TextureColorSpace::Linear, false);
-        }
-        if (slots.normalTex == kUnboundTextureSlot && !params.normalTex.empty()) {
-            slots.normalTex = loadTexSlot(params.normalTex, usdMat.normalTextureInfo, TextureColorSpace::Linear, false, true);
-        }
-        if (slots.emissionTex == kUnboundTextureSlot && !params.emissionTex.empty()) {
-            slots.emissionTex = loadTexSlot(params.emissionTex, usdMat.emissionTextureInfo, TextureColorSpace::SRGB, true);
-        }
-        if (slots.coatRoughnessTex == kUnboundTextureSlot && !params.coatRoughnessTex.empty()) {
-            slots.coatRoughnessTex = loadTexSlot(params.coatRoughnessTex, usdMat.coatRoughnessTextureInfo, TextureColorSpace::Linear, false);
-        }
-        if (slots.transmissionTex == kUnboundTextureSlot && !params.transmissionTex.empty()) {
-            slots.transmissionTex = loadTexSlot(params.transmissionTex, usdMat.transmissionTextureInfo, TextureColorSpace::Linear, false);
-        }
-        if (slots.opacityTex == kUnboundTextureSlot && !params.opacityTex.empty()) {
-            slots.opacityTex = loadTexSlot(params.opacityTex, usdMat.opacityTextureInfo, TextureColorSpace::Linear, false);
-        }
+        recordActiveTexSlot(st.slots.baseColorTex,     udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.metallicTex,      udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.roughnessTex,     udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.normalTex,        udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.emissionTex,      udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.coatRoughnessTex, udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.transmissionTex,  udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.opacityTex,       udimEntries, m_activeMaterialTexSlots);
 
         GpuOpenPBRMaterial gpuMat = packGpuOpenPBRMaterial(
-            params, slots, shaderPipelineId, static_cast<uint32_t>(i));
+            st.params, st.slots, st.shaderPipelineId, static_cast<uint32_t>(i));
 
-        // Propagate P0-2/P0-3 dielectric glass vs binary alpha-cutout classification onto GPU flags
-        if (usdMat.isDielectricGlass) {
+        // Propagate backlit translucent skylight vs dielectric glass vs binary alpha-cutout flags cleanly
+        if (st.isBacklit) {
+            gpuMat.flags.x |= kOpenPBRFlagBacklitTranslucent | kOpenPBRFlagThinWalled;
+            gpuMat.flags.x &= ~(kOpenPBRFlagTransmissive | kOpenPBRFlagAlphaCutout);
+        } else if (usdMat.isDielectricGlass ||
+                   st.params.transmissionWeight > 0.05f ||
+                   st.slots.transmissionTex != kUnboundTextureSlot) {
             gpuMat.flags.x |= kOpenPBRFlagTransmissive;
-            gpuMat.flags.x &= ~kOpenPBRFlagAlphaCutout;
-            if (usdMat.geometryThinWalled) {
+            gpuMat.flags.x &= ~(kOpenPBRFlagAlphaCutout | kOpenPBRFlagBacklitTranslucent);
+            if (st.params.thinWalled) {
                 gpuMat.flags.x |= kOpenPBRFlagThinWalled;
+            } else {
+                gpuMat.flags.x &= ~kOpenPBRFlagThinWalled;
             }
-        } else if (usdMat.isAlphaCutout) {
+        } else if (usdMat.isAlphaCutout || st.params.isAlphaCutout) {
             gpuMat.flags.x |= kOpenPBRFlagAlphaCutout;
-            gpuMat.flags.x &= ~kOpenPBRFlagTransmissive;
-            gpuMat.subsurfaceColorPad.a = std::clamp(usdMat.opacityThreshold, 0.0f, 1.0f);
+            gpuMat.flags.x &= ~(kOpenPBRFlagTransmissive | kOpenPBRFlagBacklitTranslucent);
+            const float thresh = (usdMat.opacityThreshold > 0.0f) ? usdMat.opacityThreshold : st.params.opacityThreshold;
+            gpuMat.subsurfaceColorPad.a = std::clamp(thresh, 0.0f, 1.0f);
         }
 
         if (usdMat.useVertexColor) {
             gpuMat.flags.x |= kGiMatFlagUseVertexColor;
         }
+        if (st.fuzzTintFromAlbedo) {
+            gpuMat.flags.x |= kGiMatFlagFuzzTintAlbedo;
+        }
+
+        // Pack per-slot UsdUVTexture channel swizzles (R=0, G=1, B=2, A=3) into flags.x bits 8..17
+        gpuMat.flags.x |= (encodeUsdTexChannel(usdMat.metallicTextureInfo.channel)      << kGiMatChanShiftMetallic);
+        gpuMat.flags.x |= (encodeUsdTexChannel(usdMat.roughnessTextureInfo.channel)     << kGiMatChanShiftRoughness);
+        gpuMat.flags.x |= (encodeUsdTexChannel(usdMat.opacityTextureInfo.channel)       << kGiMatChanShiftOpacity);
+        gpuMat.flags.x |= (encodeUsdTexChannel(usdMat.coatRoughnessTextureInfo.channel) << kGiMatChanShiftCoatRoughness);
+        gpuMat.flags.x |= (encodeUsdTexChannel(usdMat.transmissionTextureInfo.channel)  << kGiMatChanShiftTransmission);
 
         const bool nonOpaque =
+            st.isBacklit ||
             usdMat.isDielectricGlass ||
             usdMat.isAlphaCutout ||
+            st.params.isAlphaCutout ||
             (gpuMat.specularAnisoTransWeightDepth.z > 0.05f) ||
             (gpuMat.transmissionColorOpacity.a < 0.99f) ||
-            (slots.opacityTex != kUnboundTextureSlot);
+            (st.slots.opacityTex != kUnboundTextureSlot) ||
+            (st.slots.transmissionTex != kUnboundTextureSlot);
         m_materialNonOpaque.push_back(nonOpaque ? 1u : 0u);
 
         gpuMaterials.push_back(gpuMat);
@@ -995,6 +1321,7 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
     std::vector<GpuLight> gpuLights;
     gpuLights.reserve(sceneLights.size() + 2u);
     m_domeEnvTexSlot = -1;
+    m_activeLightTexSlots.clear();
 
     bool foundDistantLight = false;
     float bestAreaLum      = -1.0f;
@@ -1003,11 +1330,11 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
 
     for (const auto& light : sceneLights) {
         GpuLight gl{};
-        const uint32_t typeIdx = static_cast<uint32_t>(light.type);
+        const uint32_t typeIdx = light.isCylinder ? 5u : static_cast<uint32_t>(light.type);
         const glm::vec3 emitDir = (glm::length(light.direction) > 1e-6f)
                                       ? glm::normalize(light.direction)
                                       : glm::vec3(0.0f, -1.0f, 0.0f);
-        const float effIntensity = light.getEffectiveIntensity();
+        const float effIntensity = light.getPhysicalEffectiveIntensity();
 
         gl.positionType       = glm::vec4(light.position, static_cast<float>(typeIdx));
         gl.directionIntensity = glm::vec4(emitDir, effIntensity);
@@ -1027,22 +1354,11 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
         }
 
         float param = 0.0f;
-        float area  = 1.0f;
+        const float area = light.getSurfaceArea();
         if (light.type == LightType::Distant) {
             param = glm::radians(std::max(light.angle, 0.05f));
-            area  = 1.0f;
-        } else if (light.type == LightType::Rect) {
-            param = 0.0f;
-            area  = std::max(light.width * light.height, 1e-4f);
-        } else if (light.type == LightType::Sphere) {
+        } else if (light.isCylinder || light.type == LightType::Sphere || light.type == LightType::Disk) {
             param = std::max(light.radius, 1e-3f);
-            area  = 4.0f * glm::pi<float>() * param * param;
-        } else if (light.type == LightType::Disk) {
-            param = std::max(light.radius, 1e-3f);
-            area  = glm::pi<float>() * param * param;
-        } else if (light.type == LightType::Dome) {
-            param = 0.0f;
-            area  = 1.0f;
         }
 
         int32_t envSlot = -1;
@@ -1067,11 +1383,20 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
             }
             if (loadedSlot != TextureManager::kInvalidSlot && loadedSlot < m_maxBindlessTextures) {
                 envSlot = static_cast<int32_t>(loadedSlot);
+                m_activeLightTexSlots.insert(loadedSlot);
                 if (light.type == LightType::Dome) {
                     m_domeEnvTexSlot = envSlot;
                 }
             }
         }
+
+        uint32_t lightFlags = 0u;
+        if (light.twoSided)     lightFlags |= kGpuLightFlagTwoSided;
+        if (light.treatAsPoint) lightFlags |= kGpuLightFlagTreatAsPoint;
+        if (light.treatAsLine)  lightFlags |= kGpuLightFlagTreatAsLine;
+        const float shapingConeCos = (light.shapingConeAngle < 179.9f)
+                                         ? std::cos(glm::radians(std::clamp(light.shapingConeAngle, 0.5f, 179.9f)))
+                                         : -1.0f;
 
         gl.colorParam     = glm::vec4(glm::max(light.color, glm::vec3(0.0f)), param);
         gl.tangentUWidth  = glm::vec4(light.tangentU, std::max(light.width, 1e-3f));
@@ -1080,6 +1405,11 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
                                       static_cast<float>(envSlot),
                                       area,
                                       light.twoSided ? 1.0f : 0.0f);
+        // Pack rows of domeWorldToLocal (GLM column-major: M[col][row]) + shadowExcludeMask/flags/coneCos in .w
+        const glm::mat3& M = light.domeWorldToLocal;
+        gl.domeRotRow0 = glm::vec4(M[0][0], M[1][0], M[2][0], glm::uintBitsToFloat(light.shadowExcludeMask & 0xFFu));
+        gl.domeRotRow1 = glm::vec4(M[0][1], M[1][1], M[2][1], glm::uintBitsToFloat(lightFlags));
+        gl.domeRotRow2 = glm::vec4(M[0][2], M[1][2], M[2][2], shapingConeCos);
         gpuLights.push_back(gl);
     }
 
@@ -1096,7 +1426,10 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
             key.positionType       = glm::vec4(0.0f, 0.0f, 0.0f, 0.0f); // Distant
             key.directionIntensity = glm::vec4(glm::normalize(glm::vec3(-0.6f, -0.8f, -0.5f)), 3.0f);
             key.colorParam         = glm::vec4(1.0f, 0.97f, 0.92f, glm::radians(1.0f));
-            key.extra              = glm::vec4(0.0f, -1.0f, 1.0f, 0.0f);
+            key.extra              = glm::vec4(1.0f, -1.0f, 1.0f, 0.0f); // normalize=true (spec-compliant UsdLux irradiance)
+            key.domeRotRow0        = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+            key.domeRotRow1        = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+            key.domeRotRow2        = glm::vec4(0.0f, 0.0f, 1.0f, -1.0f);
             gpuLights.push_back(key);
 
             GpuLight dome{};
@@ -1104,6 +1437,9 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
             dome.directionIntensity = glm::vec4(0.0f, -1.0f, 0.0f, 0.45f);
             dome.colorParam         = glm::vec4(0.45f, 0.52f, 0.62f, 0.0f);
             dome.extra              = glm::vec4(0.0f, -1.0f, 1.0f, 0.0f);
+            dome.domeRotRow0        = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+            dome.domeRotRow1        = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+            dome.domeRotRow2        = glm::vec4(0.0f, 0.0f, 1.0f, -1.0f);
             gpuLights.push_back(dome);
         }
     }
@@ -1113,6 +1449,9 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
 }
 
 bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scene& scene) {
+    // Destroy old TLAS & BLAS FIRST before destroying/re-allocating VBs/IBs (prevents 2x peak VRAM & dangling BDAs, P1-1)
+    m_accelStructures.destroyTLAS(context);
+    m_accelStructures.destroyAllBLAS(context);
     destroyPrototypes(context);
     if (m_gpuSkinner.isInitialized()) {
         m_gpuSkinner.clearMeshes(context);
@@ -1121,7 +1460,6 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
 
     const auto& sceneProtos = scene.getPrototypes();
     if (sceneProtos.empty()) {
-        m_accelStructures.destroyAllBLAS(context);
         return true;
     }
 
@@ -1151,17 +1489,30 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
         }
     }
 
-    // Track whether any instance overrides a prototype with a non-opaque material (glass/cutout)
+    // Track whether any instance overrides a prototype with a non-opaque material (glass/cutout/backlit)
+    // OR uses a multi-group / bit-7 shadowExcludeGroupMask requiring candidate-shader filtering.
     auto isMaterialNonOpaque = [&](int32_t matIdx) -> bool {
         if (matIdx < 0) return false;
         const size_t idx = static_cast<size_t>(matIdx);
         return idx < m_materialNonOpaque.size() && m_materialNonOpaque[idx] != 0u;
     };
+    const auto& sceneMeshes = scene.getMeshes();
     std::vector<uint8_t> protoHasNonOpaqueInstanceOverride(sceneProtos.size(), 0u);
     for (const auto& inst : scene.getInstances()) {
         if (inst.prototypeId >= 0 && static_cast<size_t>(inst.prototypeId) < sceneProtos.size()) {
-            if (isMaterialNonOpaque(inst.materialIndex)) {
-                protoHasNonOpaqueInstanceOverride[static_cast<size_t>(inst.prototypeId)] = 1u;
+            const size_t pid = static_cast<size_t>(inst.prototypeId);
+            const uint8_t exMask = inst.shadowExcludeGroupMask;
+            const bool multiOrHighShadowMask =
+                (exMask != 0u) && (((exMask & 0x80u) != 0u) || ((exMask & (exMask - 1u)) != 0u));
+            if (isMaterialNonOpaque(inst.materialIndex) || multiOrHighShadowMask) {
+                protoHasNonOpaqueInstanceOverride[pid] = 1u;
+            } else if (inst.meshIndex < sceneMeshes.size()) {
+                for (const auto& sm : sceneMeshes[inst.meshIndex].subMeshes) {
+                    if (isMaterialNonOpaque(sm.materialIndex)) {
+                        protoHasNonOpaqueInstanceOverride[pid] = 1u;
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1257,14 +1608,26 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
         }
         mergedIndices.insert(mergedIndices.end(), indices.begin(), indices.end());
 
-        gp.subMeshes = mesh.getSubMeshes();
-        if (gp.subMeshes.empty()) {
+        // Filter out degenerate submeshes (< 3 indices) so gp.subMeshes, gpuSubMeshRefs, and BLAS geomId stay 1:1!
+        gp.subMeshes.clear();
+        const auto& rawSubs = mesh.getSubMeshes();
+        if (rawSubs.empty()) {
             SubMesh whole{};
             whole.indexOffset   = 0;
             whole.indexCount    = gp.indexCount;
             whole.materialIndex = mesh.getMaterialIndex();
             whole.name          = "default";
             gp.subMeshes.push_back(whole);
+        } else {
+            gp.subMeshes.reserve(rawSubs.size());
+            for (const auto& sm : rawSubs) {
+                if (sm.indexCount >= 3u) {
+                    gp.subMeshes.push_back(sm);
+                }
+            }
+        }
+        if (gp.subMeshes.empty()) {
+            continue;
         }
         gp.valid = true;
         m_prototypeTriangleCount += static_cast<uint64_t>(gp.indexCount / 3u);
@@ -1289,8 +1652,10 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
                                                  gp.vertexBuffer.getBuffer(),
                                                  maxJoints)) {
                 if (!skelData->skinningMatrices.empty()) {
-                    m_gpuSkinner.uploadJointMatrices(
-                        context, static_cast<uint32_t>(p), skelData->skinningMatrices);
+                    for (uint32_t f = 0u; f < 2u; ++f) {
+                        m_gpuSkinner.uploadJointMatrices(
+                            context, static_cast<uint32_t>(p), skelData->skinningMatrices, f);
+                    }
                 }
                 m_pendingGpuSkinning = true;
             }
@@ -1500,7 +1865,9 @@ bool SceneGpuBridge::updateDynamicGeocacheVerticesAndBLAS(
     copyBarrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
     vk::AccessFlags dstAccess = vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead;
     vk::PipelineStageFlags dstStage =
-        vk::PipelineStageFlagBits::eVertexInput | vk::PipelineStageFlagBits::eComputeShader;
+        vk::PipelineStageFlagBits::eVertexInput |
+        vk::PipelineStageFlagBits::eComputeShader |
+        vk::PipelineStageFlagBits::eFragmentShader;
     if (useRT) {
         dstAccess |= vk::AccessFlagBits::eAccelerationStructureReadKHR;
         dstStage  |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
@@ -1555,11 +1922,16 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         const uint32_t gpuInstId     = static_cast<uint32_t>(gpuInstances.size());
         const uint32_t submeshOffset = static_cast<uint32_t>(gpuSubMeshRefs.size());
 
-        const std::vector<SubMesh>* instSubMeshes = nullptr;
-        if (inst.meshIndex < meshes.size() && !meshes[inst.meshIndex].subMeshes.empty() &&
-            meshes[inst.meshIndex].subMeshes.size() == proto.subMeshes.size()) {
-            instSubMeshes = &meshes[inst.meshIndex].subMeshes;
+        std::vector<const SubMesh*> filteredInstSubMeshes;
+        if (inst.meshIndex < meshes.size() && !meshes[inst.meshIndex].subMeshes.empty()) {
+            filteredInstSubMeshes.reserve(meshes[inst.meshIndex].subMeshes.size());
+            for (const auto& sm : meshes[inst.meshIndex].subMeshes) {
+                if (sm.indexCount >= 3u) {
+                    filteredInstSubMeshes.push_back(&sm);
+                }
+            }
         }
+        const bool hasMatchingInstSubs = (filteredInstSubMeshes.size() == proto.subMeshes.size());
 
         const bool validBounds = inst.worldBounds.isValid();
         const glm::vec3 bMin   = validBounds ? inst.worldBounds.getMin() : glm::vec3(0.0f);
@@ -1568,12 +1940,9 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         uint32_t emittedSubMeshes = 0;
         for (size_t s = 0; s < proto.subMeshes.size(); ++s) {
             const SubMesh& pSm = proto.subMeshes[s];
-            if (pSm.indexCount < 3u) {
-                continue;
-            }
             int32_t rawMat = pSm.materialIndex;
-            if (instSubMeshes && (*instSubMeshes)[s].materialIndex >= 0) {
-                rawMat = (*instSubMeshes)[s].materialIndex;
+            if (hasMatchingInstSubs && filteredInstSubMeshes[s]->materialIndex >= 0) {
+                rawMat = filteredInstSubMeshes[s]->materialIndex;
             } else if (rawMat < 0 && inst.materialIndex >= 0) {
                 rawMat = inst.materialIndex;
             }
@@ -1617,14 +1986,21 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
             static_cast<uint32_t>(inst.prototypeId),
             submeshOffset,
             emittedSubMeshes,
-            inst.isEmissive ? 1u : 0u);
+            (static_cast<uint32_t>(inst.shadowExcludeGroupMask) << 8u) | (inst.isEmissive ? 1u : 0u));
         gpuInstances.push_back(gi);
 
+        // Hardware TLAS 8-bit cull mask matching gi_rt_helpers.glsl:
+        //  - Normal instances (exMask == 0): mask = 0x80u (always hit by shadow cullMask 0x80 | (~lightEx & 0x7F))
+        //  - Single-group bits 0..6: mask = exMask (hardware-skipped at full opaque speed for excluded lights!)
+        //  - Multi-group or bit 7: mask = 0x80u (BLAS marked non-opaque so candidate shader evaluates exact 8-bit mask)
+        const uint8_t exMask = inst.shadowExcludeGroupMask;
+        const bool singleHardwareGroup =
+            (exMask != 0u) && ((exMask & 0x80u) == 0u) && ((exMask & (exMask - 1u)) == 0u);
         TlasInstanceInput ti{};
         ti.transform           = inst.transform;
         ti.instanceCustomIndex = gpuInstId;
         ti.blasIndex           = static_cast<uint32_t>(inst.prototypeId);
-        ti.mask                = 0xFFu;
+        ti.mask                = singleHardwareGroup ? exMask : 0x80u;
         tlasInputs.push_back(ti);
     }
 
@@ -1707,6 +2083,73 @@ void SceneGpuBridge::updateVolumeTransforms(const Scene& scene) {
             }
         }
     }
+}
+
+void recordActiveTexSlot(int32_t slotOrUdim,
+                         const std::vector<GpuUdimTableEntry>& udimEntries,
+                         std::unordered_set<uint32_t>& outSlots) {
+    if (slotOrUdim < 0) {
+        return;
+    }
+    if (isUdimSlot(slotOrUdim)) {
+        const uint32_t idx = decodeUdimSetIndex(slotOrUdim);
+        if (idx < udimEntries.size()) {
+            const auto& entry = udimEntries[idx];
+            if (entry.fallbackSlot >= 0) {
+                outSlots.insert(static_cast<uint32_t>(entry.fallbackSlot));
+            }
+            for (uint32_t t = 0u; t < kUdimMaxTilesPerSet; ++t) {
+                if (entry.tileSlots[t] >= 0) {
+                    outSlots.insert(static_cast<uint32_t>(entry.tileSlots[t]));
+                }
+            }
+        }
+    } else {
+        outSlots.insert(static_cast<uint32_t>(slotOrUdim));
+    }
+}
+
+uint32_t encodeUsdTexChannel(UsdTextureChannel ch) {
+    switch (ch) {
+        case UsdTextureChannel::G: return 1u;
+        case UsdTextureChannel::B: return 2u;
+        case UsdTextureChannel::A: return 3u;
+        case UsdTextureChannel::R:
+        case UsdTextureChannel::RGB:
+        case UsdTextureChannel::RGBA:
+        default:                   return 0u;
+    }
+}
+
+float extractUsdScalarChannel(const glm::vec4& v, UsdTextureChannel ch) {
+    switch (ch) {
+        case UsdTextureChannel::G: return v.g;
+        case UsdTextureChannel::B: return v.b;
+        case UsdTextureChannel::A: return v.a;
+        case UsdTextureChannel::R:
+        case UsdTextureChannel::RGB:
+        case UsdTextureChannel::RGBA:
+        default:                   return v.r;
+    }
+}
+
+bool hasNonZeroTexBias(const UsdTextureInfo& info) {
+    return std::abs(info.bias.x) > 1e-5f || std::abs(info.bias.y) > 1e-5f ||
+           std::abs(info.bias.z) > 1e-5f || std::abs(info.bias.w) > 1e-5f;
+}
+
+bool matchesFurOrKnitHint(const std::string& str) {
+    if (str.empty()) return false;
+    std::string lower = str;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower.find("alfro") != std::string::npos ||
+           lower.find("fur") != std::string::npos ||
+           lower.find("hair") != std::string::npos ||
+           lower.find("fuzz") != std::string::npos ||
+           lower.find("sweater") != std::string::npos ||
+           lower.find("weave") != std::string::npos ||
+           lower.find("knit") != std::string::npos;
 }
 
 } // namespace usd_vk

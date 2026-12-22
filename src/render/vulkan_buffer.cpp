@@ -70,7 +70,8 @@ bool VulkanBuffer::createVma(VulkanContext& context, vk::DeviceSize size,
                              VmaMemoryUsage memoryUsage,
                              VmaAllocationCreateFlags allocFlags,
                              vk::MemoryPropertyFlags requiredFlags,
-                             vk::MemoryPropertyFlags preferredFlags) {
+                             vk::MemoryPropertyFlags preferredFlags,
+                             const std::vector<uint32_t>& concurrentQueueFamilies) {
     if (m_initialized || size == 0) {
         return false;
     }
@@ -85,7 +86,13 @@ bool VulkanBuffer::createVma(VulkanContext& context, vk::DeviceSize size,
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = static_cast<VkDeviceSize>(size);
     bufferInfo.usage = static_cast<VkBufferUsageFlags>(usage);
-    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (concurrentQueueFamilies.size() >= 2u) {
+        bufferInfo.sharingMode = VK_SHARING_MODE_CONCURRENT;
+        bufferInfo.queueFamilyIndexCount = static_cast<uint32_t>(concurrentQueueFamilies.size());
+        bufferInfo.pQueueFamilyIndices = concurrentQueueFamilies.data();
+    } else {
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    }
 
     VmaAllocationCreateInfo allocCreateInfo{};
     allocCreateInfo.usage = memoryUsage;
@@ -146,7 +153,7 @@ bool VulkanBuffer::createBuffer(VulkanContext& context, vk::DeviceSize size,
 
 bool VulkanBuffer::uploadViaStaging(VulkanContext& context, const void* data,
                                     vk::DeviceSize size, vk::DeviceSize dstOffset) {
-    if (!m_initialized || !data || size == 0 || dstOffset + size > m_size) {
+    if (!m_initialized || !data || size == 0 || dstOffset > m_size || size > (m_size - dstOffset)) {
         SPDLOG_ERROR("VulkanBuffer::uploadViaStaging: invalid parameters (init={}, size={}, offset={}, capacity={})",
                      m_initialized, static_cast<uint64_t>(size),
                      static_cast<uint64_t>(dstOffset), static_cast<uint64_t>(m_size));
@@ -165,6 +172,11 @@ bool VulkanBuffer::uploadViaStaging(VulkanContext& context, const void* data,
         return false;
     }
 
+    if (!staging.m_mapped) {
+        SPDLOG_ERROR("VulkanBuffer::uploadViaStaging: staging buffer is not host-mapped");
+        staging.cleanup(context);
+        return false;
+    }
     std::memcpy(staging.m_mapped, data, static_cast<size_t>(size));
     VkResult flushRes = vmaFlushAllocation(staging.m_allocator, staging.m_allocation, 0, size);
     if (flushRes != VK_SUCCESS) {
@@ -192,7 +204,7 @@ bool VulkanBuffer::uploadViaStaging(VulkanContext& context, const void* data,
 
 bool VulkanBuffer::readback(VulkanContext& context, void* outData,
                             vk::DeviceSize size, vk::DeviceSize srcOffset) const {
-    if (!m_initialized || !outData || size == 0 || srcOffset + size > m_size) {
+    if (!m_initialized || !outData || size == 0 || srcOffset > m_size || size > (m_size - srcOffset)) {
         return false;
     }
 
@@ -205,6 +217,12 @@ bool VulkanBuffer::readback(VulkanContext& context, void* outData,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
             vk::MemoryPropertyFlagBits::eHostVisible)) {
         SPDLOG_ERROR("VulkanBuffer::readback: failed to create readback staging buffer");
+        return false;
+    }
+
+    if (!readbackStaging.m_mapped) {
+        SPDLOG_ERROR("VulkanBuffer::readback: readback staging buffer is not host-mapped");
+        readbackStaging.cleanup(context);
         return false;
     }
 
@@ -385,7 +403,7 @@ bool UniformBuffer::create(VulkanContext& context, vk::DeviceSize size) {
 
 bool UniformBuffer::setData(VulkanContext& /*context*/, const void* data,
                             vk::DeviceSize size, vk::DeviceSize offset) {
-    if (!m_initialized || !data || size == 0 || offset + size > m_size) {
+    if (!m_initialized || !data || size == 0 || offset > m_size || size > (m_size - offset)) {
         SPDLOG_ERROR("UniformBuffer::setData: invalid bounds (init={}, size={}, offset={}, capacity={})",
                      m_initialized, static_cast<uint64_t>(size),
                      static_cast<uint64_t>(offset), static_cast<uint64_t>(m_size));

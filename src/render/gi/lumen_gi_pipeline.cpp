@@ -250,7 +250,7 @@ bool LumenGIPipeline::initialize(VulkanContext& context,
         return false;
     }
 
-    if (!m_frustumCuller.initialize(context, 1024u)) {
+    if (!m_frustumCuller.initialize(context, 1024u, kMaxFramesInFlight)) {
         SPDLOG_WARN("LumenGIPipeline: GpuFrustumCuller init failed; GPU culling disabled");
         m_gpuCullingEnabled = false;
     }
@@ -1833,43 +1833,18 @@ bool LumenGIPipeline::canDispatchAsyncComputeCull(const VulkanContext& context,
 
 void LumenGIPipeline::recordAsyncComputeCull(vk::CommandBuffer computeCmd,
                                              const VulkanContext& context,
-                                             const glm::mat4& unjitteredViewProj) {
+                                             const glm::mat4& unjitteredViewProj,
+                                             uint32_t frameSlot) {
+    (void)context;
     if (!m_initialized || !computeCmd || !m_frustumCuller.isInitialized()) {
         return;
     }
 
-    m_frustumCuller.recordCull(computeCmd, unjitteredViewProj, /*enableCulling=*/true);
-
-    // Queue family ownership release (compute -> graphics) when using dedicated async compute queue
-    if (context.hasDedicatedComputeQueue() &&
-        context.getComputeQueueFamilyIndex() != context.getGraphicsQueueFamilyIndex()) {
-        const uint32_t srcFamily = context.getComputeQueueFamilyIndex();
-        const uint32_t dstFamily = context.getGraphicsQueueFamilyIndex();
-
-        std::array<vk::BufferMemoryBarrier, 2> release{};
-        release[0].setSrcAccessMask(vk::AccessFlagBits::eShaderWrite);
-        release[0].setDstAccessMask({});
-        release[0].setSrcQueueFamilyIndex(srcFamily);
-        release[0].setDstQueueFamilyIndex(dstFamily);
-        release[0].setBuffer(m_frustumCuller.getIndirectBuffer());
-        release[0].setOffset(0u);
-        release[0].setSize(VK_WHOLE_SIZE);
-
-        release[1].setSrcAccessMask(vk::AccessFlagBits::eShaderWrite);
-        release[1].setDstAccessMask({});
-        release[1].setSrcQueueFamilyIndex(srcFamily);
-        release[1].setDstQueueFamilyIndex(dstFamily);
-        release[1].setBuffer(m_frustumCuller.getDrawCountBuffer());
-        release[1].setOffset(0u);
-        release[1].setSize(VK_WHOLE_SIZE);
-
-        computeCmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eComputeShader,
-            vk::PipelineStageFlagBits::eBottomOfPipe,
-            {}, 0u, nullptr,
-            static_cast<uint32_t>(release.size()), release.data(),
-            0u, nullptr);
-    }
+    const uint32_t slot = frameSlot % kMaxFramesInFlight;
+    // GpuFrustumCuller indirect/count buffers are ring-buffered per frame-in-flight and use
+    // VK_SHARING_MODE_CONCURRENT when a dedicated compute queue exists; cross-queue visibility
+    // is guaranteed by the timeline semaphore signal -> wait between compute and graphics queues.
+    m_frustumCuller.recordCull(computeCmd, unjitteredViewProj, /*enableCulling=*/true, slot);
 }
 
 void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context,
@@ -1881,7 +1856,9 @@ void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context,
 
     vk::Device dev = context.getDevice();
     const bool usePartiallyBound = context.supportsDescriptorBindingPartiallyBound();
-    const uint32_t currentTexCount = static_cast<uint32_t>(bridge.getTextureManager().getTextureCount());
+    const uint32_t currentTexCount = std::min(
+        static_cast<uint32_t>(bridge.getTextureManager().getTextureCount()),
+        m_maxBindlessTextures);
     const uint32_t targetWriteCount = usePartiallyBound
                                           ? std::min(std::max(currentTexCount, m_lastWrittenBindlessCount), m_maxBindlessTextures)
                                           : m_maxBindlessTextures;
@@ -1890,11 +1867,9 @@ void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context,
 
     std::vector<vk::DescriptorImageInfo> texInfos;
     if (needBindlessWrite) {
-        texInfos = bridge.getTextureManager().getDescriptorImageInfos(std::max(targetWriteCount, 1u));
-        if (texInfos.size() > m_maxBindlessTextures) {
-            texInfos.resize(m_maxBindlessTextures);
-        }
-        m_lastWrittenBindlessCount = std::max(m_lastWrittenBindlessCount, static_cast<uint32_t>(texInfos.size()));
+        texInfos = bridge.getTextureManager().getDescriptorImageInfos(
+            std::max(targetWriteCount, 1u), m_maxBindlessTextures);
+        m_lastWrittenBindlessCount = currentTexCount;
     }
 
     vk::DescriptorBufferInfo matBuf{bridge.getMaterialBuffer(), 0, VK_WHOLE_SIZE};
@@ -1987,11 +1962,11 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
     m_frameUBOs[slot].setData(context, &ubo, sizeof(GpuFrameUniforms));
 
     // ========================================================================
-    // Pass 0a: GPU Compute Skinning + In-Place BLAS Refit
+    // Pass 0a: GPU Compute Skinning + In-Place BLAS/TLAS Refit
     // ========================================================================
     if (bridge.hasPendingGpuSkinning()) {
         beginScope("Skinning");
-        bridge.recordGpuSkinningAndRefit(cmd);
+        bridge.recordGpuSkinningAndRefit(cmd, slot);
         endScope("Skinning");
     }
 
@@ -2035,46 +2010,15 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
     }
 
     if (useIndirectDraw) {
-        if (asyncCullExecuted) {
-            // Matching queue family ownership acquire barrier (compute -> graphics)
-            if (context.hasDedicatedComputeQueue() &&
-                context.getComputeQueueFamilyIndex() != context.getGraphicsQueueFamilyIndex()) {
-                const uint32_t srcFamily = context.getComputeQueueFamilyIndex();
-                const uint32_t dstFamily = context.getGraphicsQueueFamilyIndex();
-
-                std::array<vk::BufferMemoryBarrier, 2> acquire{};
-                acquire[0].setSrcAccessMask({});
-                acquire[0].setDstAccessMask(vk::AccessFlagBits::eIndirectCommandRead);
-                acquire[0].setSrcQueueFamilyIndex(srcFamily);
-                acquire[0].setDstQueueFamilyIndex(dstFamily);
-                acquire[0].setBuffer(m_frustumCuller.getIndirectBuffer());
-                acquire[0].setOffset(0u);
-                acquire[0].setSize(VK_WHOLE_SIZE);
-
-                acquire[1].setSrcAccessMask({});
-                acquire[1].setDstAccessMask(vk::AccessFlagBits::eIndirectCommandRead | vk::AccessFlagBits::eTransferRead);
-                acquire[1].setSrcQueueFamilyIndex(srcFamily);
-                acquire[1].setDstQueueFamilyIndex(dstFamily);
-                acquire[1].setBuffer(m_frustumCuller.getDrawCountBuffer());
-                acquire[1].setOffset(0u);
-                acquire[1].setSize(VK_WHOLE_SIZE);
-
-                cmd.pipelineBarrier(
-                    vk::PipelineStageFlagBits::eTopOfPipe,
-                    vk::PipelineStageFlagBits::eDrawIndirect | vk::PipelineStageFlagBits::eTransfer,
-                    {}, 0u, nullptr,
-                    static_cast<uint32_t>(acquire.size()), acquire.data(),
-                    0u, nullptr);
-            }
-        } else {
+        if (!asyncCullExecuted) {
             beginScope("Culling");
-            m_frustumCuller.recordCull(cmd, unjitteredViewProj, /*enableCulling=*/true);
+            m_frustumCuller.recordCull(cmd, unjitteredViewProj, /*enableCulling=*/true, slot);
             endScope("Culling");
         }
 
         // Zero-stall copy of compacted draw count for host telemetry readback after frame fence
         vk::BufferCopy countCopy{0u, 0u, sizeof(uint32_t)};
-        cmd.copyBuffer(m_frustumCuller.getDrawCountBuffer(),
+        cmd.copyBuffer(m_frustumCuller.getDrawCountBuffer(slot),
                        m_cullCountReadback[slot].getBuffer(),
                        1u, &countCopy);
 
@@ -2234,9 +2178,9 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                                   0, sizeof(indirectPc), indirectPc.data());
 
                 cmd.drawIndexedIndirectCount(
-                    m_frustumCuller.getIndirectBuffer(),
+                    m_frustumCuller.getIndirectBuffer(slot),
                     0u,
-                    m_frustumCuller.getDrawCountBuffer(),
+                    m_frustumCuller.getDrawCountBuffer(slot),
                     0u,
                     m_frustumCuller.getMaxDrawCount(),
                     sizeof(VkDrawIndexedIndirectCommand));

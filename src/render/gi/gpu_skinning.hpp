@@ -49,7 +49,7 @@ public:
     GpuSkinner(GpuSkinner&&) = delete;
     GpuSkinner& operator=(GpuSkinner&&) = delete;
 
-    bool initialize(VulkanContext& context, uint32_t maxSkinnedMeshes = 128u);
+    bool initialize(VulkanContext& context, uint32_t maxSkinnedMeshes = 128u, uint32_t framesInFlight = 2u);
     void cleanup(VulkanContext& context);
 
     bool isInitialized() const { return m_initialized; }
@@ -71,42 +71,48 @@ public:
 
     /**
      * @brief Upload current frame's skinning joint matrices (`skinMat = worldJoint * invBind`)
-     *        for `prototypeId` via persistently mapped host-visible SSBO.
+     *        for `prototypeId` via ring-buffered persistently mapped host-visible SSBO.
      */
     bool uploadJointMatrices(VulkanContext& context,
                              uint32_t prototypeId,
-                             const std::vector<glm::mat4>& matrices);
+                             const std::vector<glm::mat4>& matrices,
+                             uint32_t frameSlot = 0u);
 
     /**
      * @brief Record compute skinning dispatches for all registered skinned prototypes and emit
-     *        the compute -> vertex-input / acceleration-structure-build memory barrier.
+     *        the compute -> vertex-input / fragment / acceleration-structure-build memory barrier.
      */
-    void recordSkinning(vk::CommandBuffer cmd);
+    void recordSkinning(vk::CommandBuffer cmd, uint32_t frameSlot = 0u);
 
     /**
      * @brief Record compute skinning dispatch + barrier for a single prototype.
      */
-    void recordSkinningForPrototype(vk::CommandBuffer cmd, uint32_t prototypeId);
+    void recordSkinningForPrototype(vk::CommandBuffer cmd, uint32_t prototypeId, uint32_t frameSlot = 0u);
 
     bool hasSkinnedMesh(uint32_t prototypeId) const;
     uint32_t getRegisteredMeshCount() const { return static_cast<uint32_t>(m_meshes.size()); }
     std::vector<uint32_t> getRegisteredPrototypeIds() const;
 
 private:
-    struct SkinnedMeshEntry {
-        VulkanBuffer      restVertexBuffer;
-        VulkanBuffer      influenceBuffer;
+    struct JointSlot {
         VulkanBuffer      jointMatrixBuffer;
-        vk::Buffer        targetVertexBuffer;
         vk::DescriptorSet descriptorSet;
-        uint32_t          vertexCount   = 0u;
         uint32_t          jointCapacity = 0u;
         uint32_t          jointCount    = 0u;
         void*             mappedJoints  = nullptr;
     };
 
+    struct SkinnedMeshEntry {
+        VulkanBuffer           restVertexBuffer;
+        VulkanBuffer           influenceBuffer;
+        vk::Buffer             targetVertexBuffer;
+        uint32_t               vertexCount = 0u;
+        std::vector<JointSlot> slots;
+    };
+
     bool createPipeline(VulkanContext& context);
-    bool writeMeshDescriptors(SkinnedMeshEntry& entry);
+    bool writeMeshSlotDescriptors(SkinnedMeshEntry& entry, uint32_t slotIdx);
+    void emitPreSkinningBarrier(vk::CommandBuffer cmd) const;
     void emitPostSkinningBarrier(vk::CommandBuffer cmd) const;
 
     vk::Device              m_device;
@@ -117,6 +123,7 @@ private:
 
     std::unordered_map<uint32_t, SkinnedMeshEntry> m_meshes;
     uint32_t m_maxSkinnedMeshes = 0u;
+    uint32_t m_framesInFlight   = 1u;
     bool     m_rtSupported      = false;
     bool     m_initialized      = false;
 };

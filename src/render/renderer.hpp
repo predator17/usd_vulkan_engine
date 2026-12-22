@@ -274,6 +274,8 @@ private:
     // Temporal camera tracking for motion vectors & disocclusion reset (ALWAYS unjittered)
     glm::mat4 m_prevViewProj{1.0f};
     glm::vec3 m_prevCameraPos{0.0f};
+    glm::vec3 m_prevCameraForward{0.0f, 0.0f, -1.0f};
+    glm::vec2 m_prevJitterUV{0.0f, 0.0f};
     bool m_hasPrevViewProj = false;
 
     float m_cameraFovY = 45.0f;

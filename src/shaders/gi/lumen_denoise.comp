@@ -55,41 +55,82 @@ void main() {
     }
 
     vec2 currUV = (vec2(px) + 0.5) * ubo.viewportParams.zw;
-    vec2 prevUV = currUV - motGeo.xy;
+    // P0-3: Exact Halton jitter-compensated reprojection into previous frame's jittered history buffers
+    // (currUV_unj = currUV + currJitterUV; prevUV_jit = currUV_unj - motGeo.xy - prevJitterUV)
+    vec2 prevUV = currUV - motGeo.xy + (ubo.jitterParams.xy - ubo.jitterParams.zw);
 
-    bool validHistory = all(greaterThanEqual(prevUV, vec2(0.0))) &&
-                        all(lessThanEqual(prevUV, vec2(1.0)));
+    bool inBounds = all(greaterThanEqual(prevUV, vec2(0.0))) &&
+                    all(lessThanEqual(prevUV, vec2(1.0)));
 
     vec4 histDirect = vec4(0.0);
     vec4 histDiff   = vec4(0.0);
     vec4 histSpec   = vec4(0.0);
+    bool validHistory = false;
 
-    if (validHistory) {
-        ivec2 prevPx = clamp(ivec2(prevUV * ubo.viewportParams.xy), ivec2(0), res - ivec2(1));
-        vec4 prevGeo = texelFetch(prevHistoryGeo, prevPx, 0);
+    uint currMatId = floatBitsToUint(emMat.a);
+    vec3 currGeoN  = octDecodeNormal(motGeo.zw);
 
-        float prevDepth = prevGeo.z;
-        uint currMatId  = floatBitsToUint(emMat.a);
-        uint prevMatId  = floatBitsToUint(prevGeo.w);
+    if (inBounds) {
+        // 2x2 bilateral disocclusion-checked bilinear tap (eliminates silhouette sky bleed AND
+        // sub-pixel TAAU edge oscillation resets!)
+        vec2 prevTexelPos = prevUV * ubo.viewportParams.xy - vec2(0.5);
+        ivec2 p00 = ivec2(floor(prevTexelPos));
+        vec2 frac = clamp(prevTexelPos - vec2(p00), vec2(0.0), vec2(1.0));
 
-        vec3 currGeoN = octDecodeNormal(motGeo.zw);
-        vec3 prevGeoN = octDecodeNormal(prevGeo.xy);
+        float bilinW[4] = float[4](
+            (1.0 - frac.x) * (1.0 - frac.y),
+            frac.x         * (1.0 - frac.y),
+            (1.0 - frac.x) * frac.y,
+            frac.x         * frac.y
+        );
+        ivec2 offsets[4] = ivec2[4](
+            ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1)
+        );
 
-        float relDepthDiff = abs(wpDepth.w - prevDepth) / max(wpDepth.w, 0.05);
-        float normalDot    = dot(currGeoN, prevGeoN);
+        vec4 accDir  = vec4(0.0);
+        vec4 accDiff = vec4(0.0);
+        vec4 accSpec = vec4(0.0);
+        float wSum   = 0.0;
 
-        if (prevDepth <= 0.0 || currMatId != prevMatId || relDepthDiff > 0.06 || normalDot < 0.85) {
-            validHistory = false;
-        } else {
-            histDirect = textureLod(prevAccumDirect, prevUV, 0.0);
-            histDiff   = textureLod(prevAccumDiff,   prevUV, 0.0);
-            histSpec   = textureLod(prevAccumSpec,   prevUV, 0.0);
-            histDirect.rgb = sanitizeColor(histDirect.rgb);
-            histDiff.rgb   = sanitizeColor(histDiff.rgb);
-            histSpec.rgb   = sanitizeColor(histSpec.rgb);
-            if (histDiff.a < 0.5) {
-                validHistory = false;
+        for (int t = 0; t < 4; ++t) {
+            ivec2 tp = clamp(p00 + offsets[t], ivec2(0), res - ivec2(1));
+            vec4 prevGeo = texelFetch(prevHistoryGeo, tp, 0);
+            float prevDepth = prevGeo.z;
+            if (prevDepth <= 0.0) {
+                continue;
             }
+            uint prevMatId = floatBitsToUint(prevGeo.w);
+            if (prevMatId != currMatId) {
+                continue;
+            }
+            float relDepthDiff = abs(wpDepth.w - prevDepth) / max(wpDepth.w, 0.05);
+            if (relDepthDiff > 0.06) {
+                continue;
+            }
+            vec3 prevGeoN = octDecodeNormal(prevGeo.xy);
+            if (dot(currGeoN, prevGeoN) < 0.85) {
+                continue;
+            }
+            vec4 sDiff = texelFetch(prevAccumDiff, tp, 0);
+            if (sDiff.a < 0.5) {
+                continue;
+            }
+            vec4 sDir  = texelFetch(prevAccumDirect, tp, 0);
+            vec4 sSpec = texelFetch(prevAccumSpec, tp, 0);
+
+            float w = max(bilinW[t], 1e-4);
+            accDir  += vec4(sanitizeColor(sDir.rgb),  sDir.a)  * w;
+            accDiff += vec4(sanitizeColor(sDiff.rgb), sDiff.a) * w;
+            accSpec += vec4(sanitizeColor(sSpec.rgb), sSpec.a) * w;
+            wSum    += w;
+        }
+
+        if (wSum > 1e-3) {
+            float invW = 1.0 / wSum;
+            histDirect   = accDir  * invW;
+            histDiff     = accDiff * invW;
+            histSpec     = accSpec * invW;
+            validHistory = true;
         }
     }
 
@@ -100,14 +141,12 @@ void main() {
         return;
     }
 
-    // 5x5 neighborhood statistics (averages out Monte Carlo variance while detecting true lighting shifts!)
+    // 5x5 neighborhood statistics (averages out Monte Carlo variance cleanly)
     vec3 m1Dir  = vec3(0.0), m2Dir  = vec3(0.0);
     vec3 m1Diff = vec3(0.0), m2Diff = vec3(0.0);
     vec3 m1Spec = vec3(0.0), m2Spec = vec3(0.0);
     float nDiffCount = 0.0;
     float nSpecCount = 0.0;
-    uint currMatId = floatBitsToUint(emMat.a);
-    vec3 currGeoN  = octDecodeNormal(motGeo.zw);
 
     for (int dy = -2; dy <= 2; ++dy) {
         for (int dx = -2; dx <= 2; ++dx) {
@@ -148,33 +187,34 @@ void main() {
     vec3 sigmaDiff = sqrt(max(m2Diff - m1Diff * m1Diff, vec3(0.0)));
     vec3 sigmaSpec = sqrt(max(m2Spec - m1Spec * m1Spec, vec3(0.0)));
 
-    // Wide clamp box preserves smooth converged lighting on static scenes while capping stale outliers
-    vec3 clampedHistDir  = clamp(histDirect.rgb, max(m1Dir  - sigmaDir  * 4.0, vec3(0.0)), m1Dir  + sigmaDir  * 4.0 + vec3(0.06));
-    vec3 clampedHistDiff = clamp(histDiff.rgb,   max(m1Diff - sigmaDiff * 4.5, vec3(0.0)), m1Diff + sigmaDiff * 4.5 + vec3(0.08));
-    vec3 clampedHistSpec = clamp(histSpec.rgb,   max(m1Spec - sigmaSpec * 3.0, vec3(0.0)), m1Spec + sigmaSpec * 3.0 + vec3(0.04));
+    // Conservative variance-aware history clamping preserves smooth converged static scenes
+    // while pulling stale lighting cleanly during genuine dynamic light motion (no panic resets!)
+    vec3 clampedHistDir  = clamp(histDirect.rgb, max(m1Dir  - sigmaDir  * 5.0, vec3(0.0)), m1Dir  + sigmaDir  * 5.0 + vec3(0.10));
+    vec3 clampedHistDiff = clamp(histDiff.rgb,   max(m1Diff - sigmaDiff * 5.5, vec3(0.0)), m1Diff + sigmaDiff * 5.5 + vec3(0.12));
+    vec3 clampedHistSpec = clamp(histSpec.rgb,   max(m1Spec - sigmaSpec * 5.5, vec3(0.0)), m1Spec + sigmaSpec * 5.5 + vec3(0.18));
 
-    float historyLen = min(histDiff.a + 1.0, 48.0);
+    float historyLen = min(histDiff.a + 1.0, 64.0);
     float minAlpha   = clamp(ubo.giParams0.z, 0.025, 0.5);
-    float alphaDir   = max(1.0 / historyLen, minAlpha * 1.2);
+    float alphaDir   = max(1.0 / historyLen, minAlpha);
     float alphaDiff  = max(1.0 / historyLen, minAlpha);
-    float alphaSpec  = max(1.0 / historyLen, minAlpha * 1.4);
+    float alphaSpec  = max(1.0 / historyLen, minAlpha);
 
-    // Increase temporal responsiveness when mean 5x5 neighborhood luminance shifts sharply (moving beacon / shutter)
-    float histLum = openpbrLuminance(histDiff.rgb);
-    float meanLum = openpbrLuminance(m1Diff);
-    float relShift = abs(meanLum - histLum) / max(max(histLum, meanLum), 0.08);
-    float histDirLum = openpbrLuminance(histDirect.rgb);
-    float meanDirLum = openpbrLuminance(m1Dir);
-    float relShiftDir = abs(meanDirLum - histDirLum) / max(max(histDirLum, meanDirLum), 0.08);
-    if (relShift > 0.40 || relShiftDir > 0.45) {
-        alphaDir  = max(alphaDir,  0.30);
-        alphaDiff = max(alphaDiff, 0.28);
-        alphaSpec = max(alphaSpec, 0.32);
+    // P0-1: Only nudge indirect responsiveness when 5x5 neighborhood shift is statistically
+    // far beyond Monte Carlo variance (z-score > 4.0 AND large relative shift — e.g. moving beacon/shutter),
+    // NEVER spiking alpha on single-frame RIS variance!
+    float histLum    = openpbrLuminance(histDiff.rgb);
+    float meanLum    = openpbrLuminance(m1Diff);
+    float sigmaLumD  = openpbrLuminance(sigmaDiff);
+    float relShift   = abs(meanLum - histLum) / max(max(histLum, meanLum), 0.12);
+    float zScoreDiff = abs(meanLum - histLum) / max(sigmaLumD * 1.5 + 0.10, 0.10);
+    if (nDiffCount >= 9.0 && relShift > 0.75 && zScoreDiff > 4.0) {
+        alphaDiff = max(alphaDiff, 0.20);
+        alphaSpec = max(alphaSpec, 0.22);
     }
 
-    // Suppress isolated single-frame specular/direct fireflies vs 3x3/5x5 neighborhood
-    vec3 safeCurrDirect = min(currDirect, m1Dir  + sigmaDir  * 3.0 + vec3(0.25));
-    vec3 safeCurrSpec   = min(currSpec,   m1Spec + sigmaSpec * 3.5 + vec3(0.35));
+    // Gentle outlier suppression on raw single-frame fireflies without biasing converged values
+    vec3 safeCurrDirect = min(currDirect, m1Dir  + sigmaDir  * 4.0 + vec3(0.45));
+    vec3 safeCurrSpec   = min(currSpec,   m1Spec + sigmaSpec * 4.0 + vec3(0.50));
 
     vec3 outDirect = mix(clampedHistDir,  safeCurrDirect, alphaDir);
     vec3 outDiff   = mix(clampedHistDiff, currDiff,       alphaDiff);

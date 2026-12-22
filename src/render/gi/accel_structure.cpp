@@ -118,6 +118,13 @@ void AccelStructureManager::destroyTLAS(VulkanContext& context) {
     vk::Device dev = context.getDevice() ? context.getDevice() : m_device;
     destroyEntry(dev, m_tlas);
     m_tlas.buffer.cleanup(context);
+    m_tlasInstanceCount    = 0u;
+    m_tlasInstanceBDA      = 0;
+    m_tlasBuildScratchSize = 0;
+    for (uint32_t i = 0u; i < kUpdateScratchRingSize; ++i) {
+        m_tlasUpdateScratchBuffers[i].cleanup(context);
+        m_tlasUpdateScratchAddrs[i] = 0;
+    }
 }
 
 void AccelStructureManager::destroyAllBLAS(VulkanContext& context) {
@@ -127,6 +134,11 @@ void AccelStructureManager::destroyAllBLAS(VulkanContext& context) {
         blas.buffer.cleanup(context);
     }
     m_blases.clear();
+    m_hasDynamicBlas = false;
+    for (uint32_t i = 0u; i < kUpdateScratchRingSize; ++i) {
+        m_updateScratchBuffers[i].cleanup(context);
+        m_updateScratchAddrs[i] = 0;
+    }
 }
 
 void AccelStructureManager::cleanup(VulkanContext& context) {
@@ -141,8 +153,6 @@ void AccelStructureManager::cleanup(VulkanContext& context) {
     destroyAllBLAS(context);
     m_instanceBuffer.cleanup(context);
     m_scratchBuffer.cleanup(context);
-    m_updateScratchBuffer.cleanup(context);
-    m_updateScratchAddr      = 0;
 
     m_dispatch               = DispatchTable{};
     m_device                 = vk::Device();
@@ -178,30 +188,58 @@ bool AccelStructureManager::ensureScratchBuffer(VulkanContext& context,
     return true;
 }
 
-bool AccelStructureManager::ensureUpdateScratchBuffer(VulkanContext& context,
-                                                      vk::DeviceSize requiredSize) {
+bool AccelStructureManager::ensureUpdateScratchBuffers(VulkanContext& context,
+                                                       vk::DeviceSize requiredSize) {
     const vk::DeviceSize paddedSize = std::max<vk::DeviceSize>(requiredSize, 256u) + m_scratchAlignment;
-    if (!m_updateScratchBuffer.isInitialized() || m_updateScratchBuffer.getSize() < paddedSize) {
-        m_updateScratchBuffer.cleanup(context);
-        m_updateScratchAddr = 0;
-        if (!m_updateScratchBuffer.createVma(
-                context,
-                paddedSize,
-                vk::BufferUsageFlagBits::eStorageBuffer |
-                    vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
-            SPDLOG_ERROR("AccelStructureManager: Failed to allocate BLAS update scratch buffer ({} bytes)",
-                         static_cast<uint64_t>(paddedSize));
+    for (uint32_t i = 0u; i < kUpdateScratchRingSize; ++i) {
+        if (!m_updateScratchBuffers[i].isInitialized() || m_updateScratchBuffers[i].getSize() < paddedSize) {
+            m_updateScratchBuffers[i].cleanup(context);
+            m_updateScratchAddrs[i] = 0;
+            if (!m_updateScratchBuffers[i].createVma(
+                    context,
+                    paddedSize,
+                    vk::BufferUsageFlagBits::eStorageBuffer |
+                        vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+                SPDLOG_ERROR("AccelStructureManager: Failed to allocate BLAS update scratch buffer {} ({} bytes)",
+                             i, static_cast<uint64_t>(paddedSize));
+                return false;
+            }
+        }
+        const vk::DeviceAddress baseAddr = m_updateScratchBuffers[i].getDeviceAddress(context);
+        if (baseAddr == 0) {
+            SPDLOG_ERROR("AccelStructureManager: BLAS update scratch buffer {} device address is 0", i);
             return false;
         }
+        m_updateScratchAddrs[i] = alignUpAddress(baseAddr, m_scratchAlignment);
     }
+    return true;
+}
 
-    const vk::DeviceAddress baseAddr = m_updateScratchBuffer.getDeviceAddress(context);
-    if (baseAddr == 0) {
-        SPDLOG_ERROR("AccelStructureManager: BLAS update scratch buffer device address is 0");
-        return false;
+bool AccelStructureManager::ensureTlasUpdateScratchBuffers(VulkanContext& context,
+                                                           vk::DeviceSize requiredSize) {
+    const vk::DeviceSize paddedSize = std::max<vk::DeviceSize>(requiredSize, 256u) + m_scratchAlignment;
+    for (uint32_t i = 0u; i < kUpdateScratchRingSize; ++i) {
+        if (!m_tlasUpdateScratchBuffers[i].isInitialized() || m_tlasUpdateScratchBuffers[i].getSize() < paddedSize) {
+            m_tlasUpdateScratchBuffers[i].cleanup(context);
+            m_tlasUpdateScratchAddrs[i] = 0;
+            if (!m_tlasUpdateScratchBuffers[i].createVma(
+                    context,
+                    paddedSize,
+                    vk::BufferUsageFlagBits::eStorageBuffer |
+                        vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+                SPDLOG_ERROR("AccelStructureManager: Failed to allocate TLAS update scratch buffer {} ({} bytes)",
+                             i, static_cast<uint64_t>(paddedSize));
+                return false;
+            }
+        }
+        const vk::DeviceAddress baseAddr = m_tlasUpdateScratchBuffers[i].getDeviceAddress(context);
+        if (baseAddr == 0) {
+            return false;
+        }
+        m_tlasUpdateScratchAddrs[i] = alignUpAddress(baseAddr, m_scratchAlignment);
     }
-    m_updateScratchAddr = alignUpAddress(baseAddr, m_scratchAlignment);
     return true;
 }
 
@@ -230,8 +268,13 @@ uint64_t AccelStructureManager::getTotalAccelStructureBytes() const {
     if (m_scratchBuffer.isInitialized()) {
         total += static_cast<uint64_t>(m_scratchBuffer.getSize());
     }
-    if (m_updateScratchBuffer.isInitialized()) {
-        total += static_cast<uint64_t>(m_updateScratchBuffer.getSize());
+    for (uint32_t i = 0u; i < kUpdateScratchRingSize; ++i) {
+        if (m_updateScratchBuffers[i].isInitialized()) {
+            total += static_cast<uint64_t>(m_updateScratchBuffers[i].getSize());
+        }
+        if (m_tlasUpdateScratchBuffers[i].isInitialized()) {
+            total += static_cast<uint64_t>(m_tlasUpdateScratchBuffers[i].getSize());
+        }
     }
     return total;
 }
@@ -392,7 +435,7 @@ bool AccelStructureManager::buildAllBLAS(
         addrInfo.sType                 = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
         addrInfo.accelerationStructure = rawAS;
         entry.deviceAddress            = m_dispatch.getDeviceAddr(rawDev, &addrInfo);
-        entry.valid                    = (entry.deviceAddress != 0);
+        entry.valid                    = false; // Marked valid strictly AFTER GPU build submission succeeds
         entry.allowUpdate              = pb.allowUpdate;
         entry.buildFlags               = pb.buildFlags;
         entry.updateScratchSize        = buildSizes.updateScratchSize;
@@ -401,6 +444,7 @@ bool AccelStructureManager::buildAllBLAS(
             entry.geometries = pb.geometries;
             entry.ranges     = pb.ranges;
             maxUpdateScratchSize = std::max(maxUpdateScratchSize, buildSizes.updateScratchSize);
+            m_hasDynamicBlas     = true;
         }
 
         pb.scratchSize       = buildSizes.buildScratchSize;
@@ -410,16 +454,20 @@ bool AccelStructureManager::buildAllBLAS(
     }
 
     if (builds.empty()) {
+        m_scratchBuffer.cleanup(context);
         return true;
     }
 
     vk::DeviceAddress scratchAddr = 0;
     if (!ensureScratchBuffer(context, maxScratchSize, scratchAddr)) {
+        destroyAllBLAS(context);
         return false;
     }
 
     if (maxUpdateScratchSize > 0) {
-        if (!ensureUpdateScratchBuffer(context, maxUpdateScratchSize)) {
+        if (!ensureUpdateScratchBuffers(context, maxUpdateScratchSize)) {
+            m_scratchBuffer.cleanup(context);
+            destroyAllBLAS(context);
             return false;
         }
     }
@@ -427,6 +475,8 @@ bool AccelStructureManager::buildAllBLAS(
     // Record sequential BLAS builds reusing the single aligned scratch buffer with barriers between them
     vk::CommandBuffer cmd = context.beginSingleTimeCommands();
     if (!cmd) {
+        m_scratchBuffer.cleanup(context);
+        destroyAllBLAS(context);
         return false;
     }
 
@@ -460,9 +510,18 @@ bool AccelStructureManager::buildAllBLAS(
             {}, 1, &barrier, 0, nullptr, 0, nullptr);
     }
 
-    if (!context.endSingleTimeCommands(cmd)) {
+    const bool submitted = context.endSingleTimeCommands(cmd);
+    // Free transient synchronous build scratch immediately so peak VRAM is never retained (P1-1)
+    m_scratchBuffer.cleanup(context);
+    if (!submitted) {
         SPDLOG_ERROR("AccelStructureManager: Failed to submit BLAS build command buffer");
+        destroyAllBLAS(context);
         return false;
+    }
+
+    for (const auto& pb : builds) {
+        auto& entry = m_blases[pb.protoIndex];
+        entry.valid = (entry.deviceAddress != 0 && static_cast<bool>(entry.handle));
     }
 
     if (!m_loggedInitialBlasBuild) {
@@ -475,7 +534,7 @@ bool AccelStructureManager::buildAllBLAS(
     return true;
 }
 
-bool AccelStructureManager::refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t prototypeId) {
+bool AccelStructureManager::refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t prototypeId, uint32_t frameSlot) {
     if (!m_rtActive || !cmd || !m_dispatch.cmdBuildAS) {
         return false;
     }
@@ -493,7 +552,8 @@ bool AccelStructureManager::refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t p
         return false;
     }
 
-    if (m_updateScratchAddr == 0 || m_updateScratchBuffer.getSize() < entry.updateScratchSize) {
+    const uint32_t slot = frameSlot % kUpdateScratchRingSize;
+    if (m_updateScratchAddrs[slot] == 0 || m_updateScratchBuffers[slot].getSize() < entry.updateScratchSize) {
         SPDLOG_ERROR("AccelStructureManager::refitPrototypeBLAS: pre-allocated update scratch buffer unavailable");
         return false;
     }
@@ -507,12 +567,12 @@ bool AccelStructureManager::refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t p
     updateInfo.dstAccelerationStructure  = static_cast<VkAccelerationStructureKHR>(entry.handle);
     updateInfo.geometryCount             = static_cast<uint32_t>(entry.geometries.size());
     updateInfo.pGeometries               = entry.geometries.data();
-    updateInfo.scratchData.deviceAddress = m_updateScratchAddr;
+    updateInfo.scratchData.deviceAddress = m_updateScratchAddrs[slot];
 
     const VkAccelerationStructureBuildRangeInfoKHR* pRange = entry.ranges.data();
     m_dispatch.cmdBuildAS(static_cast<VkCommandBuffer>(cmd), 1, &updateInfo, &pRange);
 
-    // Synchronize scratch reuse and make refitted BLAS visible to subsequent refits, TLAS build, and shaders
+    // Synchronize scratch reuse and make refitted BLAS visible to subsequent refits, TLAS build, and compute/fragment shaders
     vk::MemoryBarrier barrier{};
     barrier.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureWriteKHR);
     barrier.setDstAccessMask(
@@ -522,9 +582,79 @@ bool AccelStructureManager::refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t p
     cmd.pipelineBarrier(
         vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
         vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR |
-            vk::PipelineStageFlagBits::eComputeShader,
+            vk::PipelineStageFlagBits::eComputeShader |
+            vk::PipelineStageFlagBits::eFragmentShader,
         {}, 1, &barrier, 0, nullptr, 0, nullptr);
 
+    return true;
+}
+
+bool AccelStructureManager::recordTLASUpdate(vk::CommandBuffer cmd, uint32_t frameSlot) {
+    if (!m_rtActive || !cmd || !m_dispatch.cmdBuildAS || !m_tlas.valid || !m_tlas.handle ||
+        m_tlasInstanceCount == 0u || m_tlasInstanceBDA == 0) {
+        return false;
+    }
+
+    const uint32_t slot = frameSlot % kUpdateScratchRingSize;
+    if (m_tlasUpdateScratchAddrs[slot] == 0 || m_tlasUpdateScratchBuffers[slot].getSize() < m_tlasBuildScratchSize) {
+        return false;
+    }
+
+    // WAR barrier: ensure any prior ray-query shaders finish reading m_tlas before in-place rebuild
+    vk::MemoryBarrier preBarrier{};
+    preBarrier.setSrcAccessMask(
+        vk::AccessFlagBits::eAccelerationStructureReadKHR |
+        vk::AccessFlagBits::eAccelerationStructureWriteKHR |
+        vk::AccessFlagBits::eShaderRead);
+    preBarrier.setDstAccessMask(
+        vk::AccessFlagBits::eAccelerationStructureReadKHR |
+        vk::AccessFlagBits::eAccelerationStructureWriteKHR);
+    cmd.pipelineBarrier(
+        vk::PipelineStageFlagBits::eComputeShader |
+            vk::PipelineStageFlagBits::eFragmentShader |
+            vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+        {}, 1, &preBarrier, 0, nullptr, 0, nullptr);
+
+    VkAccelerationStructureGeometryInstancesDataKHR instData{};
+    instData.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    instData.arrayOfPointers    = VK_FALSE;
+    instData.data.deviceAddress = m_tlasInstanceBDA;
+
+    VkAccelerationStructureGeometryKHR geom{};
+    geom.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+    geom.geometryType       = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    geom.flags              = 0;
+    geom.geometry.instances = instData;
+
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo{};
+    buildInfo.sType                     = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    buildInfo.type                      = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    buildInfo.flags                     = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    buildInfo.mode                      = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    buildInfo.dstAccelerationStructure  = static_cast<VkAccelerationStructureKHR>(m_tlas.handle);
+    buildInfo.geometryCount             = 1;
+    buildInfo.pGeometries               = &geom;
+    buildInfo.scratchData.deviceAddress = m_tlasUpdateScratchAddrs[slot];
+
+    VkAccelerationStructureBuildRangeInfoKHR range{};
+    range.primitiveCount  = m_tlasInstanceCount;
+    range.primitiveOffset = 0;
+    range.firstVertex     = 0;
+    range.transformOffset = 0;
+    const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
+
+    m_dispatch.cmdBuildAS(static_cast<VkCommandBuffer>(cmd), 1, &buildInfo, &pRange);
+
+    vk::MemoryBarrier postBarrier{};
+    postBarrier.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureWriteKHR);
+    postBarrier.setDstAccessMask(
+        vk::AccessFlagBits::eAccelerationStructureReadKHR |
+        vk::AccessFlagBits::eShaderRead);
+    cmd.pipelineBarrier(
+        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
+        {}, 1, &postBarrier, 0, nullptr, 0, nullptr);
     return true;
 }
 
@@ -556,6 +686,7 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
     }
 
     if (vkInstances.empty()) {
+        m_instanceBuffer.cleanup(context);
         return true;
     }
 
@@ -646,10 +777,11 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
     addrInfo.sType                 = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
     addrInfo.accelerationStructure = rawTLAS;
     m_tlas.deviceAddress           = m_dispatch.getDeviceAddr(rawDev, &addrInfo);
-    m_tlas.valid                   = (m_tlas.deviceAddress != 0);
+    m_tlas.valid                   = false; // Marked valid strictly AFTER GPU build submission succeeds
 
     vk::DeviceAddress scratchAddr = 0;
     if (!ensureScratchBuffer(context, buildSizes.buildScratchSize, scratchAddr)) {
+        destroyTLAS(context);
         return false;
     }
 
@@ -665,6 +797,8 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
 
     vk::CommandBuffer cmd = context.beginSingleTimeCommands();
     if (!cmd) {
+        m_scratchBuffer.cleanup(context);
+        destroyTLAS(context);
         return false;
     }
 
@@ -680,12 +814,30 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
         vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
         {}, 1, &barrier, 0, nullptr, 0, nullptr);
 
-    if (!context.endSingleTimeCommands(cmd)) {
+    const bool submitted = context.endSingleTimeCommands(cmd);
+    // Free transient build scratch buffer immediately (P1-1)
+    m_scratchBuffer.cleanup(context);
+    if (!submitted) {
         SPDLOG_ERROR("AccelStructureManager: Failed to submit TLAS build command buffer");
+        destroyTLAS(context);
         return false;
     }
 
-    return true;
+    m_tlas.valid           = (m_tlas.deviceAddress != 0 && static_cast<bool>(m_tlas.handle));
+    m_tlasInstanceCount    = primitiveCount;
+    m_tlasInstanceBDA      = instBDA;
+    m_tlasBuildScratchSize = buildSizes.buildScratchSize;
+
+    // Allocate persistent TLAS update scratch ONLY when dynamic BLASes exist (for post-skinning TLAS update)
+    if (m_hasDynamicBlas && buildSizes.buildScratchSize > 0) {
+        (void)ensureTlasUpdateScratchBuffers(context, buildSizes.buildScratchSize);
+    } else if (!m_hasDynamicBlas) {
+        // Static scene: release TLAS staging instance buffer once TLAS is built (saves VRAM)
+        m_instanceBuffer.cleanup(context);
+        m_tlasInstanceBDA = 0;
+    }
+
+    return m_tlas.valid;
 }
 
 } // namespace usd_vk

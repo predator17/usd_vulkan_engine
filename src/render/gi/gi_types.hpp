@@ -86,8 +86,25 @@ inline constexpr uint32_t kMaxBindlessTextures  = 8192u;
 inline constexpr uint32_t kSurfaceCacheCapacity = 262144u; // 256K spatial hash entries
 inline constexpr uint32_t kSurfaceCacheMask     = kSurfaceCacheCapacity - 1u;
 
-// Extended GpuOpenPBRMaterial::flags.x bit (bits 0..4 defined in openpbr_material.hpp)
-inline constexpr uint32_t kGiMatFlagUseVertexColor = 1u << 5;
+// Extended GpuOpenPBRMaterial::flags.x bits (bits 0..4 and bit 6 defined in openpbr_material.hpp)
+inline constexpr uint32_t kGiMatFlagUseVertexColor     = 1u << 5;
+inline constexpr uint32_t kGiMatFlagBacklitTranslucent = 1u << 6;
+inline constexpr uint32_t kGiMatFlagFuzzTintAlbedo     = 1u << 7;
+
+// Per-slot UsdUVTexture channel swizzle packing into GpuOpenPBRMaterial::flags.x bits 8..17
+// (2 bits per scalar texture slot: 0 = R, 1 = G, 2 = B, 3 = A)
+inline constexpr uint32_t kGiMatChanShiftMetallic      = 8u;
+inline constexpr uint32_t kGiMatChanShiftRoughness     = 10u;
+inline constexpr uint32_t kGiMatChanShiftOpacity       = 12u;
+inline constexpr uint32_t kGiMatChanShiftCoatRoughness = 14u;
+inline constexpr uint32_t kGiMatChanShiftTransmission  = 16u;
+
+inline constexpr uint32_t kSurfaceCacheTombstone = 0xFFFFFFFEu;
+
+// Light flags packed into GpuLight::domeRotRow1.w (via floatBitsToUint)
+inline constexpr uint32_t kGpuLightFlagTwoSided     = 1u << 0;
+inline constexpr uint32_t kGpuLightFlagTreatAsPoint = 1u << 1;
+inline constexpr uint32_t kGpuLightFlagTreatAsLine  = 1u << 2;
 
 // GPU Multi-UDIM Slot Encoding (packed into GpuOpenPBRMaterial texIndices0/1 int32_t fields):
 //   -1                          : unbound
@@ -176,22 +193,28 @@ static_assert(offsetof(GpuSubMeshRef, materialIndex) == 24);
 static_assert(offsetof(GpuSubMeshRef, flags)         == 28);
 
 struct alignas(16) GpuLight {
-    glm::vec4 positionType{0.0f, 0.0f, 0.0f, 0.0f};        // xyz = pos,       w = type (0..4)
-    glm::vec4 directionIntensity{0.0f, 0.0f, -1.0f, 1.0f}; // xyz = emit dir,  w = effectiveIntensity
-    glm::vec4 colorParam{1.0f, 1.0f, 1.0f, 0.53f};         // rgb = color,     w = angleRad (Distant) or radius (Sphere/Disk)
-    glm::vec4 tangentUWidth{1.0f, 0.0f, 0.0f, 1.0f};       // xyz = tangentU,  w = width (Rect)
+    glm::vec4 positionType{0.0f, 0.0f, 0.0f, 0.0f};        // xyz = pos,       w = type (0=Distant,1=Rect,2=Sphere,3=Disk,4=Dome,5=Cylinder)
+    glm::vec4 directionIntensity{0.0f, 0.0f, -1.0f, 1.0f}; // xyz = emit dir,  w = physical effective intensity
+    glm::vec4 colorParam{1.0f, 1.0f, 1.0f, 0.53f};         // rgb = color,     w = angleRad (Distant) or radius (Sphere/Disk/Cylinder)
+    glm::vec4 tangentUWidth{1.0f, 0.0f, 0.0f, 1.0f};       // xyz = tangentU,  w = width (Rect) or length (Cylinder)
     glm::vec4 tangentVHeight{0.0f, 1.0f, 0.0f, 1.0f};      // xyz = tangentV,  w = height (Rect)
-    glm::vec4 extra{0.0f, -1.0f, 1.0f, 0.0f};              // x = normalize(0/1), y = envTexSlot(-1), z = area, w = pad
+    glm::vec4 extra{0.0f, -1.0f, 1.0f, 0.0f};              // x = normalize(0/1), y = env/rect TexSlot(-1), z = area, w = twoSided(0/1)
+    glm::vec4 domeRotRow0{1.0f, 0.0f, 0.0f, 0.0f};         // xyz = domeWorldToLocal row 0, w = uintBitsToFloat(shadowExcludeMask)
+    glm::vec4 domeRotRow1{0.0f, 1.0f, 0.0f, 0.0f};         // xyz = domeWorldToLocal row 1, w = uintBitsToFloat(lightFlags)
+    glm::vec4 domeRotRow2{0.0f, 0.0f, 1.0f, 0.0f};         // xyz = domeWorldToLocal row 2, w = shapingConeCos (-1 = unshaped)
 };
 
 static_assert(std::is_trivially_copyable_v<GpuLight>);
-static_assert(sizeof(GpuLight) == 96);
+static_assert(sizeof(GpuLight) == 144);
 static_assert(offsetof(GpuLight, positionType)       == 0);
 static_assert(offsetof(GpuLight, directionIntensity) == 16);
 static_assert(offsetof(GpuLight, colorParam)         == 32);
 static_assert(offsetof(GpuLight, tangentUWidth)      == 48);
 static_assert(offsetof(GpuLight, tangentVHeight)     == 64);
 static_assert(offsetof(GpuLight, extra)              == 80);
+static_assert(offsetof(GpuLight, domeRotRow0)        == 96);
+static_assert(offsetof(GpuLight, domeRotRow1)        == 112);
+static_assert(offsetof(GpuLight, domeRotRow2)        == 128);
 
 struct alignas(16) GpuSurfaceCacheCell {
     glm::uvec4 keyAndMeta{0u, 0u, 0u, 0u}; // x = packedKey, y = lastFrameStamp, z = sampleCount, w = packedAlbedoUnorm4x8
@@ -217,6 +240,7 @@ struct alignas(16) GpuFrameUniforms {
     glm::vec4  giParams1{1.0f, 2.0f, 0.05f, 500.0f};         // x=exposure, y=bounceGain, z=nearPlane, w=farPlane
     glm::uvec4 counts{0u, 0u, 0u, 0u};                       // x=lightCount, y=materialCount, z=instanceCount, w=frameIndex
     glm::uvec4 flags{3u, 0u, 0u, 0u};                        // x=renderMode, y=debugView, z=bitFlags, w=raysPerPixel
+    glm::vec4  jitterParams{0.0f, 0.0f, 0.0f, 0.0f};         // xy=currJitterUV, zw=prevJitterUV (render-res UV shift)
 };
 
 // Bit flags packed into GpuFrameUniforms::flags.z
@@ -227,7 +251,7 @@ inline constexpr uint32_t kFrameFlagDenoiseEnabled = 1u << 3;
 inline constexpr uint32_t kFrameFlagResetHistory   = 1u << 4;
 
 static_assert(std::is_trivially_copyable_v<GpuFrameUniforms>);
-static_assert(sizeof(GpuFrameUniforms) == 496);
+static_assert(sizeof(GpuFrameUniforms) == 512);
 static_assert(sizeof(GpuFrameUniforms) % 16 == 0);
 
 } // namespace usd_vk

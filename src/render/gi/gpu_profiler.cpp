@@ -25,6 +25,7 @@ void GpuProfiler::destroyPools(vk::Device device) {
             slot.openStack.clear();
             slot.nextQuery  = 0u;
             slot.frameBegun = false;
+            slot.submitted  = false;
         }
     }
     m_slots.clear();
@@ -122,6 +123,29 @@ void GpuProfiler::beginFrame(vk::CommandBuffer cmd, uint32_t frameIdx) {
     slot.openStack.clear();
     slot.nextQuery  = 0u;
     slot.frameBegun = true;
+    slot.submitted  = false;
+}
+
+void GpuProfiler::markFrameSubmitted(uint32_t frameIdx) {
+    if (!m_initialized || !m_supported || m_slots.empty()) {
+        return;
+    }
+    FrameSlot& slot = m_slots[frameIdx % m_framesInFlight];
+    if (slot.frameBegun) {
+        slot.submitted = true;
+    }
+}
+
+void GpuProfiler::cancelFrame(uint32_t frameIdx) {
+    if (!m_initialized || !m_supported || m_slots.empty()) {
+        return;
+    }
+    FrameSlot& slot = m_slots[frameIdx % m_framesInFlight];
+    slot.scopes.clear();
+    slot.openStack.clear();
+    slot.nextQuery  = 0u;
+    slot.frameBegun = false;
+    slot.submitted  = false;
 }
 
 void GpuProfiler::beginScope(vk::CommandBuffer cmd, uint32_t frameIdx, std::string_view name) {
@@ -223,10 +247,14 @@ std::vector<GpuPassTiming> GpuProfiler::collectResults(vk::Device device,
         return results;
     }
 
-    const FrameSlot& slot = m_slots[frameIdx % m_framesInFlight];
+    FrameSlot& slot = m_slots[frameIdx % m_framesInFlight];
     if (!slot.frameBegun || slot.nextQuery == 0u || slot.scopes.empty()) {
         m_totalGpuMs = 0.0;
         m_lastResults.clear();
+        return results;
+    }
+    if (m_requireExplicitSubmit && !slot.submitted) {
+        // Never issue VK_QUERY_RESULT_WAIT_BIT on a query pool whose command buffer was not submitted
         return results;
     }
 

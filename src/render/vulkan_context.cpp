@@ -97,7 +97,8 @@ const std::vector<const char*> VulkanContext::s_requiredDeviceExtensions = {
 };
 
 VulkanContext::VulkanContext()
-    : m_debugState(std::make_unique<DebugCallbackState>()) {}
+    : m_debugState(std::make_unique<DebugCallbackState>())
+    , m_singleTimeCmdMutex(std::make_unique<std::mutex>()) {}
 
 VulkanContext::~VulkanContext() {
     shutdown();
@@ -142,8 +143,10 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
     , m_elapsedTime(std::exchange(other.m_elapsedTime, 0.0f))
     , m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE))
     , m_debugState(std::move(other.m_debugState))
+    , m_singleTimeCmdMutex(std::move(other.m_singleTimeCmdMutex))
 {
     other.m_debugState = std::make_unique<DebugCallbackState>();
+    other.m_singleTimeCmdMutex = std::make_unique<std::mutex>();
 }
 
 VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
@@ -188,8 +191,10 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_elapsedTime = std::exchange(other.m_elapsedTime, 0.0f);
         m_debugMessenger = std::exchange(other.m_debugMessenger, VK_NULL_HANDLE);
         m_debugState = std::move(other.m_debugState);
+        m_singleTimeCmdMutex = std::move(other.m_singleTimeCmdMutex);
 
         other.m_debugState = std::make_unique<DebugCallbackState>();
+        other.m_singleTimeCmdMutex = std::make_unique<std::mutex>();
     }
     return *this;
 }
@@ -429,6 +434,7 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
 #endif
 
     m_validationEnabled = false;
+    bool hasDebugUtils = false;
     if (wantValidation) {
         // Query instance layers
         uint32_t layerCount = 0;
@@ -450,7 +456,7 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
             }
         }
 
-        const bool hasDebugUtils = availableInstanceExts.count(VK_EXT_DEBUG_UTILS_EXTENSION_NAME) > 0;
+        hasDebugUtils = availableInstanceExts.count(VK_EXT_DEBUG_UTILS_EXTENSION_NAME) > 0;
 
         if (hasValidationLayer) {
             layers.push_back(kValidationLayerName);
@@ -504,7 +510,7 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
     createInfo.setPpEnabledExtensionNames(extensions.data());
 
     VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo{};
-    if (m_validationEnabled) {
+    if (m_validationEnabled && hasDebugUtils) {
         debugCreateInfo = makeDebugMessengerCreateInfo(&m_debugState->errorCount);
         createInfo.setPNext(&debugCreateInfo);
     }
@@ -1076,6 +1082,11 @@ vk::CommandBuffer VulkanContext::beginSingleTimeCommands() const {
         return vk::CommandBuffer();
     }
 
+    std::unique_lock<std::mutex> lock;
+    if (m_singleTimeCmdMutex) {
+        lock = std::unique_lock<std::mutex>(*m_singleTimeCmdMutex);
+    }
+
     vk::CommandBufferAllocateInfo allocInfo{};
     allocInfo.setLevel(vk::CommandBufferLevel::ePrimary);
     allocInfo.setCommandPool(m_commandPool);
@@ -1103,6 +1114,11 @@ vk::CommandBuffer VulkanContext::beginSingleTimeCommands() const {
 bool VulkanContext::endSingleTimeCommands(vk::CommandBuffer commandBuffer) const {
     if (!m_device || !m_commandPool || !commandBuffer) {
         return false;
+    }
+
+    std::unique_lock<std::mutex> lock;
+    if (m_singleTimeCmdMutex) {
+        lock = std::unique_lock<std::mutex>(*m_singleTimeCmdMutex);
     }
 
     try {

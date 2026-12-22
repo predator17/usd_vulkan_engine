@@ -12,8 +12,21 @@ const int   UDIM_SLOT_INDEX_MASK    = 0x3FFFFFFF;
 const int   UDIM_MAX_TILES          = 120;
 const uint  SURFACE_CACHE_CAPACITY  = 262144u;
 const uint  SURFACE_CACHE_MASK      = 262143u;
+const uint  SURFACE_CACHE_TOMBSTONE = 0xFFFFFFFEu;
 const float OPENPBR_NIT_TO_RADIANCE = 0.01; // 100 nits <-> 1.0 linear scene radiance (matches USD scenes)
-const uint  GI_MAT_FLAG_USE_VERTEX_COLOR = 1u << 5; // Multiply baseColor by primvars:displayColor ONLY when explicitly enabled
+const uint  GI_MAT_FLAG_USE_VERTEX_COLOR    = 1u << 5; // Multiply baseColor by primvars:displayColor ONLY when explicitly enabled
+const uint  GI_MAT_FLAG_BACKLIT_TRANSLUCENT = 1u << 6; // Thin-walled diffuse backlit translucent panel (e.g. corrugated skylight)
+const uint  GI_MAT_FLAG_FUZZ_TINT_ALBEDO    = 1u << 7; // Tint auto-synthesized fur/knit fuzz by sampled G-Buffer albedo
+
+const uint  GI_MAT_CHAN_SHIFT_METALLIC      = 8u;
+const uint  GI_MAT_CHAN_SHIFT_ROUGHNESS     = 10u;
+const uint  GI_MAT_CHAN_SHIFT_OPACITY       = 12u;
+const uint  GI_MAT_CHAN_SHIFT_COAT_ROUGH    = 14u;
+const uint  GI_MAT_CHAN_SHIFT_TRANSMISSION  = 16u;
+
+const uint  GPU_LIGHT_FLAG_TWO_SIDED        = 1u << 0;
+const uint  GPU_LIGHT_FLAG_TREAT_AS_POINT   = 1u << 1;
+const uint  GPU_LIGHT_FLAG_TREAT_AS_LINE    = 1u << 2;
 
 const uint FRAME_FLAG_RT_ACTIVE       = 1u << 0;
 const uint FRAME_FLAG_SSGI_ENABLED    = 1u << 1;
@@ -36,11 +49,12 @@ const uint DEBUG_VIEW_REFLECTIONS        = 6u;
 const uint DEBUG_VIEW_SURFACE_CACHE      = 7u;
 const uint DEBUG_VIEW_MOTION_VECTORS     = 8u;
 
-const uint LIGHT_TYPE_DISTANT = 0u;
-const uint LIGHT_TYPE_RECT    = 1u;
-const uint LIGHT_TYPE_SPHERE  = 2u;
-const uint LIGHT_TYPE_DISK    = 3u;
-const uint LIGHT_TYPE_DOME    = 4u;
+const uint LIGHT_TYPE_DISTANT  = 0u;
+const uint LIGHT_TYPE_RECT     = 1u;
+const uint LIGHT_TYPE_SPHERE   = 2u;
+const uint LIGHT_TYPE_DISK     = 3u;
+const uint LIGHT_TYPE_DOME     = 4u;
+const uint LIGHT_TYPE_CYLINDER = 5u;
 
 struct GpuVertex {
     vec4 posU;
@@ -65,12 +79,15 @@ struct GpuSubMeshRef {
 };
 
 struct GpuLight {
-    vec4 positionType;       // xyz=pos, w=type (0..4)
-    vec4 directionIntensity; // xyz=emitDir, w=effectiveIntensity
-    vec4 colorParam;         // rgb=color, w=angleRad(Distant) or radius(Sphere/Disk)
-    vec4 tangentUWidth;      // xyz=tangentU, w=width
-    vec4 tangentVHeight;     // xyz=tangentV, w=height
-    vec4 extra;              // x=normalize(0/1), y=envTexSlot(-1), z=area, w=pad
+    vec4 positionType;       // xyz=pos, w=type (0=Distant,1=Rect,2=Sphere,3=Disk,4=Dome,5=Cylinder)
+    vec4 directionIntensity; // xyz=emitDir, w=physical effective intensity
+    vec4 colorParam;         // rgb=color, w=angleRad(Distant) or radius(Sphere/Disk/Cylinder)
+    vec4 tangentUWidth;      // xyz=tangentU, w=width(Rect) or length(Cylinder)
+    vec4 tangentVHeight;     // xyz=tangentV, w=height(Rect)
+    vec4 extra;              // x=normalize(0/1), y=env/rect TexSlot(-1), z=area, w=twoSided(0/1)
+    vec4 domeRotRow0;        // xyz=domeWorldToLocal row 0, w=uintBitsToFloat(shadowExcludeMask)
+    vec4 domeRotRow1;        // xyz=domeWorldToLocal row 1, w=uintBitsToFloat(lightFlags)
+    vec4 domeRotRow2;        // xyz=domeWorldToLocal row 2, w=shapingConeCos
 };
 
 struct GpuUdimTableEntry {
@@ -102,7 +119,16 @@ struct GpuFrameUniforms {
     vec4  giParams1;       // x=exposure, y=bounceGain, z=nearPlane, w=farPlane
     uvec4 counts;          // x=lightCount, y=materialCount, z=instanceCount, w=frameIndex
     uvec4 flags;           // x=renderMode, y=debugView, z=bitFlags, w=raysPerPixel
+    vec4  jitterParams;    // xy=currJitterUV, zw=prevJitterUV
 };
+
+float extractTexChannel(vec4 texSample, uint matFlags, uint shiftBits) {
+    uint ch = (matFlags >> shiftBits) & 3u;
+    if (ch == 1u) return texSample.g;
+    if (ch == 2u) return texSample.b;
+    if (ch == 3u) return texSample.a;
+    return texSample.r;
+}
 
 // ============================================================================
 // Sanitization, Octahedral Normals & PRNG
@@ -180,7 +206,7 @@ uint dominantFaceDir6(vec3 n) {
 
 // Returns 0u if outside representable 9-bit volume; otherwise bit31=1 | face6 | cz | cy | cx
 uint packSurfaceCacheKey(vec3 worldPos, vec3 worldNormal, vec4 sceneCenterCell) {
-    float cellSize = max(sceneCenterCell.w, 0.02);
+    float cellSize = max(sceneCenterCell.w, 1e-4);
     // Offset slightly along surface normal so thin-wall faces snap cleanly to their own side
     vec3 p = worldPos + worldNormal * (cellSize * 0.15) - sceneCenterCell.xyz;
     ivec3 c = ivec3(floor(p / cellSize)) + ivec3(256);
