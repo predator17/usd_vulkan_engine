@@ -2,10 +2,58 @@
 
 #include <glm/glm.hpp>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace usd_vk {
+
+/**
+ * @brief Material binding purpose preference for UsdShadeMaterialBindingAPI queries.
+ */
+enum class MaterialPurposeMode : uint32_t {
+    Full = 0,       ///< Try "full", fallback to "preview", fallback to allPurpose
+    Preview = 1,    ///< Try "preview", fallback to allPurpose
+    AllPurpose = 2  ///< Query allPurpose only
+};
+
+/**
+ * @brief Color space hint for an extracted USD texture map.
+ */
+enum class UsdTextureColorSpace : uint32_t {
+    Auto = 0,       ///< Authored as "auto" or unspecified; infer from file format / channel semantics
+    Raw = 1,        ///< Explicitly linear / raw data ("raw", or non-color data maps)
+    SRGB = 2,       ///< Explicitly sRGB encoded ("sRGB")
+    LinearHDR = 3   ///< Floating-point linear HDR / EXR (candidate for ACEScg -> Linear Rec.709 conversion on color maps)
+};
+
+/**
+ * @brief Output channel / swizzle connected from a UsdUVTexture or MaterialX image node.
+ */
+enum class UsdTextureChannel : uint32_t {
+    RGB = 0,
+    R = 1,
+    G = 2,
+    B = 3,
+    A = 4,
+    RGBA = 5
+};
+
+/**
+ * @brief Per-texture binding metadata (path, color space, channel, UDIM & EXR flags).
+ */
+struct UsdTextureInfo {
+    std::string path;
+    std::string sourceColorSpace; ///< Raw authored token/string ("raw", "sRGB", "auto", or empty)
+    std::string uvPrimvarName;    ///< UV primvar requested by this texture's UsdPrimvarReader (e.g. "st", "perfuv")
+    UsdTextureColorSpace colorSpace = UsdTextureColorSpace::Auto;
+    UsdTextureChannel channel = UsdTextureChannel::RGB;
+    bool isUdim = false;
+    bool isExr = false;
+    bool isAcesCgCandidate = false; ///< True for color-semantic EXR maps (baseColor/emission) unless marked sRGB/Rec.709
+
+    bool isValid() const { return !path.empty(); }
+};
 
 /**
  * @brief Provenance / authoring mode of an extracted USD material.
@@ -95,14 +143,19 @@ struct UsdMaterialData {
     float emissionLuminance = 0.0f; ///< Nits (cd/m^2)
     glm::vec3 emissionColor{1.0f, 1.0f, 1.0f};
 
-    // Geometry controls
+    // Geometry controls & transparency classification
     float geometryOpacity = 1.0f;
     bool geometryThinWalled = false;
-    float opacityThreshold = 0.0f; ///< From UsdPreviewSurface alpha cutoff (0 = disabled)
+    float opacityThreshold = 0.0f;  ///< From UsdPreviewSurface alpha cutoff (0 = disabled)
+    bool isDielectricGlass = false; ///< True for refractive/thin-walled dielectric glass (not binary cutout)
+    bool isAlphaCutout = false;     ///< True for binary alpha-cutout surfaces (opacityThreshold > 0)
+    bool useVertexColor = false;    ///< True when mesh primvars:displayColor should modulate baseColor
 
     // -------------------------------------------------------------------------
-    // Resolved Texture File Paths (empty if unbound)
+    // Resolved Texture File Paths (empty if unbound) & Detailed Metadata
     // -------------------------------------------------------------------------
+    std::string uvPrimvarName; ///< Preferred UV primvar name from UsdPrimvarReader (e.g. "st", "perfuv", "UVMap")
+
     std::string baseColorTexture;
     std::string metallicTexture;
     std::string roughnessTexture;
@@ -112,6 +165,31 @@ struct UsdMaterialData {
     std::string transmissionTexture;
     std::string opacityTexture;
     std::string occlusionTexture;
+
+    UsdTextureInfo baseColorTextureInfo;
+    UsdTextureInfo metallicTextureInfo;
+    UsdTextureInfo roughnessTextureInfo;
+    UsdTextureInfo normalTextureInfo;
+    UsdTextureInfo emissionTextureInfo;
+    UsdTextureInfo coatRoughnessTextureInfo;
+    UsdTextureInfo transmissionTextureInfo;
+    UsdTextureInfo opacityTextureInfo;
+    UsdTextureInfo occlusionTextureInfo;
+
+    /**
+     * @brief Returns true if any bound texture on this material uses a <UDIM> tile pattern.
+     */
+    bool hasAnyUdimTexture() const {
+        return baseColorTextureInfo.isUdim ||
+               metallicTextureInfo.isUdim ||
+               roughnessTextureInfo.isUdim ||
+               normalTextureInfo.isUdim ||
+               emissionTextureInfo.isUdim ||
+               coatRoughnessTextureInfo.isUdim ||
+               transmissionTextureInfo.isUdim ||
+               opacityTextureInfo.isUdim ||
+               occlusionTextureInfo.isUdim;
+    }
 
     /**
      * @brief Returns true if this material emits non-zero light energy.

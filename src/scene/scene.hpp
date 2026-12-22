@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -19,6 +20,27 @@
 namespace usd_vk {
 
 class USDStage;
+
+/**
+ * @brief UsdGeomImageable purpose filter controlling which geometry purposes are ingested.
+ */
+enum class RenderPurposeMode : uint32_t {
+    Render = 0,         ///< Accept "default" and "render"; skip "guide" and "proxy"
+    Proxy = 1,          ///< Accept "default" and "proxy"; skip "guide" and "render"
+    RenderAndProxy = 2  ///< Accept "default", "render", and "proxy"; skip "guide" only
+};
+
+/**
+ * @brief Production-scale USD scene ingestion options (all fields have backward-compatible defaults).
+ */
+struct SceneLoadOptions {
+    bool loadPayloads = true;
+    RenderPurposeMode purposeMode = RenderPurposeMode::Render;
+    MaterialPurposeMode materialPurposeMode = MaterialPurposeMode::Full;
+    CurveTessellationMode curveMode = CurveTessellationMode::Auto;
+    uint64_t maxCurveVerticesBudget = 3000000u; ///< Global BasisCurves vertex cap (0 = unlimited)
+    std::optional<double> initialTimeCode;      ///< Override initial evaluation timeCode (defaults to stage startTimeCode)
+};
 
 /**
  * @brief Camera data extracted from UsdGeomCamera prims (canonical Y-up, meters).
@@ -70,6 +92,7 @@ struct SceneInstance {
     bool isPointInstance = false;
     bool isEmissive = false;
     bool isSkinned = false;
+    bool isDynamicGeometry = false;
     bool visible = true;
 };
 
@@ -191,6 +214,7 @@ struct MeshData {
     bool isPointInstance = false;
     bool isEmissive = false;
     bool isSkinned = false;
+    bool isDynamicGeometry = false;
     bool visible = true;
 
     // Accessor helpers matching Mesh interface
@@ -235,6 +259,21 @@ public:
      * @return true if loaded successfully.
      */
     bool load(const std::string& filePath, bool loadPayloads = true);
+
+    /**
+     * @brief Clear previous state and load a USD scene with explicit ingestion options.
+     */
+    bool load(const std::string& filePath, const SceneLoadOptions& options);
+
+    /**
+     * @brief Clear previous state and load a USD scene from file with explicit ingestion options.
+     */
+    bool loadFromFile(const std::string& filePath, const SceneLoadOptions& options = {});
+
+    /**
+     * @brief Returns the SceneLoadOptions used for the currently loaded scene.
+     */
+    const SceneLoadOptions& getLoadOptions() const { return m_loadOptions; }
 
     /**
      * @brief Clear all scene data and unload the stage.
@@ -301,6 +340,7 @@ public:
     const UsdMaterialData* findMaterialByPath(const std::string& primPath) const;
     const SceneLight* findLightByPath(const std::string& primPath) const;
     const SceneCamera* findCameraByPath(const std::string& primPath) const;
+    const SceneCamera* findCameraByPathOrName(const std::string& pathOrName) const;
     const SceneVolume* findVolumeByPath(const std::string& primPath) const;
 
     // Composition controls (automatically re-extract scene and bump revision counters)
@@ -312,7 +352,17 @@ public:
 
     // Animation evaluation
     void updateAnimation(double timeSeconds);
-    void updateAnimationAtTimeCode(double timeCode);
+    bool updateAnimationAtTimeCode(double timeCode);
+    bool setTimeCode(double timeCode) { return updateAnimationAtTimeCode(timeCode); }
+
+    // Dynamic vertex-cache prototypes (constant-topology geocaches for fast VB upload + BLAS refit)
+    const std::vector<uint32_t>& getDynamicPrototypeIds() const { return m_dynamicPrototypeIds; }
+    const std::vector<uint32_t>& getDirtyDynamicPrototypeIds() const { return m_dirtyDynamicPrototypeIds; }
+    std::vector<uint32_t> getDirtyDynamicPrototypeIdsSince(uint64_t sinceDynamicVertexRevision) const;
+
+    // Curve budget diagnostics
+    uint64_t getTotalCurveVertexCount() const { return m_totalCurveVertexCount; }
+    uint64_t getTotalCurveSegmentCount() const { return m_totalCurveSegmentCount; }
 
     // Bounds
     const usd_vk::Bounds& getBounds() const { return m_bounds; }
@@ -333,6 +383,7 @@ public:
     // Dirty / revision tracking for Renderer GPU synchronization
     uint64_t getRevision() const { return m_revision; }
     uint64_t getGeometryRevision() const { return m_geometryRevision; }
+    uint64_t getDynamicVertexRevision() const { return m_dynamicVertexRevision; }
     uint64_t getTransformRevision() const { return m_transformRevision; }
 
 private:
@@ -347,8 +398,11 @@ private:
     void restoreRestPoseForSkinnedMeshes();
 
     std::string m_filePath;
+    SceneLoadOptions m_loadOptions;
     bool m_loaded = false;
     bool m_gpuSkinningEnabled = false;
+    uint64_t m_totalCurveVertexCount = 0;
+    uint64_t m_totalCurveSegmentCount = 0;
 
     std::vector<MeshData> m_meshes;
     std::vector<Mesh> m_prototypes;
@@ -362,6 +416,9 @@ private:
     std::vector<SceneVariantSetInfo> m_variantSets;
     std::vector<SkeletonInspectorData> m_skeletonInspectors;
     std::vector<GpuSkinnedMeshData> m_gpuSkinnedMeshes;
+    std::vector<uint32_t> m_dynamicPrototypeIds;
+    std::vector<uint32_t> m_dirtyDynamicPrototypeIds;
+    std::vector<uint64_t> m_prototypeVertexRevisions;
     std::unordered_map<std::string, std::vector<uint8_t>> m_embeddedAssets;
 
     usd_vk::Bounds m_bounds;
@@ -372,9 +429,11 @@ private:
     double m_endTimeCode = 0.0;
     double m_fps = 24.0;
     double m_currentTimeCode = 0.0;
+    bool m_hasEvaluatedTimeCode = false;
 
     uint64_t m_revision = 0;
     uint64_t m_geometryRevision = 0;
+    uint64_t m_dynamicVertexRevision = 0;
     uint64_t m_transformRevision = 0;
 };
 

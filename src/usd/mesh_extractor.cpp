@@ -1,6 +1,7 @@
 #include "mesh_extractor.hpp"
 
 #include "core/logger.hpp"
+#include "material_extractor.hpp"
 
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
@@ -264,13 +265,106 @@ struct SubsetBucket {
     std::vector<uint32_t> indices;
 };
 
+std::string stripPrimvarsPrefixLocal(const std::string& name) {
+    static constexpr const char* kPrefix = "primvars:";
+    if (name.rfind(kPrefix, 0) == 0) {
+        return name.substr(9);
+    }
+    return name;
+}
+
+bool readPreferredUvPrimvar(const pxr::UsdGeomPrimvarsAPI& primvarsAPI,
+                            pxr::UsdTimeCode timeCode,
+                            const std::string& preferredUvPrimvar,
+                            const pxr::UsdPrim& matQueryPrim,
+                            bool allowMaterialLookup,
+                            PrimvarData<glm::vec2>& outUvs) {
+    std::string effectivePref = stripPrimvarsPrefixLocal(preferredUvPrimvar);
+    if (effectivePref.empty() && allowMaterialLookup && matQueryPrim.IsValid()) {
+        const pxr::UsdShadeMaterial boundMat = MaterialExtractor::computeBoundMaterial(matQueryPrim);
+        if (boundMat && boundMat.GetPrim().IsValid()) {
+            effectivePref = stripPrimvarsPrefixLocal(
+                MaterialExtractor::extractUvPrimvarName(boundMat, timeCode));
+        }
+    }
+
+    if (!effectivePref.empty()) {
+        if (readVec2Primvar(primvarsAPI.GetPrimvar(pxr::TfToken(effectivePref)), timeCode, outUvs)) {
+            return true;
+        }
+    }
+
+    static const char* kUVNames[] = {"st", "st0", "UVMap", "perfuv", "uv", "map1", "texcoord"};
+    for (const char* uvName : kUVNames) {
+        if (readVec2Primvar(primvarsAPI.GetPrimvar(pxr::TfToken(uvName)), timeCode, outUvs)) {
+            return true;
+        }
+    }
+
+    for (const pxr::UsdGeomPrimvar& pv : primvarsAPI.GetPrimvarsWithValues()) {
+        const pxr::SdfValueTypeName typeName = pv.GetTypeName();
+        if (typeName == pxr::SdfValueTypeNames->TexCoord2fArray ||
+            typeName == pxr::SdfValueTypeNames->Float2Array) {
+            if (readVec2Primvar(pv, timeCode, outUvs)) {
+                return true;
+            }
+        }
+    }
+
+    // Fallback: combine separate scalar primvars:surfaceU + primvars:surfaceV (used by ALab raw procedurals)
+    PrimvarData<float> surfU;
+    PrimvarData<float> surfV;
+    if (readFloatPrimvar(primvarsAPI.GetPrimvar(pxr::TfToken("surfaceU")), timeCode, surfU) &&
+        readFloatPrimvar(primvarsAPI.GetPrimvar(pxr::TfToken("surfaceV")), timeCode, surfV) &&
+        surfU.interp == surfV.interp) {
+        const size_t n = std::min(surfU.logicalSize(), surfV.logicalSize());
+        if (n > 0) {
+            outUvs = PrimvarData<glm::vec2>{};
+            outUvs.interp = surfU.interp;
+            outUvs.indexed = false;
+            outUvs.values.resize(n);
+            for (size_t i = 0; i < n; ++i) {
+                outUvs.values[i] = glm::vec2(surfU.atSlot(i, 0.0f), surfV.atSlot(i, 0.0f));
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+size_t computeCurveSegmentCount(int rawCount,
+                                bool isLinear,
+                                bool isPeriodic,
+                                bool isPinned,
+                                size_t vstep) {
+    if (rawCount <= 0) {
+        return 0;
+    }
+    const size_t numVerts = static_cast<size_t>(rawCount);
+    if (isLinear) {
+        if (isPeriodic) {
+            return (numVerts >= 3) ? numVerts : 0;
+        }
+        return (numVerts >= 2) ? (numVerts - 1) : 0;
+    }
+    if (isPinned) {
+        return (numVerts >= 2) ? (numVerts - 1) : 0;
+    }
+    if (isPeriodic) {
+        return (numVerts >= 3 && (numVerts % vstep) == 0) ? (numVerts / vstep) : 0;
+    }
+    return (numVerts >= 4) ? ((numVerts - 4) / vstep + 1) : 0;
+}
+
 } // namespace
 
 bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh,
                             Mesh& outMesh,
                             pxr::UsdTimeCode timeCode,
                             const MaterialResolver& materialResolver,
-                            const pxr::UsdPrim& bindingPrim) {
+                            const pxr::UsdPrim& bindingPrim,
+                            const std::string& preferredUvPrimvar) {
     if (!usdMesh || !usdMesh.GetPrim().IsValid()) {
         return false;
     }
@@ -313,23 +407,8 @@ bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh,
     }
 
     PrimvarData<glm::vec2> uvsData;
-    static const char* kUVNames[] = {"st", "st0", "UVMap", "uv", "map1", "texcoord"};
-    for (const char* uvName : kUVNames) {
-        if (readVec2Primvar(primvarsAPI.GetPrimvar(pxr::TfToken(uvName)), timeCode, uvsData)) {
-            break;
-        }
-    }
-    if (!uvsData.isValid()) {
-        for (const pxr::UsdGeomPrimvar& pv : primvarsAPI.GetPrimvarsWithValues()) {
-            const pxr::SdfValueTypeName typeName = pv.GetTypeName();
-            if (typeName == pxr::SdfValueTypeNames->TexCoord2fArray ||
-                typeName == pxr::SdfValueTypeNames->Float2Array) {
-                if (readVec2Primvar(pv, timeCode, uvsData)) {
-                    break;
-                }
-            }
-        }
-    }
+    readPreferredUvPrimvar(primvarsAPI, timeCode, preferredUvPrimvar, matQueryPrim,
+                           !materialResolver, uvsData);
 
     PrimvarData<glm::vec3> colorsData;
     readVec3Primvar(primvarsAPI.GetPrimvar(pxr::TfToken("displayColor")), timeCode, colorsData);
@@ -841,13 +920,59 @@ struct CurveSample {
 
 } // namespace
 
+bool MeshExtractor::estimateBasisCurvesStats(const pxr::UsdGeomBasisCurves& usdCurves,
+                                             pxr::UsdTimeCode timeCode,
+                                             uint64_t& outCurveCount,
+                                             uint64_t& outSegmentCount) {
+    outCurveCount = 0;
+    outSegmentCount = 0;
+
+    if (!usdCurves || !usdCurves.GetPrim().IsValid()) {
+        return false;
+    }
+
+    pxr::VtIntArray curveVertexCounts;
+    if (!usdCurves.GetCurveVertexCountsAttr().Get(&curveVertexCounts, timeCode) ||
+        curveVertexCounts.empty()) {
+        return false;
+    }
+
+    pxr::TfToken curveType = pxr::UsdGeomTokens->cubic;
+    usdCurves.GetTypeAttr().Get(&curveType);
+    const bool isLinear = (curveType == pxr::UsdGeomTokens->linear);
+
+    pxr::TfToken basis = pxr::UsdGeomTokens->bezier;
+    usdCurves.GetBasisAttr().Get(&basis);
+
+    pxr::TfToken wrap = pxr::UsdGeomTokens->nonperiodic;
+    usdCurves.GetWrapAttr().Get(&wrap);
+    const bool isPeriodic = (wrap == pxr::UsdGeomTokens->periodic);
+    const bool isPinned = (!isLinear &&
+                           wrap == pxr::UsdGeomTokens->pinned &&
+                           (basis == pxr::UsdGeomTokens->bspline || basis == pxr::UsdGeomTokens->catmullRom));
+
+    const size_t vstep = (!isLinear && basis == pxr::UsdGeomTokens->bezier) ? 3u : 1u;
+
+    for (size_t i = 0; i < curveVertexCounts.size(); ++i) {
+        const size_t segs = computeCurveSegmentCount(
+            curveVertexCounts[i], isLinear, isPeriodic, isPinned, vstep);
+        if (segs > 0) {
+            ++outCurveCount;
+            outSegmentCount += static_cast<uint64_t>(segs);
+        }
+    }
+
+    return outSegmentCount > 0;
+}
+
 bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
                                        Mesh& outMesh,
                                        pxr::UsdTimeCode timeCode,
                                        const MaterialResolver& materialResolver,
                                        const pxr::UsdPrim& bindingPrim,
                                        uint32_t radialSegments,
-                                       uint32_t subdivisionsPerSegment) {
+                                       uint32_t subdivisionsPerSegment,
+                                       const std::string& preferredUvPrimvar) {
     if (!usdCurves || !usdCurves.GetPrim().IsValid()) {
         return false;
     }
@@ -910,12 +1035,8 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
 
     // UVs
     PrimvarData<glm::vec2> uvsData;
-    static const char* kCurveUVNames[] = {"st", "st0", "UVMap", "uv", "map1", "texcoord"};
-    for (const char* uvName : kCurveUVNames) {
-        if (readVec2Primvar(primvarsAPI.GetPrimvar(pxr::TfToken(uvName)), timeCode, uvsData)) {
-            break;
-        }
-    }
+    readPreferredUvPrimvar(primvarsAPI, timeCode, preferredUvPrimvar, matQueryPrim,
+                           !materialResolver, uvsData);
 
     int32_t materialIndex = -1;
     std::string materialPath;
@@ -1244,6 +1365,412 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
     outMesh.setSubMeshes({std::move(sm)});
     outMesh.setOriginalPointIndices(std::move(originalPointIndices));
     outMesh.computeTangents();
+    outMesh.computeBounds();
+    return outMesh.isValid();
+}
+
+bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdCurves,
+                                             Mesh& outMesh,
+                                             pxr::UsdTimeCode timeCode,
+                                             const MaterialResolver& materialResolver,
+                                             const pxr::UsdPrim& bindingPrim,
+                                             uint32_t subdivisionsPerSegment,
+                                             uint32_t strandStride,
+                                             bool crossRibbon,
+                                             uint64_t maxVertices,
+                                             const std::string& preferredUvPrimvar) {
+    if (!usdCurves || !usdCurves.GetPrim().IsValid()) {
+        return false;
+    }
+
+    const pxr::UsdPrim prim = usdCurves.GetPrim();
+    const pxr::UsdPrim matQueryPrim = bindingPrim.IsValid() ? bindingPrim : prim;
+
+    pxr::VtVec3fArray points;
+    pxr::VtIntArray curveVertexCounts;
+    if (!usdCurves.GetPointsAttr().Get(&points, timeCode) || points.empty() ||
+        !usdCurves.GetCurveVertexCountsAttr().Get(&curveVertexCounts, timeCode) ||
+        curveVertexCounts.empty()) {
+        return false;
+    }
+
+    pxr::TfToken curveType = pxr::UsdGeomTokens->cubic;
+    usdCurves.GetTypeAttr().Get(&curveType);
+    const bool isLinear = (curveType == pxr::UsdGeomTokens->linear);
+
+    pxr::TfToken basis = pxr::UsdGeomTokens->bezier;
+    usdCurves.GetBasisAttr().Get(&basis);
+
+    pxr::TfToken wrap = pxr::UsdGeomTokens->nonperiodic;
+    usdCurves.GetWrapAttr().Get(&wrap);
+    const bool isPeriodic = (wrap == pxr::UsdGeomTokens->periodic);
+    const bool isPinned = (!isLinear &&
+                           wrap == pxr::UsdGeomTokens->pinned &&
+                           (basis == pxr::UsdGeomTokens->bspline || basis == pxr::UsdGeomTokens->catmullRom));
+
+    const size_t vstep = (!isLinear && basis == pxr::UsdGeomTokens->bezier) ? 3u : 1u;
+
+    const pxr::UsdGeomPrimvarsAPI primvarsAPI(usdCurves);
+
+    // Widths: primvars:widths takes precedence over widths attribute per USD spec
+    PrimvarData<float> widthsData;
+    if (!readFloatPrimvar(primvarsAPI.GetPrimvar(pxr::TfToken("widths")), timeCode, widthsData)) {
+        pxr::VtFloatArray widthArr;
+        if (usdCurves.GetWidthsAttr().Get(&widthArr, timeCode) && !widthArr.empty()) {
+            widthsData.values.assign(widthArr.begin(), widthArr.end());
+            widthsData.interp = parseInterpolation(usdCurves.GetWidthsInterpolation());
+        }
+    }
+
+    // Optional normals for ribbon frame orientation
+    PrimvarData<glm::vec3> normalsData;
+    if (!readVec3Primvar(primvarsAPI.GetPrimvar(pxr::TfToken("normals")), timeCode, normalsData)) {
+        pxr::VtVec3fArray normalArr;
+        if (usdCurves.GetNormalsAttr().Get(&normalArr, timeCode) && !normalArr.empty()) {
+            normalsData.values.resize(normalArr.size());
+            for (size_t i = 0; i < normalArr.size(); ++i) {
+                normalsData.values[i] = glm::vec3(normalArr[i][0], normalArr[i][1], normalArr[i][2]);
+            }
+            normalsData.interp = parseInterpolation(usdCurves.GetNormalsInterpolation());
+        }
+    }
+
+    // DisplayColor
+    PrimvarData<glm::vec3> colorsData;
+    readVec3Primvar(primvarsAPI.GetPrimvar(pxr::TfToken("displayColor")), timeCode, colorsData);
+
+    // UVs (prefer bound material's uvPrimvarName)
+    PrimvarData<glm::vec2> uvsData;
+    readPreferredUvPrimvar(primvarsAPI, timeCode, preferredUvPrimvar, matQueryPrim,
+                           !materialResolver, uvsData);
+
+    int32_t materialIndex = -1;
+    std::string materialPath;
+    if (materialResolver) {
+        auto [matIdx, matPath] = materialResolver(matQueryPrim);
+        materialIndex = matIdx;
+        materialPath = std::move(matPath);
+    }
+
+    const uint32_t subdivs = isLinear ? 1u : std::max(subdivisionsPerSegment, 1u);
+    const uint32_t stride = std::max(strandStride, 1u);
+    const float widthScale = std::sqrt(static_cast<float>(stride));
+    const uint32_t stripsPerStrand = crossRibbon ? 2u : 1u;
+    const bool hasColors = colorsData.isValid();
+    const bool hasAuthoredNormals = normalsData.isValid();
+    const bool hasAuthoredUVs = uvsData.isValid();
+    constexpr float kDefaultWidth = 0.02f;
+
+    // Estimate reserve size safely (never over-allocating beyond maxVertices)
+    uint64_t estimatedVerts = 0;
+    uint64_t estimatedTris = 0;
+    for (size_t i = 0; i < curveVertexCounts.size(); ++i) {
+        if ((i % stride) != 0) {
+            continue;
+        }
+        const size_t segs = computeCurveSegmentCount(
+            curveVertexCounts[i], isLinear, isPeriodic, isPinned, vstep);
+        if (segs == 0) {
+            continue;
+        }
+        const uint64_t steps = static_cast<uint64_t>(segs) * subdivs;
+        const uint64_t rings = isPeriodic ? steps : (steps + 1u);
+        estimatedVerts += rings * 2u * stripsPerStrand;
+        estimatedTris += steps * 2u * stripsPerStrand;
+    }
+    if (maxVertices > 0 && estimatedVerts > maxVertices) {
+        estimatedVerts = maxVertices;
+        estimatedTris = maxVertices;
+    }
+
+    std::vector<glm::vec3> vertices;
+    std::vector<glm::vec3> normals;
+    std::vector<glm::vec4> tangents;
+    std::vector<glm::vec2> uvs;
+    std::vector<glm::vec3> colors;
+    std::vector<uint32_t> indices;
+    std::vector<uint32_t> originalPointIndices;
+
+    vertices.reserve(static_cast<size_t>(estimatedVerts));
+    normals.reserve(static_cast<size_t>(estimatedVerts));
+    tangents.reserve(static_cast<size_t>(estimatedVerts));
+    uvs.reserve(static_cast<size_t>(estimatedVerts));
+    if (hasColors) {
+        colors.reserve(static_cast<size_t>(estimatedVerts));
+    }
+    indices.reserve(static_cast<size_t>(estimatedTris * 3u));
+    originalPointIndices.reserve(static_cast<size_t>(estimatedVerts));
+
+    std::vector<CurveSample> samples;
+    std::vector<glm::vec3> frameNs;
+    std::vector<glm::vec3> frameBs;
+    size_t vertexOffset = 0;
+    size_t varyingOffset = 0;
+
+    for (size_t curveIdx = 0; curveIdx < curveVertexCounts.size(); ++curveIdx) {
+        const int rawCount = curveVertexCounts[curveIdx];
+        if (rawCount <= 0) {
+            continue;
+        }
+        const size_t numVerts = static_cast<size_t>(rawCount);
+        const size_t numSegments = computeCurveSegmentCount(
+            rawCount, isLinear, isPeriodic, isPinned, vstep);
+        const size_t varyingAdvance = (numSegments > 0)
+                                          ? (isPeriodic ? numSegments : (numSegments + 1))
+                                          : 0;
+
+        if (numSegments == 0 || vertexOffset + numVerts > points.size() || (curveIdx % stride) != 0) {
+            vertexOffset += numVerts;
+            varyingOffset += varyingAdvance;
+            continue;
+        }
+
+        const size_t totalSteps = numSegments * subdivs;
+        const size_t expectedRings = isPeriodic ? totalSteps : (totalSteps + 1);
+        const uint64_t strandVertCost = static_cast<uint64_t>(expectedRings) * 2u * stripsPerStrand;
+        if (maxVertices > 0 && vertices.size() + strandVertCost > maxVertices) {
+            break;
+        }
+
+        samples.clear();
+        samples.reserve(expectedRings);
+
+        for (size_t seg = 0; seg < numSegments; ++seg) {
+            const uint32_t stepEnd = (seg + 1 == numSegments && !isPeriodic) ? (subdivs + 1) : subdivs;
+            for (uint32_t st = 0; st < stepEnd; ++st) {
+                const float u = static_cast<float>(st) / static_cast<float>(subdivs);
+
+                CurveSample smp{};
+                if (isLinear) {
+                    const size_t i0 = seg;
+                    const size_t i1 = isPeriodic ? ((seg + 1) % numVerts) : (seg + 1);
+                    const pxr::GfVec3f& gp0 = points[vertexOffset + i0];
+                    const pxr::GfVec3f& gp1 = points[vertexOffset + i1];
+                    const glm::vec3 p0(gp0[0], gp0[1], gp0[2]);
+                    const glm::vec3 p1(gp1[0], gp1[1], gp1[2]);
+                    smp.position = glm::mix(p0, p1, u);
+                    smp.tangent = p1 - p0;
+                    smp.sourcePointIdx = static_cast<uint32_t>(vertexOffset + ((u < 0.5f) ? i0 : i1));
+                } else {
+                    float w[4]{};
+                    float dw[4]{};
+                    evalCubicBasisWeights(basis, u, w, dw);
+                    const int baseIdx = isPinned ? (static_cast<int>(seg) - 1) : static_cast<int>(seg * vstep);
+                    const glm::vec3 p0 = evalCurvePointControl(points, vertexOffset, numVerts, baseIdx + 0, isPeriodic, isPinned);
+                    const glm::vec3 p1 = evalCurvePointControl(points, vertexOffset, numVerts, baseIdx + 1, isPeriodic, isPinned);
+                    const glm::vec3 p2 = evalCurvePointControl(points, vertexOffset, numVerts, baseIdx + 2, isPeriodic, isPinned);
+                    const glm::vec3 p3 = evalCurvePointControl(points, vertexOffset, numVerts, baseIdx + 3, isPeriodic, isPinned);
+
+                    smp.position = p0 * w[0] + p1 * w[1] + p2 * w[2] + p3 * w[3];
+                    smp.tangent = p0 * dw[0] + p1 * dw[1] + p2 * dw[2] + p3 * dw[3];
+                    const size_t approxLocal = std::min(static_cast<size_t>(std::max(baseIdx + 1, 0)), numVerts - 1);
+                    smp.sourcePointIdx = static_cast<uint32_t>(vertexOffset + approxLocal);
+                }
+
+                const float width = sampleCurvePrimvar<float>(
+                    widthsData, curveIdx, vertexOffset, numVerts,
+                    varyingOffset, numSegments, seg, u,
+                    isLinear, isPeriodic, isPinned, basis, vstep, kDefaultWidth
+                );
+                // Volume-preserving width compensation when striding strands: width * sqrt(strandStride)
+                smp.radius = std::max(width * 0.5f * widthScale, 1e-4f);
+
+                if (hasColors) {
+                    smp.color = glm::max(
+                        sampleCurvePrimvar<glm::vec3>(
+                            colorsData, curveIdx, vertexOffset, numVerts,
+                            varyingOffset, numSegments, seg, u,
+                            isLinear, isPeriodic, isPinned, basis, vstep, glm::vec3(1.0f)
+                        ),
+                        glm::vec3(0.0f)
+                    );
+                }
+
+                if (hasAuthoredNormals) {
+                    smp.authoredNormal = sampleCurvePrimvar<glm::vec3>(
+                        normalsData, curveIdx, vertexOffset, numVerts,
+                        varyingOffset, numSegments, seg, u,
+                        isLinear, isPeriodic, isPinned, basis, vstep, glm::vec3(0.0f)
+                    );
+                }
+
+                if (hasAuthoredUVs) {
+                    smp.uv = sampleCurvePrimvar<glm::vec2>(
+                        uvsData, curveIdx, vertexOffset, numVerts,
+                        varyingOffset, numSegments, seg, u,
+                        isLinear, isPeriodic, isPinned, basis, vstep, glm::vec2(0.0f)
+                    );
+                }
+
+                samples.push_back(smp);
+            }
+        }
+
+        vertexOffset += numVerts;
+        varyingOffset += varyingAdvance;
+
+        if (samples.size() < 2) {
+            continue;
+        }
+
+        float totalArcLen = 0.0f;
+        samples[0].vParam = 0.0f;
+        for (size_t s = 1; s < samples.size(); ++s) {
+            totalArcLen += glm::length(samples[s].position - samples[s - 1].position);
+            samples[s].vParam = totalArcLen;
+        }
+        if (isPeriodic) {
+            totalArcLen += glm::length(samples[0].position - samples.back().position);
+        }
+        if (totalArcLen > 1e-6f) {
+            for (auto& smp : samples) {
+                smp.vParam /= totalArcLen;
+            }
+        } else {
+            for (size_t s = 0; s < samples.size(); ++s) {
+                samples[s].vParam = static_cast<float>(s) / static_cast<float>(samples.size() - 1);
+            }
+        }
+
+        glm::vec3 lastValidTangent(0.0f, 1.0f, 0.0f);
+        for (size_t s = 0; s < samples.size(); ++s) {
+            float tLen = glm::length(samples[s].tangent);
+            if (tLen < 1e-6f) {
+                if (s + 1 < samples.size()) {
+                    samples[s].tangent = samples[s + 1].position - samples[s].position;
+                } else {
+                    samples[s].tangent = samples[s].position - samples[s - 1].position;
+                }
+                tLen = glm::length(samples[s].tangent);
+            }
+            if (tLen > 1e-6f) {
+                samples[s].tangent /= tLen;
+                lastValidTangent = samples[s].tangent;
+            } else {
+                samples[s].tangent = lastValidTangent;
+            }
+        }
+
+        // Compute rotation-minimizing Bishop frames once per strand (reusing hoisted buffers)
+        const size_t ringCount = samples.size();
+        const size_t ringIntervals = isPeriodic ? ringCount : (ringCount - 1);
+
+        frameNs.resize(ringCount);
+        frameBs.resize(ringCount);
+
+        glm::vec3 frameT = samples[0].tangent;
+        glm::vec3 frameN = orthonormalPerp(frameT);
+        if (hasAuthoredNormals) {
+            const glm::vec3 proj = samples[0].authoredNormal - frameT * glm::dot(frameT, samples[0].authoredNormal);
+            const float projLen = glm::length(proj);
+            if (projLen > 1e-5f) {
+                frameN = proj / projLen;
+            }
+        }
+        glm::vec3 frameB = glm::cross(frameT, frameN);
+        frameNs[0] = frameN;
+        frameBs[0] = frameB;
+
+        for (size_t s = 1; s < ringCount; ++s) {
+            const glm::vec3 curT = samples[s].tangent;
+            const glm::vec3 rotAxis = glm::cross(frameT, curT);
+            const float axisLen = glm::length(rotAxis);
+            if (axisLen > 1e-6f) {
+                const float cosA = std::clamp(glm::dot(frameT, curT), -1.0f, 1.0f);
+                const float angle = std::acos(cosA);
+                frameN = rotateVectorAroundAxis(frameN, rotAxis / axisLen, angle);
+            }
+            frameN = frameN - curT * glm::dot(curT, frameN);
+            const float nLen = glm::length(frameN);
+            frameN = (nLen > 1e-6f) ? (frameN / nLen) : orthonormalPerp(curT);
+
+            if (hasAuthoredNormals) {
+                const glm::vec3 proj = samples[s].authoredNormal - curT * glm::dot(curT, samples[s].authoredNormal);
+                const float projLen = glm::length(proj);
+                if (projLen > 1e-5f) {
+                    frameN = proj / projLen;
+                }
+            }
+            frameT = curT;
+            frameB = glm::cross(frameT, frameN);
+            frameNs[s] = frameN;
+            frameBs[s] = frameB;
+        }
+
+        // Emit Strip 0 (width along frameB, outward normal along frameN)
+        // and optionally Strip 1 (orthogonal cross-ribbon: width along frameN, outward normal along -frameB)
+        for (uint32_t strip = 0; strip < stripsPerStrand; ++strip) {
+            const uint32_t stripBaseVert = static_cast<uint32_t>(vertices.size());
+            for (size_t s = 0; s < ringCount; ++s) {
+                const CurveSample& smp = samples[s];
+                const glm::vec3 sideAxis = (strip == 0) ? frameBs[s] : frameNs[s];
+                const glm::vec3 faceNormal = (strip == 0) ? frameNs[s] : -frameBs[s];
+
+                const glm::vec3 leftN = glm::normalize(faceNormal - 0.25f * sideAxis);
+                const glm::vec3 rightN = glm::normalize(faceNormal + 0.25f * sideAxis);
+                const glm::vec4 strandTangent(smp.tangent, 1.0f);
+
+                vertices.push_back(smp.position - sideAxis * smp.radius);
+                normals.push_back(leftN);
+                tangents.push_back(strandTangent);
+                uvs.push_back(hasAuthoredUVs ? smp.uv : glm::vec2(0.0f, smp.vParam));
+                if (hasColors) {
+                    colors.push_back(smp.color);
+                }
+                originalPointIndices.push_back(smp.sourcePointIdx);
+
+                vertices.push_back(smp.position + sideAxis * smp.radius);
+                normals.push_back(rightN);
+                tangents.push_back(strandTangent);
+                uvs.push_back(hasAuthoredUVs ? smp.uv : glm::vec2(1.0f, smp.vParam));
+                if (hasColors) {
+                    colors.push_back(smp.color);
+                }
+                originalPointIndices.push_back(smp.sourcePointIdx);
+            }
+
+            for (size_t s = 0; s < ringIntervals; ++s) {
+                const size_t nextS = (s + 1) % ringCount;
+                const uint32_t row0 = stripBaseVert + static_cast<uint32_t>(s) * 2u;
+                const uint32_t row1 = stripBaseVert + static_cast<uint32_t>(nextS) * 2u;
+
+                indices.push_back(row0 + 0u);
+                indices.push_back(row0 + 1u);
+                indices.push_back(row1 + 1u);
+
+                indices.push_back(row0 + 0u);
+                indices.push_back(row1 + 1u);
+                indices.push_back(row1 + 0u);
+            }
+        }
+    }
+
+    if (vertices.empty() || indices.empty()) {
+        return false;
+    }
+
+    SubMesh sm;
+    sm.indexOffset = 0;
+    sm.indexCount = static_cast<uint32_t>(indices.size());
+    sm.materialIndex = materialIndex;
+    sm.name = "default";
+    sm.materialPath = materialPath;
+
+    outMesh = Mesh{};
+    outMesh.setName(matQueryPrim.GetName().GetString());
+    outMesh.setPrimPath(matQueryPrim.GetPath().GetString());
+    outMesh.setMaterialIndex(materialIndex);
+    outMesh.setMaterialPath(std::move(materialPath));
+    outMesh.setVertices(std::move(vertices));
+    outMesh.setIndices(std::move(indices));
+    outMesh.setNormals(std::move(normals));
+    outMesh.setTangents(std::move(tangents));
+    outMesh.setUVs(std::move(uvs));
+    if (hasColors) {
+        outMesh.setColors(std::move(colors));
+    }
+    outMesh.setSubMeshes({std::move(sm)});
+    outMesh.setOriginalPointIndices(std::move(originalPointIndices));
     outMesh.computeBounds();
     return outMesh.isValid();
 }

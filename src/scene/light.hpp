@@ -33,6 +33,7 @@ struct SceneLight {
     float intensity = 1.0f;
     float exposure = 0.0f;
     bool normalize = false;
+    bool twoSided = false; ///< True for double-sided area approximations (e.g. UsdLuxCylinderLight)
 
     // World-space transform & derived pose
     glm::mat4 transform{1.0f};

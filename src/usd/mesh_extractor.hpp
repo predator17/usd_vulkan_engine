@@ -43,13 +43,24 @@ public:
      * @param timeCode Evaluation time code.
      * @param materialResolver Optional callback to resolve material bindings on mesh and GeomSubsets.
      * @param bindingPrim Optional prim to query material bindings on (e.g., instance proxy when extracting prototype).
+     * @param preferredUvPrimvar Optional preferred UV primvar name (e.g. from bound material's UsdPrimvarReader).
      * @return true if valid non-empty triangle geometry was extracted.
      */
     static bool extract(const pxr::UsdGeomMesh& usdMesh,
                         Mesh& outMesh,
                         pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
                         const MaterialResolver& materialResolver = nullptr,
-                        const pxr::UsdPrim& bindingPrim = pxr::UsdPrim());
+                        const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(),
+                        const std::string& preferredUvPrimvar = {});
+
+    /**
+     * @brief Fast metadata-only pre-scan estimating total strand count and curve segment count
+     *        without reading or tessellating curve control points.
+     */
+    static bool estimateBasisCurvesStats(const pxr::UsdGeomBasisCurves& usdCurves,
+                                         pxr::UsdTimeCode timeCode,
+                                         uint64_t& outCurveCount,
+                                         uint64_t& outSegmentCount);
 
     /**
      * @brief Tessellate a UsdGeomBasisCurves prim (linear or cubic bezier/bspline/catmullRom)
@@ -62,6 +73,7 @@ public:
      * @param bindingPrim Optional prim to query material bindings on.
      * @param radialSegments Radial segments around each strand cross-section (clamped >= 4).
      * @param subdivisionsPerSegment Evaluation steps per cubic curve segment (clamped >= 1).
+     * @param preferredUvPrimvar Optional preferred UV primvar name (e.g. from bound material).
      * @return true if valid non-empty triangle geometry was produced.
      */
     static bool extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
@@ -70,7 +82,26 @@ public:
                                    const MaterialResolver& materialResolver = nullptr,
                                    const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(),
                                    uint32_t radialSegments = 6,
-                                   uint32_t subdivisionsPerSegment = 4);
+                                   uint32_t subdivisionsPerSegment = 4,
+                                   const std::string& preferredUvPrimvar = {});
+
+    /**
+     * @brief Tessellate a UsdGeomBasisCurves prim into ultra-lean flat (or cross) ribbon strips
+     *        (2 triangles per segment step for flat ribbons, 4 for cross ribbons).
+     *
+     * Supports strand striding (`strandStride >= 1`) with automatic `width * sqrt(strandStride)`
+     * volume compensation and an optional hard `maxVertices` safety cap (0 = unlimited).
+     */
+    static bool extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdCurves,
+                                         Mesh& outMesh,
+                                         pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
+                                         const MaterialResolver& materialResolver = nullptr,
+                                         const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(),
+                                         uint32_t subdivisionsPerSegment = 1,
+                                         uint32_t strandStride = 1,
+                                         bool crossRibbon = false,
+                                         uint64_t maxVertices = 0,
+                                         const std::string& preferredUvPrimvar = {});
 
     /**
      * @brief Tessellate a UsdGeomPoints point cloud into per-point unit icosahedron splats

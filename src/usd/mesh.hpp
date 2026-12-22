@@ -12,6 +12,15 @@
 namespace usd_vk {
 
 /**
+ * @brief Tessellation strategy for OpenUSD UsdGeomBasisCurves prims.
+ */
+enum class CurveTessellationMode : uint32_t {
+    Auto = 0,    ///< Tubular for small curve bundles (<= 20k segments within budget), lean Ribbon + stride for large fur/hair
+    Tubular = 1, ///< Closed 3D tubular cross-section tessellation (clamped if exceeding vertex budget)
+    Ribbon = 2   ///< Lean flat ribbon strips (2 tris/step) with width-compensated strand striding
+};
+
+/**
  * @brief Contiguous triangle index range sharing a single material binding (from UsdGeomSubset).
  */
 struct SubMesh {
@@ -113,6 +122,9 @@ public:
     bool isSkinned() const { return m_isSkinned; }
     void setIsSkinned(bool value) { m_isSkinned = value; }
 
+    bool isDynamicGeometry() const { return m_isDynamicGeometry; }
+    void setIsDynamicGeometry(bool value) { m_isDynamicGeometry = value; }
+
     // Transforms
     const glm::mat4& getTransform() const { return m_transform; }
     const glm::mat4& getWorldTransform() const { return m_transform; }
@@ -167,6 +179,7 @@ private:
     bool m_isPointInstance = false;
     bool m_isEmissive = false;
     bool m_isSkinned = false;
+    bool m_isDynamicGeometry = false;
 };
 
 } // namespace usd_vk

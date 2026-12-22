@@ -26,6 +26,15 @@ namespace usd_vk {
 
 namespace {
 
+std::string toLowerAscii(const std::string& str) {
+    std::string out;
+    out.reserve(str.size());
+    for (unsigned char c : str) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
 bool endsWithIgnoreCase(const std::string& str, const std::string& suffix) {
     if (suffix.size() > str.size()) {
         return false;
@@ -41,30 +50,113 @@ bool endsWithIgnoreCase(const std::string& str, const std::string& suffix) {
     return true;
 }
 
-std::string resolveAssetPath(const pxr::SdfAssetPath& assetPath, const pxr::UsdAttribute& attr) {
-    if (!assetPath.GetResolvedPath().empty()) {
-        return assetPath.GetResolvedPath();
+bool containsUdimToken(const std::string& pathStr) {
+    if (pathStr.size() < 6) {
+        return false;
+    }
+    return toLowerAscii(pathStr).find("<udim>") != std::string::npos;
+}
+
+std::string normalizePathPreservingUdim(const std::string& pathStr) {
+    if (pathStr.empty()) {
+        return {};
     }
 
+    const std::filesystem::path p(pathStr);
+    std::error_code ec;
+
+    if (containsUdimToken(pathStr)) {
+        const std::filesystem::path parent = p.parent_path();
+        const std::filesystem::path filename = p.filename();
+        if (!parent.empty()) {
+            const std::filesystem::path canonParent = std::filesystem::weakly_canonical(parent, ec);
+            if (!ec) {
+                return (canonParent / filename).string();
+            }
+        }
+        return p.lexically_normal().string();
+    }
+
+    const std::filesystem::path normalized = std::filesystem::weakly_canonical(p, ec);
+    return ec ? p.lexically_normal().string() : normalized.string();
+}
+
+std::string anchorRelativePathToLayer(const pxr::SdfLayerHandle& layer, const std::string& raw) {
+    if (!layer || raw.empty()) {
+        return {};
+    }
+    const std::string absPath = layer->ComputeAbsolutePath(raw);
+    if (!absPath.empty() && std::filesystem::path(absPath).is_absolute()) {
+        return normalizePathPreservingUdim(absPath);
+    }
+    // OpenUSD treats bare relative paths without leading "./" (e.g. "textures/foo.<UDIM>.dds")
+    // as search-path assets and returns them relative unchanged when <UDIM> is not a literal file.
+    // Anchor explicitly against the authoring layer's real directory.
+    std::string layerPath = layer->GetRealPath();
+    if (layerPath.empty() && !layer->IsAnonymous()) {
+        const std::string& ident = layer->GetIdentifier();
+        if (!ident.empty() && std::filesystem::path(ident).is_absolute()) {
+            layerPath = ident;
+        }
+    }
+    if (!layerPath.empty()) {
+        const std::filesystem::path joined = std::filesystem::path(layerPath).parent_path() / raw;
+        return normalizePathPreservingUdim(joined.string());
+    }
+    return {};
+}
+
+std::string resolveAssetPath(const pxr::SdfAssetPath& assetPath,
+                             const pxr::UsdAttribute& attr,
+                             pxr::UsdTimeCode timeCode) {
     const std::string& raw = assetPath.GetAssetPath();
+    const std::string& resolved = assetPath.GetResolvedPath();
+    const bool rawHasUdim = containsUdimToken(raw);
+
+    if (!resolved.empty()) {
+        if (!rawHasUdim || containsUdimToken(resolved)) {
+            return resolved;
+        }
+    }
+
     if (raw.empty()) {
         return {};
     }
 
     if (std::filesystem::path(raw).is_absolute()) {
-        return raw;
+        return normalizePathPreservingUdim(raw);
     }
 
-    // Try resolving relative to the authoring layer of the attribute
+    // Resolve relative path against the strongest authoring layer of the attribute
     if (attr.IsValid()) {
-        const pxr::SdfPropertySpecHandleVector propStack = attr.GetPropertyStack();
+        const pxr::SdfPropertySpecHandleVector propStack = attr.GetPropertyStack(timeCode);
+
+        // First pass: prefer strongest non-anonymous layer that actually authored a value
+        for (const auto& spec : propStack) {
+            if (!spec) {
+                continue;
+            }
+            const pxr::SdfLayerHandle layer = spec->GetLayer();
+            if (!layer || layer->IsAnonymous()) {
+                continue;
+            }
+            const bool hasVal = spec->HasDefaultValue() ||
+                                (layer->GetNumTimeSamplesForPath(spec->GetPath()) > 0);
+            if (!hasVal) {
+                continue;
+            }
+            const std::string anchored = anchorRelativePathToLayer(layer, raw);
+            if (!anchored.empty()) {
+                return anchored;
+            }
+        }
+
+        // Second pass: any layer in the property stack
         for (const auto& spec : propStack) {
             if (spec && spec->GetLayer()) {
-                const std::string absPath = spec->GetLayer()->ComputeAbsolutePath(raw);
-                if (!absPath.empty()) {
-                    std::error_code ec;
-                    const std::filesystem::path normalized = std::filesystem::weakly_canonical(absPath, ec);
-                    return ec ? absPath : normalized.string();
+                const std::string anchored = anchorRelativePathToLayer(spec->GetLayer(), raw);
+                if (!anchored.empty()) {
+                    return anchored;
                 }
             }
         }
@@ -73,11 +165,9 @@ std::string resolveAssetPath(const pxr::SdfAssetPath& assetPath, const pxr::UsdA
         if (pxr::UsdPrim prim = attr.GetPrim()) {
             if (pxr::UsdStagePtr stage = prim.GetStage()) {
                 if (pxr::SdfLayerHandle rootLayer = stage->GetRootLayer()) {
-                    const std::string absPath = rootLayer->ComputeAbsolutePath(raw);
-                    if (!absPath.empty()) {
-                        std::error_code ec;
-                        const std::filesystem::path normalized = std::filesystem::weakly_canonical(absPath, ec);
-                        return ec ? absPath : normalized.string();
+                    const std::string anchored = anchorRelativePathToLayer(rootLayer, raw);
+                    if (!anchored.empty()) {
+                        return anchored;
                     }
                 }
             }
@@ -96,30 +186,120 @@ std::string normalizePathString(const std::string& pathStr) {
     return ec ? pathStr : p.string();
 }
 
-bool readFloatInput(const pxr::UsdShadeShader& shader,
-                    const char* inputName,
-                    pxr::UsdTimeCode timeCode,
-                    float& outValue) {
-    const pxr::UsdShadeInput input = shader.GetInput(pxr::TfToken(inputName));
-    if (!input || !input.GetAttr().IsValid() || input.HasConnectedSource()) {
+std::string stripPrimvarsPrefix(const std::string& name) {
+    static constexpr const char* kPrefix = "primvars:";
+    if (name.rfind(kPrefix, 0) == 0) {
+        return name.substr(9);
+    }
+    return name;
+}
+
+bool readStringOrTokenAttr(const pxr::UsdAttribute& attr,
+                           pxr::UsdTimeCode timeCode,
+                           std::string& outValue) {
+    if (!attr.IsValid()) {
+        return false;
+    }
+
+    std::string strVal;
+    if (attr.Get(&strVal, timeCode) && !strVal.empty()) {
+        outValue = strVal;
+        return true;
+    }
+
+    pxr::TfToken tokVal;
+    if (attr.Get(&tokVal, timeCode) && !tokVal.IsEmpty()) {
+        outValue = tokVal.GetString();
+        return true;
+    }
+
+    return false;
+}
+
+bool readStringOrTokenInput(const pxr::UsdShadeInput& input,
+                            pxr::UsdTimeCode timeCode,
+                            std::string& outValue) {
+    if (!input) {
+        return false;
+    }
+
+    if (input.HasConnectedSource()) {
+        const pxr::UsdShadeAttributeVector attrs = input.GetValueProducingAttributes();
+        for (const pxr::UsdAttribute& attr : attrs) {
+            if (readStringOrTokenAttr(attr, timeCode, outValue)) {
+                return true;
+            }
+        }
+    }
+
+    return readStringOrTokenAttr(input.GetAttr(), timeCode, outValue);
+}
+
+bool readFloatFromAttr(const pxr::UsdAttribute& attr, pxr::UsdTimeCode timeCode, float& outValue) {
+    if (!attr.IsValid()) {
         return false;
     }
 
     float fVal = 0.0f;
-    if (input.Get(&fVal, timeCode)) {
+    if (attr.Get(&fVal, timeCode)) {
         outValue = fVal;
         return true;
     }
 
     double dVal = 0.0;
-    if (input.Get(&dVal, timeCode)) {
+    if (attr.Get(&dVal, timeCode)) {
         outValue = static_cast<float>(dVal);
         return true;
     }
 
     int iVal = 0;
-    if (input.Get(&iVal, timeCode)) {
+    if (attr.Get(&iVal, timeCode)) {
         outValue = static_cast<float>(iVal);
+        return true;
+    }
+
+    return false;
+}
+
+bool readFloatInput(const pxr::UsdShadeShader& shader,
+                    const char* inputName,
+                    pxr::UsdTimeCode timeCode,
+                    float& outValue) {
+    const pxr::UsdShadeInput input = shader.GetInput(pxr::TfToken(inputName));
+    if (!input || !input.GetAttr().IsValid()) {
+        return false;
+    }
+
+    if (input.HasConnectedSource()) {
+        // Resolve constant interface inputs authored on Material / NodeGraph containers
+        const pxr::UsdShadeAttributeVector attrs = input.GetValueProducingAttributes();
+        for (const pxr::UsdAttribute& attr : attrs) {
+            if (attr.IsValid() && !attr.GetPrim().IsA<pxr::UsdShadeShader>()) {
+                if (readFloatFromAttr(attr, timeCode, outValue)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    return readFloatFromAttr(input.GetAttr(), timeCode, outValue);
+}
+
+bool readBoolFromAttr(const pxr::UsdAttribute& attr, pxr::UsdTimeCode timeCode, bool& outValue) {
+    if (!attr.IsValid()) {
+        return false;
+    }
+
+    bool bVal = false;
+    if (attr.Get(&bVal, timeCode)) {
+        outValue = bVal;
+        return true;
+    }
+
+    int iVal = 0;
+    if (attr.Get(&iVal, timeCode)) {
+        outValue = (iVal != 0);
         return true;
     }
 
@@ -131,19 +311,41 @@ bool readBoolInput(const pxr::UsdShadeShader& shader,
                    pxr::UsdTimeCode timeCode,
                    bool& outValue) {
     const pxr::UsdShadeInput input = shader.GetInput(pxr::TfToken(inputName));
-    if (!input || !input.GetAttr().IsValid() || input.HasConnectedSource()) {
+    if (!input || !input.GetAttr().IsValid()) {
         return false;
     }
 
-    bool bVal = false;
-    if (input.Get(&bVal, timeCode)) {
-        outValue = bVal;
+    if (input.HasConnectedSource()) {
+        const pxr::UsdShadeAttributeVector attrs = input.GetValueProducingAttributes();
+        for (const pxr::UsdAttribute& attr : attrs) {
+            if (attr.IsValid() && !attr.GetPrim().IsA<pxr::UsdShadeShader>()) {
+                if (readBoolFromAttr(attr, timeCode, outValue)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    return readBoolFromAttr(input.GetAttr(), timeCode, outValue);
+}
+
+bool readColor3FromAttr(const pxr::UsdAttribute& attr, pxr::UsdTimeCode timeCode, glm::vec3& outValue) {
+    if (!attr.IsValid()) {
+        return false;
+    }
+
+    pxr::GfVec3f v3f(0.0f);
+    if (attr.Get(&v3f, timeCode)) {
+        outValue = glm::vec3(v3f[0], v3f[1], v3f[2]);
         return true;
     }
 
-    int iVal = 0;
-    if (input.Get(&iVal, timeCode)) {
-        outValue = (iVal != 0);
+    pxr::GfVec3d v3d(0.0);
+    if (attr.Get(&v3d, timeCode)) {
+        outValue = glm::vec3(static_cast<float>(v3d[0]),
+                             static_cast<float>(v3d[1]),
+                             static_cast<float>(v3d[2]));
         return true;
     }
 
@@ -155,25 +357,23 @@ bool readColor3Input(const pxr::UsdShadeShader& shader,
                      pxr::UsdTimeCode timeCode,
                      glm::vec3& outValue) {
     const pxr::UsdShadeInput input = shader.GetInput(pxr::TfToken(inputName));
-    if (!input || !input.GetAttr().IsValid() || input.HasConnectedSource()) {
+    if (!input || !input.GetAttr().IsValid()) {
         return false;
     }
 
-    pxr::GfVec3f v3f(0.0f);
-    if (input.Get(&v3f, timeCode)) {
-        outValue = glm::vec3(v3f[0], v3f[1], v3f[2]);
-        return true;
+    if (input.HasConnectedSource()) {
+        const pxr::UsdShadeAttributeVector attrs = input.GetValueProducingAttributes();
+        for (const pxr::UsdAttribute& attr : attrs) {
+            if (attr.IsValid() && !attr.GetPrim().IsA<pxr::UsdShadeShader>()) {
+                if (readColor3FromAttr(attr, timeCode, outValue)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
-    pxr::GfVec3d v3d(0.0);
-    if (input.Get(&v3d, timeCode)) {
-        outValue = glm::vec3(static_cast<float>(v3d[0]),
-                             static_cast<float>(v3d[1]),
-                             static_cast<float>(v3d[2]));
-        return true;
-    }
-
-    return false;
+    return readColor3FromAttr(input.GetAttr(), timeCode, outValue);
 }
 
 std::string getShaderIdString(const pxr::UsdShadeShader& shader) {
@@ -196,6 +396,12 @@ bool isOpenPBRShaderId(const std::string& shaderId) {
            shaderId.rfind("ND_open_pbr", 0) == 0;
 }
 
+bool isStandardSurfaceShaderId(const std::string& shaderId) {
+    return shaderId == "ND_standard_surface_surfaceshader" ||
+           shaderId == "standard_surface" ||
+           shaderId.rfind("ND_standard_surface", 0) == 0;
+}
+
 bool isImageShaderId(const std::string& shaderId) {
     return shaderId == "UsdUVTexture" ||
            shaderId.rfind("ND_image_", 0) == 0 ||
@@ -204,16 +410,78 @@ bool isImageShaderId(const std::string& shaderId) {
            shaderId == "tiledimage";
 }
 
-// Recursively search upstream connected shaders for a texture asset path (inputs:file)
-std::string findUpstreamTexturePath(const pxr::UsdShadeInput& input,
-                                    pxr::UsdTimeCode timeCode,
-                                    std::unordered_set<std::string>& visited,
-                                    int depth = 0) {
+bool isPrimvarReaderShaderId(const std::string& shaderId) {
+    return shaderId.rfind("UsdPrimvarReader_", 0) == 0 ||
+           shaderId == "UsdPrimvarReader" ||
+           shaderId.rfind("ND_geompropvalue_", 0) == 0 ||
+           shaderId == "geompropvalue";
+}
+
+UsdTextureChannel parseOutputChannelToken(const std::string& outputBaseName,
+                                          UsdTextureChannel fallback = UsdTextureChannel::RGB) {
+    const std::string lower = toLowerAscii(outputBaseName);
+    if (lower == "r" || lower == "x" || lower == "outx" || lower == "outr") {
+        return UsdTextureChannel::R;
+    }
+    if (lower == "g" || lower == "y" || lower == "outy" || lower == "outg") {
+        return UsdTextureChannel::G;
+    }
+    if (lower == "b" || lower == "z" || lower == "outz" || lower == "outb") {
+        return UsdTextureChannel::B;
+    }
+    if (lower == "a" || lower == "w" || lower == "outw" || lower == "outa") {
+        return UsdTextureChannel::A;
+    }
+    if (lower == "rgba") {
+        return UsdTextureChannel::RGBA;
+    }
+    if (lower == "rgb") {
+        return UsdTextureChannel::RGB;
+    }
+    return fallback;
+}
+
+void classifyTextureMetadata(UsdTextureInfo& info, bool isColorSlot) {
+    info.isUdim = containsUdimToken(info.path);
+    info.isExr = endsWithIgnoreCase(info.path, ".exr");
+    const bool isHdr = info.isExr || endsWithIgnoreCase(info.path, ".hdr");
+
+    const std::string cs = toLowerAscii(info.sourceColorSpace);
+
+    if (!isColorSlot) {
+        // Non-color data maps (roughness, metallic, normal, opacity, occlusion, transmission)
+        info.isAcesCgCandidate = false;
+        info.colorSpace = UsdTextureColorSpace::Raw;
+        return;
+    }
+
+    // Color-semantic maps (baseColor, emission)
+    if (isHdr) {
+        info.colorSpace = UsdTextureColorSpace::LinearHDR;
+        const bool explicitlyNonAces =
+            (cs == "srgb" || cs == "srgb_texture" || cs == "lin_rec709" ||
+             cs == "lin_srgb" || cs == "rec709");
+        info.isAcesCgCandidate = info.isExr && !explicitlyNonAces;
+        return;
+    }
+
+    if (cs == "raw" || cs == "linear" || cs == "lin_rec709" || cs == "lin_srgb") {
+        info.colorSpace = UsdTextureColorSpace::Raw;
+    } else {
+        // Default 8-bit LDR color maps (e.g. .jpg/.png with unset or "auto" sourceColorSpace) to sRGB
+        info.colorSpace = UsdTextureColorSpace::SRGB;
+    }
+    info.isAcesCgCandidate = false;
+}
+
+std::string findUvPrimvarFromInput(const pxr::UsdShadeInput& input,
+                                   pxr::UsdTimeCode timeCode,
+                                   std::unordered_set<std::string>& visited,
+                                   int depth = 0) {
     if (!input || !input.HasConnectedSource() || depth > 8) {
         return {};
     }
 
-    // First use OpenUSD's GetValueProducingAttributes which traverses NodeGraph boundaries
     const pxr::UsdShadeAttributeVector attrs = input.GetValueProducingAttributes();
     for (const pxr::UsdAttribute& attr : attrs) {
         if (!attr.IsValid()) {
@@ -234,21 +502,19 @@ std::string findUpstreamTexturePath(const pxr::UsdShadeInput& input,
         }
 
         const std::string shaderId = getShaderIdString(srcShader);
-        if (isImageShaderId(shaderId)) {
-            const pxr::UsdShadeInput fileInput = srcShader.GetInput(pxr::TfToken("file"));
-            if (fileInput && fileInput.GetAttr().IsValid()) {
-                pxr::SdfAssetPath assetPath;
-                if (fileInput.Get(&assetPath, timeCode)) {
-                    return resolveAssetPath(assetPath, fileInput.GetAttr());
-                }
+        if (isPrimvarReaderShaderId(shaderId)) {
+            std::string varname;
+            if (readStringOrTokenInput(srcShader.GetInput(pxr::TfToken("varname")), timeCode, varname) ||
+                readStringOrTokenInput(srcShader.GetInput(pxr::TfToken("geomprop")), timeCode, varname)) {
+                return stripPrimvarsPrefix(varname);
             }
         }
 
-        // Look through single-step pass-through nodes (e.g., ND_normalmap, ND_separate3, ND_extract, ND_convert)
-        for (const char* passInputName : {"in", "in1", "input", "color"}) {
+        // Traverse through UsdTransform2d / place2d / passthrough UV modifiers
+        for (const char* passInputName : {"in", "in1", "input", "st", "texcoord"}) {
             if (const pxr::UsdShadeInput passInput = srcShader.GetInput(pxr::TfToken(passInputName))) {
                 if (passInput.HasConnectedSource()) {
-                    const std::string nested = findUpstreamTexturePath(passInput, timeCode, visited, depth + 1);
+                    const std::string nested = findUvPrimvarFromInput(passInput, timeCode, visited, depth + 1);
                     if (!nested.empty()) {
                         return nested;
                     }
@@ -258,6 +524,161 @@ std::string findUpstreamTexturePath(const pxr::UsdShadeInput& input,
     }
 
     return {};
+}
+
+std::string findTextureUvPrimvarName(const pxr::UsdShadeShader& texShader,
+                                     pxr::UsdTimeCode timeCode) {
+    if (!texShader) {
+        return {};
+    }
+    for (const char* stInputName : {"st", "texcoord"}) {
+        const pxr::UsdShadeInput stInput = texShader.GetInput(pxr::TfToken(stInputName));
+        if (stInput && stInput.HasConnectedSource()) {
+            std::unordered_set<std::string> visited;
+            const std::string uvName = findUvPrimvarFromInput(stInput, timeCode, visited, 0);
+            if (!uvName.empty()) {
+                return uvName;
+            }
+        }
+    }
+    return {};
+}
+
+bool readFileAssetFromImageShader(const pxr::UsdShadeShader& imgShader,
+                                  pxr::UsdTimeCode timeCode,
+                                  std::string& outResolvedPath,
+                                  std::string& outAttrColorSpace) {
+    const pxr::UsdShadeInput fileInput = imgShader.GetInput(pxr::TfToken("file"));
+    if (!fileInput || !fileInput.GetAttr().IsValid()) {
+        return false;
+    }
+
+    if (fileInput.HasConnectedSource()) {
+        const pxr::UsdShadeAttributeVector producing = fileInput.GetValueProducingAttributes();
+        for (const pxr::UsdAttribute& prodAttr : producing) {
+            pxr::SdfAssetPath assetPath;
+            if (prodAttr.IsValid() && prodAttr.Get(&assetPath, timeCode)) {
+                outResolvedPath = resolveAssetPath(assetPath, prodAttr, timeCode);
+                const pxr::TfToken csTok = prodAttr.GetColorSpace();
+                if (!csTok.IsEmpty()) {
+                    outAttrColorSpace = csTok.GetString();
+                }
+                if (!outResolvedPath.empty()) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    pxr::SdfAssetPath assetPath;
+    if (fileInput.Get(&assetPath, timeCode)) {
+        outResolvedPath = resolveAssetPath(assetPath, fileInput.GetAttr(), timeCode);
+        const pxr::TfToken csTok = fileInput.GetAttr().GetColorSpace();
+        if (!csTok.IsEmpty()) {
+            outAttrColorSpace = csTok.GetString();
+        }
+        return !outResolvedPath.empty();
+    }
+
+    return false;
+}
+
+// Recursively search upstream connected shaders for a texture asset and its metadata
+bool findUpstreamTextureInfo(const pxr::UsdShadeInput& input,
+                             pxr::UsdTimeCode timeCode,
+                             bool isColorSlot,
+                             UsdTextureInfo& outInfo,
+                             std::unordered_set<std::string>& visited,
+                             UsdTextureChannel inheritedChannel = UsdTextureChannel::RGB,
+                             bool hasInheritedChannel = false,
+                             int depth = 0) {
+    if (!input || !input.HasConnectedSource() || depth > 8) {
+        return false;
+    }
+
+    // Use OpenUSD's GetValueProducingAttributes which traverses NodeGraph boundaries
+    const pxr::UsdShadeAttributeVector attrs = input.GetValueProducingAttributes();
+    for (const pxr::UsdAttribute& attr : attrs) {
+        if (!attr.IsValid()) {
+            continue;
+        }
+        const pxr::UsdPrim srcPrim = attr.GetPrim();
+        if (!srcPrim.IsValid()) {
+            continue;
+        }
+        const std::string primKey = srcPrim.GetPath().GetString();
+        if (!visited.insert(primKey).second) {
+            continue;
+        }
+
+        const pxr::UsdShadeShader srcShader(srcPrim);
+        if (!srcShader) {
+            continue;
+        }
+
+        const std::string outputBaseName = attr.GetBaseName().GetString();
+        UsdTextureChannel curChannel = inheritedChannel;
+        bool curHasChannel = hasInheritedChannel;
+        if (!curHasChannel) {
+            const UsdTextureChannel parsed = parseOutputChannelToken(outputBaseName, UsdTextureChannel::RGB);
+            const std::string lowerOut = toLowerAscii(outputBaseName);
+            if (lowerOut == "r" || lowerOut == "g" || lowerOut == "b" || lowerOut == "a" ||
+                lowerOut == "rgb" || lowerOut == "rgba" ||
+                lowerOut == "outx" || lowerOut == "outy" || lowerOut == "outz" || lowerOut == "outw" ||
+                lowerOut == "outr" || lowerOut == "outg" || lowerOut == "outb" || lowerOut == "outa") {
+                curChannel = parsed;
+                curHasChannel = true;
+            }
+        }
+
+        const std::string shaderId = getShaderIdString(srcShader);
+        if (isImageShaderId(shaderId)) {
+            std::string resolvedPath;
+            std::string attrColorSpace;
+            if (readFileAssetFromImageShader(srcShader, timeCode, resolvedPath, attrColorSpace)) {
+                outInfo = UsdTextureInfo{};
+                outInfo.path = std::move(resolvedPath);
+                outInfo.channel = curChannel;
+
+                std::string srcCS;
+                if (readStringOrTokenInput(srcShader.GetInput(pxr::TfToken("sourceColorSpace")), timeCode, srcCS)) {
+                    outInfo.sourceColorSpace = std::move(srcCS);
+                } else if (!attrColorSpace.empty()) {
+                    outInfo.sourceColorSpace = std::move(attrColorSpace);
+                }
+
+                outInfo.uvPrimvarName = findTextureUvPrimvarName(srcShader, timeCode);
+                classifyTextureMetadata(outInfo, isColorSlot);
+                return true;
+            }
+        }
+
+        // Handle MaterialX ND_extract_* index channel selector if present
+        if (!curHasChannel && shaderId.rfind("ND_extract_", 0) == 0) {
+            int idx = -1;
+            const pxr::UsdShadeInput idxInput = srcShader.GetInput(pxr::TfToken("index"));
+            if (idxInput && idxInput.Get(&idx, timeCode)) {
+                if (idx == 0) { curChannel = UsdTextureChannel::R; curHasChannel = true; }
+                else if (idx == 1) { curChannel = UsdTextureChannel::G; curHasChannel = true; }
+                else if (idx == 2) { curChannel = UsdTextureChannel::B; curHasChannel = true; }
+                else if (idx == 3) { curChannel = UsdTextureChannel::A; curHasChannel = true; }
+            }
+        }
+
+        // Look through single-step pass-through nodes (e.g., ND_normalmap, ND_separate3, ND_extract, ND_convert)
+        for (const char* passInputName : {"in", "in1", "input", "color"}) {
+            if (const pxr::UsdShadeInput passInput = srcShader.GetInput(pxr::TfToken(passInputName))) {
+                if (passInput.HasConnectedSource()) {
+                    if (findUpstreamTextureInfo(passInput, timeCode, isColorSlot, outInfo,
+                                                visited, curChannel, curHasChannel, depth + 1)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    return false;
 }
 
 // Check if a Material prim has an actual external .mtlx layer or SdfReference in its prim stack
@@ -309,6 +730,29 @@ bool detectExternalMtlxReference(const pxr::UsdPrim& prim,
     return false;
 }
 
+bool hasExtractableSurfaceShader(const pxr::UsdShadeMaterial& material) {
+    if (!material || !material.GetPrim().IsValid()) {
+        return false;
+    }
+    const pxr::UsdShadeShader mtlxShader =
+        material.ComputeSurfaceSource(pxr::TfTokenVector{pxr::TfToken("mtlx")});
+    if (mtlxShader) {
+        return true;
+    }
+    const pxr::UsdShadeShader universalShader =
+        material.ComputeSurfaceSource(pxr::TfTokenVector{pxr::UsdShadeTokens->universalRenderContext});
+    if (universalShader) {
+        return true;
+    }
+    const pxr::UsdPrim matPrim = material.GetPrim();
+    if (matPrim.GetAttribute(pxr::TfToken("mtlx:sourceDocument")).IsValid()) {
+        return true;
+    }
+    std::string dummyPath;
+    std::string dummyName;
+    return detectExternalMtlxReference(matPrim, dummyPath, dummyName);
+}
+
 void inspectConnectedInputs(const pxr::UsdShadeShader& shader,
                             pxr::UsdTimeCode timeCode,
                             UsdMaterialData& data) {
@@ -348,28 +792,49 @@ void inspectConnectedInputs(const pxr::UsdShadeShader& shader,
             }
         }
 
-        // Check for texture paths on key inputs
+        const bool isColorSlot =
+            (baseName == "base_color" || baseName == "diffuseColor" ||
+             baseName == "emission_color" || baseName == "emissiveColor");
+
         std::unordered_set<std::string> visited;
-        const std::string texPath = findUpstreamTexturePath(input, timeCode, visited);
-        if (!texPath.empty()) {
+        UsdTextureInfo texInfo;
+        if (findUpstreamTextureInfo(input, timeCode, isColorSlot, texInfo, visited)) {
             if (baseName == "base_color" || baseName == "diffuseColor") {
-                data.baseColorTexture = texPath;
-            } else if (baseName == "base_metalness" || baseName == "metallic") {
-                data.metallicTexture = texPath;
+                data.baseColorTexture = texInfo.path;
+                data.baseColorTextureInfo = texInfo;
+                if (!texInfo.uvPrimvarName.empty()) {
+                    // Base color texture's UV primvar has top priority
+                    data.uvPrimvarName = texInfo.uvPrimvarName;
+                }
+            } else if (baseName == "base_metalness" || baseName == "metallic" || baseName == "metalness") {
+                data.metallicTexture = texInfo.path;
+                data.metallicTextureInfo = texInfo;
             } else if (baseName == "specular_roughness" || baseName == "roughness") {
-                data.roughnessTexture = texPath;
+                data.roughnessTexture = texInfo.path;
+                data.roughnessTextureInfo = texInfo;
             } else if (baseName == "geometry_normal" || baseName == "normal") {
-                data.normalTexture = texPath;
+                data.normalTexture = texInfo.path;
+                data.normalTextureInfo = texInfo;
             } else if (baseName == "emission_color" || baseName == "emissiveColor") {
-                data.emissionTexture = texPath;
+                data.emissionTexture = texInfo.path;
+                data.emissionTextureInfo = texInfo;
             } else if (baseName == "coat_roughness" || baseName == "clearcoatRoughness") {
-                data.coatRoughnessTexture = texPath;
-            } else if (baseName == "transmission_weight" || baseName == "transmission_color") {
-                data.transmissionTexture = texPath;
+                data.coatRoughnessTexture = texInfo.path;
+                data.coatRoughnessTextureInfo = texInfo;
+            } else if (baseName == "transmission_weight" || baseName == "transmission_color" ||
+                       baseName == "transmission") {
+                data.transmissionTexture = texInfo.path;
+                data.transmissionTextureInfo = texInfo;
             } else if (baseName == "geometry_opacity" || baseName == "opacity") {
-                data.opacityTexture = texPath;
+                data.opacityTexture = texInfo.path;
+                data.opacityTextureInfo = texInfo;
             } else if (baseName == "occlusion") {
-                data.occlusionTexture = texPath;
+                data.occlusionTexture = texInfo.path;
+                data.occlusionTextureInfo = texInfo;
+            }
+
+            if (data.uvPrimvarName.empty() && !texInfo.uvPrimvarName.empty()) {
+                data.uvPrimvarName = texInfo.uvPrimvarName;
             }
         }
     }
@@ -378,23 +843,38 @@ void inspectConnectedInputs(const pxr::UsdShadeShader& shader,
 void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
                           pxr::UsdTimeCode timeCode,
                           UsdMaterialData& data) {
+    const std::string shaderId = getShaderIdString(shader);
+    const bool isStdSurf = isStandardSurfaceShaderId(shaderId);
+
     // Base lobe
-    readFloatInput(shader, "base_weight", timeCode, data.baseWeight);
+    if (!readFloatInput(shader, "base_weight", timeCode, data.baseWeight) && isStdSurf) {
+        readFloatInput(shader, "base", timeCode, data.baseWeight);
+    }
     readColor3Input(shader, "base_color", timeCode, data.baseColor);
-    readFloatInput(shader, "base_diffuse_roughness", timeCode, data.baseDiffuseRoughness);
-    readFloatInput(shader, "base_metalness", timeCode, data.baseMetalness);
+    if (!readFloatInput(shader, "base_diffuse_roughness", timeCode, data.baseDiffuseRoughness) && isStdSurf) {
+        readFloatInput(shader, "diffuse_roughness", timeCode, data.baseDiffuseRoughness);
+    }
+    if (!readFloatInput(shader, "base_metalness", timeCode, data.baseMetalness) && isStdSurf) {
+        readFloatInput(shader, "metalness", timeCode, data.baseMetalness);
+    }
 
     // Specular lobe
-    readFloatInput(shader, "specular_weight", timeCode, data.specularWeight);
+    if (!readFloatInput(shader, "specular_weight", timeCode, data.specularWeight) && isStdSurf) {
+        readFloatInput(shader, "specular", timeCode, data.specularWeight);
+    }
     readColor3Input(shader, "specular_color", timeCode, data.specularColor);
     readFloatInput(shader, "specular_roughness", timeCode, data.specularRoughness);
-    readFloatInput(shader, "specular_ior", timeCode, data.specularIOR);
+    if (!readFloatInput(shader, "specular_ior", timeCode, data.specularIOR) && isStdSurf) {
+        readFloatInput(shader, "specular_IOR", timeCode, data.specularIOR);
+    }
     if (!readFloatInput(shader, "specular_roughness_anisotropy", timeCode, data.specularAnisotropy)) {
         readFloatInput(shader, "specular_anisotropy", timeCode, data.specularAnisotropy);
     }
 
     // Transmission lobe
-    readFloatInput(shader, "transmission_weight", timeCode, data.transmissionWeight);
+    if (!readFloatInput(shader, "transmission_weight", timeCode, data.transmissionWeight) && isStdSurf) {
+        readFloatInput(shader, "transmission", timeCode, data.transmissionWeight);
+    }
     readColor3Input(shader, "transmission_color", timeCode, data.transmissionColor);
     readFloatInput(shader, "transmission_depth", timeCode, data.transmissionDepth);
     readColor3Input(shader, "transmission_scatter", timeCode, data.transmissionScatter);
@@ -403,26 +883,38 @@ void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
     readFloatInput(shader, "transmission_dispersion_abbe_number", timeCode, data.transmissionDispersionAbbeNumber);
 
     // Subsurface lobe
-    readFloatInput(shader, "subsurface_weight", timeCode, data.subsurfaceWeight);
+    if (!readFloatInput(shader, "subsurface_weight", timeCode, data.subsurfaceWeight) && isStdSurf) {
+        readFloatInput(shader, "subsurface", timeCode, data.subsurfaceWeight);
+    }
     readColor3Input(shader, "subsurface_color", timeCode, data.subsurfaceColor);
     readFloatInput(shader, "subsurface_radius", timeCode, data.subsurfaceRadius);
     readColor3Input(shader, "subsurface_radius_scale", timeCode, data.subsurfaceRadiusScale);
     readFloatInput(shader, "subsurface_scatter_anisotropy", timeCode, data.subsurfaceScatterAnisotropy);
 
     // Coat lobe
-    readFloatInput(shader, "coat_weight", timeCode, data.coatWeight);
+    if (!readFloatInput(shader, "coat_weight", timeCode, data.coatWeight) && isStdSurf) {
+        readFloatInput(shader, "coat", timeCode, data.coatWeight);
+    }
     readColor3Input(shader, "coat_color", timeCode, data.coatColor);
     readFloatInput(shader, "coat_roughness", timeCode, data.coatRoughness);
     if (!readFloatInput(shader, "coat_roughness_anisotropy", timeCode, data.coatRoughnessAnisotropy)) {
         readFloatInput(shader, "coat_anisotropy", timeCode, data.coatRoughnessAnisotropy);
     }
-    readFloatInput(shader, "coat_ior", timeCode, data.coatIOR);
+    if (!readFloatInput(shader, "coat_ior", timeCode, data.coatIOR) && isStdSurf) {
+        readFloatInput(shader, "coat_IOR", timeCode, data.coatIOR);
+    }
     readFloatInput(shader, "coat_darkening", timeCode, data.coatDarkening);
 
-    // Fuzz lobe
-    readFloatInput(shader, "fuzz_weight", timeCode, data.fuzzWeight);
-    readColor3Input(shader, "fuzz_color", timeCode, data.fuzzColor);
-    readFloatInput(shader, "fuzz_roughness", timeCode, data.fuzzRoughness);
+    // Fuzz / sheen lobe
+    if (!readFloatInput(shader, "fuzz_weight", timeCode, data.fuzzWeight) && isStdSurf) {
+        readFloatInput(shader, "sheen", timeCode, data.fuzzWeight);
+    }
+    if (!readColor3Input(shader, "fuzz_color", timeCode, data.fuzzColor) && isStdSurf) {
+        readColor3Input(shader, "sheen_color", timeCode, data.fuzzColor);
+    }
+    if (!readFloatInput(shader, "fuzz_roughness", timeCode, data.fuzzRoughness) && isStdSurf) {
+        readFloatInput(shader, "sheen_roughness", timeCode, data.fuzzRoughness);
+    }
 
     // Thin-film lobe
     readFloatInput(shader, "thin_film_weight", timeCode, data.thinFilmWeight);
@@ -430,12 +922,23 @@ void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
     readFloatInput(shader, "thin_film_ior", timeCode, data.thinFilmIOR);
 
     // Emission lobe
-    readFloatInput(shader, "emission_luminance", timeCode, data.emissionLuminance);
+    if (!readFloatInput(shader, "emission_luminance", timeCode, data.emissionLuminance) && isStdSurf) {
+        readFloatInput(shader, "emission", timeCode, data.emissionLuminance);
+    }
     readColor3Input(shader, "emission_color", timeCode, data.emissionColor);
 
     // Geometry
-    readFloatInput(shader, "geometry_opacity", timeCode, data.geometryOpacity);
-    readBoolInput(shader, "geometry_thin_walled", timeCode, data.geometryThinWalled);
+    if (!readFloatInput(shader, "geometry_opacity", timeCode, data.geometryOpacity) && isStdSurf) {
+        glm::vec3 opCol(1.0f);
+        if (readColor3Input(shader, "opacity", timeCode, opCol)) {
+            data.geometryOpacity = (opCol.r + opCol.g + opCol.b) / 3.0f;
+        } else {
+            readFloatInput(shader, "opacity", timeCode, data.geometryOpacity);
+        }
+    }
+    if (!readBoolInput(shader, "geometry_thin_walled", timeCode, data.geometryThinWalled) && isStdSurf) {
+        readBoolInput(shader, "thin_walled", timeCode, data.geometryThinWalled);
+    }
 
     inspectConnectedInputs(shader, timeCode, data);
 
@@ -444,7 +947,8 @@ void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
     if (!data.baseColorTexture.empty() && data.isInputConnected("base_color")) {
         data.baseColor = glm::vec3(1.0f);
     }
-    if (!data.metallicTexture.empty() && data.isInputConnected("base_metalness")) {
+    if (!data.metallicTexture.empty() &&
+        (data.isInputConnected("base_metalness") || data.isInputConnected("metalness"))) {
         data.baseMetalness = 1.0f;
     }
     if (!data.roughnessTexture.empty() && data.isInputConnected("specular_roughness")) {
@@ -453,9 +957,34 @@ void extractOpenPBRInputs(const pxr::UsdShadeShader& shader,
     if (!data.emissionTexture.empty() && data.isInputConnected("emission_color")) {
         data.emissionColor = glm::vec3(1.0f);
     }
-    if (!data.opacityTexture.empty() && data.isInputConnected("geometry_opacity")) {
+    if (!data.opacityTexture.empty() &&
+        (data.isInputConnected("geometry_opacity") || data.isInputConnected("opacity"))) {
         data.geometryOpacity = 1.0f;
     }
+
+    // Classify transparency: alpha cutout vs dielectric glass / transmissive
+    data.isAlphaCutout = (data.opacityThreshold > 0.0f);
+    const bool hasOpenPbrTrans = (data.transmissionWeight > 0.05f) || !data.transmissionTexture.empty();
+    const bool hasOpacityTrans = (data.geometryOpacity < 0.999f) || !data.opacityTexture.empty();
+    const bool isDielectric = (data.specularIOR > 1.05f) &&
+                              (!data.metallicTexture.empty() || data.baseMetalness < 0.2f);
+    data.isDielectricGlass = !data.isAlphaCutout && (hasOpenPbrTrans || (hasOpacityTrans && isDielectric));
+
+    // Vertex color (primvars:displayColor) modulation:
+    // - True when base_color is driven by UsdPrimvarReader("displayColor") / ND_geompropvalue("displayColor")
+    // - False when base_color is driven by a texture or procedural MaterialX graph
+    // - True for untextured inline OpenPBR (preserves Scene 06 Mat_GoldenFur / Mat_LuminousParticles displayColor)
+    bool drivenByDisplayColor = false;
+    if (const pxr::UsdShadeInput bcIn = shader.GetInput(pxr::TfToken("base_color"));
+        bcIn && bcIn.HasConnectedSource()) {
+        std::unordered_set<std::string> visited;
+        const std::string pvName = findUvPrimvarFromInput(bcIn, timeCode, visited, 0);
+        if (pvName == "displayColor") {
+            drivenByDisplayColor = true;
+        }
+    }
+    data.useVertexColor = drivenByDisplayColor ||
+                          (data.baseColorTexture.empty() && !data.hasProceduralGraph);
 }
 
 void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
@@ -564,6 +1093,128 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
         data.emissionColor = glm::vec3(1.0f);
         data.emissionLuminance = 1.0f;
     }
+
+    // Classify UsdPreviewSurface opacity into binary alpha-cutout vs refractive dielectric glass:
+    // - opacityThreshold > 0 => binary alpha cutout (decals / foliage masks)
+    // - opacityThreshold == 0 + (opacity < 1 or opacityTexture) + dielectric (ior > 1.05, low/textured metalness)
+    //   => dielectric glass (thin-walled transparent panes, beakers, goggles lenses, clear plastics).
+    //   Note: For textured opacity maps (ALab packs opaque frames op=1 and glass panes op=0..0.3 in one UDIM map),
+    //   leave transmissionWeight = 0 so opaque texels stay opaque while shader computes effTrans = 1 - op per texel.
+    //   For constant low opacity (no opacityTexture), map transmissionWeight = 1 - opacity directly.
+    if (data.opacityThreshold > 0.0f) {
+        data.isAlphaCutout = true;
+        data.isDielectricGlass = false;
+    } else {
+        data.isAlphaCutout = false;
+        const bool hasOpacityTrans = (data.geometryOpacity < 0.999f) || !data.opacityTexture.empty();
+        const bool isDielectric = (data.specularIOR > 1.05f) &&
+                                  (!data.metallicTexture.empty() || data.baseMetalness < 0.2f);
+        if (hasOpacityTrans && isDielectric) {
+            data.isDielectricGlass = true;
+            data.geometryThinWalled = true;
+            if (data.opacityTexture.empty()) {
+                data.transmissionWeight = std::clamp(1.0f - data.geometryOpacity, 0.0f, 1.0f);
+                data.transmissionColor = glm::mix(
+                    glm::vec3(1.0f),
+                    glm::clamp(data.baseColor, glm::vec3(0.0f), glm::vec3(1.0f)),
+                    0.35f);
+            } else {
+                data.transmissionWeight = 0.0f;
+                data.transmissionColor = glm::vec3(1.0f);
+            }
+        } else {
+            data.isDielectricGlass = false;
+        }
+    }
+
+    // Per OpenUSD UsdPreviewSurface specification, primvars:displayColor only modulates diffuseColor
+    // when explicitly connected via UsdPrimvarReader("displayColor") (or on unauthored fallback materials).
+    // Never multiply textured UsdPreviewSurface materials by Houdini groom-debug displayColor!
+    bool drivenByDisplayColor = false;
+    if (const pxr::UsdShadeInput dcIn = shader.GetInput(pxr::TfToken("diffuseColor"));
+        dcIn && dcIn.HasConnectedSource()) {
+        std::unordered_set<std::string> visited;
+        const std::string pvName = findUvPrimvarFromInput(dcIn, timeCode, visited, 0);
+        if (pvName == "displayColor") {
+            drivenByDisplayColor = true;
+        }
+    }
+    if (drivenByDisplayColor) {
+        data.useVertexColor = true;
+        data.baseColor = glm::vec3(1.0f);
+    } else if (!data.baseColorTexture.empty() || hasDiffuse || data.hasProceduralGraph) {
+        data.useVertexColor = false;
+    } else {
+        data.useVertexColor = true;
+    }
+}
+
+pxr::UsdShadeMaterial queryBoundMaterialWithCache(
+    const pxr::UsdShadeMaterialBindingAPI& bindingAPI,
+    pxr::UsdShadeMaterialBindingAPI::BindingsCache* bindingsCache,
+    pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache* collectionCache,
+    const pxr::TfToken& purposeToken) {
+    if (bindingsCache && collectionCache) {
+        return bindingAPI.ComputeBoundMaterial(bindingsCache, collectionCache, purposeToken);
+    }
+    return bindingAPI.ComputeBoundMaterial(purposeToken);
+}
+
+pxr::UsdShadeMaterial computeBoundMaterialImpl(
+    const pxr::UsdPrim& prim,
+    pxr::UsdShadeMaterialBindingAPI::BindingsCache* fullCache,
+    pxr::UsdShadeMaterialBindingAPI::BindingsCache* previewCache,
+    pxr::UsdShadeMaterialBindingAPI::BindingsCache* allPurposeCache,
+    pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache* collectionCache,
+    MaterialPurposeMode purposeMode) {
+    if (!prim.IsValid()) {
+        return pxr::UsdShadeMaterial();
+    }
+
+    const pxr::UsdShadeMaterialBindingAPI bindingAPI(prim);
+
+    if (purposeMode == MaterialPurposeMode::AllPurpose) {
+        return queryBoundMaterialWithCache(
+            bindingAPI, allPurposeCache, collectionCache, pxr::UsdShadeTokens->allPurpose);
+    }
+
+    if (purposeMode == MaterialPurposeMode::Preview) {
+        const pxr::UsdShadeMaterial previewMat = queryBoundMaterialWithCache(
+            bindingAPI, previewCache, collectionCache, pxr::UsdShadeTokens->preview);
+        if (previewMat && previewMat.GetPrim().IsValid()) {
+            return previewMat;
+        }
+        return queryBoundMaterialWithCache(
+            bindingAPI, allPurposeCache, collectionCache, pxr::UsdShadeTokens->allPurpose);
+    }
+
+    // MaterialPurposeMode::Full:
+    // 1. Try "full" (which OpenUSD resolves with allPurpose fallback per prim strength)
+    // 2. If "full" is absent OR has no extractable surface shader (e.g. RenderMan-only ri:surface),
+    //    check "preview" so preview-purpose UsdPreviewSurface / MaterialX bindings are honored cleanly.
+    // 3. Fallback to allPurpose.
+    const pxr::UsdShadeMaterial fullMat = queryBoundMaterialWithCache(
+        bindingAPI, fullCache, collectionCache, pxr::UsdShadeTokens->full);
+    if (fullMat && fullMat.GetPrim().IsValid()) {
+        if (hasExtractableSurfaceShader(fullMat)) {
+            return fullMat;
+        }
+        const pxr::UsdShadeMaterial previewMat = queryBoundMaterialWithCache(
+            bindingAPI, previewCache, collectionCache, pxr::UsdShadeTokens->preview);
+        if (previewMat && previewMat.GetPrim().IsValid() && hasExtractableSurfaceShader(previewMat)) {
+            return previewMat;
+        }
+        return fullMat;
+    }
+
+    const pxr::UsdShadeMaterial previewMat = queryBoundMaterialWithCache(
+        bindingAPI, previewCache, collectionCache, pxr::UsdShadeTokens->preview);
+    if (previewMat && previewMat.GetPrim().IsValid()) {
+        return previewMat;
+    }
+
+    return queryBoundMaterialWithCache(
+        bindingAPI, allPurposeCache, collectionCache, pxr::UsdShadeTokens->allPurpose);
 }
 
 } // namespace
@@ -571,22 +1222,93 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader,
 pxr::UsdShadeMaterial MaterialExtractor::computeBoundMaterial(
     const pxr::UsdPrim& prim,
     pxr::UsdShadeMaterialBindingAPI::BindingsCache* bindingsCache,
-    pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache* collectionCache) {
-    if (!prim.IsValid()) {
-        return pxr::UsdShadeMaterial();
+    pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache* collectionCache,
+    MaterialPurposeMode purposeMode) {
+    // Only bind the caller-supplied single BindingsCache to the primary purpose query
+    // so OpenUSD's SdfPath-keyed BindingsCache is never aliased across different purposes.
+    switch (purposeMode) {
+        case MaterialPurposeMode::Full:
+            return computeBoundMaterialImpl(prim, bindingsCache, nullptr, nullptr, collectionCache, purposeMode);
+        case MaterialPurposeMode::Preview:
+            return computeBoundMaterialImpl(prim, nullptr, bindingsCache, nullptr, collectionCache, purposeMode);
+        case MaterialPurposeMode::AllPurpose:
+            return computeBoundMaterialImpl(prim, nullptr, nullptr, bindingsCache, collectionCache, purposeMode);
+    }
+    return computeBoundMaterialImpl(prim, bindingsCache, nullptr, nullptr, collectionCache, MaterialPurposeMode::Full);
+}
+
+pxr::UsdShadeMaterial MaterialExtractor::computeBoundMaterial(
+    const pxr::UsdPrim& prim,
+    MaterialBindingCaches* caches,
+    MaterialPurposeMode purposeMode) {
+    if (!caches) {
+        return computeBoundMaterialImpl(prim, nullptr, nullptr, nullptr, nullptr, purposeMode);
+    }
+    return computeBoundMaterialImpl(
+        prim,
+        &caches->fullBindingsCache,
+        &caches->previewBindingsCache,
+        &caches->allPurposeBindingsCache,
+        &caches->collectionCache,
+        purposeMode);
+}
+
+std::string MaterialExtractor::extractUvPrimvarName(const pxr::UsdShadeMaterial& material,
+                                                    pxr::UsdTimeCode timeCode) {
+    if (!material || !material.GetPrim().IsValid()) {
+        return {};
     }
 
-    const pxr::UsdShadeMaterialBindingAPI bindingAPI(prim);
-    if (bindingsCache && collectionCache) {
-        return bindingAPI.ComputeBoundMaterial(bindingsCache, collectionCache);
+    const auto inspectShaderUv = [&](const pxr::UsdShadeShader& shader) -> std::string {
+        if (!shader) {
+            return {};
+        }
+        // Check color/albedo inputs first for primary UV set
+        for (const char* primaryInput : {"base_color", "diffuseColor"}) {
+            if (const pxr::UsdShadeInput inp = shader.GetInput(pxr::TfToken(primaryInput))) {
+                if (inp.HasConnectedSource()) {
+                    std::unordered_set<std::string> visited;
+                    UsdTextureInfo info;
+                    if (findUpstreamTextureInfo(inp, timeCode, true, info, visited) &&
+                        !info.uvPrimvarName.empty()) {
+                        return info.uvPrimvarName;
+                    }
+                }
+            }
+        }
+        for (const pxr::UsdShadeInput& inp : shader.GetInputs()) {
+            if (!inp || !inp.HasConnectedSource()) {
+                continue;
+            }
+            std::unordered_set<std::string> visited;
+            UsdTextureInfo info;
+            if (findUpstreamTextureInfo(inp, timeCode, false, info, visited) &&
+                !info.uvPrimvarName.empty()) {
+                return info.uvPrimvarName;
+            }
+        }
+        return {};
+    };
+
+    if (const pxr::UsdShadeShader mtlxShader =
+            material.ComputeSurfaceSource(pxr::TfTokenVector{pxr::TfToken("mtlx")})) {
+        const std::string uv = inspectShaderUv(mtlxShader);
+        if (!uv.empty()) {
+            return uv;
+        }
     }
-    return bindingAPI.ComputeBoundMaterial();
+    if (const pxr::UsdShadeShader universalShader =
+            material.ComputeSurfaceSource(pxr::TfTokenVector{pxr::UsdShadeTokens->universalRenderContext})) {
+        return inspectShaderUv(universalShader);
+    }
+    return {};
 }
 
 UsdMaterialData MaterialExtractor::makeDefault(const std::string& name) {
     UsdMaterialData data;
     data.name = name;
     data.sourceType = UsdMaterialSourceType::Default;
+    data.useVertexColor = true;
     return data;
 }
 
@@ -618,7 +1340,7 @@ UsdMaterialData MaterialExtractor::extract(const pxr::UsdShadeMaterial& material
     if (const pxr::UsdAttribute docAttr = matPrim.GetAttribute(pxr::TfToken("mtlx:sourceDocument"))) {
         pxr::SdfAssetPath assetPath;
         if (docAttr.Get(&assetPath, timeCode)) {
-            attrMtlxDocPath = resolveAssetPath(assetPath, docAttr);
+            attrMtlxDocPath = resolveAssetPath(assetPath, docAttr, timeCode);
         }
     }
     std::string attrMtlxMatName;
@@ -650,7 +1372,7 @@ UsdMaterialData MaterialExtractor::extract(const pxr::UsdShadeMaterial& material
             if (!srcAttr.IsValid()) {
                 srcAttr = mtlxSurfaceShader.GetPrim().GetAttribute(pxr::TfToken("info:sourceAsset"));
             }
-            refMtlxPath = resolveAssetPath(srcAsset, srcAttr);
+            refMtlxPath = resolveAssetPath(srcAsset, srcAttr, timeCode);
             pxr::TfToken subId;
             if (mtlxSurfaceShader.GetSourceAssetSubIdentifier(&subId, pxr::TfToken("mtlx")) && !subId.IsEmpty()) {
                 refMtlxMatName = subId.GetString();
@@ -673,7 +1395,8 @@ UsdMaterialData MaterialExtractor::extract(const pxr::UsdShadeMaterial& material
     }
 
     // 4. Classify source mode and extract shader parameters
-    const bool hasOpenPBR = mtlxSurfaceShader && isOpenPBRShaderId(mtlxShaderId);
+    const bool hasOpenPBR = mtlxSurfaceShader &&
+                            (isOpenPBRShaderId(mtlxShaderId) || isStandardSurfaceShaderId(mtlxShaderId));
     const bool hasPreview = universalSurfaceShader && (universalShaderId == "UsdPreviewSurface");
 
     if (hasExternalMtlxRef) {
@@ -707,8 +1430,14 @@ UsdMaterialData MaterialExtractor::extract(const pxr::UsdShadeMaterial& material
                                                     : UsdMaterialSourceType::MaterialXFile;
         data.shaderPrimPath = mtlxSurfaceShader.GetPath().GetString();
         extractOpenPBRInputs(mtlxSurfaceShader, timeCode, data);
+    } else if (universalSurfaceShader) {
+        // Generic universal surface shader (e.g. MaterialX/standard_surface bound on outputs:surface)
+        data.sourceType = UsdMaterialSourceType::OpenPBR;
+        data.shaderPrimPath = universalSurfaceShader.GetPath().GetString();
+        extractOpenPBRInputs(universalSurfaceShader, timeCode, data);
     } else {
         data.sourceType = UsdMaterialSourceType::Default;
+        data.useVertexColor = true;
     }
 
     return data;

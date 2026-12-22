@@ -12,6 +12,7 @@
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/base/work/loops.h>
 #include <pxr/usd/ar/asset.h>
 #include <pxr/usd/ar/resolvedPath.h>
 #include <pxr/usd/ar/resolver.h>
@@ -33,6 +34,8 @@
 #include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xformCache.h>
+#include <pxr/usd/usdLux/blackbody.h>
+#include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
 #include <pxr/usd/usdLux/distantLight.h>
 #include <pxr/usd/usdLux/domeLight.h>
@@ -52,10 +55,12 @@
 #include <pxr/usd/usdVol/volume.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace usd_vk {
@@ -86,6 +91,44 @@ bool matricesDiffer(const glm::mat4& a, const glm::mat4& b, float eps = 1e-6f) {
     return false;
 }
 
+std::string toLowerAsciiScene(const std::string& str) {
+    std::string out;
+    out.reserve(str.size());
+    for (unsigned char c : str) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+bool containsUdimTokenScene(const std::string& str) {
+    return str.size() >= 6 && toLowerAsciiScene(str).find("<udim>") != std::string::npos;
+}
+
+bool endsWithString(const std::string& str, const std::string& suffix) {
+    return suffix.size() <= str.size() &&
+           str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::string anchorLightPathToLayer(const pxr::SdfLayerHandle& layer, const std::string& raw) {
+    if (!layer || raw.empty()) {
+        return {};
+    }
+    const std::string absPath = layer->ComputeAbsolutePath(raw);
+    if (!absPath.empty() && std::filesystem::path(absPath).is_absolute()) {
+        std::error_code ec;
+        const std::filesystem::path p = std::filesystem::weakly_canonical(absPath, ec);
+        return ec ? std::filesystem::path(absPath).lexically_normal().string() : p.string();
+    }
+    const std::string layerRealPath = layer->GetRealPath();
+    if (!layerRealPath.empty()) {
+        const std::filesystem::path joined = std::filesystem::path(layerRealPath).parent_path() / raw;
+        std::error_code ec;
+        const std::filesystem::path p = std::filesystem::weakly_canonical(joined, ec);
+        return ec ? joined.lexically_normal().string() : p.string();
+    }
+    return {};
+}
+
 std::string resolveTextureAttributePath(const pxr::UsdAttribute& attr, pxr::UsdTimeCode timeCode) {
     if (!attr.IsValid()) {
         return {};
@@ -94,10 +137,11 @@ std::string resolveTextureAttributePath(const pxr::UsdAttribute& attr, pxr::UsdT
     if (!attr.Get(&assetPath, timeCode)) {
         return {};
     }
-    if (!assetPath.GetResolvedPath().empty()) {
-        return assetPath.GetResolvedPath();
-    }
     const std::string& raw = assetPath.GetAssetPath();
+    const std::string& resolved = assetPath.GetResolvedPath();
+    if (!resolved.empty() && (!containsUdimTokenScene(raw) || containsUdimTokenScene(resolved))) {
+        return resolved;
+    }
     if (raw.empty()) {
         return {};
     }
@@ -105,17 +149,76 @@ std::string resolveTextureAttributePath(const pxr::UsdAttribute& attr, pxr::UsdT
         return raw;
     }
 
-    for (const auto& spec : attr.GetPropertyStack()) {
-        if (spec && spec->GetLayer()) {
-            const std::string absPath = spec->GetLayer()->ComputeAbsolutePath(raw);
-            if (!absPath.empty()) {
-                std::error_code ec;
-                const std::filesystem::path p = std::filesystem::weakly_canonical(absPath, ec);
-                return ec ? absPath : p.string();
+    for (const auto& spec : attr.GetPropertyStack(timeCode)) {
+        if (spec && spec->GetLayer() && !spec->GetLayer()->IsAnonymous()) {
+            const std::string anchored = anchorLightPathToLayer(spec->GetLayer(), raw);
+            if (!anchored.empty()) {
+                return anchored;
+            }
+        }
+    }
+
+    if (pxr::UsdPrim prim = attr.GetPrim()) {
+        if (pxr::UsdStagePtr stage = prim.GetStage()) {
+            if (pxr::SdfLayerHandle rootLayer = stage->GetRootLayer()) {
+                const std::string anchored = anchorLightPathToLayer(rootLayer, raw);
+                if (!anchored.empty()) {
+                    return anchored;
+                }
             }
         }
     }
     return raw;
+}
+
+template <typename T>
+bool readLightAttr(const pxr::UsdPrim& prim,
+                   const pxr::UsdAttribute& modernAttr,
+                   const char* legacyAttrName,
+                   pxr::UsdTimeCode timeCode,
+                   T& outValue) {
+    if (modernAttr.IsValid() && modernAttr.HasAuthoredValue()) {
+        if (modernAttr.Get(&outValue, timeCode)) {
+            return true;
+        }
+    }
+    if (legacyAttrName != nullptr) {
+        const pxr::UsdAttribute legacyAttr = prim.GetAttribute(pxr::TfToken(legacyAttrName));
+        if (legacyAttr.IsValid() && legacyAttr.HasAuthoredValue()) {
+            if (legacyAttr.Get(&outValue, timeCode)) {
+                return true;
+            }
+        }
+    }
+    if (modernAttr.IsValid()) {
+        return modernAttr.Get(&outValue, timeCode);
+    }
+    return false;
+}
+
+std::string resolveLightTextureAttr(const pxr::UsdPrim& prim,
+                                    const pxr::UsdAttribute& modernAttr,
+                                    const char* legacyAttrName,
+                                    pxr::UsdTimeCode timeCode) {
+    if (modernAttr.IsValid() && modernAttr.HasAuthoredValue()) {
+        const std::string p = resolveTextureAttributePath(modernAttr, timeCode);
+        if (!p.empty()) {
+            return p;
+        }
+    }
+    if (legacyAttrName != nullptr) {
+        const pxr::UsdAttribute legacyAttr = prim.GetAttribute(pxr::TfToken(legacyAttrName));
+        if (legacyAttr.IsValid() && legacyAttr.HasAuthoredValue()) {
+            const std::string p = resolveTextureAttributePath(legacyAttr, timeCode);
+            if (!p.empty()) {
+                return p;
+            }
+        }
+    }
+    if (modernAttr.IsValid()) {
+        return resolveTextureAttributePath(modernAttr, timeCode);
+    }
+    return {};
 }
 
 void applyLightWorldTransform(SceneLight& light,
@@ -168,11 +271,29 @@ bool isUsdLuxLightPrim(const pxr::UsdPrim& prim) {
            prim.IsA<pxr::UsdLuxRectLight>() ||
            prim.IsA<pxr::UsdLuxSphereLight>() ||
            prim.IsA<pxr::UsdLuxDiskLight>() ||
+           prim.IsA<pxr::UsdLuxCylinderLight>() ||
            prim.IsA<pxr::UsdLuxDomeLight>() ||
            prim.IsA<pxr::UsdLuxDomeLight_1>();
 }
 
-bool isPrimVisibleAndRenderable(const pxr::UsdPrim& prim, pxr::UsdTimeCode timeCode) {
+bool isPurposeAllowed(const pxr::TfToken& purpose, RenderPurposeMode mode) {
+    if (purpose == pxr::UsdGeomTokens->guide) {
+        return false;
+    }
+    switch (mode) {
+        case RenderPurposeMode::Render:
+            return purpose != pxr::UsdGeomTokens->proxy;
+        case RenderPurposeMode::Proxy:
+            return purpose != pxr::UsdGeomTokens->render;
+        case RenderPurposeMode::RenderAndProxy:
+            return true;
+    }
+    return purpose != pxr::UsdGeomTokens->proxy;
+}
+
+bool isPrimVisibleAndRenderable(const pxr::UsdPrim& prim,
+                                pxr::UsdTimeCode timeCode,
+                                RenderPurposeMode purposeMode) {
     if (!prim.IsValid()) {
         return false;
     }
@@ -182,7 +303,40 @@ bool isPrimVisibleAndRenderable(const pxr::UsdPrim& prim, pxr::UsdTimeCode timeC
             return false;
         }
         const pxr::TfToken purpose = img.ComputePurpose();
-        if (purpose == pxr::UsdGeomTokens->guide) {
+        if (!isPurposeAllowed(purpose, purposeMode)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isProtoSubtreePrimRenderable(const pxr::UsdPrim& pmPrim,
+                                  const pxr::UsdPrim& protoRoot,
+                                  pxr::UsdTimeCode timeCode,
+                                  RenderPurposeMode purposeMode) {
+    if (!pmPrim.IsValid()) {
+        return false;
+    }
+    if (pmPrim.IsA<pxr::UsdGeomImageable>()) {
+        const pxr::UsdGeomImageable img(pmPrim);
+        // Check local visibility inside the prototype subtree without rejecting
+        // prototypes housed under an intentionally hidden Prototypes container.
+        pxr::UsdPrim cur = pmPrim;
+        while (cur.IsValid()) {
+            if (cur.IsA<pxr::UsdGeomImageable>()) {
+                pxr::TfToken vis = pxr::UsdGeomTokens->inherited;
+                if (pxr::UsdGeomImageable(cur).GetVisibilityAttr().Get(&vis, timeCode) &&
+                    vis == pxr::UsdGeomTokens->invisible) {
+                    return false;
+                }
+            }
+            if (cur == protoRoot) {
+                break;
+            }
+            cur = cur.GetParent();
+        }
+        const pxr::TfToken purpose = img.ComputePurpose();
+        if (!isPurposeAllowed(purpose, purposeMode)) {
             return false;
         }
     }
@@ -191,7 +345,9 @@ bool isPrimVisibleAndRenderable(const pxr::UsdPrim& prim, pxr::UsdTimeCode timeC
 
 void cacheEmbeddedAssetIfNeeded(const std::string& resolvedPath,
                                 std::unordered_map<std::string, std::vector<uint8_t>>& cache) {
-    if (resolvedPath.empty() || cache.find(resolvedPath) != cache.end()) {
+    if (resolvedPath.empty() ||
+        containsUdimTokenScene(resolvedPath) ||
+        cache.find(resolvedPath) != cache.end()) {
         return;
     }
 
@@ -314,6 +470,7 @@ MeshData buildMeshDataFromPrototype(const Mesh& proto,
     md.isInstance = isInstance;
     md.isPointInstance = isPointInstance;
     md.isSkinned = isSkinned;
+    md.isDynamicGeometry = proto.isDynamicGeometry();
 
     md.localBounds = proto.getLocalBounds();
     md.worldBounds = transformBounds(md.localBounds, md.transform);
@@ -424,6 +581,32 @@ struct Scene::Impl {
         bool hasRestNormals = false;
     };
 
+    struct TimeSampledMeshPrototype {
+        int32_t prototypeId = -1;
+        pxr::SdfPath geomPrimPath;
+        pxr::SdfPath bindingPrimPath;
+        std::string preferredUvPrimvar;
+        bool topologyTimeVarying = false;
+        bool normalsTimeVarying = false;
+        bool normalsVertexAligned = false;
+        bool normalsFromPrimvar = false;
+        std::vector<uint32_t> meshIndices;
+    };
+
+    struct TimeSampledCurvePrototype {
+        int32_t prototypeId = -1;
+        pxr::SdfPath geomPrimPath;
+        pxr::SdfPath bindingPrimPath;
+        std::string preferredUvPrimvar;
+        bool topologyTimeVarying = false;
+        bool useRibbon = false;
+        uint32_t radialSegments = 6;
+        uint32_t subdivisionsPerSegment = 4;
+        uint32_t strandStride = 1;
+        uint64_t maxVertices = 0;
+        std::vector<uint32_t> meshIndices;
+    };
+
     struct SkeletonBinding {
         uint32_t skeletonIndex = 0;
         pxr::SdfPath skeletonPath;
@@ -441,6 +624,10 @@ struct Scene::Impl {
     std::vector<VolumeBinding> volumeBindings;
     std::vector<SkeletonBinding> skeletonBindings;
     std::vector<SkinnedMeshBinding> skinnedMeshBindings;
+    std::vector<TimeSampledMeshPrototype> timeSampledMeshes;
+    std::vector<TimeSampledCurvePrototype> timeSampledCurves;
+    std::unordered_map<int32_t, size_t> protoIdToTimeSampledMeshIdx;
+    std::unordered_map<int32_t, size_t> protoIdToTimeSampledCurveIdx;
     std::unordered_map<std::string, int32_t> hierarchyPathToIndex;
     std::vector<bool> hierarchyLocalVisible;
     std::unordered_map<std::string, bool> primVisibilityOverrides;
@@ -454,6 +641,10 @@ struct Scene::Impl {
         volumeBindings.clear();
         skeletonBindings.clear();
         skinnedMeshBindings.clear();
+        timeSampledMeshes.clear();
+        timeSampledCurves.clear();
+        protoIdToTimeSampledMeshIdx.clear();
+        protoIdToTimeSampledCurveIdx.clear();
         hierarchyPathToIndex.clear();
         hierarchyLocalVisible.clear();
         stageRootTransform = glm::mat4(1.0f);
@@ -483,6 +674,9 @@ void Scene::clear() {
     m_variantSets.clear();
     m_skeletonInspectors.clear();
     m_gpuSkinnedMeshes.clear();
+    m_dynamicPrototypeIds.clear();
+    m_dirtyDynamicPrototypeIds.clear();
+    m_prototypeVertexRevisions.clear();
     m_embeddedAssets.clear();
 
     if (m_impl) {
@@ -494,7 +688,11 @@ void Scene::clear() {
     }
 
     m_filePath.clear();
+    m_loadOptions = SceneLoadOptions{};
     m_loaded = false;
+    m_hasEvaluatedTimeCode = false;
+    m_totalCurveVertexCount = 0;
+    m_totalCurveSegmentCount = 0;
     m_bounds = usd_vk::Bounds{};
     m_minBounds = glm::vec3(0.0f);
     m_maxBounds = glm::vec3(1.0f);
@@ -504,27 +702,39 @@ void Scene::clear() {
     m_currentTimeCode = 0.0;
 
     ++m_geometryRevision;
+    ++m_dynamicVertexRevision;
     ++m_transformRevision;
     ++m_revision;
 }
 
 bool Scene::load(const std::string& filePath, bool loadPayloads) {
+    SceneLoadOptions options;
+    options.loadPayloads = loadPayloads;
+    return load(filePath, options);
+}
+
+bool Scene::loadFromFile(const std::string& filePath, const SceneLoadOptions& options) {
+    return load(filePath, options);
+}
+
+bool Scene::load(const std::string& filePath, const SceneLoadOptions& options) {
     clear();
 
     if (!m_stage) {
         m_stage = std::make_unique<USDStage>();
     }
 
-    if (!m_stage->load(filePath, loadPayloads)) {
+    if (!m_stage->load(filePath, options.loadPayloads)) {
         usd_vk::Logger::error("Scene::load: Failed to open USD stage '{}'", filePath);
         return false;
     }
 
     m_filePath = filePath;
+    m_loadOptions = options;
     m_startTimeCode = m_stage->getStartTimeCode();
     m_endTimeCode = m_stage->getEndTimeCode();
     m_fps = m_stage->getTimeCodesPerSecond();
-    m_currentTimeCode = m_startTimeCode;
+    m_currentTimeCode = options.initialTimeCode.value_or(m_startTimeCode);
 
     if (!extractSceneAtTimeCode(m_currentTimeCode)) {
         usd_vk::Logger::error("Scene::load: Failed to extract scene data from '{}'", filePath);
@@ -537,7 +747,7 @@ bool Scene::load(const std::string& filePath, bool loadPayloads) {
     ++m_transformRevision;
     ++m_revision;
 
-    usd_vk::Logger::info("Scene loaded '{}': {} meshes ({} prototypes, {} instances), {} materials, {} lights, {} cameras, {} skeletons, {} volumes",
+    usd_vk::Logger::info("Scene loaded '{}': {} meshes ({} prototypes, {} instances), {} materials, {} lights, {} cameras, {} skeletons, {} volumes (timeCode={})",
                          m_filePath,
                          m_meshes.size(),
                          m_prototypes.size(),
@@ -546,7 +756,8 @@ bool Scene::load(const std::string& filePath, bool loadPayloads) {
                          m_lights.size(),
                          m_cameras.size(),
                          m_skeletons.size(),
-                         m_volumes.size());
+                         m_volumes.size(),
+                         m_currentTimeCode);
     return true;
 }
 
@@ -625,6 +836,44 @@ const SceneLight* Scene::findLightByPath(const std::string& primPath) const {
 const SceneCamera* Scene::findCameraByPath(const std::string& primPath) const {
     for (const auto& cam : m_cameras) {
         if (cam.primPath == primPath) {
+            return &cam;
+        }
+    }
+    return nullptr;
+}
+
+const SceneCamera* Scene::findCameraByPathOrName(const std::string& pathOrName) const {
+    if (pathOrName.empty()) {
+        return nullptr;
+    }
+
+    // 1. Exact prim path match
+    for (const auto& cam : m_cameras) {
+        if (cam.primPath == pathOrName) {
+            return &cam;
+        }
+    }
+    // 2. Exact prim name match
+    for (const auto& cam : m_cameras) {
+        if (cam.name == pathOrName) {
+            return &cam;
+        }
+    }
+    // 3. Exact path suffix match (e.g. "cameras/shot_cam" -> "/root/cameras/shot_cam")
+    const std::string slashSuffix = (pathOrName.front() == '/') ? pathOrName : ("/" + pathOrName);
+    for (const auto& cam : m_cameras) {
+        if (endsWithString(cam.primPath, slashSuffix)) {
+            return &cam;
+        }
+    }
+    // 4. Case-insensitive path / name / suffix match
+    const std::string lowerQuery = toLowerAsciiScene(pathOrName);
+    const std::string lowerSlashSuffix = toLowerAsciiScene(slashSuffix);
+    for (const auto& cam : m_cameras) {
+        const std::string lowerPath = toLowerAsciiScene(cam.primPath);
+        const std::string lowerName = toLowerAsciiScene(cam.name);
+        if (lowerPath == lowerQuery || lowerName == lowerQuery ||
+            endsWithString(lowerPath, lowerSlashSuffix)) {
             return &cam;
         }
     }
@@ -859,8 +1108,14 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     m_variantSets.clear();
     m_skeletonInspectors.clear();
     m_gpuSkinnedMeshes.clear();
+    m_dynamicPrototypeIds.clear();
+    m_dirtyDynamicPrototypeIds.clear();
+    m_prototypeVertexRevisions.clear();
     m_embeddedAssets.clear();
     m_impl->clearBindings();
+
+    m_totalCurveVertexCount = 0;
+    m_totalCurveSegmentCount = 0;
 
     const pxr::UsdTimeCode tc(timeCode);
     m_impl->stageRootTransform = m_stage->getStageRootTransform();
@@ -868,15 +1123,15 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     const glm::mat4& stageRoot = m_impl->stageRootTransform;
 
     pxr::UsdGeomXformCache xformCache(tc);
-    pxr::UsdShadeMaterialBindingAPI::BindingsCache bindingsCache;
-    pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache collectionCache;
+    MaterialBindingCaches materialBindingCaches;
 
     // Deduplicated material cache: material prim path -> index in m_materials
     std::unordered_map<std::string, int32_t> materialPathToIndex;
 
     auto resolveOrAddMaterial = [&](const pxr::UsdPrim& prim) -> std::pair<int32_t, std::string> {
         const pxr::UsdShadeMaterial boundMat =
-            MaterialExtractor::computeBoundMaterial(prim, &bindingsCache, &collectionCache);
+            MaterialExtractor::computeBoundMaterial(
+                prim, &materialBindingCaches, m_loadOptions.materialPurposeMode);
         if (!boundMat || !boundMat.GetPrim().IsValid()) {
             return {-1, {}};
         }
@@ -895,48 +1150,342 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         return {newIdx, matPath};
     };
 
-    // Deduplicated prototype geometry cache: prototype mesh prim path -> prototypeId
+    auto resolvePreferredUvPrimvar = [&](const pxr::UsdPrim& bindingPrim) -> std::string {
+        if (!bindingPrim.IsValid()) {
+            return {};
+        }
+        const int32_t matIdx = resolveOrAddMaterial(bindingPrim).first;
+        if (matIdx >= 0 && static_cast<size_t>(matIdx) < m_materials.size() &&
+            !m_materials[static_cast<size_t>(matIdx)].uvPrimvarName.empty()) {
+            return m_materials[static_cast<size_t>(matIdx)].uvPrimvarName;
+        }
+        const pxr::UsdGeomImageable img(bindingPrim);
+        const std::vector<pxr::UsdGeomSubset> subsets = pxr::UsdGeomSubset::GetGeomSubsets(
+            img, pxr::UsdGeomTokens->face, pxr::UsdShadeTokens->materialBind);
+        for (const auto& s : subsets) {
+            const int32_t sIdx = resolveOrAddMaterial(s.GetPrim()).first;
+            if (sIdx >= 0 && static_cast<size_t>(sIdx) < m_materials.size() &&
+                !m_materials[static_cast<size_t>(sIdx)].uvPrimvarName.empty()) {
+                return m_materials[static_cast<size_t>(sIdx)].uvPrimvarName;
+            }
+        }
+        return {};
+    };
+
+    // Lightweight BasisCurves pre-pass to compute global curve segment counts & budget plan
+    // WITHOUT reading/tessellating control points (prevents OOM on multi-GB fur caches like ALab).
+    struct CurveBudgetPlan {
+        bool useRibbon = false;
+        uint32_t radialSegments = 6;
+        uint32_t subdivisionsPerSegment = 4;
+        uint32_t strandStride = 1;
+        uint64_t totalCurves = 0;
+        uint64_t totalSegments = 0;
+        uint64_t globalVertexBudget = 0;
+        uint64_t emittedVertices = 0;
+        uint32_t curvePrimCount = 0;
+    };
+    CurveBudgetPlan curvePlan;
+    curvePlan.globalVertexBudget = m_loadOptions.maxCurveVerticesBudget;
+    {
+        std::unordered_set<std::string> countedCurveProtos;
+        auto countCurveProto = [&](const pxr::UsdPrim& curvePrim) {
+            const std::string key = curvePrim.GetPath().GetString();
+            if (!countedCurveProtos.insert(key).second) {
+                return;
+            }
+            uint64_t cCount = 0;
+            uint64_t sCount = 0;
+            if (MeshExtractor::estimateBasisCurvesStats(
+                    pxr::UsdGeomBasisCurves(curvePrim), tc, cCount, sCount)) {
+                curvePlan.totalCurves += cCount;
+                curvePlan.totalSegments += sCount;
+                ++curvePlan.curvePrimCount;
+            }
+        };
+
+        pxr::UsdPrimRange scanRange = rawStage->Traverse();
+        for (auto sIt = scanRange.begin(); sIt != scanRange.end(); ++sIt) {
+            const pxr::UsdPrim& p = *sIt;
+            if (!isPrimVisibleAndRenderable(p, tc, m_loadOptions.purposeMode)) {
+                sIt.PruneChildren();
+                continue;
+            }
+            if (p.IsInstance()) {
+                pxr::UsdPrimRange pr(p, pxr::UsdTraverseInstanceProxies());
+                for (auto pi = pr.begin(); pi != pr.end(); ++pi) {
+                    if (*pi == p) {
+                        continue;
+                    }
+                    if (!isPrimVisibleAndRenderable(*pi, tc, m_loadOptions.purposeMode)) {
+                        pi.PruneChildren();
+                        continue;
+                    }
+                    if (pi->IsA<pxr::UsdGeomBasisCurves>()) {
+                        const pxr::UsdPrim protoP = pi->GetPrimInPrototype();
+                        countCurveProto(protoP.IsValid() ? protoP : *pi);
+                    }
+                }
+                sIt.PruneChildren();
+                continue;
+            }
+            if (p.IsA<pxr::UsdGeomPointInstancer>()) {
+                const pxr::UsdGeomPointInstancer instancer(p);
+                pxr::SdfPathVector protoTargets;
+                instancer.GetPrototypesRel().GetTargets(&protoTargets);
+                for (const auto& targetPath : protoTargets) {
+                    const pxr::UsdPrim protoRoot = rawStage->GetPrimAtPath(targetPath);
+                    if (!protoRoot.IsValid()) {
+                        continue;
+                    }
+                    pxr::UsdPrimRange pr(protoRoot, pxr::UsdTraverseInstanceProxies());
+                    for (auto pi = pr.begin(); pi != pr.end(); ++pi) {
+                        if (!isProtoSubtreePrimRenderable(*pi, protoRoot, tc, m_loadOptions.purposeMode)) {
+                            pi.PruneChildren();
+                            continue;
+                        }
+                        if (pi->IsA<pxr::UsdGeomBasisCurves>()) {
+                            const pxr::UsdPrim src =
+                                pi->IsInstanceProxy() && pi->GetPrimInPrototype().IsValid()
+                                    ? pi->GetPrimInPrototype()
+                                    : *pi;
+                            countCurveProto(src);
+                        }
+                    }
+                }
+                sIt.PruneChildren();
+                continue;
+            }
+            if (p.IsA<pxr::UsdGeomBasisCurves>()) {
+                countCurveProto(p);
+            }
+        }
+
+        m_totalCurveSegmentCount = curvePlan.totalSegments;
+
+        if (curvePlan.totalSegments > 0) {
+            constexpr uint64_t kAutoRibbonSegmentThreshold = 20000u;
+            const uint64_t budget = curvePlan.globalVertexBudget;
+            const uint64_t estTubularFull =
+                7u * (4u * curvePlan.totalSegments + curvePlan.totalCurves) + 2u * curvePlan.totalCurves;
+            const uint64_t estTubularLean =
+                5u * (curvePlan.totalSegments + curvePlan.totalCurves) + 2u * curvePlan.totalCurves;
+            const uint64_t estRibbonSubdiv2 = 2u * (2u * curvePlan.totalSegments + curvePlan.totalCurves);
+            const uint64_t estRibbonSubdiv1 = 2u * (curvePlan.totalSegments + curvePlan.totalCurves);
+
+            auto configureRibbonForBudget = [&]() {
+                curvePlan.useRibbon = true;
+                if (budget == 0 || estRibbonSubdiv2 <= budget) {
+                    curvePlan.subdivisionsPerSegment = 2u;
+                    curvePlan.strandStride = 1u;
+                } else if (estRibbonSubdiv1 <= budget) {
+                    curvePlan.subdivisionsPerSegment = 1u;
+                    curvePlan.strandStride = 1u;
+                } else {
+                    curvePlan.subdivisionsPerSegment = 1u;
+                    const uint64_t stride = (estRibbonSubdiv1 + budget - 1u) / budget;
+                    curvePlan.strandStride = static_cast<uint32_t>(std::max<uint64_t>(stride, 2u));
+                }
+            };
+
+            switch (m_loadOptions.curveMode) {
+                case CurveTessellationMode::Auto:
+                    if (curvePlan.totalSegments <= kAutoRibbonSegmentThreshold &&
+                        (budget == 0 || estTubularFull <= budget)) {
+                        curvePlan.useRibbon = false;
+                        curvePlan.radialSegments = 6u;
+                        curvePlan.subdivisionsPerSegment = 4u;
+                        curvePlan.strandStride = 1u;
+                    } else {
+                        configureRibbonForBudget();
+                    }
+                    break;
+                case CurveTessellationMode::Ribbon:
+                    configureRibbonForBudget();
+                    break;
+                case CurveTessellationMode::Tubular:
+                    if (budget == 0 || estTubularFull <= budget) {
+                        curvePlan.useRibbon = false;
+                        curvePlan.radialSegments = 6u;
+                        curvePlan.subdivisionsPerSegment = 4u;
+                        curvePlan.strandStride = 1u;
+                    } else if (estTubularLean <= budget) {
+                        curvePlan.useRibbon = false;
+                        curvePlan.radialSegments = 4u;
+                        curvePlan.subdivisionsPerSegment = 1u;
+                        curvePlan.strandStride = 1u;
+                    } else {
+                        usd_vk::Logger::warn(
+                            "Scene: Tubular BasisCurves estimate ({} verts) exceeds maxCurveVerticesBudget ({}); "
+                            "falling back to strided Ribbon tessellation to prevent OOM",
+                            estTubularLean, budget);
+                        configureRibbonForBudget();
+                    }
+                    break;
+            }
+        }
+    }
+
+    // Pre-pass: discover UsdSkelRoot prims and index bound skinned mesh paths BEFORE mesh extraction
+    // so time-sampled vertex cache tracking never double-updates UsdSkel-deformed meshes.
+    std::unordered_map<std::string, std::pair<uint32_t, pxr::UsdSkelSkinningQuery>> skinnedMeshLookup;
+    std::unordered_map<std::string, uint32_t> skeletonPathToIndex;
+
+    // Deduplicated prototype geometry cache: prototype key -> prototypeId
     std::unordered_map<std::string, int32_t> protoPathToId;
 
     auto getOrExtractPrototype = [&](const pxr::UsdGeomMesh& usdMesh,
                                      const pxr::UsdPrim& bindingPrim) -> int32_t {
-        const std::string key = usdMesh.GetPrim().GetPath().GetString();
+        const pxr::UsdPrim matPrim = bindingPrim.IsValid() ? bindingPrim : usdMesh.GetPrim();
+        const std::string preferredUv = resolvePreferredUvPrimvar(matPrim);
+        const std::string rawPath = usdMesh.GetPrim().GetPath().GetString();
+        const std::string key = preferredUv.empty() ? rawPath : (rawPath + "|uv:" + preferredUv);
+
         auto it = protoPathToId.find(key);
         if (it != protoPathToId.end()) {
             return it->second;
         }
 
         Mesh protoMesh;
-        if (!MeshExtractor::extract(usdMesh, protoMesh, tc, resolveOrAddMaterial, bindingPrim)) {
+        if (!MeshExtractor::extract(usdMesh, protoMesh, tc, resolveOrAddMaterial, bindingPrim, preferredUv)) {
             return -1;
         }
 
         const int32_t protoId = static_cast<int32_t>(m_prototypes.size());
         protoMesh.setPrototypeId(protoId);
-        protoMesh.setPrototypePath(key);
+        protoMesh.setPrototypePath(rawPath);
         m_prototypes.push_back(std::move(protoMesh));
         protoPathToId.emplace(key, protoId);
+
+        // Register time-sampled non-skinned UsdGeomMesh caches (e.g. ALab geocache / CharFxCaches)
+        const std::string bindingPathStr = matPrim.GetPath().GetString();
+        if (skinnedMeshLookup.find(bindingPathStr) == skinnedMeshLookup.end()) {
+            const bool pointsVary = usdMesh.GetPointsAttr().ValueMightBeTimeVarying();
+            const bool topoVary = usdMesh.GetFaceVertexCountsAttr().ValueMightBeTimeVarying() ||
+                                  usdMesh.GetFaceVertexIndicesAttr().ValueMightBeTimeVarying();
+            bool normalsVary = false;
+            bool normalsVertexAligned = false;
+            bool normalsFromPrimvar = false;
+
+            const pxr::UsdGeomPrimvarsAPI pvApi(usdMesh);
+            const pxr::UsdGeomPrimvar npv = pvApi.GetPrimvar(pxr::TfToken("normals"));
+            if (npv && npv.HasValue()) {
+                normalsVary = npv.ValueMightBeTimeVarying();
+                normalsFromPrimvar = true;
+                const pxr::TfToken interp = npv.GetInterpolation();
+                normalsVertexAligned = (interp == pxr::UsdGeomTokens->vertex ||
+                                        interp == pxr::UsdGeomTokens->varying);
+            } else if (usdMesh.GetNormalsAttr().IsValid() && usdMesh.GetNormalsAttr().HasValue()) {
+                normalsVary = usdMesh.GetNormalsAttr().ValueMightBeTimeVarying();
+                normalsFromPrimvar = false;
+                const pxr::TfToken interp = usdMesh.GetNormalsInterpolation();
+                normalsVertexAligned = (interp == pxr::UsdGeomTokens->vertex ||
+                                        interp == pxr::UsdGeomTokens->varying);
+            }
+
+            if (pointsVary || topoVary || normalsVary) {
+                if (!topoVary) {
+                    m_prototypes[static_cast<size_t>(protoId)].setIsDynamicGeometry(true);
+                    m_dynamicPrototypeIds.push_back(static_cast<uint32_t>(protoId));
+                }
+
+                const pxr::UsdPrim addressableGeom =
+                    usdMesh.GetPrim().IsInPrototype() ? matPrim : usdMesh.GetPrim();
+                Impl::TimeSampledMeshPrototype ts;
+                ts.prototypeId = protoId;
+                ts.geomPrimPath = addressableGeom.GetPath();
+                ts.bindingPrimPath = matPrim.GetPath();
+                ts.preferredUvPrimvar = preferredUv;
+                ts.topologyTimeVarying = topoVary;
+                ts.normalsTimeVarying = normalsVary;
+                ts.normalsVertexAligned = normalsVertexAligned;
+                ts.normalsFromPrimvar = normalsFromPrimvar;
+                m_impl->protoIdToTimeSampledMeshIdx.emplace(protoId, m_impl->timeSampledMeshes.size());
+                m_impl->timeSampledMeshes.push_back(std::move(ts));
+            }
+        }
+
         return protoId;
     };
 
     auto getOrExtractCurvesPrototype = [&](const pxr::UsdGeomBasisCurves& usdCurves,
                                            const pxr::UsdPrim& bindingPrim) -> int32_t {
-        const std::string key = usdCurves.GetPrim().GetPath().GetString();
+        const pxr::UsdPrim matPrim = bindingPrim.IsValid() ? bindingPrim : usdCurves.GetPrim();
+        const std::string preferredUv = resolvePreferredUvPrimvar(matPrim);
+        const std::string rawPath = usdCurves.GetPrim().GetPath().GetString();
+        const std::string key = preferredUv.empty() ? rawPath : (rawPath + "|uv:" + preferredUv);
+
         auto it = protoPathToId.find(key);
         if (it != protoPathToId.end()) {
             return it->second;
         }
 
+        const uint64_t budget = curvePlan.globalVertexBudget;
+        uint64_t remainingBudget = 0;
+        if (budget > 0) {
+            if (curvePlan.emittedVertices >= budget) {
+                return -1;
+            }
+            remainingBudget = budget - curvePlan.emittedVertices;
+        }
+
         Mesh protoMesh;
-        if (!MeshExtractor::extractBasisCurves(usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim)) {
+        bool ok = false;
+        if (curvePlan.useRibbon) {
+            ok = MeshExtractor::extractBasisCurvesRibbon(
+                usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim,
+                curvePlan.subdivisionsPerSegment,
+                curvePlan.strandStride,
+                false,
+                remainingBudget,
+                preferredUv);
+        } else {
+            ok = MeshExtractor::extractBasisCurves(
+                usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim,
+                curvePlan.radialSegments,
+                curvePlan.subdivisionsPerSegment,
+                preferredUv);
+        }
+        if (!ok) {
             return -1;
         }
 
+        curvePlan.emittedVertices += protoMesh.getVertexCount();
+        m_totalCurveVertexCount = curvePlan.emittedVertices;
+
         const int32_t protoId = static_cast<int32_t>(m_prototypes.size());
         protoMesh.setPrototypeId(protoId);
-        protoMesh.setPrototypePath(key);
+        protoMesh.setPrototypePath(rawPath);
         m_prototypes.push_back(std::move(protoMesh));
         protoPathToId.emplace(key, protoId);
+
+        const bool countsVary = usdCurves.GetCurveVertexCountsAttr().ValueMightBeTimeVarying();
+        const bool curvesVary =
+            usdCurves.GetPointsAttr().ValueMightBeTimeVarying() ||
+            countsVary ||
+            usdCurves.GetWidthsAttr().ValueMightBeTimeVarying();
+        if (curvesVary) {
+            if (!countsVary) {
+                m_prototypes[static_cast<size_t>(protoId)].setIsDynamicGeometry(true);
+                m_dynamicPrototypeIds.push_back(static_cast<uint32_t>(protoId));
+            }
+            const pxr::UsdPrim addressableGeom =
+                usdCurves.GetPrim().IsInPrototype() ? matPrim : usdCurves.GetPrim();
+            Impl::TimeSampledCurvePrototype tsc;
+            tsc.prototypeId = protoId;
+            tsc.geomPrimPath = addressableGeom.GetPath();
+            tsc.bindingPrimPath = matPrim.GetPath();
+            tsc.preferredUvPrimvar = preferredUv;
+            tsc.topologyTimeVarying = countsVary;
+            tsc.useRibbon = curvePlan.useRibbon;
+            tsc.radialSegments = curvePlan.radialSegments;
+            tsc.subdivisionsPerSegment = curvePlan.subdivisionsPerSegment;
+            tsc.strandStride = curvePlan.strandStride;
+            tsc.maxVertices = remainingBudget;
+            m_impl->protoIdToTimeSampledCurveIdx.emplace(protoId, m_impl->timeSampledCurves.size());
+            m_impl->timeSampledCurves.push_back(std::move(tsc));
+        }
+
         return protoId;
     };
 
@@ -1043,9 +1592,19 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         inst.isPointInstance = isPointInstance;
         inst.isEmissive = md.isEmissive;
         inst.isSkinned = isSkinned;
+        inst.isDynamicGeometry = md.isDynamicGeometry;
 
         m_meshes.push_back(std::move(md));
         m_instances.push_back(std::move(inst));
+
+        if (auto tsIt = m_impl->protoIdToTimeSampledMeshIdx.find(protoId);
+            tsIt != m_impl->protoIdToTimeSampledMeshIdx.end()) {
+            m_impl->timeSampledMeshes[tsIt->second].meshIndices.push_back(meshIdx);
+        }
+        if (auto tscIt = m_impl->protoIdToTimeSampledCurveIdx.find(protoId);
+            tscIt != m_impl->protoIdToTimeSampledCurveIdx.end()) {
+            m_impl->timeSampledCurves[tscIt->second].meshIndices.push_back(meshIdx);
+        }
         return meshIdx;
     };
 
@@ -1056,19 +1615,29 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
         const pxr::UsdLuxLightAPI lightAPI(prim);
         pxr::GfVec3f color(1.0f, 1.0f, 1.0f);
-        if (lightAPI.GetColorAttr().Get(&color, tc)) {
+        if (readLightAttr(prim, lightAPI.GetColorAttr(), "color", tc, color)) {
             light.color = glm::vec3(color[0], color[1], color[2]);
         }
+
+        bool enableColorTemp = false;
+        if (readLightAttr(prim, lightAPI.GetEnableColorTemperatureAttr(), "enableColorTemperature", tc, enableColorTemp) &&
+            enableColorTemp) {
+            float colorTemp = 6500.0f;
+            readLightAttr(prim, lightAPI.GetColorTemperatureAttr(), "colorTemperature", tc, colorTemp);
+            const pxr::GfVec3f bb = pxr::UsdLuxBlackbodyTemperatureAsRgb(colorTemp);
+            light.color *= glm::vec3(bb[0], bb[1], bb[2]);
+        }
+
         float intensity = 1.0f;
-        if (lightAPI.GetIntensityAttr().Get(&intensity, tc)) {
+        if (readLightAttr(prim, lightAPI.GetIntensityAttr(), "intensity", tc, intensity)) {
             light.intensity = intensity;
         }
         float exposure = 0.0f;
-        if (lightAPI.GetExposureAttr().Get(&exposure, tc)) {
+        if (readLightAttr(prim, lightAPI.GetExposureAttr(), "exposure", tc, exposure)) {
             light.exposure = exposure;
         }
         bool normalize = false;
-        if (lightAPI.GetNormalizeAttr().Get(&normalize, tc)) {
+        if (readLightAttr(prim, lightAPI.GetNormalizeAttr(), "normalize", tc, normalize)) {
             light.normalize = normalize;
         }
 
@@ -1080,31 +1649,43 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
             light.type = LightType::Distant;
             const pxr::UsdLuxDistantLight dl(prim);
             float angle = 0.53f;
-            if (dl.GetAngleAttr().Get(&angle, tc)) {
+            if (readLightAttr(prim, dl.GetAngleAttr(), "angle", tc, angle)) {
                 light.angle = angle;
             }
         } else if (prim.IsA<pxr::UsdLuxRectLight>()) {
             light.type = LightType::Rect;
             const pxr::UsdLuxRectLight rl(prim);
-            rl.GetWidthAttr().Get(&rawWidth, tc);
-            rl.GetHeightAttr().Get(&rawHeight, tc);
-            light.texturePath = resolveTextureAttributePath(rl.GetTextureFileAttr(), tc);
+            readLightAttr(prim, rl.GetWidthAttr(), "width", tc, rawWidth);
+            readLightAttr(prim, rl.GetHeightAttr(), "height", tc, rawHeight);
+            light.texturePath = resolveLightTextureAttr(prim, rl.GetTextureFileAttr(), "texture:file", tc);
         } else if (prim.IsA<pxr::UsdLuxSphereLight>()) {
             light.type = LightType::Sphere;
             const pxr::UsdLuxSphereLight sl(prim);
-            sl.GetRadiusAttr().Get(&rawRadius, tc);
+            readLightAttr(prim, sl.GetRadiusAttr(), "radius", tc, rawRadius);
         } else if (prim.IsA<pxr::UsdLuxDiskLight>()) {
             light.type = LightType::Disk;
             const pxr::UsdLuxDiskLight dkl(prim);
-            dkl.GetRadiusAttr().Get(&rawRadius, tc);
+            readLightAttr(prim, dkl.GetRadiusAttr(), "radius", tc, rawRadius);
+        } else if (prim.IsA<pxr::UsdLuxCylinderLight>()) {
+            // Approximate UsdLuxCylinderLight cleanly as two-sided RectLight (length x 2*radius)
+            light.type = LightType::Rect;
+            light.twoSided = true;
+            const pxr::UsdLuxCylinderLight cl(prim);
+            float cylLength = 1.0f;
+            float cylRadius = 0.5f;
+            readLightAttr(prim, cl.GetLengthAttr(), "length", tc, cylLength);
+            readLightAttr(prim, cl.GetRadiusAttr(), "radius", tc, cylRadius);
+            rawWidth = std::max(cylLength, 1e-4f);
+            rawHeight = std::max(2.0f * cylRadius, 1e-4f);
+            rawRadius = std::max(cylRadius, 1e-4f);
         } else if (prim.IsA<pxr::UsdLuxDomeLight>()) {
             light.type = LightType::Dome;
             const pxr::UsdLuxDomeLight dome(prim);
-            light.texturePath = resolveTextureAttributePath(dome.GetTextureFileAttr(), tc);
+            light.texturePath = resolveLightTextureAttr(prim, dome.GetTextureFileAttr(), "texture:file", tc);
         } else if (prim.IsA<pxr::UsdLuxDomeLight_1>()) {
             light.type = LightType::Dome;
             const pxr::UsdLuxDomeLight_1 dome1(prim);
-            light.texturePath = resolveTextureAttributePath(dome1.GetTextureFileAttr(), tc);
+            light.texturePath = resolveLightTextureAttr(prim, dome1.GetTextureFileAttr(), "texture:file", tc);
         }
 
         const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
@@ -1157,10 +1738,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         m_impl->volumeBindings.push_back(Impl::VolumeBinding{volIdx, prim.GetPath()});
     };
 
-    // Pre-pass: discover UsdSkelRoot prims and index bound skinned mesh paths
-    std::unordered_map<std::string, std::pair<uint32_t, pxr::UsdSkelSkinningQuery>> skinnedMeshLookup;
-    std::unordered_map<std::string, uint32_t> skeletonPathToIndex;
-
+    // Populate UsdSkelRoot skeletons & bound skinned mesh lookup
     for (const pxr::UsdPrim& prim : rawStage->Traverse()) {
         if (!prim.IsA<pxr::UsdSkelRoot>()) {
             continue;
@@ -1256,7 +1834,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     for (auto it = range.begin(); it != range.end(); ++it) {
         const pxr::UsdPrim& prim = *it;
 
-        if (!isPrimVisibleAndRenderable(prim, tc)) {
+        if (!isPrimVisibleAndRenderable(prim, tc, m_loadOptions.purposeMode)) {
             it.PruneChildren();
             continue;
         }
@@ -1269,7 +1847,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 if (proxyPrim == prim) {
                     continue;
                 }
-                if (!isPrimVisibleAndRenderable(proxyPrim, tc)) {
+                if (!isPrimVisibleAndRenderable(proxyPrim, tc, m_loadOptions.purposeMode)) {
                     pIt.PruneChildren();
                     continue;
                 }
@@ -1408,6 +1986,10 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     pxr::UsdPrimRange protoRange(protoRoot, pxr::UsdTraverseInstanceProxies());
                     for (auto prIt = protoRange.begin(); prIt != protoRange.end(); ++prIt) {
                         const pxr::UsdPrim& pmPrim = *prIt;
+                        if (!isProtoSubtreePrimRenderable(pmPrim, protoRoot, tc, m_loadOptions.purposeMode)) {
+                            prIt.PruneChildren();
+                            continue;
+                        }
                         const bool isMesh = pmPrim.IsA<pxr::UsdGeomMesh>();
                         const bool isCurves = pmPrim.IsA<pxr::UsdGeomBasisCurves>();
                         const bool isPoints = pmPrim.IsA<pxr::UsdGeomPoints>();
@@ -1735,6 +2317,19 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         applyCpuSkinningAtTimeCode(timeCode);
     }
 
+    if (curvePlan.totalSegments > 0) {
+        usd_vk::Logger::info(
+            "Scene: BasisCurves summary — {} prims, {} curves, {} segments, mode={} (subdiv={}, stride={}), emitted {} / {} verts",
+            curvePlan.curvePrimCount,
+            curvePlan.totalCurves,
+            curvePlan.totalSegments,
+            curvePlan.useRibbon ? "Ribbon" : "Tubular",
+            curvePlan.subdivisionsPerSegment,
+            curvePlan.strandStride,
+            curvePlan.emittedVertices,
+            curvePlan.globalVertexBudget);
+    }
+
     // Collect pure-STL USD VariantSets across stage
     for (const pxr::UsdPrim& prim : rawStage->Traverse()) {
         if (!prim.HasVariantSets()) {
@@ -1842,7 +2437,20 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
     refreshHierarchyVisibility();
     recomputeSceneBounds();
+    m_prototypeVertexRevisions.assign(m_prototypes.size(), m_dynamicVertexRevision);
+    m_hasEvaluatedTimeCode = true;
     return true;
+}
+
+std::vector<uint32_t> Scene::getDirtyDynamicPrototypeIdsSince(uint64_t sinceDynamicVertexRevision) const {
+    std::vector<uint32_t> result;
+    for (uint32_t protoId : m_dynamicPrototypeIds) {
+        if (protoId < m_prototypeVertexRevisions.size() &&
+            m_prototypeVertexRevisions[protoId] > sinceDynamicVertexRevision) {
+            result.push_back(protoId);
+        }
+    }
+    return result;
 }
 
 void Scene::recomputeSceneBounds() {
@@ -1875,23 +2483,31 @@ void Scene::updateAnimation(double timeSeconds) {
     updateAnimationAtTimeCode(timeSeconds * fps);
 }
 
-void Scene::updateAnimationAtTimeCode(double timeCode) {
+bool Scene::updateAnimationAtTimeCode(double timeCode) {
     if (!m_loaded || !m_stage || !m_stage->isValid()) {
-        return;
+        return false;
+    }
+
+    if (m_hasEvaluatedTimeCode && std::abs(timeCode - m_currentTimeCode) <= 1e-6) {
+        return false;
     }
 
     pxr::UsdStageRefPtr rawStage = m_stage->getRawStage();
     if (!rawStage) {
-        return;
+        return false;
     }
 
     m_currentTimeCode = timeCode;
+    m_hasEvaluatedTimeCode = true;
+    m_dirtyDynamicPrototypeIds.clear();
+
     const pxr::UsdTimeCode tc(timeCode);
     const glm::mat4& stageRoot = m_impl->stageRootTransform;
 
     pxr::UsdGeomXformCache xformCache(tc);
 
     bool anyTransformChanged = false;
+    bool anyDynamicVertexChanged = false;
     bool anyGeometryChanged = false;
 
     // 1. Update regular & scenegraph-instanced meshes
@@ -2086,6 +2702,304 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
         }
     }
 
+    // 3b. Update time-sampled non-skinned UsdGeomMesh caches (geocache / CharFxCaches) in parallel
+    // Each TimeSampledMeshPrototype owns a unique prototypeId, so per-prototype updates are 100% disjoint.
+    if (!m_impl->timeSampledMeshes.empty()) {
+        const size_t tsCount = m_impl->timeSampledMeshes.size();
+        enum class TsUpdateStatus : uint8_t { Unchanged = 0, DynamicVerts = 1, Structural = 2 };
+        std::vector<TsUpdateStatus> statuses(tsCount, TsUpdateStatus::Unchanged);
+
+        auto processMeshAt = [&](size_t idx) {
+            const auto& ts = m_impl->timeSampledMeshes[idx];
+            if (ts.prototypeId < 0 || static_cast<size_t>(ts.prototypeId) >= m_prototypes.size()) {
+                return;
+            }
+            const pxr::UsdPrim geomPrim = rawStage->GetPrimAtPath(ts.geomPrimPath);
+            if (!geomPrim.IsValid() || !geomPrim.IsA<pxr::UsdGeomMesh>()) {
+                return;
+            }
+            const pxr::UsdGeomMesh usdMesh(geomPrim);
+            Mesh& proto = m_prototypes[static_cast<size_t>(ts.prototypeId)];
+
+            if (!ts.topologyTimeVarying && (!ts.normalsTimeVarying || ts.normalsVertexAligned)) {
+                pxr::VtVec3fArray newPts;
+                if (!usdMesh.GetPointsAttr().Get(&newPts, tc) || newPts.empty()) {
+                    return;
+                }
+                auto& protoVerts = proto.getVerticesMutable();
+                const auto& ptMap = proto.getOriginalPointIndices();
+                bool moved = false;
+                for (size_t v = 0; v < protoVerts.size() && v < ptMap.size(); ++v) {
+                    const uint32_t origIdx = ptMap[v];
+                    if (origIdx < newPts.size()) {
+                        const pxr::GfVec3f& p = newPts[origIdx];
+                        const glm::vec3 newPos(p[0], p[1], p[2]);
+                        if (glm::length(newPos - protoVerts[v]) > 1e-6f) {
+                            protoVerts[v] = newPos;
+                            moved = true;
+                        }
+                    }
+                }
+
+                bool normalsUpdated = false;
+                bool normalsChanged = false;
+                if (ts.normalsTimeVarying && ts.normalsVertexAligned) {
+                    pxr::VtVec3fArray newNormals;
+                    bool readOk = false;
+                    if (ts.normalsFromPrimvar) {
+                        const pxr::UsdGeomPrimvarsAPI pvApi(usdMesh);
+                        const pxr::UsdGeomPrimvar npv = pvApi.GetPrimvar(pxr::TfToken("normals"));
+                        if (npv && npv.HasValue()) {
+                            readOk = npv.ComputeFlattened(&newNormals, tc) && !newNormals.empty();
+                        }
+                    } else {
+                        readOk = usdMesh.GetNormalsAttr().Get(&newNormals, tc) && !newNormals.empty();
+                    }
+
+                    if (readOk) {
+                        auto& protoNormals = proto.getNormalsMutable();
+                        if (protoNormals.size() != protoVerts.size()) {
+                            protoNormals.resize(protoVerts.size(), glm::vec3(0.0f, 1.0f, 0.0f));
+                        }
+                        for (size_t v = 0; v < protoNormals.size() && v < ptMap.size(); ++v) {
+                            const uint32_t origIdx = ptMap[v];
+                            if (origIdx < newNormals.size()) {
+                                const pxr::GfVec3f& n = newNormals[origIdx];
+                                glm::vec3 nv(n[0], n[1], n[2]);
+                                const float len = glm::length(nv);
+                                nv = (len > 1e-6f) ? (nv / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+                                if (glm::length(nv - protoNormals[v]) > 1e-5f) {
+                                    protoNormals[v] = nv;
+                                    normalsChanged = true;
+                                }
+                            }
+                        }
+                        normalsUpdated = true;
+                    }
+                }
+
+                if (moved || normalsChanged) {
+                    if (!normalsUpdated && moved) {
+                        proto.computeNormals();
+                    }
+                    proto.computeTangents();
+                    proto.computeBounds();
+                    statuses[idx] = TsUpdateStatus::DynamicVerts;
+                }
+            } else {
+                const pxr::UsdPrim bindPrim = rawStage->GetPrimAtPath(ts.bindingPrimPath);
+                Mesh updatedProto;
+                if (!MeshExtractor::extract(usdMesh, updatedProto, tc, nullptr, bindPrim, ts.preferredUvPrimvar)) {
+                    return;
+                }
+
+                std::unordered_map<std::string, std::pair<int32_t, std::string>> oldSubMeshMats;
+                for (const auto& osm : proto.getSubMeshes()) {
+                    oldSubMeshMats.emplace(osm.name, std::make_pair(osm.materialIndex, osm.materialPath));
+                }
+                for (auto& sm : updatedProto.getSubMeshesMutable()) {
+                    auto found = oldSubMeshMats.find(sm.name);
+                    if (found != oldSubMeshMats.end()) {
+                        sm.materialIndex = found->second.first;
+                        sm.materialPath = found->second.second;
+                    } else {
+                        sm.materialIndex = proto.getMaterialIndex();
+                        sm.materialPath = proto.getMaterialPath();
+                    }
+                }
+                updatedProto.setPrototypeId(proto.getPrototypeId());
+                updatedProto.setPrototypePath(proto.getPrototypePath());
+                updatedProto.setMaterialIndex(proto.getMaterialIndex());
+                updatedProto.setMaterialPath(proto.getMaterialPath());
+                updatedProto.setIsDynamicGeometry(proto.isDynamicGeometry());
+
+                const bool topoChanged = (updatedProto.getVertexCount() != proto.getVertexCount()) ||
+                                         (updatedProto.getIndexCount() != proto.getIndexCount());
+                bool changed = topoChanged;
+                if (!changed) {
+                    const auto& oldV = proto.getVertices();
+                    const auto& newV = updatedProto.getVertices();
+                    const auto& oldN = proto.getNormals();
+                    const auto& newN = updatedProto.getNormals();
+                    for (size_t v = 0; v < newV.size(); ++v) {
+                        if (glm::length(newV[v] - oldV[v]) > 1e-6f ||
+                            (v < oldN.size() && v < newN.size() && glm::length(newN[v] - oldN[v]) > 1e-5f)) {
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+                if (changed) {
+                    proto = std::move(updatedProto);
+                    statuses[idx] = (topoChanged || !proto.isDynamicGeometry())
+                                        ? TsUpdateStatus::Structural
+                                        : TsUpdateStatus::DynamicVerts;
+                }
+            }
+        };
+
+        if (tsCount >= 4u) {
+            pxr::WorkParallelForN(tsCount, [&](size_t begin, size_t end) {
+                for (size_t i = begin; i < end; ++i) {
+                    processMeshAt(i);
+                }
+            }, 4u);
+        } else {
+            for (size_t i = 0; i < tsCount; ++i) {
+                processMeshAt(i);
+            }
+        }
+
+        // Sequentially mirror updated prototypes into MeshData / SceneInstance & dirty list
+        for (size_t i = 0; i < tsCount; ++i) {
+            if (statuses[i] == TsUpdateStatus::Unchanged) {
+                continue;
+            }
+            const auto& ts = m_impl->timeSampledMeshes[i];
+            const Mesh& proto = m_prototypes[static_cast<size_t>(ts.prototypeId)];
+            const bool isStructural = (statuses[i] == TsUpdateStatus::Structural);
+            for (uint32_t meshIdx : ts.meshIndices) {
+                if (meshIdx >= m_meshes.size()) {
+                    continue;
+                }
+                MeshData& md = m_meshes[meshIdx];
+                md.vertices = proto.getVertices();
+                md.normals = proto.getNormals();
+                md.tangents = proto.getTangents();
+                if (isStructural) {
+                    md.indices = proto.getIndices();
+                    md.texCoords = proto.getUVs();
+                    md.colors = proto.getColors();
+                    md.subMeshes = proto.getSubMeshes();
+                }
+                md.localBounds = proto.getLocalBounds();
+                md.worldBounds = transformBounds(md.localBounds, md.transform);
+                if (meshIdx < m_instances.size()) {
+                    m_instances[meshIdx].worldBounds = md.worldBounds;
+                }
+            }
+            if (isStructural) {
+                anyGeometryChanged = true;
+            } else {
+                m_dirtyDynamicPrototypeIds.push_back(static_cast<uint32_t>(ts.prototypeId));
+                anyDynamicVertexChanged = true;
+            }
+        }
+    }
+
+    // 3c. Update time-sampled UsdGeomBasisCurves caches (baked_procedurals / animated hair & fur) in parallel
+    if (!m_impl->timeSampledCurves.empty()) {
+        const size_t curveCount = m_impl->timeSampledCurves.size();
+        struct CurveUpdateResult {
+            Mesh updatedProto;
+            bool changed = false;
+            bool topoChanged = false;
+        };
+        std::vector<CurveUpdateResult> results(curveCount);
+
+        auto processCurveAt = [&](size_t idx) {
+            const auto& tsc = m_impl->timeSampledCurves[idx];
+            if (tsc.prototypeId < 0 || static_cast<size_t>(tsc.prototypeId) >= m_prototypes.size()) {
+                return;
+            }
+            const pxr::UsdPrim geomPrim = rawStage->GetPrimAtPath(tsc.geomPrimPath);
+            if (!geomPrim.IsValid() || !geomPrim.IsA<pxr::UsdGeomBasisCurves>()) {
+                return;
+            }
+            const pxr::UsdGeomBasisCurves usdCurves(geomPrim);
+            const pxr::UsdPrim bindPrim = rawStage->GetPrimAtPath(tsc.bindingPrimPath);
+            const Mesh& proto = m_prototypes[static_cast<size_t>(tsc.prototypeId)];
+
+            Mesh updatedProto;
+            bool ok = false;
+            if (tsc.useRibbon) {
+                ok = MeshExtractor::extractBasisCurvesRibbon(
+                    usdCurves, updatedProto, tc, nullptr, bindPrim,
+                    tsc.subdivisionsPerSegment, tsc.strandStride, false,
+                    tsc.maxVertices, tsc.preferredUvPrimvar);
+            } else {
+                ok = MeshExtractor::extractBasisCurves(
+                    usdCurves, updatedProto, tc, nullptr, bindPrim,
+                    tsc.radialSegments, tsc.subdivisionsPerSegment, tsc.preferredUvPrimvar);
+            }
+            if (!ok) {
+                return;
+            }
+
+            updatedProto.setPrototypeId(proto.getPrototypeId());
+            updatedProto.setPrototypePath(proto.getPrototypePath());
+            updatedProto.setMaterialIndex(proto.getMaterialIndex());
+            updatedProto.setMaterialPath(proto.getMaterialPath());
+            updatedProto.setIsDynamicGeometry(proto.isDynamicGeometry());
+            for (auto& sm : updatedProto.getSubMeshesMutable()) {
+                sm.materialIndex = proto.getMaterialIndex();
+                sm.materialPath = proto.getMaterialPath();
+            }
+
+            const bool topoChanged = (updatedProto.getVertexCount() != proto.getVertexCount()) ||
+                                     (updatedProto.getIndexCount() != proto.getIndexCount());
+            bool changed = topoChanged;
+            if (!changed) {
+                const auto& oldV = proto.getVertices();
+                const auto& newV = updatedProto.getVertices();
+                for (size_t v = 0; v < newV.size(); ++v) {
+                    if (glm::length(newV[v] - oldV[v]) > 1e-6f) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (changed) {
+                results[idx].updatedProto = std::move(updatedProto);
+                results[idx].changed = true;
+                results[idx].topoChanged = topoChanged;
+            }
+        };
+
+        if (curveCount > 1u) {
+            pxr::WorkParallelForN(curveCount, [&](size_t begin, size_t end) {
+                for (size_t i = begin; i < end; ++i) {
+                    processCurveAt(i);
+                }
+            }, 1u);
+        } else {
+            processCurveAt(0);
+        }
+
+        for (size_t i = 0; i < curveCount; ++i) {
+            if (!results[i].changed) {
+                continue;
+            }
+            const auto& tsc = m_impl->timeSampledCurves[i];
+            Mesh& proto = m_prototypes[static_cast<size_t>(tsc.prototypeId)];
+            proto = std::move(results[i].updatedProto);
+            for (uint32_t meshIdx : tsc.meshIndices) {
+                if (meshIdx >= m_meshes.size()) {
+                    continue;
+                }
+                MeshData& md = m_meshes[meshIdx];
+                md.vertices = proto.getVertices();
+                md.indices = proto.getIndices();
+                md.normals = proto.getNormals();
+                md.tangents = proto.getTangents();
+                md.texCoords = proto.getUVs();
+                md.colors = proto.getColors();
+                md.subMeshes = proto.getSubMeshes();
+                md.localBounds = proto.getLocalBounds();
+                md.worldBounds = transformBounds(md.localBounds, md.transform);
+                if (meshIdx < m_instances.size()) {
+                    m_instances[meshIdx].worldBounds = md.worldBounds;
+                }
+            }
+            if (results[i].topoChanged || !proto.isDynamicGeometry()) {
+                anyGeometryChanged = true;
+            } else {
+                m_dirtyDynamicPrototypeIds.push_back(static_cast<uint32_t>(tsc.prototypeId));
+                anyDynamicVertexChanged = true;
+            }
+        }
+    }
+
     // 4. Update animated lights
     for (const auto& lb : m_impl->lightBindings) {
         if (lb.lightIndex >= m_lights.size()) {
@@ -2103,7 +3017,7 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
         }
     }
 
-    // 5. Update animated cameras
+    // 5. Update animated cameras (transforms AND time-sampled lens optics)
     for (const auto& cb : m_impl->cameraBindings) {
         if (cb.cameraIndex >= m_cameras.size()) {
             continue;
@@ -2116,6 +3030,33 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
         SceneCamera& cam = m_cameras[cb.cameraIndex];
         if (matricesDiffer(cam.transform, newWorldXf)) {
             applyCameraWorldTransform(cam, newWorldXf);
+            anyTransformChanged = true;
+        }
+
+        const pxr::UsdGeomCamera usdCam(prim);
+        const pxr::GfCamera gfCam = usdCam.GetCamera(tc);
+        const float newFocal = gfCam.GetFocalLength();
+        const float newHAp = gfCam.GetHorizontalAperture();
+        const float newVAp = gfCam.GetVerticalAperture();
+        const float newFovY = gfCam.GetFieldOfView(pxr::GfCamera::FOVVertical);
+        const float newFovX = gfCam.GetFieldOfView(pxr::GfCamera::FOVHorizontal);
+        const pxr::GfRange1f clipRange = gfCam.GetClippingRange();
+        const float mpu = static_cast<float>(m_impl->metersPerUnit);
+        const float newNear = clipRange.GetMin() * mpu;
+        const float newFar = clipRange.GetMax() * mpu;
+
+        if (std::abs(cam.focalLength - newFocal) > 1e-5f ||
+            std::abs(cam.horizontalAperture - newHAp) > 1e-5f ||
+            std::abs(cam.verticalAperture - newVAp) > 1e-5f ||
+            std::abs(cam.nearClip - newNear) > 1e-5f ||
+            std::abs(cam.farClip - newFar) > 1e-5f) {
+            cam.focalLength = newFocal;
+            cam.horizontalAperture = newHAp;
+            cam.verticalAperture = newVAp;
+            cam.fovYDegrees = newFovY;
+            cam.fovXDegrees = newFovX;
+            cam.nearClip = newNear;
+            cam.farClip = newFar;
             anyTransformChanged = true;
         }
     }
@@ -2139,16 +3080,30 @@ void Scene::updateAnimationAtTimeCode(double timeCode) {
         }
     }
 
-    if (anyTransformChanged || anyGeometryChanged) {
+    if (anyDynamicVertexChanged) {
+        ++m_dynamicVertexRevision;
+        if (m_prototypeVertexRevisions.size() < m_prototypes.size()) {
+            m_prototypeVertexRevisions.resize(m_prototypes.size(), 0u);
+        }
+        for (uint32_t pid : m_dirtyDynamicPrototypeIds) {
+            if (pid < m_prototypeVertexRevisions.size()) {
+                m_prototypeVertexRevisions[pid] = m_dynamicVertexRevision;
+            }
+        }
+    }
+
+    if (anyTransformChanged || anyDynamicVertexChanged || anyGeometryChanged) {
         recomputeSceneBounds();
-        if (anyTransformChanged) {
+        if (anyTransformChanged || anyDynamicVertexChanged) {
             ++m_transformRevision;
         }
         if (anyGeometryChanged) {
             ++m_geometryRevision;
         }
         ++m_revision;
+        return true;
     }
+    return false;
 }
 
 } // namespace usd_vk
