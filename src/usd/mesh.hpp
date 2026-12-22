@@ -66,11 +66,13 @@ public:
     const std::vector<glm::vec3>& getColors() const { return m_colors; }
     const std::vector<SubMesh>& getSubMeshes() const { return m_subMeshes; }
     const std::vector<uint32_t>& getOriginalPointIndices() const { return m_originalPointIndices; }
+    const std::vector<float>& getCurveHalfWidths() const { return m_curveHalfWidths; }
 
     std::vector<glm::vec3>& getVerticesMutable() { return m_vertices; }
     std::vector<glm::vec3>& getNormalsMutable() { return m_normals; }
     std::vector<glm::vec4>& getTangentsMutable() { return m_tangents; }
     std::vector<SubMesh>& getSubMeshesMutable() { return m_subMeshes; }
+    std::vector<float>& getCurveHalfWidthsMutable() { return m_curveHalfWidths; }
 
     void setVertices(const std::vector<glm::vec3>& v) { m_vertices = v; }
     void setVertices(std::vector<glm::vec3>&& v) { m_vertices = std::move(v); }
@@ -87,6 +89,8 @@ public:
     void setSubMeshes(const std::vector<SubMesh>& s) { m_subMeshes = s; }
     void setSubMeshes(std::vector<SubMesh>&& s) { m_subMeshes = std::move(s); }
     void setOriginalPointIndices(std::vector<uint32_t>&& map) { m_originalPointIndices = std::move(map); }
+    void setCurveHalfWidths(const std::vector<float>& w) { m_curveHalfWidths = w; }
+    void setCurveHalfWidths(std::vector<float>&& w) { m_curveHalfWidths = std::move(w); }
 
     // Metadata & instancing accessors
     const std::string& getName() const { return m_name; }
@@ -125,6 +129,12 @@ public:
     bool isDynamicGeometry() const { return m_isDynamicGeometry; }
     void setIsDynamicGeometry(bool value) { m_isDynamicGeometry = value; }
 
+    bool isBasisCurves() const { return m_isBasisCurves; }
+    void setIsBasisCurves(bool value) { m_isBasisCurves = value; }
+
+    /// Reset all geometry buffers (including m_curveHalfWidths), bounds, transforms, and metadata flags (including m_isBasisCurves).
+    void clear() { *this = Mesh{}; }
+
     // Transforms
     const glm::mat4& getTransform() const { return m_transform; }
     const glm::mat4& getWorldTransform() const { return m_transform; }
@@ -158,6 +168,7 @@ private:
     std::vector<glm::vec3> m_colors;
     std::vector<SubMesh> m_subMeshes;
     std::vector<uint32_t> m_originalPointIndices;
+    std::vector<float> m_curveHalfWidths;
 
     std::string m_name;
     std::string m_primPath;
@@ -180,6 +191,7 @@ private:
     bool m_isEmissive = false;
     bool m_isSkinned = false;
     bool m_isDynamicGeometry = false;
+    bool m_isBasisCurves = false;
 };
 
 } // namespace usd_vk

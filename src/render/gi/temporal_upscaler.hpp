@@ -40,6 +40,8 @@ struct UpscalerConfig {
  *  - `inputColorHDR`: render-resolution linear HDR image view in `eShaderReadOnlyOptimal`
  *  - `depthView`: render-resolution hardware depth (`D32_SFLOAT` / `R32_SFLOAT`, `[0,1]`) in `eShaderReadOnlyOptimal`
  *  - `motionVectorsView`: render-resolution screen UV velocity (`currUV - prevUV` in `.xy`) in `eShaderReadOnlyOptimal`
+ *  - `emissiveMatIdView` (optional): render-resolution `R32G32B32A32_SFLOAT` G-Buffer view in `eShaderReadOnlyOptimal`
+ *    whose `.a` packs `CURVE_MATID_BIT (0x00800000u)` for exact sub-pixel curve stabilization without blurring text.
  *
  * Output contract:
  *  - `getOutputImage()` / `getOutputImageView()` is a display-resolution `R16G16B16A16_SFLOAT`
@@ -103,7 +105,8 @@ public:
                        vk::ImageView depthView,
                        vk::ImageView motionVectorsView,
                        uint32_t frameIndex,
-                       float sharpness = 0.25f);
+                       float sharpness = 0.25f,
+                       vk::ImageView emissiveMatIdView = vk::ImageView());
 
     vk::Image getOutputImage() const { return m_lastOutputImage; }
     vk::ImageView getOutputImageView() const { return m_lastOutputView; }

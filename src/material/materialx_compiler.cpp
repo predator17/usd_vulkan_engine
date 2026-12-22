@@ -566,6 +566,7 @@ struct GpuInstanceData {
     mat4  model;
     mat4  prevModel;
     uvec4 meta;
+    uvec4 prevVertMeta;
 };
 
 struct GpuSubMeshRef {
@@ -816,6 +817,7 @@ struct GpuInstanceData {
     mat4  model;
     mat4  prevModel;
     uvec4 meta;
+    uvec4 prevVertMeta;
 };
 
 struct GpuUdimTableEntry {

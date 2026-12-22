@@ -30,13 +30,16 @@ struct GpuPrototypeMesh {
     VulkanBuffer         indexBuffer;  // Unused for unified static/dynamic index storage (kept for compatibility)
     vk::DeviceAddress    vertexBDA          = 0;
     vk::DeviceAddress    indexBDA           = 0;
+    vk::DeviceAddress    prevPosBDA         = 0; // BDA of previous-frame vec4(pos, halfWidth) slice (0 if static/no BDA)
     uint32_t             vertexCount        = 0;
     uint32_t             indexCount         = 0;
     uint32_t             mergedVertexOffset = 0;
     uint32_t             mergedIndexOffset  = 0;
+    uint32_t             prevPosSliceOffset = 0; // Element offset (in vec4) inside m_prevDynamicPosBuffer
     std::vector<SubMesh> subMeshes;
     bool                 isDynamic          = false; // True for GPU-skinned prototypes (dedicated VB)
     bool                 isDynamicGeocache  = false; // True for constant-topology animated geocaches (in-place merged VB + BLAS refit)
+    bool                 hasDynamicMotion   = false; // True ONLY on the frame immediately after this prototype's vertices updated in-place
     bool                 valid              = false;
 };
 
@@ -231,9 +234,13 @@ private:
 
     VulkanBuffer m_mergedVertexBuffer;
     VulkanBuffer m_mergedIndexBuffer;
+    VulkanBuffer m_prevDynamicPosBuffer; // Compact device-local BDA buffer of vec4(prevLocalPos, prevSignedHalfWidth) for dynamic geocaches/curves
     VulkanBuffer m_dynamicVertexStagingBuffer;
-    uint32_t     m_mergedVertexCount = 0;
-    uint32_t     m_mergedIndexCount  = 0;
+    std::vector<glm::vec4> m_prevDynamicPosCpu; // CPU mirror of current-frame vec4(pos, halfWidth) for dynamic geocaches/curves
+    uint32_t     m_mergedVertexCount   = 0;
+    uint32_t     m_mergedIndexCount    = 0;
+    uint32_t     m_prevDynamicPosCount = 0;
+    bool         m_hasDynamicMotion    = false; // True when >=1 dynamic prototype emitted non-zero prevVertMeta.xy on previous syncScene()
     std::vector<uint8_t> m_materialNonOpaque;
 
     VulkanBuffer m_materialBuffer;

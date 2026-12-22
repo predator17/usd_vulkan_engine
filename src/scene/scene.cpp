@@ -823,6 +823,7 @@ MeshData buildMeshDataFromPrototype(const Mesh& proto,
     md.isPointInstance = isPointInstance;
     md.isSkinned = isSkinned;
     md.isDynamicGeometry = proto.isDynamicGeometry();
+    md.isBasisCurves = proto.isBasisCurves();
 
     md.localBounds = proto.getLocalBounds();
     md.worldBounds = transformBounds(md.localBounds, md.transform);
@@ -1995,6 +1996,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         inst.isEmissive = md.isEmissive;
         inst.isSkinned = isSkinned;
         inst.isDynamicGeometry = md.isDynamicGeometry;
+        inst.isBasisCurves = md.isBasisCurves;
 
         m_meshes.push_back(std::move(md));
         m_instances.push_back(std::move(inst));
@@ -3609,6 +3611,7 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             updatedProto.setMaterialIndex(proto.getMaterialIndex());
             updatedProto.setMaterialPath(proto.getMaterialPath());
             updatedProto.setIsDynamicGeometry(proto.isDynamicGeometry());
+            updatedProto.setIsBasisCurves(true);
             for (auto& sm : updatedProto.getSubMeshesMutable()) {
                 sm.materialIndex = proto.getMaterialIndex();
                 sm.materialPath = proto.getMaterialPath();
@@ -3624,6 +3627,20 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     if (glm::length(newV[v] - oldV[v]) > 1e-6f) {
                         changed = true;
                         break;
+                    }
+                }
+                if (!changed) {
+                    const auto& oldW = proto.getCurveHalfWidths();
+                    const auto& newW = updatedProto.getCurveHalfWidths();
+                    if (oldW.size() != newW.size()) {
+                        changed = true;
+                    } else {
+                        for (size_t v = 0; v < newW.size(); ++v) {
+                            if (std::abs(newW[v] - oldW[v]) > 1e-6f) {
+                                changed = true;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -3666,8 +3683,10 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     md.subMeshes, proto.getSubMeshes(), md.materialIndex, md.materialPath);
                 md.localBounds = proto.getLocalBounds();
                 md.worldBounds = transformBounds(md.localBounds, md.transform);
+                md.isBasisCurves = proto.isBasisCurves();
                 if (meshIdx < m_instances.size()) {
                     m_instances[meshIdx].worldBounds = md.worldBounds;
+                    m_instances[meshIdx].isBasisCurves = md.isBasisCurves;
                 }
             }
             if (results[i].topoChanged || !proto.isDynamicGeometry()) {

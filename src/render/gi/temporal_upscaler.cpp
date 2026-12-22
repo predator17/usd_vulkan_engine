@@ -37,6 +37,7 @@ static_assert(sizeof(RcasPushConstants) == 16);
 
 constexpr uint32_t kUpscaleFlagResetHistory   = 1u << 0;
 constexpr uint32_t kUpscaleFlagBypassTemporal = 1u << 1;
+constexpr uint32_t kUpscaleFlagHasCurveMask   = 1u << 2;
 
 float haltonSequence(uint32_t index, uint32_t base) {
     float f = 1.0f;
@@ -379,12 +380,14 @@ bool TemporalUpscaler::createDescriptors() {
     //   2: motionVectors (sampler2D)
     //   3: historyColor (sampler2D)
     //   4: outputColor (storage image rgba16f)
-    const std::array<vk::DescriptorSetLayoutBinding, 5> upscaleBindings = {{
+    //   5: emissiveMatId (sampler2D, nearest — carries bit 23 curve mask in .a)
+    const std::array<vk::DescriptorSetLayoutBinding, 6> upscaleBindings = {{
         {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
         {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
         {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
         {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
         {4, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+        {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
     }};
     vk::DescriptorSetLayoutCreateInfo upscaleLayoutInfo{};
     upscaleLayoutInfo.setBindingCount(static_cast<uint32_t>(upscaleBindings.size()));
@@ -408,7 +411,7 @@ bool TemporalUpscaler::createDescriptors() {
     }
 
     const std::array<vk::DescriptorPoolSize, 2> poolSizes = {{
-        {vk::DescriptorType::eCombinedImageSampler, kDescriptorRingSize * 4u + 4u},
+        {vk::DescriptorType::eCombinedImageSampler, kDescriptorRingSize * 5u + 4u},
         {vk::DescriptorType::eStorageImage,         kDescriptorRingSize + 4u},
     }};
     vk::DescriptorPoolCreateInfo poolInfo{};
@@ -670,7 +673,8 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
                                      vk::ImageView depthView,
                                      vk::ImageView motionVectorsView,
                                      uint32_t frameIndex,
-                                     float sharpness)
+                                     float sharpness,
+                                     vk::ImageView emissiveMatIdView)
 {
     if (!m_initialized || !cmd || !inputColorHDR || !depthView || !motionVectorsView) {
         return;
@@ -680,22 +684,26 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
     const uint32_t currIdx = 1u - m_historyParity;
     const uint32_t ringIdx = (m_dispatchSerial++) % kDescriptorRingSize;
 
+    const bool hasCurveMask = static_cast<bool>(emissiveMatIdView);
+    const vk::ImageView curveMaskView = hasCurveMask ? emissiveMatIdView : motionVectorsView;
+
     // Update current ring descriptor set with caller's input views + ping-pong history views
-    const std::array<vk::DescriptorImageInfo, 5> imgInfos = {{
-        {m_linearSampler,  inputColorHDR,         vk::ImageLayout::eShaderReadOnlyOptimal},
-        {m_nearestSampler, depthView,             vk::ImageLayout::eShaderReadOnlyOptimal},
-        {m_nearestSampler, motionVectorsView,     vk::ImageLayout::eShaderReadOnlyOptimal},
+    const std::array<vk::DescriptorImageInfo, 6> imgInfos = {{
+        {m_linearSampler,  inputColorHDR,           vk::ImageLayout::eShaderReadOnlyOptimal},
+        {m_nearestSampler, depthView,               vk::ImageLayout::eShaderReadOnlyOptimal},
+        {m_nearestSampler, motionVectorsView,       vk::ImageLayout::eShaderReadOnlyOptimal},
         {m_linearSampler,  m_history[prevIdx].view, vk::ImageLayout::eShaderReadOnlyOptimal},
         {vk::Sampler(),    m_history[currIdx].view, vk::ImageLayout::eGeneral},
+        {m_nearestSampler, curveMaskView,           vk::ImageLayout::eShaderReadOnlyOptimal},
     }};
 
-    std::array<vk::WriteDescriptorSet, 5> writes{};
-    for (uint32_t b = 0; b < 5u; ++b) {
+    std::array<vk::WriteDescriptorSet, 6> writes{};
+    for (uint32_t b = 0; b < 6u; ++b) {
         writes[b].setDstSet(m_upscaleSets[ringIdx]);
         writes[b].setDstBinding(b);
         writes[b].setDescriptorCount(1);
-        writes[b].setDescriptorType(b < 4u ? vk::DescriptorType::eCombinedImageSampler
-                                           : vk::DescriptorType::eStorageImage);
+        writes[b].setDescriptorType(b == 4u ? vk::DescriptorType::eStorageImage
+                                            : vk::DescriptorType::eCombinedImageSampler);
         writes[b].setPImageInfo(&imgInfos[b]);
     }
     m_device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
@@ -716,6 +724,9 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
     }
     if (m_activeBackend == UpscalerBackend::None) {
         flags |= kUpscaleFlagBypassTemporal;
+    }
+    if (hasCurveMask) {
+        flags |= kUpscaleFlagHasCurveMask;
     }
 
     const UpscalePushConstants upPush{

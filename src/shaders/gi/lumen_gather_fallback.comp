@@ -55,7 +55,13 @@ bool traceScreenSpaceFallback(vec3 worldOrigin, vec3 rayDir, out vec3 outRadianc
         }
         vec2 hizDepth = textureLod(hizPyramid, uv, 1.0).rg;
         if (ndc.z >= hizDepth.x && ndc.z <= hizDepth.y + 0.005) {
-            vec4 gWp = textureLod(gWorldPosDepth, uv, 0.0);
+            ivec2 hitPx = clamp(ivec2(floor(uv * ubo.viewportParams.xy)),
+                                ivec2(0),
+                                ivec2(ubo.viewportParams.xy) - ivec2(1));
+            if (unpackIsCurvePixel(texelFetch(gEmissiveMatId, hitPx, 0).a)) {
+                return false;
+            }
+            vec4 gWp = texelFetch(gWorldPosDepth, hitPx, 0);
             if (gWp.w > 0.0 && length(gWp.xyz - sampleP) < 0.12) {
                 vec4 prevClip = ubo.prevViewProj * vec4(gWp.xyz, 1.0);
                 if (prevClip.w <= 1e-4) {
@@ -104,7 +110,8 @@ void main() {
     vec4 emMat  = texelFetch(gEmissiveMatId, px, 0);
     vec4 motGeo = texelFetch(gMotionGeoNorm, px, 0);
 
-    uint matIdRaw = floatBitsToUint(emMat.a);
+    uint matIdRaw = unpackMatIdRaw(emMat.a);
+    bool isCurve  = unpackIsCurvePixel(emMat.a);
     uint matCount = max(ubo.counts.y, 1u);
     uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
 
@@ -149,16 +156,25 @@ void main() {
     }
 
     // Analytical OpenPBR direct lighting (unshadowed in non-RT fallback); crisp emissive added in lumen_atrous.comp
-    vec3 directEmissive = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, rng));
+    vec3 directEmissive = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, isCurve, rng));
 
     // Screen-Space SSGI diffuse bounce + analytical hemisphere/Dome sky fallback
     vec3 ssgiIrrad = vec3(0.0);
-    vec3 rayOrig = P + geoN * max(ubo.giParams0.w, 1e-5);
+    float bias = max(ubo.giParams0.w, 1e-5);
+    vec3 rayOrig;
+    if (isCurve) {
+        float curveBias = min(bias * 0.25, 0.0008);
+        vec3 offSum = geoN + V * 0.5;
+        vec3 offDir = (length(offSum) > 1e-5) ? normalize(offSum) : V;
+        rayOrig = P + offDir * curveBias;
+    } else {
+        rayOrig = P + geoN * bias;
+    }
     const int kRays = 2;
     for (int r = 0; r < kRays; ++r) {
         vec3 L = sampleCosineHemisphere(nextFloat2(rng), N);
         vec3 rad = vec3(0.0);
-        if (!traceScreenSpaceFallback(rayOrig, L, rad)) {
+        if (isCurve || !traceScreenSpaceFallback(rayOrig, L, rad)) {
             rad = evalEnvironmentRadiance(L);
             if (length(rad) < 1e-4) {
                 rad = vec3(0.04, 0.042, 0.045) * (0.5 + 0.5 * L.y);
@@ -169,8 +185,9 @@ void main() {
     ssgiIrrad = (ssgiIrrad / float(kRays)) * OPENPBR_PI;
 
     // Screen-Space SSR + analytical Fresnel/Coat/Thin-Film/Fuzz environment IBL
-    float NdotV      = max(dot(N, V), 1e-4);
+    float NdotV      = max(dot(N, V), isCurve ? 0.12 : 1e-4);
     float metalness  = localMetal;
+    float specRough  = clamp(mat.specularColorRoughness.a, 0.02, 1.0);
     float specWeight = clamp(mat.baseRoughMetalSpecWeightIor.z, 0.0, 1.0);
     float specIor    = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
     float coatWeight = clamp(mat.coatColorWeight.a, 0.0, 1.0);
@@ -183,7 +200,9 @@ void main() {
 
     vec3 R = reflect(-V, N);
     vec3 reflRad = vec3(0.0);
-    if (!traceScreenSpaceFallback(rayOrig, R, reflRad)) {
+    if (isCurve && specRough >= 0.70 && metalness < 0.1) {
+        reflRad = ssgiIrrad * OPENPBR_INV_PI;
+    } else if (isCurve || !traceScreenSpaceFallback(rayOrig, R, reflRad)) {
         reflRad = evalEnvironmentRadiance(R);
         if (length(reflRad) < 1e-4) {
             reflRad = vec3(0.06, 0.065, 0.075);

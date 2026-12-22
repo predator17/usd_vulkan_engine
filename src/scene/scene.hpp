@@ -107,6 +107,7 @@ struct SceneInstance {
     bool isEmissive = false;
     bool isSkinned = false;
     bool isDynamicGeometry = false;
+    bool isBasisCurves = false;
     bool visible = true;
     uint8_t shadowExcludeGroupMask = 0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
 };
@@ -230,6 +231,7 @@ struct MeshData {
     bool isEmissive = false;
     bool isSkinned = false;
     bool isDynamicGeometry = false;
+    bool isBasisCurves = false;
     bool visible = true;
     uint8_t shadowExcludeGroupMask = 0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
 

@@ -67,8 +67,9 @@ void main() {
     vec4 histSpec   = vec4(0.0);
     bool validHistory = false;
 
-    uint currMatId = floatBitsToUint(emMat.a);
-    vec3 currGeoN  = octDecodeNormal(motGeo.zw);
+    uint currMatRaw = unpackMatIdRaw(emMat.a);
+    bool isCurve    = unpackIsCurvePixel(emMat.a);
+    vec3 currGeoN   = octDecodeNormal(motGeo.zw);
 
     if (inBounds) {
         // 2x2 bilateral disocclusion-checked bilinear tap (eliminates silhouette sky bleed AND
@@ -92,6 +93,9 @@ void main() {
         vec4 accSpec = vec4(0.0);
         float wSum   = 0.0;
 
+        float maxRelDepth = isCurve ? 0.12 : 0.06;
+        float minNormDot  = isCurve ? 0.35 : 0.85;
+
         for (int t = 0; t < 4; ++t) {
             ivec2 tp = clamp(p00 + offsets[t], ivec2(0), res - ivec2(1));
             vec4 prevGeo = texelFetch(prevHistoryGeo, tp, 0);
@@ -99,16 +103,17 @@ void main() {
             if (prevDepth <= 0.0) {
                 continue;
             }
-            uint prevMatId = floatBitsToUint(prevGeo.w);
-            if (prevMatId != currMatId) {
+            uint prevMatRaw  = unpackMatIdRaw(prevGeo.w);
+            bool prevIsCurve = unpackIsCurvePixel(prevGeo.w);
+            if ((prevIsCurve != isCurve) || (prevMatRaw != currMatRaw)) {
                 continue;
             }
             float relDepthDiff = abs(wpDepth.w - prevDepth) / max(wpDepth.w, 0.05);
-            if (relDepthDiff > 0.06) {
+            if (relDepthDiff > maxRelDepth) {
                 continue;
             }
             vec3 prevGeoN = octDecodeNormal(prevGeo.xy);
-            if (dot(currGeoN, prevGeoN) < 0.85) {
+            if (dot(currGeoN, prevGeoN) < minNormDot) {
                 continue;
             }
             vec4 sDiff = texelFetch(prevAccumDiff, tp, 0);
@@ -125,7 +130,52 @@ void main() {
             wSum    += w;
         }
 
-        if (wSum > 1e-3) {
+        // For sub-pixel curve strands, run a 4-tap 1-px cross fallback around the reprojected
+        // pixel before resetting historyLen=1 (recovers history across Halton jitter flips
+        // while keeping strict material/curve-class/depth boundaries).
+        if (isCurve && (wSum < 1e-4)) {
+            ivec2 prevCenter = clamp(ivec2(floor(prevUV * ubo.viewportParams.xy)), ivec2(0), res - ivec2(1));
+            ivec2 crossOffsets[4] = ivec2[4](
+                ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1)
+            );
+            for (int c = 0; c < 4; ++c) {
+                ivec2 tp = clamp(prevCenter + crossOffsets[c], ivec2(0), res - ivec2(1));
+                vec4 prevGeo = texelFetch(prevHistoryGeo, tp, 0);
+                float prevDepth = prevGeo.z;
+                if (prevDepth <= 0.0) {
+                    continue;
+                }
+                uint prevMatRaw  = unpackMatIdRaw(prevGeo.w);
+                bool prevIsCurve = unpackIsCurvePixel(prevGeo.w);
+                if (!prevIsCurve || (prevMatRaw != currMatRaw)) {
+                    continue;
+                }
+                float relDepthDiff = abs(wpDepth.w - prevDepth) / max(wpDepth.w, 0.05);
+                if (relDepthDiff > 0.12) {
+                    continue;
+                }
+                vec3 prevGeoN = octDecodeNormal(prevGeo.xy);
+                float ndot = dot(currGeoN, prevGeoN);
+                if (ndot < 0.30) {
+                    continue;
+                }
+                vec4 sDiff = texelFetch(prevAccumDiff, tp, 0);
+                if (sDiff.a < 0.5) {
+                    continue;
+                }
+                vec4 sDir  = texelFetch(prevAccumDirect, tp, 0);
+                vec4 sSpec = texelFetch(prevAccumSpec, tp, 0);
+
+                float w = max(ndot, 0.1) * exp(-relDepthDiff * 8.0);
+                accDir  += vec4(sanitizeColor(sDir.rgb),  sDir.a)  * w;
+                accDiff += vec4(sanitizeColor(sDiff.rgb), sDiff.a) * w;
+                accSpec += vec4(sanitizeColor(sSpec.rgb), sSpec.a) * w;
+                wSum    += w;
+            }
+        }
+
+        float minValidW = isCurve ? 5e-5 : 1e-3;
+        if (wSum > minValidW) {
             float invW = 1.0 / wSum;
             histDirect   = accDir  * invW;
             histDiff     = accDiff * invW;
@@ -148,6 +198,15 @@ void main() {
     float nDiffCount = 0.0;
     float nSpecCount = 0.0;
 
+    float motionPx      = length(motGeo.xy * ubo.viewportParams.xy);
+    float staticWeight  = 1.0 - smoothstep(0.15, 0.75, motionPx);
+    // On static/slow non-curve surfaces (e.g. glossy workbench reflecting stochastic fur),
+    // sample the full 5x5 neighborhood for specular stats so 1-spp lobe dropout never chops
+    // converged 64-frame reflection history; fall back to 3x3 during motion for zero lag.
+    bool  wideSpecStats = (!isCurve && (staticWeight > 0.5));
+
+    float minStatNormDot = isCurve ? 0.30 : 0.85;
+
     for (int dy = -2; dy <= 2; ++dy) {
         for (int dx = -2; dx <= 2; ++dx) {
             ivec2 sp = clamp(px + ivec2(dx, dy), ivec2(0), res - ivec2(1));
@@ -155,12 +214,20 @@ void main() {
             if (sWp.w <= 0.0) {
                 continue;
             }
-            uint sMat = floatBitsToUint(texelFetch(gEmissiveMatId, sp, 0).a);
-            if (sMat != currMatId) {
+            float sEmMatA = texelFetch(gEmissiveMatId, sp, 0).a;
+            uint sMatRaw  = unpackMatIdRaw(sEmMatA);
+            bool sIsCurve = unpackIsCurvePixel(sEmMatA);
+            if ((sIsCurve != isCurve) || (sMatRaw != currMatRaw)) {
                 continue;
             }
+            if (isCurve) {
+                float relDepthDiff = abs(wpDepth.w - sWp.w) / max(wpDepth.w, 0.05);
+                if (relDepthDiff > 0.10) {
+                    continue;
+                }
+            }
             vec3 sGeoN = octDecodeNormal(texelFetch(gMotionGeoNorm, sp, 0).zw);
-            if (dot(currGeoN, sGeoN) < 0.85) {
+            if (dot(currGeoN, sGeoN) < minStatNormDot) {
                 continue;
             }
             vec3 dirS = sanitizeColor(texelFetch(rawDirect, sp, 0).rgb);
@@ -170,7 +237,7 @@ void main() {
             m1Diff += dS; m2Diff += dS * dS;
             nDiffCount += 1.0;
 
-            if (abs(dx) <= 1 && abs(dy) <= 1) {
+            if (wideSpecStats || (abs(dx) <= 1 && abs(dy) <= 1)) {
                 vec3 sS = sanitizeColor(texelFetch(rawIndirectSpec, sp, 0).rgb);
                 m1Spec += sS; m2Spec += sS * sS;
                 nSpecCount += 1.0;
@@ -187,14 +254,27 @@ void main() {
     vec3 sigmaDiff = sqrt(max(m2Diff - m1Diff * m1Diff, vec3(0.0)));
     vec3 sigmaSpec = sqrt(max(m2Spec - m1Spec * m1Spec, vec3(0.0)));
 
+    // Global RC-1b fix: when valid 5x5/3x3 support is sparse (< 4 samples), sample std-dev
+    // collapses toward 0 (at N=1, sigma == 0), which would crush 64-frame converged history
+    // straight onto 1-frame raw Monte Carlo noise. Smoothly apply a relative floor when sparse.
+    // On static converged non-curve glossy reflections, also apply a gentle relative variance floor
+    // so occasional 1-spp GGX lobe miss frames do not chop converged reflection history.
+    float sparseDiff = 1.0 - smoothstep(1.0, 4.0, nDiffCount);
+    float sparseSpec = 1.0 - smoothstep(1.0, 4.0, nSpecCount);
+    float convergedStaticSpec = isCurve ? 0.0 : (staticWeight * smoothstep(2.0, 8.0, histSpec.a));
+    vec3 sigmaDirEff  = max(sigmaDir,  max(m1Dir,  histDirect.rgb) * (0.50 * sparseDiff));
+    vec3 sigmaDiffEff = max(sigmaDiff, max(m1Diff, histDiff.rgb)   * (0.50 * sparseDiff));
+    vec3 sigmaSpecEff = max(sigmaSpec, max(m1Spec, histSpec.rgb)   * max(0.50 * sparseSpec, 0.28 * convergedStaticSpec));
+
     // Conservative variance-aware history clamping preserves smooth converged static scenes
     // while pulling stale lighting cleanly during genuine dynamic light motion (no panic resets!)
-    vec3 clampedHistDir  = clamp(histDirect.rgb, max(m1Dir  - sigmaDir  * 5.0, vec3(0.0)), m1Dir  + sigmaDir  * 5.0 + vec3(0.10));
-    vec3 clampedHistDiff = clamp(histDiff.rgb,   max(m1Diff - sigmaDiff * 5.5, vec3(0.0)), m1Diff + sigmaDiff * 5.5 + vec3(0.12));
-    vec3 clampedHistSpec = clamp(histSpec.rgb,   max(m1Spec - sigmaSpec * 5.5, vec3(0.0)), m1Spec + sigmaSpec * 5.5 + vec3(0.18));
+    float specClampGamma = mix(5.5, 6.5, convergedStaticSpec);
+    vec3 clampedHistDir  = clamp(histDirect.rgb, max(m1Dir  - sigmaDirEff  * 5.0, vec3(0.0)), m1Dir  + sigmaDirEff  * 5.0 + vec3(0.10));
+    vec3 clampedHistDiff = clamp(histDiff.rgb,   max(m1Diff - sigmaDiffEff * 5.5, vec3(0.0)), m1Diff + sigmaDiffEff * 5.5 + vec3(0.12));
+    vec3 clampedHistSpec = clamp(histSpec.rgb,   max(m1Spec - sigmaSpecEff * specClampGamma, vec3(0.0)), m1Spec + sigmaSpecEff * specClampGamma + vec3(0.18));
 
     float historyLen = min(histDiff.a + 1.0, 64.0);
-    float minAlpha   = clamp(ubo.giParams0.z, 0.025, 0.5);
+    float minAlpha   = clamp(ubo.giParams0.z, 0.02, 0.5);
     float alphaDir   = max(1.0 / historyLen, minAlpha);
     float alphaDiff  = max(1.0 / historyLen, minAlpha);
     float alphaSpec  = max(1.0 / historyLen, minAlpha);

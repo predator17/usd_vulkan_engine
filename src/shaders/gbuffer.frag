@@ -15,6 +15,7 @@ layout(location = 5) in vec4 inCurrClip;
 layout(location = 6) in vec4 inPrevClip;
 layout(location = 7) in flat uint inMaterialId;
 layout(location = 8) in flat float inDetSign;
+layout(location = 9) in flat uint inIsCurve;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     GpuFrameUniforms ubo;
@@ -28,7 +29,7 @@ layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer {
 layout(location = 0) out vec4 outWorldPosDepth; // xyz = worldPos, w = linearViewDepth (>0)
 layout(location = 1) out vec4 outNormalRough;   // xyz = shadingNormal, w = roughness
 layout(location = 2) out vec4 outAlbedoMetal;   // rgb = baseColor (linear), a = metalness
-layout(location = 3) out vec4 outEmissiveMatId; // rgb = linear scene emission, a = uintBitsToFloat(matId + 1)
+layout(location = 3) out vec4 outEmissiveMatId; // rgb = linear scene emission, a = packMatIdCurve(matId + 1, isCurve)
 layout(location = 4) out vec4 outMotionGeoNorm; // xy = motionUV (curr - prev), zw = octEncode(geoNormal)
 
 void main() {
@@ -45,27 +46,57 @@ void main() {
     uint matIdx   = min(inMaterialId, matCount - 1u);
     GpuOpenPBRMaterial mat = materials[matIdx];
 
-    // Geometric normal: flip for true backfaces (accounting for mirrored/negative-det instance transforms
-    // where screen-space winding reverses even though normalMat already points outward)
-    float nLen = length(inWorldNormal);
-    vec3 geoN = (nLen > 1e-6) ? (inWorldNormal / nLen) : vec3(0.0, 1.0, 0.0);
-    bool isFront = (inDetSign >= 0.0) ? gl_FrontFacing : !gl_FrontFacing;
-    if (!isFront) {
-        geoN = -geoN;
-    }
+    bool isCurve       = (inIsCurve != 0u);
+    bool isRibbonCurve = ((inIsCurve & 2u) != 0u);
 
-    vec3 orthoT = inWorldTangent.xyz - geoN * dot(geoN, inWorldTangent.xyz);
-    float orthoLen = length(orthoT);
+    vec3 toCamV = ubo.cameraPosTime.xyz - inWorldPos;
+    float toCamVLen = length(toCamV);
+    vec3 V = (toCamVLen > 1e-6) ? (toCamV / toCamVLen) : vec3(0.0, 0.0, 1.0);
+
+    vec3 geoN;
     vec3 T;
     vec3 B;
-    if (orthoLen > 1e-5) {
-        T = orthoT / orthoLen;
-        float handedness = ((inWorldTangent.w >= 0.0) ? 1.0 : -1.0) * inDetSign;
-        B = normalize(cross(geoN, T) * handedness);
+    vec3 N;
+
+    if (isRibbonCurve) {
+        // Physically faithful Kajiya-Kay cylindrical normal facing camera:
+        // coherent across parallel neighboring strands, zero gl_FrontFacing / dot(N,V) flipping!
+        float tLen = length(inWorldTangent.xyz);
+        vec3 curveT = (tLen > 1e-5) ? (inWorldTangent.xyz / tLen) : vec3(0.0, 1.0, 0.0);
+        vec3 cyl = V - curveT * dot(V, curveT);
+        float cLen = length(cyl);
+        vec3 nCyl = (cLen > 1e-5) ? (cyl / cLen) : V;
+        geoN = nCyl;
+        N    = nCyl;
+        T    = curveT;
+        vec3 rawB = cross(geoN, T);
+        float bLen = length(rawB);
+        if (bLen > 1e-5) {
+            B = rawB / bLen;
+        } else {
+            openpbrBuildONB(geoN, T, B);
+        }
     } else {
-        openpbrBuildONB(geoN, T, B);
+        // Geometric normal: flip for true backfaces (accounting for mirrored/negative-det instance transforms
+        // where screen-space winding reverses even though normalMat already points outward)
+        float nLen = length(inWorldNormal);
+        geoN = (nLen > 1e-6) ? (inWorldNormal / nLen) : vec3(0.0, 1.0, 0.0);
+        bool isFront = (inDetSign >= 0.0) ? gl_FrontFacing : !gl_FrontFacing;
+        if (!isFront) {
+            geoN = -geoN;
+        }
+
+        vec3 orthoT = inWorldTangent.xyz - geoN * dot(geoN, inWorldTangent.xyz);
+        float orthoLen = length(orthoT);
+        if (orthoLen > 1e-5) {
+            T = orthoT / orthoLen;
+            float handedness = ((inWorldTangent.w >= 0.0) ? 1.0 : -1.0) * inDetSign;
+            B = normalize(cross(geoN, T) * handedness);
+        } else {
+            openpbrBuildONB(geoN, T, B);
+        }
+        N = geoN;
     }
-    vec3 N = geoN;
 
     // Classify dielectric glass vs backlit translucent skylight vs binary alpha-cutout (P0-3 / P0-4 / #192)
     bool isBacklit = (mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
@@ -91,9 +122,9 @@ void main() {
         }
     }
 
-    // Normal mapping
+    // Normal mapping (skip on billboarded ribbon curves so Kajiya-Kay cylindrical N_cyl stays pure!)
     vec4 normalSample;
-    if (trySampleSceneTextureGrad(mat.texIndices0.w, inUV, uvDdx, uvDdy, normalSample)) {
+    if (!isRibbonCurve && trySampleSceneTextureGrad(mat.texIndices0.w, inUV, uvDdx, uvDdy, normalSample)) {
         vec3 tsN = normalSample.xyz * 2.0 - 1.0;
         float nScale = max(mat.geometryParams.x, 0.0);
         tsN.xy *= nScale;
@@ -162,8 +193,20 @@ void main() {
         }
     }
 
+    // General-purpose Kaplanyan/Toksvig geometric specular anti-aliasing for non-curve meshes:
+    // eliminates micro-normal specular aliasing on ribbed knitwear & fine bevels with zero effect
+    // on flat walls, mirrors, or clear glass (computed unconditionally for clean quad derivatives).
+    vec3 dNdx = dFdx(N);
+    vec3 dNdy = dFdy(N);
+    if (!isCurve && !(isGlass && packedMetalOrTrans < -0.1)) {
+        float nVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
+        if (!isnan(nVar) && !isinf(nVar)) {
+            float aaRough2 = min(2.0 * nVar, 0.18);
+            roughness = sqrt(clamp(roughness * roughness + aaRough2, 0.0004, 1.0));
+        }
+    }
+
     // Linear HDR emission in scene radiance units (nits * 0.01)
-    vec3 V = normalize(ubo.cameraPosTime.xyz - inWorldPos);
     GpuOpenPBRMaterial evalMat = mat;
     if (hasSceneTexture(mat.texIndices1.x)) {
         evalMat.emissionColorLuminance.rgb *=
@@ -189,6 +232,6 @@ void main() {
     outWorldPosDepth = vec4(inWorldPos, linearDepth);
     outNormalRough   = vec4(N, roughness);
     outAlbedoMetal   = vec4(sanitizeColor(baseColor), packedMetalOrTrans);
-    outEmissiveMatId = vec4(emissive, uintBitsToFloat(matIdx + 1u));
+    outEmissiveMatId = vec4(emissive, packMatIdCurve(matIdx + 1u, isCurve));
     outMotionGeoNorm = vec4(motion, octEncodeNormal(geoN));
 }

@@ -145,12 +145,14 @@ void main() {
         vec4 emMat  = texelFetch(gEmissiveMatId, px, 0);
         vec4 motGeo = texelFetch(gMotionGeoNorm, px, 0);
 
-        uint matIdRaw = floatBitsToUint(emMat.a);
+        uint matIdRaw = unpackMatIdRaw(emMat.a);
+        bool isCurve  = unpackIsCurvePixel(emMat.a);
         if (matIdRaw == 0u) {
             return;
         }
-        // P0-2: Never seed transparent dielectric glass (albMet.a < 0) as opaque diffuse GI cards!
-        if (albMet.a < 0.0) {
+        // P0-2 / Wave-2: Never seed transparent dielectric glass (albMet.a < 0) or sub-mm BasisCurves
+        // into 5cm world-space Surface Cache voxels (prevents fur/sweater voxel race & aliasing!)
+        if (albMet.a < 0.0 || isCurve) {
             return;
         }
         uint matIdx  = matIdRaw - 1u;
@@ -171,7 +173,7 @@ void main() {
             vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
             HitSurface hit;
             if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, domeExMask, hit)) {
-                if (hit.transWeight < 0.15 && !hit.isBacklit) {
+                if (hit.transWeight < 0.15 && !hit.isBacklit && !hit.isCurve) {
                     vec3 hitDiffAlb = hit.albedo * (1.0 - clamp(hit.metalness, 0.0, 1.0));
                     registerSurfaceCell(hit.worldPos, hit.geoNormal, hitDiffAlb, hit.emissive, hit.roughness, hit.materialIndex, frameIdx);
                 }
@@ -239,20 +241,40 @@ void main() {
         HitSurface hit;
         if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, domeExMask, hit)) {
             bool hitBacklit = hit.isBacklit && (hit.transWeight > 0.02);
-            vec4 prevHitCache = hitBacklit ? vec4(0.0) : lookupPrevCacheTotal(hit.worldPos, hit.geoNormal);
+            vec4 prevHitCache = (hitBacklit || hit.isCurve) ? vec4(0.0) : lookupPrevCacheTotal(hit.worldPos, hit.geoNormal);
             vec3 hitDiffAlb = hit.albedo * (1.0 - clamp(hit.metalness, 0.0, 1.0));
             if (prevHitCache.a > 0.5) {
                 bounceAccum += prevHitCache.rgb;
             } else {
-                // Single consolidated evalDirectDiffuseIrradiance call site (fast NVVM compile!)
+                // Single consolidated evalDirectDiffuseIrradianceEx call site (fast NVVM compile!)
                 vec3 evalPos = hitBacklit ? (hit.worldPos - hit.geoNormal * max(bias * 2.0, 0.002)) : hit.worldPos;
                 vec3 evalGeo = hitBacklit ? -hit.geoNormal : hit.geoNormal;
                 vec3 evalShd = hitBacklit ? -hit.geoNormal : hit.shadingNormal;
-                vec3 hDirect = evalDirectDiffuseIrradiance(evalPos, evalGeo, evalShd, rng);
+                vec3  evalRayOrig;
+                float evalTMin;
+                bool  detCurveHit = hit.isCurve && !hitBacklit;
+                if (detCurveHit) {
+                    float curveBias = min(bias * 0.25, 0.0008);
+                    float dLen      = length(rayDir);
+                    vec3  viewHit   = (dLen > 1e-6) ? (-rayDir / dLen) : evalGeo;
+                    vec3  offSum    = evalGeo + viewHit * 0.5;
+                    vec3  offDir    = (length(offSum) > 1e-5) ? normalize(offSum) : viewHit;
+                    evalRayOrig     = evalPos + offDir * curveBias;
+                    evalTMin        = max(tMin, 0.025);
+                } else {
+                    evalRayOrig     = evalPos + evalGeo * bias;
+                    evalTMin        = tMin;
+                }
+                vec3 hDirect = evalDirectDiffuseIrradianceEx(evalPos, evalRayOrig, evalShd, evalTMin, detCurveHit, rng);
                 if (hitBacklit) {
                     hDirect = (hDirect + evalEnvironmentRadiance(evalGeo) * OPENPBR_PI) * vec3(0.76, 0.67, 0.50);
+                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
+                } else if (detCurveHit) {
+                    vec3 curveAmbient = min(evalEnvironmentRadiance(evalGeo), vec3(1.5)) * 0.15 * hitDiffAlb;
+                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect * 0.75 + curveAmbient;
+                } else {
+                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
                 }
-                bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
             }
         } else {
             bounceAccum += evalEnvironmentRadiance(rayDir);

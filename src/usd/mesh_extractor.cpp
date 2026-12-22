@@ -1111,12 +1111,17 @@ glm::vec3 evalCurvePointControl(const pxr::VtVec3fArray& pts,
 }
 
 glm::vec3 orthonormalPerp(const glm::vec3& axis) {
-    const glm::vec3 ref = (std::abs(axis.y) < 0.9f)
-                              ? glm::vec3(0.0f, 1.0f, 0.0f)
-                              : glm::vec3(1.0f, 0.0f, 0.0f);
-    const glm::vec3 perp = glm::cross(ref, axis);
-    const float len = glm::length(perp);
-    return (len > 1e-6f) ? (perp / len) : glm::vec3(1.0f, 0.0f, 0.0f);
+    // Duff et al. (2017) "Building an Orthonormal Basis, Revisited" (JCGT 6(1)):
+    // Continuous branchless orthonormal tangent without the discontinuous |axis.y| < 0.9 pop.
+    const float len = glm::length(axis);
+    if (len <= 1e-6f) {
+        return glm::vec3(1.0f, 0.0f, 0.0f);
+    }
+    const glm::vec3 n = axis / len;
+    const float sign = std::copysign(1.0f, n.z);
+    const float a = -1.0f / (sign + n.z);
+    const float b = n.x * n.y * a;
+    return glm::vec3(1.0f + sign * n.x * n.x * a, sign * b, -sign * n.x);
 }
 
 glm::vec3 rotateVectorAroundAxis(const glm::vec3& v, const glm::vec3& axis, float angleRad) {
@@ -1593,6 +1598,7 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
     }
     outMesh.setSubMeshes({std::move(sm)});
     outMesh.setOriginalPointIndices(std::move(originalPointIndices));
+    outMesh.setIsBasisCurves(true);
     outMesh.computeTangents();
     outMesh.computeBounds();
     return outMesh.isValid();
@@ -1719,6 +1725,7 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
     std::vector<glm::vec3> colors;
     std::vector<uint32_t> indices;
     std::vector<uint32_t> originalPointIndices;
+    std::vector<float> curveHalfWidths;
 
     vertices.reserve(static_cast<size_t>(estimatedVerts));
     normals.reserve(static_cast<size_t>(estimatedVerts));
@@ -1729,6 +1736,7 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
     }
     indices.reserve(static_cast<size_t>(estimatedTris * 3u));
     originalPointIndices.reserve(static_cast<size_t>(estimatedVerts));
+    curveHalfWidths.reserve(static_cast<size_t>(estimatedVerts));
 
     std::vector<CurveSample> samples;
     std::vector<glm::vec3> frameNs;
@@ -1926,50 +1934,65 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
             frameBs[s] = frameB;
         }
 
-        // Emit Strip 0 (width along frameB, outward normal along frameN)
-        // and optionally Strip 1 (orthogonal cross-ribbon: width along frameN, outward normal along -frameB)
+        // Emit Strip 0 (width along -frameB, un-tilted outward normal along +frameN = cross(T, sideAxis))
+        // and optionally Strip 1 (orthogonal cross-ribbon: width along +frameN, outward normal along +frameB).
+        // Locked cross-track handedness contract (matches gbuffer.vert centerline reconstruction):
+        //   tangent.xyz = unit curve tangent frameT
+        //   normal.xyz  = un-tilted faceNormal = normalize(cross(frameT, sideAxis))
+        //   => cross(faceNormal, frameT) == +sideAxis
+        //   left vertex  : pos = center - sideAxis * radius, curveHalfWidth = -radius
+        //   right vertex : pos = center + sideAxis * radius, curveHalfWidth = +radius
         for (uint32_t strip = 0; strip < stripsPerStrand; ++strip) {
             const uint32_t stripBaseVert = static_cast<uint32_t>(vertices.size());
             for (size_t s = 0; s < ringCount; ++s) {
                 const CurveSample& smp = samples[s];
-                const glm::vec3 sideAxis = (strip == 0) ? frameBs[s] : frameNs[s];
-                const glm::vec3 faceNormal = (strip == 0) ? frameNs[s] : -frameBs[s];
+                const glm::vec3& curT = smp.tangent;
+                const glm::vec3 rawSide = (strip == 0) ? -frameBs[s] : frameNs[s];
+                const glm::vec3 orthoSide = rawSide - curT * glm::dot(curT, rawSide);
+                const float sideLen = glm::length(orthoSide);
+                const glm::vec3 sideAxis = (sideLen > 1e-6f) ? (orthoSide / sideLen) : orthonormalPerp(curT);
 
-                const glm::vec3 leftN = glm::normalize(faceNormal - 0.25f * sideAxis);
-                const glm::vec3 rightN = glm::normalize(faceNormal + 0.25f * sideAxis);
-                const glm::vec4 strandTangent(smp.tangent, 1.0f);
+                const glm::vec3 rawFaceN = glm::cross(curT, sideAxis);
+                const float fnLen = glm::length(rawFaceN);
+                const glm::vec3 faceNormal = (fnLen > 1e-6f) ? (rawFaceN / fnLen) : frameNs[s];
+                const glm::vec4 strandTangent(curT, 1.0f);
 
                 vertices.push_back(smp.position - sideAxis * smp.radius);
-                normals.push_back(leftN);
+                normals.push_back(faceNormal);
                 tangents.push_back(strandTangent);
                 uvs.push_back(hasAuthoredUVs ? smp.uv : glm::vec2(0.0f, smp.vParam));
                 if (hasColors) {
                     colors.push_back(smp.color);
                 }
+                curveHalfWidths.push_back(-smp.radius);
                 originalPointIndices.push_back(smp.sourcePointIdx);
 
                 vertices.push_back(smp.position + sideAxis * smp.radius);
-                normals.push_back(rightN);
+                normals.push_back(faceNormal);
                 tangents.push_back(strandTangent);
                 uvs.push_back(hasAuthoredUVs ? smp.uv : glm::vec2(1.0f, smp.vParam));
                 if (hasColors) {
                     colors.push_back(smp.color);
                 }
+                curveHalfWidths.push_back(+smp.radius);
                 originalPointIndices.push_back(smp.sourcePointIdx);
             }
 
+            // Triangle winding aligned with +faceNormal = cross(curT, sideAxis):
+            //   Tri 1 (v00, v11, v01): cross(v11 - v00, v01 - v00) = +2r*ds * (T x S) = +faceNormal
+            //   Tri 2 (v00, v10, v11): cross(v10 - v00, v11 - v00) = +2r*ds * (T x S) = +faceNormal
             for (size_t s = 0; s < ringIntervals; ++s) {
                 const size_t nextS = (s + 1) % ringCount;
                 const uint32_t row0 = stripBaseVert + static_cast<uint32_t>(s) * 2u;
                 const uint32_t row1 = stripBaseVert + static_cast<uint32_t>(nextS) * 2u;
 
                 indices.push_back(row0 + 0u);
-                indices.push_back(row0 + 1u);
                 indices.push_back(row1 + 1u);
+                indices.push_back(row0 + 1u);
 
                 indices.push_back(row0 + 0u);
-                indices.push_back(row1 + 1u);
                 indices.push_back(row1 + 0u);
+                indices.push_back(row1 + 1u);
             }
         }
     }
@@ -1998,8 +2021,10 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
     if (hasColors) {
         outMesh.setColors(std::move(colors));
     }
+    outMesh.setCurveHalfWidths(std::move(curveHalfWidths));
     outMesh.setSubMeshes({std::move(sm)});
     outMesh.setOriginalPointIndices(std::move(originalPointIndices));
+    outMesh.setIsBasisCurves(true);
     outMesh.computeBounds();
     return outMesh.isValid();
 }

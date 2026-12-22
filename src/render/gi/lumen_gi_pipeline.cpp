@@ -2484,7 +2484,8 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                                          m_gDepth.view,
                                          m_gMotionGeoNorm.view,
                                          m_frameCounter,
-                                         m_upscalerConfig.sharpness);
+                                         m_upscalerConfig.sharpness,
+                                         m_gEmissiveMatId.view);
 
         vk::DescriptorImageInfo upInfo{
             m_linearSampler,

@@ -58,6 +58,7 @@ struct HitSurface {
     float hitT;
     bool  frontFace;
     bool  isBacklit;
+    bool  isCurve;
     GpuOpenPBRMaterial mat;
 };
 
@@ -387,6 +388,32 @@ bool traceClosestHit(vec3 origin,
     hit.materialIndex = min(sub.materialIndex, matCount - 1u);
     hit.mat = materials[hit.materialIndex];
     hit.isBacklit = (hit.mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
+    hit.isCurve   = ((inst.meta.w & GPU_INST_FLAG_BASIS_CURVES) != 0u) ||
+                    ((hit.mat.flags.x & GI_MAT_FLAG_BASIS_CURVES) != 0u);
+
+    // For ribbon BasisCurves secondary RT hits (glossy workbench reflections & GI bounces),
+    // replace random flat-ribbon normal with smooth Kajiya-Kay cylindrical normal facing -dir
+    // using interpolated vertex curve tangent (eliminates orange pulsing reflection puddle under fur!).
+    bool isRibbonHit = hit.isCurve &&
+                       (max(abs(v0.colorPad.a), max(abs(v1.colorPad.a), abs(v2.colorPad.a))) > 1e-6);
+    if (isRibbonHit) {
+        vec3 localT = v0.tangent.xyz * b0 + v1.tangent.xyz * b1 + v2.tangent.xyz * b2;
+        vec3 worldT = model3 * localT;
+        float tLen  = length(worldT);
+        float dLen  = length(dir);
+        vec3 viewHit = (dLen > 1e-6) ? (-dir / dLen) : vec3(0.0, 1.0, 0.0);
+        if (tLen > 1e-5) {
+            worldT /= tLen;
+            vec3 cylH = viewHit - worldT * dot(viewHit, worldT);
+            float cLen = length(cylH);
+            vec3 nCylH = (cLen > 1e-5) ? (cylH / cLen) : viewHit;
+            hit.geoNormal     = nCylH;
+            hit.shadingNormal = nCylH;
+        } else {
+            hit.geoNormal     = viewHit;
+            hit.shadingNormal = viewHit;
+        }
+    }
 
     // Evaluate bindless / multi-UDIM textures on hit surface with per-slot channel swizzles
     vec3 hitVColMod = ((hit.mat.flags.x & GI_MAT_FLAG_USE_VERTEX_COLOR) != 0u) ? max(vColor, vec3(0.0)) : vec3(1.0);
@@ -781,24 +808,28 @@ bool evalDistantLightSample(const GpuLight l, vec3 N, vec2 xi, bool jitterDisk,
 
 // Evaluates diffuse-only direct irradiance E (for Surface Cache & secondary RT bounces)
 // Uses a single consolidated shadow-ray site so NVVM compiles fast with minimal register pressure.
-vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout uint rng) {
+// When deterministicOnly == true (e.g. secondary curve hits in glossy reflections), evaluates ONLY
+// deterministic lights (Distant + Top-2 local key lights at light center, zero stochastic RIS roulette!).
+vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
+                                   float tMinShadow, bool deterministicOnly, inout uint rng) {
     vec3 irrad = vec3(0.0);
     uint lightCount = ubo.counts.x;
     if (lightCount == 0u) {
         return irrad;
     }
 
-    float bias   = max(ubo.giParams0.w, 1e-5);
-    float tMin   = max(bias * 0.5, 1e-5);
-    vec3 rayOrig = worldPos + geoN * bias;
+    float bias = max(ubo.giParams0.w, 1e-5);
+    float tMin = max(tMinShadow, 1e-5);
 
     bool smallScene = (lightCount <= 6u);
     uint distIdx0   = 0xFFFFFFFFu;
     uint distIdx1   = 0xFFFFFFFFu;
     uint topIdx0    = 0xFFFFFFFFu;
+    uint topIdx1    = 0xFFFFFFFFu;
 
     if (!smallScene) {
         float topW0 = 0.0;
+        float topW1 = 0.0;
         [[dont_unroll]]
         for (uint i = 0u; i < lightCount; ++i) {
             GpuLight l = lights[i];
@@ -815,8 +846,13 @@ vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout ui
             } else if (lightCount <= 128u) {
                 float estW = estimateLocalLightWeight(l, worldPos, shadeN);
                 if (estW > topW0) {
+                    topW1   = topW0;
+                    topIdx1 = topIdx0;
                     topW0   = estW;
                     topIdx0 = i;
+                } else if (estW > topW1) {
+                    topW1   = estW;
+                    topIdx1 = i;
                 }
             }
         }
@@ -831,15 +867,19 @@ vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout ui
         vec3  selIrrad  = vec3(0.0);
         uint  selExMask = 0u;
 
-        if (smallScene || slot < 3u) {
-            uint li = smallScene ? slot : ((slot == 0u) ? distIdx0 : ((slot == 1u) ? distIdx1 : topIdx0));
+        if (smallScene || slot < 3u || deterministicOnly) {
+            uint li = smallScene ? slot
+                                 : ((slot == 0u) ? distIdx0
+                                    : ((slot == 1u) ? distIdx1
+                                       : ((slot == 2u) ? topIdx0 : topIdx1)));
             if (li != 0xFFFFFFFFu) {
                 GpuLight l = lights[li];
                 uint lType = uint(l.positionType.w + 0.5);
                 if (lType == LIGHT_TYPE_DISTANT) {
                     hasSample = evalDistantLightSample(l, shadeN, vec2(0.5), false, selL, selMaxT, selIrrad);
                 } else if (lType != LIGHT_TYPE_DOME) {
-                    hasSample = sampleLocalLightUnshadowed(l, worldPos, shadeN, bias, rng, selL, selMaxT, selIrrad);
+                    vec2 xi = deterministicOnly ? vec2(0.5) : nextFloat2(rng);
+                    hasSample = sampleLocalLightUnshadowedXi(l, worldPos, shadeN, bias, xi, selL, selMaxT, selIrrad);
                 }
                 selExMask = floatBitsToUint(l.domeRotRow0.w) & 0xFFu;
             }
@@ -899,11 +939,17 @@ vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout ui
     return sanitizeColor(irrad);
 }
 
+vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout uint rng) {
+    float bias = max(ubo.giParams0.w, 1e-5);
+    float tMin = max(bias * 0.5, 1e-5);
+    return evalDirectDiffuseIrradianceEx(worldPos, worldPos + geoN * bias, shadeN, tMin, false, rng);
+}
+
 // Evaluates full 8-lobe OpenPBR v1.1.2 direct lighting for primary G-Buffer surface.
 // Uses a single consolidated shadow-ray + OpenPBR BRDF evaluation site for fast NVVM compilation.
 vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                        vec3 worldPos, vec3 geoN, vec3 N, vec3 T, vec3 B, vec3 V,
-                       bool useShadows, inout uint rng)
+                       bool useShadows, bool isCurve, inout uint rng)
 {
     vec3 Lo = vec3(0.0);
     uint lightCount = ubo.counts.x;
@@ -911,9 +957,33 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
         return Lo;
     }
 
-    float bias   = max(ubo.giParams0.w, 1e-5);
-    float tMin   = max(bias * 0.5, 1e-5);
-    vec3 rayOrig = worldPos + geoN * bias;
+    float bias = max(ubo.giParams0.w, 1e-5);
+    float tMin = max(bias * 0.5, 1e-5);
+    vec3  rayOrig;
+    float tMinShadow;
+    vec3  shadeN = N;
+    vec3  shadeT = T;
+    vec3  shadeB = B;
+
+    if (isCurve) {
+        // View-aligned micro-offset + 2.5cm tuft self-shadow skip kills sub-mm ribbon-on-ribbon
+        // binary shadow lottery inside fluffy tail tufts while preserving all macro body/goggles/room shadows!
+        float curveBias = min(bias * 0.25, 0.0008);
+        vec3 offSum = geoN + V * 0.5;
+        vec3 offDir = (length(offSum) > 1e-5) ? normalize(offSum) : V;
+        rayOrig    = worldPos + offDir * curveBias;
+        tMinShadow = max(tMin, 0.025);
+
+        // Smooth grazing clamp (NdotV >= 0.12) prevents Zeltner LTC fuzz / GGX spikes on end-on strands
+        float rawNdotV = dot(shadeN, V);
+        if (rawNdotV < 0.12) {
+            shadeN = normalize(shadeN + V * (1.05 * (0.12 - max(rawNdotV, 0.0))));
+            openpbrBuildONB(shadeN, shadeT, shadeB);
+        }
+    } else {
+        rayOrig    = worldPos + geoN * bias;
+        tMinShadow = tMin;
+    }
 
     bool smallScene     = (lightCount <= 6u);
     bool unshadowedAll  = (!useShadows && !smallScene);
@@ -936,7 +1006,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                     detIndices[1] = i;
                 }
             } else if (lightCount <= 128u) {
-                float estW = estimateLocalLightWeight(l, worldPos, N);
+                float estW = estimateLocalLightWeight(l, worldPos, shadeN);
                 if (estW > topW0) {
                     topW1         = topW0;
                     detIndices[3] = detIndices[2];
@@ -989,7 +1059,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                 }
                 if (lType == LIGHT_TYPE_DISTANT) {
                     vec2 xi = lowDiscrepancyXi(19u + li);
-                    hasSample = evalDistantLightSample(l, N, xi, true, selL, selMaxT, selIrrad);
+                    hasSample = evalDistantLightSample(l, shadeN, xi, true, selL, selMaxT, selIrrad);
                 } else if (lType != LIGHT_TYPE_DOME) {
                     vec2 xi;
                     if (smallScene && lType == LIGHT_TYPE_RECT) {
@@ -999,7 +1069,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                     } else {
                         xi = nextFloat2(rng);
                     }
-                    hasSample = sampleLocalLightUnshadowedXi(l, worldPos, N, bias, xi, selL, selMaxT, selIrrad);
+                    hasSample = sampleLocalLightUnshadowedXi(l, worldPos, shadeN, bias, xi, selL, selMaxT, selIrrad);
                     if (hasSample && smallScene && lType == LIGHT_TYPE_RECT) {
                         selIrrad *= 0.25;
                     }
@@ -1025,11 +1095,11 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                 }
                 GpuLight l = lights[idx];
                 vec3 L; float maxT; vec3 incIrrad;
-                if (!sampleLocalLightUnshadowed(l, worldPos, N, bias, rng, L, maxT, incIrrad)) {
+                if (!sampleLocalLightUnshadowed(l, worldPos, shadeN, bias, rng, L, maxT, incIrrad)) {
                     continue;
                 }
                 vec3 H = normalize(V + L);
-                float NdotH = max(dot(N, H), 0.0);
+                float NdotH = max(dot(shadeN, H), 0.0);
                 float brdfProxy = diffAlbProxy + specBoost * pow(NdotH, specExp) * 0.25;
                 float pHat = openpbrLuminance(incIrrad) * max(brdfProxy, 0.02);
                 if (pHat <= 1e-7) {
@@ -1057,17 +1127,24 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
             vec3 vis = vec3(1.0);
 #if GI_USE_RAY_QUERY
             if (useShadows) {
-                vis = traceShadowTransmittance(rayOrig, selL, tMin, selMaxT, selExMask);
+                vis = traceShadowTransmittance(rayOrig, selL, tMinShadow, selMaxT, selExMask);
             }
 #endif
             if (max(vis.r, max(vis.g, vis.b)) > 1e-4) {
-                OpenPBREvalResult brdf = evalOpenPBR(mat, N, T, B, V, selL);
+                OpenPBREvalResult brdf = evalOpenPBR(mat, shadeN, shadeT, shadeB, V, selL);
                 Lo += brdf.bsdf * selIrrad * vis;
             }
         }
     }
 
     return sanitizeColor(Lo);
+}
+
+vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
+                       vec3 worldPos, vec3 geoN, vec3 N, vec3 T, vec3 B, vec3 V,
+                       bool useShadows, inout uint rng)
+{
+    return evalDirectOpenPBR(mat, worldPos, geoN, N, T, B, V, useShadows, false, rng);
 }
 
 #endif // USD_VK_GI_RT_HELPERS_GLSL

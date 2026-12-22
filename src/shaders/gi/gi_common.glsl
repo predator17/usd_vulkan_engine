@@ -24,6 +24,23 @@ const uint  GI_MAT_CHAN_SHIFT_OPACITY       = 12u;
 const uint  GI_MAT_CHAN_SHIFT_COAT_ROUGH    = 14u;
 const uint  GI_MAT_CHAN_SHIFT_TRANSMISSION  = 16u;
 
+const uint  GI_MAT_FLAG_BASIS_CURVES        = (1u << 18); // Material used by OpenUSD BasisCurves / micro-fiber strands
+const uint  GPU_INST_FLAG_BASIS_CURVES      = (1u << 1);  // GpuInstanceData.meta.w bit 1: BasisCurves instance
+const uint  CURVE_MATID_BIT                 = 0x00800000u; // Bit 23 in gEmissiveMatId.a / historyGeo.w (normal positive float, <= 8.3M mats)
+
+float packMatIdCurve(uint matIdPlusOne, bool isCurve) {
+    uint bits = (matIdPlusOne & 0x007FFFFFu) | (isCurve ? CURVE_MATID_BIT : 0u);
+    return uintBitsToFloat(bits);
+}
+
+uint unpackMatIdRaw(float packed) {
+    return floatBitsToUint(packed) & 0x007FFFFFu;
+}
+
+bool unpackIsCurvePixel(float packed) {
+    return (floatBitsToUint(packed) & CURVE_MATID_BIT) != 0u;
+}
+
 const uint  GPU_LIGHT_FLAG_TWO_SIDED        = 1u << 0;
 const uint  GPU_LIGHT_FLAG_TREAT_AS_POINT   = 1u << 1;
 const uint  GPU_LIGHT_FLAG_TREAT_AS_LINE    = 1u << 2;
@@ -66,7 +83,8 @@ struct GpuVertex {
 struct GpuInstanceData {
     mat4  model;
     mat4  prevModel;
-    uvec4 meta; // x=prototypeId, y=submeshOffset, z=submeshCount, w=flags
+    uvec4 meta;         // x=prototypeId, y=submeshOffset, z=submeshCount, w=flags
+    uvec4 prevVertMeta; // xy=uint64 BDA of prev-frame vec4(localPos, halfWidth) slice (0 if static), z=mergedVertexOffset, w=vertexCount
 };
 
 struct GpuSubMeshRef {

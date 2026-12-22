@@ -98,6 +98,14 @@ inline constexpr uint32_t kGiMatChanShiftRoughness     = 10u;
 inline constexpr uint32_t kGiMatChanShiftOpacity       = 12u;
 inline constexpr uint32_t kGiMatChanShiftCoatRoughness = 14u;
 inline constexpr uint32_t kGiMatChanShiftTransmission  = 16u;
+inline constexpr uint32_t kGiMatFlagBasisCurves        = 1u << 18;
+
+// Instance flags packed into GpuInstanceData::meta.w
+//   bit 0     : isEmissive
+//   bit 1     : isBasisCurves
+//   bits 8..15: shadowExcludeGroupMask (UsdLux shadowLink:excludes)
+inline constexpr uint32_t kGpuInstFlagEmissive         = 1u << 0;
+inline constexpr uint32_t kGpuInstFlagBasisCurves      = 1u << 1;
 
 inline constexpr uint32_t kSurfaceCacheTombstone = 0xFFFFFFFEu;
 
@@ -152,7 +160,7 @@ struct alignas(16) GpuVertex {
     glm::vec4 posU{0.0f, 0.0f, 0.0f, 0.0f};      // xyz = local position, w = texCoord.x
     glm::vec4 normalV{0.0f, 1.0f, 0.0f, 0.0f};   // xyz = local normal,   w = texCoord.y
     glm::vec4 tangent{1.0f, 0.0f, 0.0f, 1.0f};   // xyz = local tangent,  w = handedness
-    glm::vec4 colorPad{1.0f, 1.0f, 1.0f, 1.0f};  // rgb = vertex color,   a = 1.0
+    glm::vec4 colorPad{1.0f, 1.0f, 1.0f, 0.0f};  // rgb = vertex color,   a = signed ribbon half-width (±radius, 0 for meshes/tubes)
 };
 
 static_assert(std::is_trivially_copyable_v<GpuVertex>);
@@ -165,14 +173,16 @@ static_assert(offsetof(GpuVertex, colorPad) == 48);
 struct alignas(16) GpuInstanceData {
     glm::mat4  model{1.0f};
     glm::mat4  prevModel{1.0f};
-    glm::uvec4 meta{0u, 0u, 0u, 0u}; // x = prototypeId, y = submeshOffset, z = submeshCount, w = flags
+    glm::uvec4 meta{0u, 0u, 0u, 0u};         // x = prototypeId, y = submeshOffset, z = submeshCount, w = flags
+    glm::uvec4 prevVertMeta{0u, 0u, 0u, 0u}; // xy = BDA (lo,hi) of prev vec4(pos,halfW) slice (0=static), z = mergedVertexOffset, w = vertexCount
 };
 
 static_assert(std::is_trivially_copyable_v<GpuInstanceData>);
-static_assert(sizeof(GpuInstanceData) == 144);
-static_assert(offsetof(GpuInstanceData, model)     == 0);
-static_assert(offsetof(GpuInstanceData, prevModel) == 64);
-static_assert(offsetof(GpuInstanceData, meta)      == 128);
+static_assert(sizeof(GpuInstanceData) == 160);
+static_assert(offsetof(GpuInstanceData, model)        == 0);
+static_assert(offsetof(GpuInstanceData, prevModel)    == 64);
+static_assert(offsetof(GpuInstanceData, meta)         == 128);
+static_assert(offsetof(GpuInstanceData, prevVertMeta) == 144);
 
 struct alignas(16) GpuSubMeshRef {
     uint64_t vertexBDA     = 0;

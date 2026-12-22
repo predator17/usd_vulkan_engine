@@ -62,12 +62,14 @@ void main() {
     float fL = rcasLuma(f);
     float hL = rcasLuma(h);
 
-    // Local noise detection (attenuates sharpening in noisy regions)
+    // Local impulse/noise detection: keeps full sharpening on clean step edges (impulse ~ 0.25)
+    // and diagonal/text edges (impulse ~ 0.50), while attenuating isolated 1-px speckles (impulse -> 1.0) to 0.0.
     float nz = 0.25 * (bL + dL + fL + hL) - eL;
     float maxL5 = max(max(max(bL, dL), max(fL, hL)), eL);
     float minL5 = min(min(min(bL, dL), min(fL, hL)), eL);
     float rangeL = max(maxL5 - minL5, 1e-4);
-    float noiseWeight = 1.0 - 0.5 * clamp(abs(nz) / rangeL, 0.0, 1.0);
+    float impulse = clamp(abs(nz) / rangeL, 0.0, 1.0);
+    float noiseWeight = 1.0 - smoothstep(0.45, 0.90, impulse);
 
     // Per-channel min/max of cross neighborhood in tone-compressed space
     vec3 bT = b / (1.0 + b);
@@ -93,10 +95,12 @@ void main() {
     float rcpWeight = 1.0 / (1.0 + 4.0 * lobe);
     vec3 sharpened = (lobe * (b + d + f + h) + e) * rcpWeight;
 
-    // Soft-clamp against extreme negative ringing while preserving HDR highlights
+    // Soft-clamp against extreme negative ringing while preserving HDR highlights;
+    // eliminate overshoot completely on high-impulse speckle pixels (impulse > 0.55).
     vec3 minNeighbor = min(min(min(b, d), min(f, h)), e);
     vec3 maxNeighbor = max(max(max(b, d), max(f, h)), e);
-    sharpened = clamp(sharpened, minNeighbor * 0.85, maxNeighbor * 1.15);
+    float overshoot = 0.15 * (1.0 - smoothstep(0.50, 0.55, impulse));
+    sharpened = clamp(sharpened, minNeighbor * (1.0 - overshoot), maxNeighbor * (1.0 + overshoot));
 
     imageStore(uSharpenedOutput, px, vec4(sanitizeHDR(sharpened), 1.0));
 }
