@@ -3243,3 +3243,417 @@ def Xform "World" {
         REQUIRE(h.context.getValidationErrorCount() == 0u);
     }
 }
+
+// ============================================================================
+// Test 18 [P0]: BasisCurves Fur Tuft Ribbon Handedness, Temporal Stability & Dynamic Motion Vectors
+// ============================================================================
+
+TEST_CASE("Lumen GI P0 Regression: BasisCurves fur tuft ribbon handedness, temporal stability & dynamic motion vectors",
+          "[lumen_gi][curves][fur][stability][p0]") {
+    namespace fs = std::filesystem;
+    ScopedTempDir tmpDirGuard("usd_vk_p0_basis_curves_fur");
+    const fs::path sceneFile = tmpDirGuard.dir / "basis_curves_fur_tuft.usda";
+
+    // Author a real OpenUSD BasisCurves dense fur-tuft + glossy floor + backdrop scene
+    // with animated points across frames 1..3 (constant topology, identity xform) and static hold.
+    {
+        std::ofstream ofs(sceneFile);
+        ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+    startTimeCode = 1
+    endTimeCode = 3
+    timeCodesPerSecond = 24
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Fur" {
+            token outputs:surface.connect = </World/Looks/Mat_Fur/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.76, 0.56, 0.36)
+                float inputs:roughness = 0.78
+                float inputs:metallic = 0.0
+                token outputs:surface
+            }
+        }
+        def Material "Mat_GlossyFloor" {
+            token outputs:surface.connect = </World/Looks/Mat_GlossyFloor/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.34, 0.25, 0.18)
+                float inputs:roughness = 0.18
+                float inputs:metallic = 0.0
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Backdrop" {
+            token outputs:surface.connect = </World/Looks/Mat_Backdrop/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.55, 0.52, 0.48)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+    }
+    def DistantLight "KeySun" {
+        color3f inputs:color = (1.0, 0.96, 0.88)
+        float inputs:intensity = 3.2
+        float inputs:angle = 1.2
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-42, 26, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def RectLight "FillPanel" {
+        color3f inputs:color = (0.90, 0.95, 1.0)
+        float inputs:intensity = 5.0
+        float inputs:width = 1.8
+        float inputs:height = 1.4
+        float3 xformOp:translate = (-1.6, 2.4, 1.2)
+        float3 xformOp:rotateXYZ = (-55, -32, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def SphereLight "RimBulb" {
+        color3f inputs:color = (1.0, 0.90, 0.78)
+        float inputs:intensity = 2.4
+        float inputs:radius = 0.14
+        float3 xformOp:translate = (1.5, 1.7, -0.8)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Mesh "GlossyFloor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_GlossyFloor>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4.0, 0.0, -4.0), (4.0, 0.0, -4.0), (4.0, 0.0, 4.0), (-4.0, 0.0, 4.0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+    def Mesh "BackdropWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Backdrop>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4.0, 0.0, -2.2), (4.0, 0.0, -2.2), (4.0, 3.8, -2.2), (-4.0, 3.8, -2.2)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def BasisCurves "FurTuft" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Fur>
+        uniform token type = "cubic"
+        uniform token basis = "bspline"
+        uniform token wrap = "pinned"
+)";
+        constexpr int kGridX = 12;
+        constexpr int kGridZ = 12;
+        constexpr int kStrandCount = kGridX * kGridZ;
+
+        ofs << "        int[] curveVertexCounts = [";
+        for (int s = 0; s < kStrandCount; ++s) {
+            if (s > 0) ofs << ", ";
+            ofs << "4";
+        }
+        ofs << "]\n";
+
+        ofs << "        float[] widths = [";
+        for (int s = 0; s < kStrandCount; ++s) {
+            if (s > 0) ofs << ", ";
+            ofs << "0.024, 0.020, 0.014, 0.008";
+        }
+        ofs << "] (interpolation = \"vertex\")\n";
+
+        ofs << "        point3f[] points.timeSamples = {\n";
+        for (int frame = 1; frame <= 3; ++frame) {
+            const float swayX = 0.16f * static_cast<float>(frame - 1);
+            const float dropY = 0.025f * static_cast<float>(frame - 1);
+            ofs << "            " << frame << ": [";
+            bool firstPt = true;
+            for (int iz = 0; iz < kGridZ; ++iz) {
+                for (int ix = 0; ix < kGridX; ++ix) {
+                    const float u = (static_cast<float>(ix) / static_cast<float>(kGridX - 1)) * 2.0f - 1.0f;
+                    const float v = (static_cast<float>(iz) / static_cast<float>(kGridZ - 1)) * 2.0f - 1.0f;
+                    const float rx = u * 0.48f;
+                    const float rz = v * 0.30f;
+                    const float archX = 0.08f * std::sin(u * 2.1f + v * 1.3f);
+                    const float archZ = 0.06f * std::cos(u * 1.7f - v * 2.0f);
+                    const float hScale = 0.72f + 0.14f * (1.0f - 0.4f * (u * u + v * v));
+
+                    const std::array<glm::vec3, 4> pts = {
+                        glm::vec3(rx, 0.03f, rz),
+                        glm::vec3(rx + archX * 0.35f + swayX * 0.30f, 0.03f + hScale * 0.36f - dropY * 0.25f, rz + archZ * 0.35f),
+                        glm::vec3(rx + archX * 0.80f + swayX * 0.75f, 0.03f + hScale * 0.72f - dropY * 0.70f, rz + archZ * 0.75f),
+                        glm::vec3(rx + archX * 1.15f + swayX * 1.15f, 0.03f + hScale * 1.00f - dropY * 1.00f, rz + archZ * 1.10f)
+                    };
+                    for (const glm::vec3& p : pts) {
+                        if (!firstPt) ofs << ", ";
+                        firstPt = false;
+                        ofs << "(" << p.x << ", " << p.y << ", " << p.z << ")";
+                    }
+                }
+            }
+            ofs << "]";
+            if (frame < 3) ofs << ",";
+            ofs << "\n";
+        }
+        ofs << "        }\n";
+        ofs << "    }\n}\n";
+    }
+
+    // --- Part (a): Verify OpenUSD BasisCurves provenance, signed ±radius half-widths & ribbon handedness ---
+    usd_vk::SceneLoadOptions loadOpts{};
+    loadOpts.curveMode = usd_vk::CurveTessellationMode::Ribbon;
+    loadOpts.initialTimeCode = 1.0;
+
+    Scene scene;
+    REQUIRE(scene.load(sceneFile.string(), loadOpts));
+    REQUIRE(scene.getPrototypeCount() >= 3u);
+
+    const usd_vk::MeshData* furMesh = scene.findMeshByPath("/World/FurTuft");
+    REQUIRE(furMesh != nullptr);
+    REQUIRE(furMesh->isBasisCurves);
+    REQUIRE(furMesh->isDynamicGeometry);
+    REQUIRE(furMesh->prototypeId >= 0);
+
+    const usd_vk::Mesh& furProto = scene.getPrototypes()[static_cast<size_t>(furMesh->prototypeId)];
+    REQUIRE(furProto.isBasisCurves());
+    REQUIRE(furProto.isDynamicGeometry());
+
+    const auto& verts      = furProto.getVertices();
+    const auto& normals    = furProto.getNormals();
+    const auto& tangents   = furProto.getTangents();
+    const auto& halfWidths = furProto.getCurveHalfWidths();
+
+    REQUIRE(verts.size() >= 144u * 4u);
+    REQUIRE(verts.size() % 2u == 0u);
+    REQUIRE(normals.size() == verts.size());
+    REQUIRE(tangents.size() == verts.size());
+    REQUIRE(halfWidths.size() == verts.size());
+
+    uint32_t pairChecks = 0u;
+    for (size_t v = 0; v + 1u < verts.size(); v += 2u) {
+        const float wL = halfWidths[v + 0u];
+        const float wR = halfWidths[v + 1u];
+        REQUIRE(std::isfinite(wL));
+        REQUIRE(std::isfinite(wR));
+        REQUIRE(wL < -1e-4f);
+        REQUIRE(wR >  1e-4f);
+        REQUIRE(std::abs(wL + wR) < 1e-5f);
+
+        const glm::vec3 nL = glm::normalize(normals[v + 0u]);
+        const glm::vec3 tL = glm::normalize(glm::vec3(tangents[v + 0u]));
+        const glm::vec3 nR = glm::normalize(normals[v + 1u]);
+        const glm::vec3 tR = glm::normalize(glm::vec3(tangents[v + 1u]));
+
+        const glm::vec3 sideFromCrossL = glm::cross(nL, tL);
+        const glm::vec3 sideFromCrossR = glm::cross(nR, tR);
+        const glm::vec3 geomSpan = verts[v + 1u] - verts[v + 0u];
+        const float spanLen = glm::length(geomSpan);
+        REQUIRE(spanLen > 1e-4f);
+        const glm::vec3 geomSide = geomSpan / spanLen;
+
+        // Locked contract: cross(faceNormal, tangent) == +sideAxis
+        REQUIRE(glm::dot(sideFromCrossL, geomSide) > 0.999f);
+        REQUIRE(glm::dot(sideFromCrossR, geomSide) > 0.999f);
+
+        // Centerline reconstruction from both ribbon edges must converge to the exact same centerline
+        const glm::vec3 centerL = verts[v + 0u] - sideFromCrossL * wL;
+        const glm::vec3 centerR = verts[v + 1u] - sideFromCrossR * wR;
+        REQUIRE(glm::length(centerL - centerR) < 1e-4f);
+        ++pairChecks;
+    }
+    REQUIRE(pairChecks == verts.size() / 2u);
+
+    // Non-curve meshes must NOT be tagged as BasisCurves and must have empty curveHalfWidths
+    const usd_vk::MeshData* floorMesh = scene.findMeshByPath("/World/GlossyFloor");
+    REQUIRE(floorMesh != nullptr);
+    REQUIRE_FALSE(floorMesh->isBasisCurves);
+    REQUIRE(floorMesh->prototypeId >= 0);
+    const usd_vk::Mesh& floorProto = scene.getPrototypes()[static_cast<size_t>(floorMesh->prototypeId)];
+    REQUIRE_FALSE(floorProto.isBasisCurves());
+    REQUIRE(floorProto.getCurveHalfWidths().empty());
+
+    // Verify SceneInstance provenance flag propagation
+    bool foundFurInst = false;
+    for (const auto& inst : scene.getInstances()) {
+        if (inst.prototypeId == furMesh->prototypeId) {
+            REQUIRE(inst.isBasisCurves);
+            foundFurInst = true;
+        } else {
+            REQUIRE_FALSE(inst.isBasisCurves);
+        }
+    }
+    REQUIRE(foundFurInst);
+
+    // --- Part (b): Real Vulkan LumenGIPipeline Native & TAAU 0.67x converged stability (validation=ON) ---
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+    h.renderer.setScene(&scene);
+    h.renderer.setDebugView(usd_vk::DebugView::Final);
+    h.camera.setFromPose(glm::vec3(0.0f, 0.85f, 2.30f), glm::vec3(0.0f, 0.42f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    h.activeFovY = 45.0f;
+    h.activeNear = 0.05f;
+    h.activeFar  = 100.0f;
+    h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+    auto computeRectMadRGBA8 = [](const std::vector<uint8_t>& a,
+                                  const std::vector<uint8_t>& b,
+                                  uint32_t width,
+                                  uint32_t x0,
+                                  uint32_t y0,
+                                  uint32_t x1,
+                                  uint32_t y1) -> double {
+        if (x1 <= x0 || y1 <= y0) return 0.0;
+        double sum = 0.0;
+        uint64_t count = 0u;
+        for (uint32_t y = y0; y < y1; ++y) {
+            for (uint32_t x = x0; x < x1; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * width + x) * 4u;
+                const double dr = std::abs(int(a[idx + 0u]) - int(b[idx + 0u])) / 255.0;
+                const double dg = std::abs(int(a[idx + 1u]) - int(b[idx + 1u])) / 255.0;
+                const double db = std::abs(int(a[idx + 2u]) - int(b[idx + 2u])) / 255.0;
+                sum += (dr + dg + db) / 3.0;
+                ++count;
+            }
+        }
+        return (count > 0u) ? (sum / static_cast<double>(count)) : 0.0;
+    };
+
+    auto runCurveStability = [&](const char* label, usd_vk::UpscalerConfig upCfg) {
+        h.renderer.setUpscalerConfig(upCfg);
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderer.resetTemporalHistory();
+
+        // Converge 20 static frames at timeCode 1.0
+        h.renderFrames(20, 0.0f);
+
+        constexpr size_t kFrameCount = 4u;
+        std::array<std::vector<uint8_t>, kFrameCount> framesRgba;
+        uint32_t w = 0u, hgt = 0u;
+        for (size_t f = 0; f < kFrameCount; ++f) {
+            if (f > 0u) {
+                h.renderFrames(1, 0.0f);
+            }
+            REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, framesRgba[f]));
+            REQUIRE(w == 640u);
+            REQUIRE(hgt == 360u);
+        }
+
+        // Verify HDR frame is finite and fur tuft + glossy floor are visibly rendered
+        std::vector<float> hdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+        const ImageStats fullHdr = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
+        REQUIRE(fullHdr.nonFiniteCount == 0u);
+
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        int tuftCx = 0, tuftCy = 0;
+        REQUIRE(projectWorldToPixel(vp, glm::vec3(0.0f, 0.42f, 0.0f), w, hgt, tuftCx, tuftCy));
+        const uint32_t tx0 = static_cast<uint32_t>(std::max(0, tuftCx - 64));
+        const uint32_t ty0 = static_cast<uint32_t>(std::max(0, tuftCy - 48));
+        const uint32_t tx1 = static_cast<uint32_t>(std::min(static_cast<int>(w), tuftCx + 64));
+        const uint32_t ty1 = static_cast<uint32_t>(std::min(static_cast<int>(hgt), tuftCy + 48));
+
+        const ImageStats tuftHdr = analyzeRect(hdr, w, hgt, tx0, ty0, tx1, ty1);
+        REQUIRE(tuftHdr.nonFiniteCount == 0u);
+        REQUIRE(tuftHdr.meanLuminance > 0.05f);
+
+        int floorCx = 0, floorCy = 0;
+        REQUIRE(projectWorldToPixel(vp, glm::vec3(0.0f, 0.0f, 0.55f), w, hgt, floorCx, floorCy));
+        const uint32_t fx0 = static_cast<uint32_t>(std::max(0, floorCx - 60));
+        const uint32_t fy0 = static_cast<uint32_t>(std::max(0, floorCy - 20));
+        const uint32_t fx1 = static_cast<uint32_t>(std::min(static_cast<int>(w), floorCx + 60));
+        const uint32_t fy1 = static_cast<uint32_t>(std::min(static_cast<int>(hgt), floorCy + 20));
+
+        double worstTuftMad  = 0.0;
+        double worstFloorMad = 0.0;
+        double worstFullMad  = 0.0;
+        for (size_t f = 1; f < kFrameCount; ++f) {
+            worstTuftMad  = std::max(worstTuftMad,  computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, tx0, ty0, tx1, ty1));
+            worstFloorMad = std::max(worstFloorMad, computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, fx0, fy0, fx1, fy1));
+            worstFullMad  = std::max(worstFullMad,  computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, 0, 0, w, hgt));
+        }
+
+        SPDLOG_INFO("BasisCurves Fur Stability [{}] (f20..f23): tuftMAD={:.5f} ({:.2f}/255), floorMAD={:.5f} ({:.2f}/255), fullMAD={:.5f} ({:.2f}/255)",
+                    label, worstTuftMad, worstTuftMad * 255.0,
+                    worstFloorMad, worstFloorMad * 255.0,
+                    worstFullMad, worstFullMad * 255.0);
+        REQUIRE(worstTuftMad < 0.015);
+        REQUIRE(worstFloorMad < 0.012);
+        REQUIRE(worstFullMad < 0.010);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    };
+
+    runCurveStability("Native",     usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None,        1.0f,  0.25f, true});
+    runCurveStability("TAAU 0.67x", usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
+
+    // --- Part (c): Animated per-vertex motion vectors (m_prevDynamicPosBuffer BDA) & pause catch-up guard ---
+    h.renderer.setUpscalerConfig(usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+    h.renderer.setDebugView(usd_vk::DebugView::MotionVectors);
+    h.renderFrames(2, 0.0f);
+
+    uint32_t w = 0u, hgt = 0u;
+    std::vector<float> motStatic;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motStatic));
+    const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+    // Static hold at frame 1 must have zero motion on both curve tuft and backdrop
+    const ImageStats tuftStaticMot = sampleWorldROI(motStatic, w, hgt, vp, glm::vec3(0.0f, 0.45f, 0.0f), 40);
+    REQUIRE(tuftStaticMot.nonFiniteCount == 0u);
+    REQUIRE(tuftStaticMot.maxVal.r < 1e-3f);
+    REQUIRE(tuftStaticMot.maxVal.g < 1e-3f);
+
+    // Advance 1 animated timeCode (1.0 -> 2.0): must update in-place via dynamicVertexRevision without structural rebuild
+    const uint64_t geomRevBefore = scene.getGeometryRevision();
+    const uint64_t dynRevBefore  = scene.getDynamicVertexRevision();
+    REQUIRE(scene.setTimeCode(2.0));
+    REQUIRE(scene.getGeometryRevision() == geomRevBefore);
+    REQUIRE(scene.getDynamicVertexRevision() > dynRevBefore);
+
+    // Render 1 frame to exercise m_prevDynamicPosBuffer BDA per-vertex motion vectors in gbuffer.vert
+    h.renderFrames(1, 1.0f / 24.0f);
+    std::vector<float> motAnim;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motAnim));
+
+    // DebugView::MotionVectors outputs vec3(abs(motGeo.xy) * 20.0, 0.0)
+    const ImageStats tuftAnimMot     = sampleWorldROI(motAnim, w, hgt, vp, glm::vec3(0.10f, 0.48f, 0.0f), 48);
+    const ImageStats backdropAnimMot = sampleWorldROI(motAnim, w, hgt, vp, glm::vec3(-1.45f, 1.35f, -2.2f), 20);
+    SPDLOG_INFO("BasisCurves Per-Vertex Motion (t=1->2): tuftMean=({:.4f},{:.4f}) tuftMax=({:.4f},{:.4f}) | backdropMax=({:.5f},{:.5f})",
+                tuftAnimMot.mean.r, tuftAnimMot.mean.g,
+                tuftAnimMot.maxVal.r, tuftAnimMot.maxVal.g,
+                backdropAnimMot.maxVal.r, backdropAnimMot.maxVal.g);
+    REQUIRE(tuftAnimMot.nonFiniteCount == 0u);
+    REQUIRE(tuftAnimMot.mean.r > 0.05f);
+    REQUIRE(tuftAnimMot.maxVal.r > 0.20f);
+    REQUIRE(backdropAnimMot.maxVal.r < 1e-3f);
+    REQUIRE(backdropAnimMot.maxVal.g < 1e-3f);
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+
+    // Render 2 paused frames (unchanged timeCode 2.0) to exercise the pause catch-up guard (prevVertMeta.xy -> 0)
+    REQUIRE_FALSE(scene.setTimeCode(2.0));
+    h.renderFrames(1, 1.0f / 24.0f);
+    std::vector<float> motPaused1;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motPaused1));
+    const ImageStats tuftPaused1 = sampleWorldROI(motPaused1, w, hgt, vp, glm::vec3(0.10f, 0.48f, 0.0f), 48);
+    REQUIRE(tuftPaused1.nonFiniteCount == 0u);
+    REQUIRE(tuftPaused1.maxVal.r < 1e-3f);
+    REQUIRE(tuftPaused1.maxVal.g < 1e-3f);
+
+    h.renderFrames(1, 1.0f / 24.0f);
+    std::vector<float> motPaused2;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motPaused2));
+    const ImageStats tuftPaused2 = sampleWorldROI(motPaused2, w, hgt, vp, glm::vec3(0.10f, 0.48f, 0.0f), 48);
+    REQUIRE(tuftPaused2.nonFiniteCount == 0u);
+    REQUIRE(tuftPaused2.maxVal.r < 1e-3f);
+    REQUIRE(tuftPaused2.maxVal.g < 1e-3f);
+
+    // Advance one more timeCode (2.0 -> 3.0) in Final mode + 2 paused frames and confirm clean shading & shutdown
+    h.renderer.setDebugView(usd_vk::DebugView::Final);
+    REQUIRE(scene.setTimeCode(3.0));
+    REQUIRE(scene.getGeometryRevision() == geomRevBefore);
+    h.renderFrames(3, 2.0f / 24.0f);
+    std::vector<float> finalHdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, finalHdr));
+    const ImageStats finalStats = analyzeRect(finalHdr, w, hgt, 0, 0, w, hgt);
+    REQUIRE(finalStats.nonFiniteCount == 0u);
+    REQUIRE(finalStats.meanLuminance > 0.05f);
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
