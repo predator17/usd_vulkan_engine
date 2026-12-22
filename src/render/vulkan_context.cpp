@@ -828,10 +828,11 @@ bool VulkanContext::createLogicalDevice() {
     m_supportsDrawIndirectCount = (enabledVk12.drawIndirectCount == VK_TRUE);
     m_supportsTimelineSemaphore = (enabledVk12.timelineSemaphore == VK_TRUE);
 
-    // Vulkan 1.3 core features (dynamic rendering, synchronization2, maintenance4)
+    // Vulkan 1.3 core features (dynamic rendering, synchronization2, maintenance4, demote to helper)
     enabledVk13.dynamicRendering = supportedVk13.dynamicRendering;
     enabledVk13.synchronization2 = supportedVk13.synchronization2;
     enabledVk13.maintenance4 = supportedVk13.maintenance4;
+    enabledVk13.shaderDemoteToHelperInvocation = supportedVk13.shaderDemoteToHelperInvocation;
     m_supportsDynamicRendering = (enabledVk13.dynamicRendering == VK_TRUE);
 
     enabledFeatures2.pNext = &enabledVk12;
