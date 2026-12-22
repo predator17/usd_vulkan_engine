@@ -6,9 +6,14 @@
 
 #include "openpbr_bsdf.glsl"
 
+const int   MAX_BINDLESS_TEXTURES   = 8192;
+const int   UDIM_SLOT_FLAG          = 0x40000000;
+const int   UDIM_SLOT_INDEX_MASK    = 0x3FFFFFFF;
+const int   UDIM_MAX_TILES          = 120;
 const uint  SURFACE_CACHE_CAPACITY  = 262144u;
 const uint  SURFACE_CACHE_MASK      = 262143u;
 const float OPENPBR_NIT_TO_RADIANCE = 0.01; // 100 nits <-> 1.0 linear scene radiance (matches USD scenes)
+const uint  GI_MAT_FLAG_USE_VERTEX_COLOR = 1u << 5; // Multiply baseColor by primvars:displayColor ONLY when explicitly enabled
 
 const uint FRAME_FLAG_RT_ACTIVE       = 1u << 0;
 const uint FRAME_FLAG_SSGI_ENABLED    = 1u << 1;
@@ -66,6 +71,14 @@ struct GpuLight {
     vec4 tangentUWidth;      // xyz=tangentU, w=width
     vec4 tangentVHeight;     // xyz=tangentV, w=height
     vec4 extra;              // x=normalize(0/1), y=envTexSlot(-1), z=area, w=pad
+};
+
+struct GpuUdimTableEntry {
+    int tileSlots[120]; // UDIM 1001..1120 (tileV * 10 + tileU) -> bindless texture slot (-1 if absent)
+    int fallbackSlot;   // First valid tile slot in this UDIM set (-1 if empty)
+    int pad0;
+    int pad1;
+    int pad2;
 };
 
 struct GpuSurfaceCacheCell {
@@ -260,5 +273,103 @@ vec3 tonemapAgX(vec3 val) {
     val = clamp(val, 0.0, 1.0);
     return pow(val, vec3(2.2));
 }
+
+// ============================================================================
+// Bindless Texture Array & GPU Multi-UDIM Tile Sampling Helpers
+// ============================================================================
+#ifdef GI_HAS_BINDLESS_TEXTURES
+layout(set = 0, binding = 5) uniform sampler2D bindlessTextures[];
+layout(std430, set = 0, binding = 6) readonly buffer UdimTableBuffer {
+    GpuUdimTableEntry udimSets[];
+};
+
+bool hasSceneTexture(int slotOrUdim) {
+    return slotOrUdim >= 0;
+}
+
+int resolveSceneTextureSlot(int slotOrUdim, vec2 uv, out vec2 resolvedUV) {
+    if (slotOrUdim < 0) {
+        resolvedUV = uv;
+        return -1;
+    }
+    if ((slotOrUdim & UDIM_SLOT_FLAG) == 0) {
+        resolvedUV = uv;
+        return (slotOrUdim < MAX_BINDLESS_TEXTURES) ? slotOrUdim : -1;
+    }
+
+    uint setIdx = uint(slotOrUdim & UDIM_SLOT_INDEX_MASK);
+    if (setIdx >= uint(udimSets.length())) {
+        resolvedUV = uv;
+        return -1;
+    }
+
+    int uTile = int(floor(uv.x));
+    int vTile = int(floor(uv.y));
+    vec2 localUV = uv - vec2(float(uTile), float(vTile));
+
+    int tileSlot = -1;
+    if (uTile >= 0 && uTile < 10 && vTile >= 0 && vTile < 12) {
+        tileSlot = udimSets[setIdx].tileSlots[vTile * 10 + uTile];
+    }
+
+    // Handle exact boundary UVs (e.g. u == 1.0 on right edge of tile 1001 when tile 1002 is absent)
+    if (tileSlot < 0 && uTile > 0 && localUV.x < 1e-4 && vTile >= 0 && vTile < 12) {
+        int prevSlot = udimSets[setIdx].tileSlots[vTile * 10 + (uTile - 1)];
+        if (prevSlot >= 0) {
+            tileSlot = prevSlot;
+            localUV.x = 1.0;
+        }
+    }
+    if (tileSlot < 0 && vTile > 0 && localUV.y < 1e-4 && uTile >= 0 && uTile < 10 && vTile <= 12) {
+        int prevSlot = udimSets[setIdx].tileSlots[(vTile - 1) * 10 + uTile];
+        if (prevSlot >= 0) {
+            tileSlot = prevSlot;
+            localUV.y = 1.0;
+        }
+    }
+
+    if (tileSlot < 0) {
+        tileSlot = udimSets[setIdx].fallbackSlot;
+        localUV = fract(uv);
+    }
+
+    resolvedUV = localUV;
+    return (tileSlot >= 0 && tileSlot < MAX_BINDLESS_TEXTURES) ? tileSlot : -1;
+}
+
+bool trySampleSceneTexture(int slotOrUdim, vec2 uv, out vec4 outSample) {
+    vec2 resolvedUV;
+    int slot = resolveSceneTextureSlot(slotOrUdim, uv, resolvedUV);
+    if (slot < 0) {
+        outSample = vec4(1.0);
+        return false;
+    }
+    outSample = textureLod(bindlessTextures[nonuniformEXT(slot)], resolvedUV, 0.0);
+    return true;
+}
+
+bool trySampleSceneTextureGrad(int slotOrUdim, vec2 uv, vec2 ddx, vec2 ddy, out vec4 outSample) {
+    vec2 resolvedUV;
+    int slot = resolveSceneTextureSlot(slotOrUdim, uv, resolvedUV);
+    if (slot < 0) {
+        outSample = vec4(1.0);
+        return false;
+    }
+    outSample = textureGrad(bindlessTextures[nonuniformEXT(slot)], resolvedUV, ddx, ddy);
+    return true;
+}
+
+vec4 sampleSceneTexture(int slotOrUdim, vec2 uv) {
+    vec4 s;
+    trySampleSceneTexture(slotOrUdim, uv, s);
+    return s;
+}
+
+vec4 sampleSceneTextureGrad(int slotOrUdim, vec2 uv, vec2 ddx, vec2 ddy) {
+    vec4 s;
+    trySampleSceneTextureGrad(slotOrUdim, uv, ddx, ddy, s);
+    return s;
+}
+#endif // GI_HAS_BINDLESS_TEXTURES
 
 #endif // USD_VK_GI_COMMON_GLSL

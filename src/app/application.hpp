@@ -7,6 +7,7 @@
 #include "core/bounds.hpp"
 #include "render/gi/gi_types.hpp"
 #include "render/gi/temporal_upscaler.hpp"
+#include "scene/scene.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -69,6 +70,10 @@ public:
      * @brief Load a USD / MaterialX scene from file.
      */
     bool loadScene(const std::string& filePath);
+    bool loadScene(const std::string& filePath, const SceneLoadOptions& options);
+
+    void setSceneLoadOptions(const SceneLoadOptions& options) { m_sceneLoadOptions = options; }
+    const SceneLoadOptions& getSceneLoadOptions() const { return m_sceneLoadOptions; }
 
     /**
      * @brief Run the main render loop.
@@ -155,11 +160,27 @@ public:
     void setShaderHotReloadEnabled(bool enabled);
     bool isShaderHotReloadEnabled() const { return m_shaderHotReloadEnabled; }
 
+    // Texture Residency & OpenEXR Scalability Controls
+    void setMaxTextureDimension(uint32_t maxDim);
+    uint32_t getMaxTextureDimension() const { return m_maxTextureDimension; }
+    void setTextureVramBudgetBytes(uint64_t bytes);
+    uint64_t getTextureVramBudgetBytes() const { return m_textureVramBudgetBytes; }
+    void setConvertExrAcesCgToLinearSrgb(bool enabled);
+    bool getConvertExrAcesCgToLinearSrgb() const { return m_convertExrAcesCgToLinearSrgb; }
+
     void setRequestedCameraIndex(int index);
+    void setRequestedCameraName(const std::string& pathOrName);
     bool selectSceneCamera(int index);
+    bool selectSceneCameraByPathOrName(const std::string& pathOrName);
     void frameBounds(const Bounds& bounds);
     void frameSceneBounds();
     void resetCameraToSceneDefault();
+
+    /**
+     * @brief Log concise scene + VRAM + frame-time + validation diagnostics line.
+     */
+    void logDiagnosticsSummary() const;
+    double getAverageFrameTimeMs() const { return m_avgFrameTimeMs; }
 
     // Timing
     float getDeltaTime() const { return m_deltaTime; }
@@ -263,7 +284,12 @@ private:
     bool            m_asyncComputeEnabled    = false;
     bool            m_mtRecordingEnabled     = false;
     bool            m_shaderHotReloadEnabled = false;
+    SceneLoadOptions m_sceneLoadOptions{};
+    uint32_t        m_maxTextureDimension          = 0u;
+    uint64_t        m_textureVramBudgetBytes       = 0ull;
+    bool            m_convertExrAcesCgToLinearSrgb = false;
     int             m_requestedCameraIndex   = 0;
+    std::string     m_requestedCameraName;
     int             m_activeCameraIndex      = -1;
     std::string     m_selectedPrimPath;
 
@@ -275,6 +301,10 @@ private:
     float m_deltaTime = 0.0f;
     float m_elapsedTime = 0.0f;
     float m_lastFrameTime = 0.0f;
+    double m_firstFrameTimeMs = 0.0;
+    double m_avgFrameTimeMs = 0.0;
+    double m_lastAppliedTimeCode = 0.0;
+    bool   m_hasAppliedTimeCode = false;
     AnimationPlayer m_animPlayer{0.0, 100.0, 24.0};
 
     uint64_t m_maxFrames = 0;

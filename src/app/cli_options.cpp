@@ -158,6 +158,55 @@ bool parseUpscalerBackend(std::string_view raw, UpscalerBackend& out) {
     return false;
 }
 
+bool parsePurposeMode(std::string_view raw, RenderPurposeMode& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "render") { out = RenderPurposeMode::Render; return true; }
+    if (s == "proxy") { out = RenderPurposeMode::Proxy; return true; }
+    if (s == "both" || s == "render_and_proxy" || s == "renderandproxy" || s == "all") {
+        out = RenderPurposeMode::RenderAndProxy;
+        return true;
+    }
+    return false;
+}
+
+bool parseMaterialPurposeMode(std::string_view raw, MaterialPurposeMode& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "full") { out = MaterialPurposeMode::Full; return true; }
+    if (s == "preview") { out = MaterialPurposeMode::Preview; return true; }
+    if (s == "all" || s == "allpurpose" || s == "all_purpose") {
+        out = MaterialPurposeMode::AllPurpose;
+        return true;
+    }
+    return false;
+}
+
+bool parseCurveMode(std::string_view raw, CurveTessellationMode& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "auto") { out = CurveTessellationMode::Auto; return true; }
+    if (s == "ribbon") { out = CurveTessellationMode::Ribbon; return true; }
+    if (s == "tube" || s == "tubular") { out = CurveTessellationMode::Tubular; return true; }
+    return false;
+}
+
+bool looksLikeSignedInteger(const char* arg) {
+    if (!arg || *arg == '\0') {
+        return false;
+    }
+    size_t pos = 0;
+    if (arg[0] == '+' || arg[0] == '-') {
+        pos = 1;
+        if (arg[1] == '\0') {
+            return false;
+        }
+    }
+    for (; arg[pos] != '\0'; ++pos) {
+        if (!std::isdigit(static_cast<unsigned char>(arg[pos]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::filesystem::path getExecutableDirectory(const char* argv0) {
     std::error_code ec;
 #if defined(_WIN32)
@@ -250,9 +299,18 @@ void printCliUsage(const char* programName, std::ostream& out) {
         << "  --async-compute           Enable dedicated async compute queue timeline sync\n"
         << "  --mt-recording            Enable multi-threaded secondary command buffer recording\n"
         << "  --shader-hot-reload       Enable live GLSL shader hot-reload file watcher\n"
-        << "  --camera <index>          Select authored UsdGeomCamera by 0-based index\n"
+        << "  --scene <path>            Path to USD/MaterialX scene (same as positional arg)\n"
+        << "  --camera <index|name|path> Select authored UsdGeomCamera by index, name, or prim path\n"
+        << "  --frame <timeCode>        Evaluate / seek to USD timeCode on startup\n"
+        << "  --start-frame <frame>     Alias for --frame\n"
+        << "  --purpose <mode>          render (default), proxy, both\n"
+        << "  --mat-purpose <mode>      full (default), preview, all\n"
+        << "  --curves <mode>           auto (default), ribbon, tube\n"
+        << "  --max-curve-verts <N>     Global BasisCurves vertex budget (default: 3000000)\n"
+        << "  --max-tex-dim <N>         Maximum resident texture dimension cap (e.g. 1024, 2048)\n"
+        << "  --vram-budget-mb <MB>     Texture VRAM budget in MiB (default: auto min(3.5 GiB, 35% VRAM))\n"
+        << "  --acescg-exr              Convert color-channel OpenEXR maps from ACEScg (AP1) to Linear Rec.709\n"
         << "  --exposure <value>        Linear exposure multiplier (default: 1.0)\n"
-        << "  --start-frame <frame>     Seek to animation frame on startup\n"
         << "  --pause                   Start with animation paused\n"
         << "  --screenshot <out.png>    Save tonemapped PNG screenshot after final frame\n"
         << "  --exr-out <out.exr>       Save linear HDR EXR capture after final frame\n"
@@ -298,6 +356,51 @@ bool parseCommandLineArgs(int argc,
             opts.mtRecording = true;
         } else if (arg == "--shader-hot-reload") {
             opts.shaderHotReload = true;
+        } else if (arg == "--acescg-exr") {
+            opts.convertExrAcesCgToLinearSrgb = true;
+        } else if (arg == "--scene" && i + 1 < argc) {
+            const char* val = argv[++i];
+            if (!val || val[0] == '\0' || val[0] == '-') {
+                reportCliError("Invalid --scene value", outError);
+                return false;
+            }
+            opts.assetPath = val;
+        } else if (arg == "--purpose" && i + 1 < argc) {
+            if (!parsePurposeMode(argv[++i], opts.sceneLoadOptions.purposeMode)) {
+                reportCliError("Invalid --purpose value (expected: render, proxy, both)", outError);
+                return false;
+            }
+        } else if (arg == "--mat-purpose" && i + 1 < argc) {
+            if (!parseMaterialPurposeMode(argv[++i], opts.sceneLoadOptions.materialPurposeMode)) {
+                reportCliError("Invalid --mat-purpose value (expected: full, preview, all)", outError);
+                return false;
+            }
+        } else if (arg == "--curves" && i + 1 < argc) {
+            if (!parseCurveMode(argv[++i], opts.sceneLoadOptions.curveMode)) {
+                reportCliError("Invalid --curves value (expected: auto, ribbon, tube)", outError);
+                return false;
+            }
+        } else if (arg == "--max-curve-verts" && i + 1 < argc) {
+            uint64_t val = 0;
+            if (!parseNonNegativeUint64(argv[++i], val)) {
+                reportCliError("Invalid --max-curve-verts value", outError);
+                return false;
+            }
+            opts.sceneLoadOptions.maxCurveVerticesBudget = val;
+        } else if (arg == "--max-tex-dim" && i + 1 < argc) {
+            int val = 0;
+            if (!parsePositiveInt(argv[++i], val)) {
+                reportCliError("Invalid --max-tex-dim value (expected 1..16384)", outError);
+                return false;
+            }
+            opts.maxTextureDimension = static_cast<uint32_t>(val);
+        } else if (arg == "--vram-budget-mb" && i + 1 < argc) {
+            uint64_t val = 0;
+            if (!parseNonNegativeUint64(argv[++i], val) || val == 0u || val > 65536u) {
+                reportCliError("Invalid --vram-budget-mb value (expected 1..65536)", outError);
+                return false;
+            }
+            opts.vramBudgetMB = val;
         } else if (arg == "--upscaler" && i + 1 < argc) {
             if (!parseUpscalerBackend(argv[++i], opts.upscalerConfig.backend)) {
                 reportCliError("Invalid --upscaler value (expected: none, taau)", outError);
@@ -342,20 +445,35 @@ bool parseCommandLineArgs(int argc,
                 return false;
             }
         } else if (arg == "--camera" && i + 1 < argc) {
-            if (!parseNonNegativeInt(argv[++i], opts.cameraIndex)) {
+            const char* camArg = argv[++i];
+            if (!camArg || camArg[0] == '\0') {
                 reportCliError("Invalid --camera value", outError);
                 return false;
+            }
+            if (looksLikeSignedInteger(camArg)) {
+                if (!parseNonNegativeInt(camArg, opts.cameraIndex)) {
+                    reportCliError("Invalid --camera value", outError);
+                    return false;
+                }
+                opts.cameraName.clear();
+            } else if (camArg[0] == '-') {
+                reportCliError("Invalid --camera value", outError);
+                return false;
+            } else {
+                opts.cameraName = camArg;
             }
         } else if (arg == "--exposure" && i + 1 < argc) {
             if (!parseFiniteFloat(argv[++i], opts.exposure) || opts.exposure <= 0.0f) {
                 reportCliError("Invalid --exposure value", outError);
                 return false;
             }
-        } else if (arg == "--start-frame" && i + 1 < argc) {
+        } else if ((arg == "--start-frame" || arg == "--frame") && i + 1 < argc) {
             if (!parseFiniteFloat(argv[++i], opts.startFrame)) {
-                reportCliError("Invalid --start-frame value", outError);
+                reportCliError("Invalid --frame / --start-frame value", outError);
                 return false;
             }
+            opts.hasStartFrame = true;
+            opts.sceneLoadOptions.initialTimeCode = static_cast<double>(opts.startFrame);
         } else if (arg == "--screenshot" && i + 1 < argc) {
             opts.screenshotPath = argv[++i];
         } else if (arg == "--exr-out" && i + 1 < argc) {

@@ -214,6 +214,28 @@ bool AccelStructureManager::isPrototypeDynamic(uint32_t prototypeId) const {
     return hasValidBLAS(prototypeId) && m_blases[prototypeId].allowUpdate;
 }
 
+uint64_t AccelStructureManager::getTotalAccelStructureBytes() const {
+    uint64_t total = 0ull;
+    for (const auto& blas : m_blases) {
+        if (blas.buffer.isInitialized()) {
+            total += static_cast<uint64_t>(blas.buffer.getSize());
+        }
+    }
+    if (m_tlas.buffer.isInitialized()) {
+        total += static_cast<uint64_t>(m_tlas.buffer.getSize());
+    }
+    if (m_instanceBuffer.isInitialized()) {
+        total += static_cast<uint64_t>(m_instanceBuffer.getSize());
+    }
+    if (m_scratchBuffer.isInitialized()) {
+        total += static_cast<uint64_t>(m_scratchBuffer.getSize());
+    }
+    if (m_updateScratchBuffer.isInitialized()) {
+        total += static_cast<uint64_t>(m_updateScratchBuffer.getSize());
+    }
+    return total;
+}
+
 bool AccelStructureManager::buildAllBLAS(
     VulkanContext& context,
     const std::vector<std::vector<BlasSubMeshBuildInput>>& prototypeSubMeshes,
@@ -571,7 +593,7 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
     VkAccelerationStructureGeometryKHR geom{};
     geom.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
     geom.geometryType       = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-    geom.flags              = VK_GEOMETRY_OPAQUE_BIT_KHR;
+    geom.flags              = 0; // Per-BLAS geometry VK_GEOMETRY_OPAQUE_BIT_KHR controls opaque vs non-opaque
     geom.geometry.instances = instData;
 
     const uint32_t primitiveCount = static_cast<uint32_t>(vkInstances.size());

@@ -25,8 +25,8 @@ namespace usd_vk {
 class VulkanContext;
 
 struct GpuPrototypeMesh {
-    VulkanBuffer         vertexBuffer;
-    VulkanBuffer         indexBuffer;
+    VulkanBuffer         vertexBuffer; // Allocated ONLY for dynamic GPU-skinned prototypes (empty for static!)
+    VulkanBuffer         indexBuffer;  // Unused for unified static/dynamic index storage (kept for compatibility)
     vk::DeviceAddress    vertexBDA          = 0;
     vk::DeviceAddress    indexBDA           = 0;
     uint32_t             vertexCount        = 0;
@@ -34,6 +34,8 @@ struct GpuPrototypeMesh {
     uint32_t             mergedVertexOffset = 0;
     uint32_t             mergedIndexOffset  = 0;
     std::vector<SubMesh> subMeshes;
+    bool                 isDynamic          = false; // True for GPU-skinned prototypes (dedicated VB)
+    bool                 isDynamicGeocache  = false; // True for constant-topology animated geocaches (in-place merged VB + BLAS refit)
     bool                 valid              = false;
 };
 
@@ -142,6 +144,7 @@ public:
     vk::Buffer getLightBuffer() const { return m_lightBuffer.getBuffer(); }
     vk::Buffer getInstanceBuffer() const { return m_instanceBuffer.getBuffer(); }
     vk::Buffer getSubMeshRefBuffer() const { return m_subMeshRefBuffer.getBuffer(); }
+    vk::Buffer getUdimTableBuffer() const { return m_udimTableBuffer.getBuffer(); }
 
     const TextureManager& getTextureManager() const { return m_textureManager; }
     TextureManager& getTextureManager() { return m_textureManager; }
@@ -156,6 +159,12 @@ public:
     uint32_t getLightCount() const { return m_lightCount; }
     uint32_t getInstanceCount() const { return m_instanceCount; }
     uint32_t getPrototypeCount() const { return static_cast<uint32_t>(m_prototypes.size()); }
+    uint32_t getUdimSetCount() const { return m_udimSetCount; }
+    uint32_t getUdimTileCount() const { return m_udimTileCount; }
+    uint32_t getMaxBindlessTextures() const { return m_maxBindlessTextures; }
+    uint64_t getTotalTriangleCount() const { return m_totalTriangleCount; }
+    uint64_t getPrototypeTriangleCount() const { return m_prototypeTriangleCount; }
+    uint64_t getGeometryVramBytes() const;
 
     const glm::vec3& getSceneCenter() const { return m_sceneCenter; }
     float getSceneExtent() const { return m_sceneExtent; }
@@ -187,6 +196,9 @@ private:
 
     bool uploadDummyBuffers(VulkanContext& context);
     bool rebuildPrototypesAndBLAS(VulkanContext& context, const Scene& scene);
+    bool updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context,
+                                              const Scene& scene,
+                                              const std::vector<uint32_t>& dirtyProtoIds);
     bool rebuildMaterials(VulkanContext& context, const Scene& scene);
     bool rebuildLights(VulkanContext& context, const Scene& scene);
     bool rebuildInstancesAndTLAS(VulkanContext& context, const Scene& scene);
@@ -217,19 +229,27 @@ private:
 
     VulkanBuffer m_mergedVertexBuffer;
     VulkanBuffer m_mergedIndexBuffer;
+    VulkanBuffer m_dynamicVertexStagingBuffer;
     uint32_t     m_mergedVertexCount = 0;
     uint32_t     m_mergedIndexCount  = 0;
+    std::vector<uint8_t> m_materialNonOpaque;
 
     VulkanBuffer m_materialBuffer;
     VulkanBuffer m_lightBuffer;
     VulkanBuffer m_instanceBuffer;
     VulkanBuffer m_subMeshRefBuffer;
+    VulkanBuffer m_udimTableBuffer;
 
     uint32_t m_materialCount           = 0;
     uint32_t m_defaultMaterialIndex    = 0;
     uint32_t m_proceduralMaterialCount = 0;
     uint32_t m_lightCount              = 0;
     uint32_t m_instanceCount           = 0;
+    uint32_t m_udimSetCount            = 0;
+    uint32_t m_udimTileCount           = 0;
+    uint32_t m_maxBindlessTextures     = kMaxBindlessTextures;
+    uint64_t m_totalTriangleCount      = 0;
+    uint64_t m_prototypeTriangleCount  = 0;
     int32_t  m_domeEnvTexSlot          = -1;
 
     glm::vec3 m_sceneCenter{0.0f, 0.0f, 0.0f};
@@ -241,6 +261,7 @@ private:
 
     const Scene* m_lastScenePtr                 = nullptr;
     uint64_t     m_lastGeometryRevision         = UINT64_MAX;
+    uint64_t     m_lastDynamicVertexRevision    = UINT64_MAX;
     uint64_t     m_lastTransformRevision        = UINT64_MAX;
     bool         m_gpuSkinningEnabled           = false;
     bool         m_lastEffectiveGpuSkinning     = false;

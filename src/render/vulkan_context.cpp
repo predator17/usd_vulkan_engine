@@ -1,5 +1,6 @@
 #include "vulkan_context.hpp"
 #include "vulkan_swapchain.hpp"
+#include "gi/gi_types.hpp"
 #include "core/logger.hpp"
 
 #include <GLFW/glfw3.h>
@@ -130,6 +131,13 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
     , m_supportsMultiDrawIndirect(std::exchange(other.m_supportsMultiDrawIndirect, false))
     , m_supportsDrawIndirectFirstInstance(std::exchange(other.m_supportsDrawIndirectFirstInstance, false))
     , m_supportsTimelineSemaphore(std::exchange(other.m_supportsTimelineSemaphore, false))
+    , m_supportsDescriptorIndexing(std::exchange(other.m_supportsDescriptorIndexing, false))
+    , m_supportsNonUniformSampledImageIndexing(std::exchange(other.m_supportsNonUniformSampledImageIndexing, false))
+    , m_supportsDescriptorBindingPartiallyBound(std::exchange(other.m_supportsDescriptorBindingPartiallyBound, false))
+    , m_supportsDescriptorBindingSampledImageUpdateAfterBind(std::exchange(other.m_supportsDescriptorBindingSampledImageUpdateAfterBind, false))
+    , m_supportsRuntimeDescriptorArray(std::exchange(other.m_supportsRuntimeDescriptorArray, false))
+    , m_maxBindlessTextures(std::exchange(other.m_maxBindlessTextures, 256u))
+    , m_deviceLocalVramBytes(std::exchange(other.m_deviceLocalVramBytes, 0ull))
     , m_framebufferResized(std::exchange(other.m_framebufferResized, false))
     , m_elapsedTime(std::exchange(other.m_elapsedTime, 0.0f))
     , m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE))
@@ -169,6 +177,13 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_supportsMultiDrawIndirect = std::exchange(other.m_supportsMultiDrawIndirect, false);
         m_supportsDrawIndirectFirstInstance = std::exchange(other.m_supportsDrawIndirectFirstInstance, false);
         m_supportsTimelineSemaphore = std::exchange(other.m_supportsTimelineSemaphore, false);
+        m_supportsDescriptorIndexing = std::exchange(other.m_supportsDescriptorIndexing, false);
+        m_supportsNonUniformSampledImageIndexing = std::exchange(other.m_supportsNonUniformSampledImageIndexing, false);
+        m_supportsDescriptorBindingPartiallyBound = std::exchange(other.m_supportsDescriptorBindingPartiallyBound, false);
+        m_supportsDescriptorBindingSampledImageUpdateAfterBind = std::exchange(other.m_supportsDescriptorBindingSampledImageUpdateAfterBind, false);
+        m_supportsRuntimeDescriptorArray = std::exchange(other.m_supportsRuntimeDescriptorArray, false);
+        m_maxBindlessTextures = std::exchange(other.m_maxBindlessTextures, 256u);
+        m_deviceLocalVramBytes = std::exchange(other.m_deviceLocalVramBytes, 0ull);
         m_framebufferResized = std::exchange(other.m_framebufferResized, false);
         m_elapsedTime = std::exchange(other.m_elapsedTime, 0.0f);
         m_debugMessenger = std::exchange(other.m_debugMessenger, VK_NULL_HANDLE);
@@ -330,6 +345,13 @@ void VulkanContext::shutdown() {
     m_supportsMultiDrawIndirect = false;
     m_supportsDrawIndirectFirstInstance = false;
     m_supportsTimelineSemaphore = false;
+    m_supportsDescriptorIndexing = false;
+    m_supportsNonUniformSampledImageIndexing = false;
+    m_supportsDescriptorBindingPartiallyBound = false;
+    m_supportsDescriptorBindingSampledImageUpdateAfterBind = false;
+    m_supportsRuntimeDescriptorArray = false;
+    m_maxBindlessTextures = 256u;
+    m_deviceLocalVramBytes = 0ull;
     m_framebufferResized = false;
     m_initialized = false;
 }
@@ -827,6 +849,15 @@ bool VulkanContext::createLogicalDevice() {
     m_supportsBufferDeviceAddress = (enabledVk12.bufferDeviceAddress == VK_TRUE);
     m_supportsDrawIndirectCount = (enabledVk12.drawIndirectCount == VK_TRUE);
     m_supportsTimelineSemaphore = (enabledVk12.timelineSemaphore == VK_TRUE);
+    m_supportsDescriptorIndexing = (enabledVk12.descriptorIndexing == VK_TRUE);
+    m_supportsNonUniformSampledImageIndexing =
+        (enabledVk12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE);
+    m_supportsDescriptorBindingPartiallyBound =
+        (enabledVk12.descriptorBindingPartiallyBound == VK_TRUE);
+    m_supportsDescriptorBindingSampledImageUpdateAfterBind =
+        (enabledVk12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE);
+    m_supportsRuntimeDescriptorArray =
+        (enabledVk12.runtimeDescriptorArray == VK_TRUE);
 
     // Vulkan 1.3 core features (dynamic rendering, synchronization2, maintenance4, demote to helper)
     enabledVk13.dynamicRendering = supportedVk13.dynamicRendering;
@@ -895,9 +926,50 @@ bool VulkanContext::createLogicalDevice() {
         m_hasDedicatedComputeQueue = false;
     }
 
-    // Query GPU timestamp period and per-queue timestamp valid bit widths
-    const vk::PhysicalDeviceProperties deviceProps = m_physicalDevice.getProperties();
+    // Query GPU timestamp period, bindless descriptor limits, and device-local VRAM heap size
+    vk::PhysicalDeviceProperties2 props2{};
+    vk::PhysicalDeviceVulkan12Properties vk12Props{};
+    props2.pNext = &vk12Props;
+    m_physicalDevice.getProperties2(&props2);
+    const vk::PhysicalDeviceProperties& deviceProps = props2.properties;
     m_timestampPeriodNs = deviceProps.limits.timestampPeriod;
+
+    {
+        uint32_t sampledLimit = std::min({
+            deviceProps.limits.maxPerStageDescriptorSampledImages,
+            deviceProps.limits.maxPerStageDescriptorSamplers,
+            deviceProps.limits.maxDescriptorSetSampledImages,
+            deviceProps.limits.maxDescriptorSetSamplers
+        });
+        if (m_supportsDescriptorBindingSampledImageUpdateAfterBind) {
+            const uint32_t uabLimit = std::min({
+                vk12Props.maxPerStageDescriptorUpdateAfterBindSampledImages,
+                vk12Props.maxPerStageDescriptorUpdateAfterBindSamplers,
+                vk12Props.maxDescriptorSetUpdateAfterBindSampledImages,
+                vk12Props.maxDescriptorSetUpdateAfterBindSamplers
+            });
+            if (uabLimit > 0u) {
+                sampledLimit = std::max(sampledLimit, uabLimit);
+            }
+        }
+        // Reserve 64 combined image sampler descriptors per stage for G-Buffer / Hi-Z / denoise inputs
+        const uint32_t usableLimit = (sampledLimit > 64u) ? (sampledLimit - 64u) : sampledLimit;
+        m_maxBindlessTextures = std::min(usableLimit, kMaxBindlessTextures);
+        if (m_maxBindlessTextures == 0u) {
+            m_maxBindlessTextures = 256u;
+        }
+    }
+
+    {
+        const vk::PhysicalDeviceMemoryProperties memProps = m_physicalDevice.getMemoryProperties();
+        uint64_t largestLocalHeap = 0ull;
+        for (uint32_t i = 0; i < memProps.memoryHeapCount; ++i) {
+            if (memProps.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+                largestLocalHeap = std::max<uint64_t>(largestLocalHeap, memProps.memoryHeaps[i].size);
+            }
+        }
+        m_deviceLocalVramBytes = largestLocalHeap;
+    }
 
     const std::vector<vk::QueueFamilyProperties> qfProps = m_physicalDevice.getQueueFamilyProperties();
     if (m_queueFamilyIndices.graphicsFamily.has_value() &&
@@ -910,7 +982,8 @@ bool VulkanContext::createLogicalDevice() {
     }
 
     SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={}, "
-                "AsyncCompute={} [family {}], MultiDrawIndirect={}, DrawIndirectCount={}, TimestampPeriod={}ns)",
+                "AsyncCompute={} [family {}], MultiDrawIndirect={}, DrawIndirectCount={}, "
+                "BindlessMax={}, PartiallyBound={}, UpdateAfterBind={}, RuntimeArray={}, VRAM={:.2f} GiB, TimestampPeriod={}ns)",
                 m_supportsRayTracing ? "ON" : "OFF",
                 m_supportsDynamicRendering ? "ON" : "OFF",
                 m_supportsBufferDeviceAddress ? "ON" : "OFF",
@@ -919,6 +992,11 @@ bool VulkanContext::createLogicalDevice() {
                 getComputeQueueFamilyIndex(),
                 m_supportsMultiDrawIndirect ? "ON" : "OFF",
                 m_supportsDrawIndirectCount ? "ON" : "OFF",
+                m_maxBindlessTextures,
+                m_supportsDescriptorBindingPartiallyBound ? "ON" : "OFF",
+                m_supportsDescriptorBindingSampledImageUpdateAfterBind ? "ON" : "OFF",
+                m_supportsRuntimeDescriptorArray ? "ON" : "OFF",
+                static_cast<double>(m_deviceLocalVramBytes) / (1024.0 * 1024.0 * 1024.0),
                 m_timestampPeriodNs);
     return true;
 }
@@ -958,6 +1036,24 @@ bool VulkanContext::createVmaAllocator() {
         return false;
     }
     return true;
+}
+
+uint64_t VulkanContext::getVmaAllocatedBytes() const {
+    if (m_vmaAllocator == VK_NULL_HANDLE) {
+        return 0ull;
+    }
+    VmaTotalStatistics stats{};
+    vmaCalculateStatistics(m_vmaAllocator, &stats);
+    return stats.total.statistics.allocationBytes;
+}
+
+uint64_t VulkanContext::getVmaBlockBytes() const {
+    if (m_vmaAllocator == VK_NULL_HANDLE) {
+        return 0ull;
+    }
+    VmaTotalStatistics stats{};
+    vmaCalculateStatistics(m_vmaAllocator, &stats);
+    return stats.total.statistics.blockBytes;
 }
 
 uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) const {

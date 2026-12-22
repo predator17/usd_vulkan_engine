@@ -25,6 +25,10 @@ struct TextureCreateParams {
     bool preferFloat32           = false; // For HDR/EXR: true -> R32G32B32A32_SFLOAT, false -> R16G16B16A16_SFLOAT
     bool clampToEdgeV            = false; // True for equirectangular latlong environment HDRIs
     bool flipVertically          = false; // True for OpenUSD UsdUVTexture bottom-left (0,0) UV convention
+    bool convertExrAcesCgToLinearSrgb = false; // True to convert ACEScg (AP1) EXR color maps -> Linear Rec.709/sRGB (NEVER on data maps)
+    bool clampNonNegative        = false; // Clamp EXR color values >= 0 (removes mip resize negative ringing)
+    bool clampUnitRange          = false; // Clamp EXR scalar data values to [0, 1] (roughness/metallic/ao/opacity)
+    bool isNormalMap             = false; // Remap (0,0,0) UV gutters to flat (0.5,0.5,1.0) and renormalize when downsampling
     vk::SamplerAddressMode addressModeU = vk::SamplerAddressMode::eRepeat;
     vk::SamplerAddressMode addressModeV = vk::SamplerAddressMode::eRepeat;
     std::string debugName;
@@ -40,7 +44,7 @@ struct TextureResidencyStats {
 
 struct UdimTextureSet {
     std::string pattern;
-    std::map<uint32_t, uint32_t> tileSlots; // UDIM tile ID (1001..1099) -> bindless texture slot
+    std::map<uint32_t, uint32_t> tileSlots; // UDIM tile ID (1001..1100) -> bindless texture slot
     uint32_t baseSlot = UINT32_MAX;
 
     bool valid() const { return !tileSlots.empty(); }
@@ -124,14 +128,35 @@ public:
     // Virtual Mip Residency Cap & VRAM Budget Manager
     // ========================================================================
 
-    void setVramBudgetBytes(uint64_t bytes) { m_vramBudgetBytes = bytes; }
+    void setVramBudgetBytes(uint64_t bytes) {
+        m_vramBudgetBytes = bytes;
+        m_vramBudgetExplicitlySet = true;
+    }
     uint64_t getVramBudgetBytes() const { return m_vramBudgetBytes; }
     uint64_t getVramUsageBytes() const { return m_vramUsageBytes; }
     uint32_t getResidentTextureCount() const { return static_cast<uint32_t>(m_textures.size()); }
     uint32_t getDroppedMipLevelsCount() const { return m_droppedMipLevels; }
     void setMaxTextureDimension(uint32_t maxDim) { m_maxTextureDimension = maxDim; }
     uint32_t getMaxTextureDimension() const { return m_maxTextureDimension; }
+    void setConvertExrAcesCgToLinearSrgb(bool enabled) { m_convertExrAcesCgToLinearSrgb = enabled; }
+    bool getConvertExrAcesCgToLinearSrgb() const { return m_convertExrAcesCgToLinearSrgb; }
     TextureResidencyStats getResidencyStats() const;
+
+    /**
+     * @brief Compute safe default texture VRAM budget from device-local heap size:
+     *        min(3.5 GiB, 35% of device VRAM), clamped to >= 256 MiB.
+     */
+    static uint64_t computeSafeDefaultVramBudget(uint64_t deviceLocalVramBytes);
+
+    /**
+     * @brief Exact Academy ACEScg (AP1, D60) -> Linear Rec.709 / sRGB (D65 via Bradford CAT) 3x3 transform.
+     */
+    static void convertAcesCgToLinearSrgb(float& r, float& g, float& b);
+
+    /**
+     * @brief Returns true if `path` contains a `<UDIM>` token (case-insensitive).
+     */
+    static bool isUdimPattern(const std::string& path);
 
     // ========================================================================
     // Texture Loading (Uncompressed, Compressed BC7/BC6H DDS/KTX2, UDIM)
@@ -186,6 +211,26 @@ public:
      */
     static std::map<uint32_t, std::filesystem::path> resolveUdimTiles(
         const std::string& pathPattern);
+
+    /**
+     * @brief Batch request item for parallel CPU texture decoding + sequential GPU upload.
+     */
+    struct TextureBatchLoadItem {
+        std::filesystem::path path;
+        TextureCreateParams   params;
+    };
+
+    /**
+     * @brief Pre-decode and upload a batch of textures into the path cache.
+     *
+     * Decodes OpenEXR files in parallel across worker threads (in bounded memory chunks),
+     * then uploads every decoded texture sequentially on the calling thread while enforcing
+     * `m_maxTextureDimension` and `m_vramBudgetBytes`. Subsequent `loadTexture()` or
+     * `loadUdimTextureSet()` calls hit the path cache in O(1).
+     */
+    void loadTexturesBatch(
+        VulkanContext& context,
+        const std::vector<TextureBatchLoadItem>& items);
 
     /**
      * @brief Resolve and upload all tiles in a UDIM texture set.
@@ -268,7 +313,41 @@ private:
         uint32_t height,
         uint32_t availableMips,
         vk::Format format,
-        bool generateMipmaps) const;
+        bool generateMipmaps,
+        uint32_t maxDimOverride = 0u) const;
+
+    struct DecodedExrResult {
+        std::vector<float> pixels; // RGBA32F (4 floats/px) or scalar R32F (1 float/px) when isSingleChannel
+        uint32_t width            = 0;
+        uint32_t height           = 0;
+        uint32_t originalWidth    = 0;
+        uint32_t originalHeight   = 0;
+        uint32_t preDroppedMips   = 0;
+        bool     isSingleChannel  = false;
+    };
+
+    bool decodeExrFromFile(
+        const std::filesystem::path& path,
+        const TextureCreateParams& params,
+        vk::Format targetRgbaFormat,
+        vk::Format targetSingleChannelFormat,
+        DecodedExrResult& outResult,
+        uint32_t maxDimOverride = 0u) const;
+
+    bool decodeExrFromMemory(
+        const std::string& debugLabel,
+        const uint8_t* data,
+        size_t byteSize,
+        const TextureCreateParams& params,
+        vk::Format targetRgbaFormat,
+        vk::Format targetSingleChannelFormat,
+        DecodedExrResult& outResult) const;
+
+    uint32_t uploadDecodedExr(
+        VulkanContext& context,
+        DecodedExrResult& decoded,
+        const TextureCreateParams& params,
+        const std::string& sourcePath);
 
     uint32_t uploadImageInternal(
         VulkanContext& context,
@@ -280,7 +359,10 @@ private:
         bool isHDR,
         bool isSRGB,
         const TextureCreateParams& params,
-        const std::string& sourcePath);
+        const std::string& sourcePath,
+        uint32_t originalWidthOverride = 0u,
+        uint32_t originalHeightOverride = 0u,
+        uint32_t preDroppedMips = 0u);
 
     uint32_t uploadCompressedInternal(
         VulkanContext& context,
@@ -295,6 +377,11 @@ private:
         uint32_t height,
         uint32_t mipLevels) const;
 
+    vk::Sampler getOrCreateSampler(
+        VulkanContext& context,
+        bool supportsLinearFilter,
+        const TextureCreateParams& params);
+
     void destroyTexture(GpuTexture& tex);
     void destroyAllInternal();
 
@@ -304,6 +391,7 @@ private:
 
     std::vector<GpuTexture> m_textures;
     std::unordered_map<std::string, uint32_t> m_pathCache;
+    std::unordered_map<uint64_t, vk::Sampler> m_samplerCache;
 
     uint32_t m_defaultWhiteSlot  = kInvalidSlot;
     uint32_t m_defaultNormalSlot = kInvalidSlot;
@@ -314,6 +402,8 @@ private:
     uint64_t m_vramUsageBytes      = 0;
     uint32_t m_droppedMipLevels    = 0;
     uint32_t m_maxTextureDimension = 16384u;
+    bool     m_vramBudgetExplicitlySet      = false;
+    bool     m_convertExrAcesCgToLinearSrgb = false;
 };
 
 } // namespace usd_vk

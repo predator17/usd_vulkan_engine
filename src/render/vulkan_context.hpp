@@ -52,6 +52,15 @@ public:
     bool supportsMultiDrawIndirect() const { return m_supportsMultiDrawIndirect; }
     bool supportsDrawIndirectFirstInstance() const { return m_supportsDrawIndirectFirstInstance; }
     bool supportsTimelineSemaphore() const { return m_supportsTimelineSemaphore; }
+    bool supportsDescriptorIndexing() const { return m_supportsDescriptorIndexing; }
+    bool supportsNonUniformSampledImageIndexing() const { return m_supportsNonUniformSampledImageIndexing; }
+    bool supportsDescriptorBindingPartiallyBound() const { return m_supportsDescriptorBindingPartiallyBound; }
+    bool supportsDescriptorBindingSampledImageUpdateAfterBind() const { return m_supportsDescriptorBindingSampledImageUpdateAfterBind; }
+    bool supportsRuntimeDescriptorArray() const { return m_supportsRuntimeDescriptorArray; }
+    uint32_t getMaxBindlessTextures() const { return m_maxBindlessTextures; }
+    uint64_t getDeviceLocalVramBytes() const { return m_deviceLocalVramBytes; }
+    uint64_t getVmaAllocatedBytes() const;
+    uint64_t getVmaBlockBytes() const;
     bool isValidationEnabled() const { return m_validationEnabled; }
 
     uint32_t getValidationErrorCount() const;
@@ -159,6 +168,13 @@ private:
     bool m_supportsMultiDrawIndirect = false;
     bool m_supportsDrawIndirectFirstInstance = false;
     bool m_supportsTimelineSemaphore = false;
+    bool m_supportsDescriptorIndexing = false;
+    bool m_supportsNonUniformSampledImageIndexing = false;
+    bool m_supportsDescriptorBindingPartiallyBound = false;
+    bool m_supportsDescriptorBindingSampledImageUpdateAfterBind = false;
+    bool m_supportsRuntimeDescriptorArray = false;
+    uint32_t m_maxBindlessTextures = 256u;
+    uint64_t m_deviceLocalVramBytes = 0ull;
     bool m_framebufferResized = false;
     float m_elapsedTime = 0.0f;
 

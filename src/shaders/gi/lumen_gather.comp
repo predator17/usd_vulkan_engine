@@ -6,6 +6,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 #define GI_USE_RAY_QUERY 1
+#define GI_HAS_BINDLESS_TEXTURES 1
 #include "gi/gi_common.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -16,7 +17,6 @@ layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer   { GpuOpenP
 layout(std430, set = 0, binding = 2) readonly buffer LightBuffer      { GpuLight lights[]; };
 layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer   { GpuInstanceData instances[]; };
 layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer { GpuSubMeshRef subMeshRefs[]; };
-layout(set = 0, binding = 5) uniform sampler2D bindlessTextures[256];
 
 // Set 1: Gather Pass Resources (RT-enabled)
 layout(set = 1, binding = 0) uniform accelerationStructureEXT topLevelAS;
@@ -146,10 +146,15 @@ void main() {
     uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
 
     GpuOpenPBRMaterial mat = materials[matIdx];
-    // Apply texture-evaluated G-Buffer values into mat for exact BSDF shading
+    // Apply texture-evaluated G-Buffer values into mat (unpacking signed glass transmission if albMet.a < 0)
+    float localMetal = clamp(albMet.a, 0.0, 1.0);
+    float localTrans = (albMet.a < 0.0)
+                           ? clamp(-albMet.a, 0.0, 1.0)
+                           : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
     mat.baseColorWeight.rgb           = albMet.rgb;
-    mat.baseRoughMetalSpecWeightIor.y = albMet.a;
+    mat.baseRoughMetalSpecWeightIor.y = localMetal;
     mat.specularColorRoughness.a      = nRough.w;
+    mat.specularAnisoTransWeightDepth.z = localTrans;
 
     vec3 P    = wpDepth.xyz;
     vec3 N    = normalize(nRough.xyz);
@@ -182,20 +187,27 @@ void main() {
     }
 
     // ------------------------------------------------------------------------
-    // 2. Direct Lighting (Full 8-Lobe OpenPBR v1.1.2 + Hardware RT Shadows) + HDR Emission
+    // 2. Direct Lighting (Full 8-Lobe OpenPBR v1.1.2 + Hardware RT Shadows / RIS)
+    //    Note: Crisp emissive (emMat.rgb) is added AFTER denoising in lumen_atrous.comp!
     // ------------------------------------------------------------------------
-    vec3 directLight = evalDirectOpenPBR(mat, P, geoN, N, T, B, V, true, rng);
-    vec3 directEmissive = sanitizeColor(directLight + emMat.rgb);
+    vec3 directLight = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, true, rng));
+    if (ubo.counts.x > 4u) {
+        float dirLum = openpbrLuminance(directLight);
+        if (dirLum > 40.0) {
+            directLight *= (40.0 + log(1.0 + dirLum - 40.0)) / dirLum;
+        }
+    }
+    vec3 directEmissive = directLight;
 
     // Unpack key OpenPBR lobe weights
     float baseWeight    = clamp(mat.baseColorWeight.a, 0.0, 1.0);
-    float metalness     = clamp(mat.baseRoughMetalSpecWeightIor.y, 0.0, 1.0);
+    float metalness     = localMetal;
     float specWeight    = clamp(mat.baseRoughMetalSpecWeightIor.z, 0.0, 1.0);
     float specIor       = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
     float specRough     = clamp(mat.specularColorRoughness.a, 0.02, 1.0);
     float specAniso     = clamp(mat.specularAnisoTransWeightDepth.x, 0.0, 1.0);
     float specRot       = mat.specularAnisoTransWeightDepth.y;
-    float transWeight   = clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    float transWeight   = localTrans;
     vec3  transColor    = clamp(mat.transmissionColorOpacity.rgb, vec3(0.0), vec3(1.0));
     float coatWeight    = clamp(mat.coatColorWeight.a, 0.0, 1.0);
     vec3  coatColor     = clamp(mat.coatColorWeight.rgb, vec3(0.0), vec3(1.0));
@@ -269,7 +281,8 @@ void main() {
             bool ssHit = traceScreenSpaceHiZ(rayOrig, Ldiff, maxDist, rayRad);
             if (!ssHit) {
                 HitSurface hit;
-                if (traceClosestHit(rayOrig, Ldiff, tMin, maxDist, true, hit)) {
+                // Diffuse GI rays pass through transparent window/skylight glass so exterior sky & sun flood interiors
+                if (traceClosestHit(rayOrig, Ldiff, tMin, maxDist, true, true, hit)) {
                     rayRad = shadeHardwareHit(hit, rng);
                 } else {
                     rayRad = evalEnvironmentRadiance(Ldiff);
@@ -403,7 +416,8 @@ void main() {
 
         vec3 transRad = vec3(0.0);
         HitSurface innerHit;
-        if (traceClosestHit(tOrig, refractDir, tMin, maxDist, false, innerHit)) {
+        // Thin-walled glass (e.g. hollow beakers / double-pane windows) passes through subsequent glass layers
+        if (traceClosestHit(tOrig, refractDir, tMin, maxDist, false, thinWalled, innerHit)) {
             if (!thinWalled && !innerHit.frontFace) {
                 // Exiting solid glass back-face -> second Snell refraction into background!
                 vec3 backN = -innerHit.shadingNormal;
@@ -415,7 +429,7 @@ void main() {
                 }
                 vec3 exitOrig = innerHit.worldPos + innerHit.geoNormal * bias;
                 HitSurface bgHit;
-                if (traceClosestHit(exitOrig, exitDir, tMin, maxDist, true, bgHit)) {
+                if (traceClosestHit(exitOrig, exitDir, tMin, maxDist, true, false, bgHit)) {
                     transRad = shadeHardwareHit(bgHit, rng);
                 } else {
                     transRad = evalEnvironmentRadiance(exitDir);
@@ -435,6 +449,12 @@ void main() {
     if (fuzzWeight > 1e-3) {
         vec3 fuzzIrrad = indirectDiffIrrad * OPENPBR_INV_PI + evalEnvironmentRadiance(N) * 0.25;
         indirectSpec += fuzzWeight * fuzzColor * fuzzDirAlb * fuzzIrrad;
+    }
+
+    // Soft-knee firefly luminance suppression on indirect specular / glass / reflections (P0-1)
+    float specLum = openpbrLuminance(indirectSpec);
+    if (specLum > 24.0) {
+        indirectSpec *= (24.0 + log(1.0 + specLum - 24.0)) / specLum;
     }
 
     imageStore(outDirectEmissive, px, vec4(sanitizeColor(directEmissive), 1.0));

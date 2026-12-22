@@ -65,9 +65,15 @@ struct LumenGIStats {
     uint32_t materialCount           = 0;
     uint32_t proceduralMaterialCount = 0;
     uint32_t textureCount            = 0;
+    uint32_t udimSetCount            = 0;
+    uint32_t udimTileCount           = 0;
     uint32_t lightCount              = 0;
     uint32_t blasCount               = 0;
     uint32_t frameIndex              = 0;
+    uint64_t triangleCount           = 0;
+    uint64_t prototypeTriangleCount  = 0;
+    uint64_t geometryVramBytes       = 0;
+    uint64_t accelStructVramBytes    = 0;
     bool     rtActive                = false;
     float    surfaceCacheCellSize    = 0.075f;
 };
@@ -76,9 +82,49 @@ struct LumenGIStats {
 // Shared Constants (MUST match src/shaders/gi/gi_common.glsl)
 // ============================================================================
 
-inline constexpr uint32_t kMaxBindlessTextures  = 256u;
+inline constexpr uint32_t kMaxBindlessTextures  = 8192u;
 inline constexpr uint32_t kSurfaceCacheCapacity = 262144u; // 256K spatial hash entries
 inline constexpr uint32_t kSurfaceCacheMask     = kSurfaceCacheCapacity - 1u;
+
+// Extended GpuOpenPBRMaterial::flags.x bit (bits 0..4 defined in openpbr_material.hpp)
+inline constexpr uint32_t kGiMatFlagUseVertexColor = 1u << 5;
+
+// GPU Multi-UDIM Slot Encoding (packed into GpuOpenPBRMaterial texIndices0/1 int32_t fields):
+//   -1                          : unbound
+//   0 .. kMaxBindlessTextures-1 : direct bindless sampler2D index
+//   bit 30 (0x40000000) set     : UDIM set index = (slot & 0x3FFFFFFF) into UdimTableBuffer[]
+inline constexpr int32_t  kUdimSlotFlag       = 0x40000000;
+inline constexpr int32_t  kUdimSlotIndexMask  = 0x3FFFFFFF;
+inline constexpr uint32_t kUdimMaxTilesPerSet = 120u; // UDIM 1001..1120 (10x12 grid; covers ALab up to 1111)
+
+inline constexpr int32_t encodeUdimSlot(uint32_t udimSetIndex) {
+    return kUdimSlotFlag | static_cast<int32_t>(udimSetIndex & static_cast<uint32_t>(kUdimSlotIndexMask));
+}
+
+inline constexpr bool isUdimSlot(int32_t slotOrUdim) {
+    return (slotOrUdim >= 0) && ((slotOrUdim & kUdimSlotFlag) != 0);
+}
+
+inline constexpr uint32_t decodeUdimSetIndex(int32_t slotOrUdim) {
+    return static_cast<uint32_t>(slotOrUdim & kUdimSlotIndexMask);
+}
+
+struct alignas(16) GpuUdimTableEntry {
+    int32_t tileSlots[kUdimMaxTilesPerSet]; // Index (tileV * 10 + tileU) for UDIM 1001 + tileV*10 + tileU -> bindless slot (-1 if absent)
+    int32_t fallbackSlot = -1;              // First valid tile bindless slot in this set (-1 if empty)
+    int32_t pad[3]       = {0, 0, 0};
+
+    GpuUdimTableEntry() {
+        for (uint32_t i = 0; i < kUdimMaxTilesPerSet; ++i) {
+            tileSlots[i] = -1;
+        }
+    }
+};
+
+static_assert(std::is_trivially_copyable_v<GpuUdimTableEntry>);
+static_assert(sizeof(GpuUdimTableEntry) == 496);
+static_assert(offsetof(GpuUdimTableEntry, tileSlots)    == 0);
+static_assert(offsetof(GpuUdimTableEntry, fallbackSlot) == 480);
 
 // ============================================================================
 // GPU Geometry, Instance, Light, Surface Cache & Frame Uniform Structs

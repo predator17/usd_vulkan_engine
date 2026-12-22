@@ -6,6 +6,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 #define GI_USE_RAY_QUERY 1
+#define GI_HAS_BINDLESS_TEXTURES 1
 #include "gi/gi_common.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -16,7 +17,6 @@ layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer   { GpuOpenP
 layout(std430, set = 0, binding = 2) readonly buffer LightBuffer      { GpuLight lights[]; };
 layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer   { GpuInstanceData instances[]; };
 layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer { GpuSubMeshRef subMeshRefs[]; };
-layout(set = 0, binding = 5) uniform sampler2D bindlessTextures[256];
 
 // Set 1: Surface Cache Pass Resources
 layout(set = 1, binding = 0) uniform accelerationStructureEXT topLevelAS;
@@ -137,7 +137,7 @@ void main() {
         float tMin = max(bias * 0.5, 1e-5);
         vec3 rayOrig = wpDepth.xyz + geoN * bias;
         HitSurface hit;
-        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, hit)) {
+        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, hit)) {
             vec3 hitDiffAlb = hit.albedo * (1.0 - hit.metalness);
             registerSurfaceCell(hit.worldPos, hit.geoNormal, hitDiffAlb, hit.emissive, hit.roughness, hit.materialIndex, frameIdx);
         }
@@ -189,7 +189,7 @@ void main() {
     for (int r = 0; r < kBounceRays; ++r) {
         vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
         HitSurface hit;
-        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, hit)) {
+        if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, hit)) {
             vec4 prevHitCache = lookupPrevCacheTotal(hit.worldPos, hit.geoNormal);
             vec3 hitDiffAlb = hit.albedo * (1.0 - hit.metalness);
             if (prevHitCache.a > 0.5) {

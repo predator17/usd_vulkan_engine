@@ -14,7 +14,7 @@ layout(set = 1, binding = 1) uniform sampler2D gNormalRough;
 layout(set = 1, binding = 2) uniform sampler2D gAlbedoMetal;
 layout(set = 1, binding = 3) uniform sampler2D gEmissiveMatId;
 layout(set = 1, binding = 4) uniform sampler2D gMotionGeoNorm;
-layout(set = 1, binding = 5) uniform sampler2D directEmissiveTex;
+layout(set = 1, binding = 5) uniform sampler2D srcDirectTex;
 layout(set = 1, binding = 6) uniform sampler2D srcDiffTex;
 layout(set = 1, binding = 7) uniform sampler2D srcSpecTex;
 layout(set = 1, binding = 8,  rgba16f) writeonly uniform image2D dstDiffImg;
@@ -22,6 +22,7 @@ layout(set = 1, binding = 9,  rgba16f) writeonly uniform image2D dstSpecImg;
 layout(set = 1, binding = 10, rgba16f) writeonly uniform image2D outFinalHdrImg;
 layout(std430, set = 1, binding = 11) readonly buffer SurfaceCacheCells { GpuSurfaceCacheCell cacheCells[]; };
 layout(std430, set = 1, binding = 12) readonly buffer CacheTotalCurr    { vec4 cacheTotalCurr[]; };
+layout(set = 1, binding = 13, rgba16f) writeonly uniform image2D dstDirectImg;
 
 layout(push_constant) uniform AtrousPush {
     ivec4 pc; // x = stepSize (1, 2, 4), y = isFinalPass (0 or 1), z = 0, w = 0
@@ -62,9 +63,11 @@ void main() {
     vec4 emMat   = texelFetch(gEmissiveMatId, px, 0);
     vec4 motGeo  = texelFetch(gMotionGeoNorm, px, 0);
 
-    vec3 centerDiff = sanitizeColor(texelFetch(srcDiffTex, px, 0).rgb);
-    vec3 centerSpec = sanitizeColor(texelFetch(srcSpecTex, px, 0).rgb);
+    vec3 centerDir  = sanitizeColor(texelFetch(srcDirectTex, px, 0).rgb);
+    vec3 centerDiff = sanitizeColor(texelFetch(srcDiffTex,   px, 0).rgb);
+    vec3 centerSpec = sanitizeColor(texelFetch(srcSpecTex,   px, 0).rgb);
 
+    vec3 filteredDir  = centerDir;
     vec3 filteredDiff = centerDiff;
     vec3 filteredSpec = centerSpec;
 
@@ -76,14 +79,24 @@ void main() {
         int stepSize  = max(push.pc.x, 1);
         float cDepth  = wpDepth.w;
         vec3  cGeoN   = octDecodeNormal(motGeo.zw);
+        vec3  cShadeN = normalize(nRough.xyz);
+        vec3  cAlb    = albMet.rgb;
         uint  cMatId  = floatBitsToUint(emMat.a);
         float cRough  = nRough.w;
+        float cLumDir = openpbrLuminance(centerDir);
         float cLumD   = openpbrLuminance(centerDiff);
         float cLumS   = openpbrLuminance(centerSpec);
 
-        // Preserve razor-sharp reflections on mirror chrome (roughness < 0.08)
-        bool filterSpec = (cRough >= 0.08);
+        // Preserve razor-sharp reflections on opaque mirror chrome (roughness < 0.08),
+        // allow edge-stopped filtering on transmissive glass (passes 0..2), and filter
+        // stochastic multi-light direct variance across all surfaces (capping smooth surfaces
+        // to tight stepSize <= 2 so glossy CRT/glass screens stay static-free without smearing!)
+        float cTransWeight = (albMet.a < 0.0) ? clamp(-albMet.a, 0.0, 1.0) : 0.0;
+        bool filterSpec = (stepSize < 8) && ((cRough >= 0.08) || (cTransWeight > 0.15));
+        bool filterDir  = (ubo.counts.x > 4u) && (cRough >= 0.08 || stepSize <= 2);
 
+        vec3  sumDir  = centerDir  * (kKernel3[1] * kKernel3[1]);
+        float wDir    = kKernel3[1] * kKernel3[1];
         vec3  sumDiff = centerDiff * (kKernel5[2] * kKernel5[2]);
         float wDiff   = kKernel5[2] * kKernel5[2];
         vec3  sumSpec = centerSpec * (kKernel3[1] * kKernel3[1]);
@@ -131,39 +144,62 @@ void main() {
                 sumDiff += sDiff * wD;
                 wDiff   += wD;
 
-                if (filterSpec && abs(dx) <= 1 && abs(dy) <= 1) {
+                if (abs(dx) <= 1 && abs(dy) <= 1) {
                     float wGeom3 = kKernel3[dx + 1] * kKernel3[dy + 1] * wDepth * wNorm;
-                    vec3  sSpec = sanitizeColor(texelFetch(srcSpecTex, sp, 0).rgb);
-                    float lumSpec = abs(cLumS - openpbrLuminance(sSpec));
-                    float wS = wGeom3 * exp(-lumSpec / max(0.35 + cLumS * 0.75, 0.12)) * smoothstep(0.06, 0.30, cRough);
-                    sumSpec += sSpec * wS;
-                    wSpec   += wS;
+
+                    if (filterSpec) {
+                        vec3  sSpec = sanitizeColor(texelFetch(srcSpecTex, sp, 0).rgb);
+                        float lumSpec = abs(cLumS - openpbrLuminance(sSpec));
+                        float roughScale = (cTransWeight > 0.15) ? 0.80 : smoothstep(0.06, 0.30, cRough);
+                        float wS = wGeom3 * exp(-lumSpec / max(0.35 + cLumS * 0.75, 0.12)) * roughScale;
+                        sumSpec += sSpec * wS;
+                        wSpec   += wS;
+                    }
+
+                    if (filterDir) {
+                        // Tight albedo + shading-normal edge-stopping keeps text ("SYD", "113") & micro-relief razor sharp
+                        vec4 sAlbMet  = texelFetch(gAlbedoMetal, sp, 0);
+                        vec3 sShadeN  = normalize(texelFetch(gNormalRough, sp, 0).xyz);
+                        float wAlb    = exp(-length(cAlb - sAlbMet.rgb) * 18.0);
+                        float wShadeN = pow(max(dot(cShadeN, sShadeN), 0.0), 32.0);
+                        vec3  sDir    = sanitizeColor(texelFetch(srcDirectTex, sp, 0).rgb);
+                        float sLumDir = openpbrLuminance(sDir);
+                        float lumDir  = abs(cLumDir - sLumDir);
+                        float wDirect = wGeom3 * wAlb * wShadeN * exp(-lumDir / max(0.85 + max(cLumDir, sLumDir) * 1.5, 0.35));
+                        sumDir += sDir * wDirect;
+                        wDir   += wDirect;
+                    }
                 }
             }
         }
 
+        filteredDir  = filterDir  ? (sumDir  / max(wDir,  1e-4)) : centerDir;
         filteredDiff = sumDiff / max(wDiff, 1e-4);
         filteredSpec = filterSpec ? (sumSpec / max(wSpec, 1e-4)) : centerSpec;
     }
 
-    imageStore(dstDiffImg, px, vec4(sanitizeColor(filteredDiff), 1.0));
-    imageStore(dstSpecImg, px, vec4(sanitizeColor(filteredSpec), 1.0));
+    imageStore(dstDirectImg, px, vec4(sanitizeColor(filteredDir),  1.0));
+    imageStore(dstDiffImg,   px, vec4(sanitizeColor(filteredDiff), 1.0));
+    imageStore(dstSpecImg,   px, vec4(sanitizeColor(filteredSpec), 1.0));
 
     if (push.pc.y == 0) {
         return;
     }
 
     // ------------------------------------------------------------------------
-    // Final Pass: Re-modulate diffuse albedo + compose Final Linear HDR / Debug Views
+    // Final Pass: Re-modulate diffuse albedo + add crisp unblurred emissive + compose Final HDR
     // ------------------------------------------------------------------------
-    vec3 directEmissive = sanitizeColor(texelFetch(directEmissiveTex, px, 0).rgb);
     uint debugView = ubo.flags.y;
 
     if (wpDepth.w <= 0.0) {
-        vec3 bg = (debugView == DEBUG_VIEW_FINAL || debugView == DEBUG_VIEW_DIRECT) ? directEmissive : vec3(0.0);
+        vec3 bg = (debugView == DEBUG_VIEW_FINAL || debugView == DEBUG_VIEW_DIRECT) ? filteredDir : vec3(0.0);
         imageStore(outFinalHdrImg, px, vec4(sanitizeColor(bg), 1.0));
         return;
     }
+
+    vec3 directEmissive = (ubo.flags.x == RENDER_MODE_SOLID)
+                              ? filteredDir
+                              : sanitizeColor(filteredDir + sanitizeColor(emMat.rgb));
 
     uint matIdRaw = floatBitsToUint(emMat.a);
     uint matCount = max(ubo.counts.y, 1u);
@@ -172,7 +208,9 @@ void main() {
 
     float baseWeight  = clamp(mat.baseColorWeight.a, 0.0, 1.0);
     float metalness   = clamp(albMet.a, 0.0, 1.0);
-    float transWeight = clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    float transWeight = (albMet.a < 0.0)
+                            ? clamp(-albMet.a, 0.0, 1.0)
+                            : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
     float coatWeight  = clamp(mat.coatColorWeight.a, 0.0, 1.0);
     float coatIor     = max(mat.coatRoughIorDarkAniso.y, 1.0);
     float coatDark    = clamp(mat.coatRoughIorDarkAniso.z, 0.0, 1.0);

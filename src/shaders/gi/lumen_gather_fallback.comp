@@ -4,6 +4,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 #define GI_USE_RAY_QUERY 0
+#define GI_HAS_BINDLESS_TEXTURES 1
 #include "gi/gi_common.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -14,7 +15,6 @@ layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer   { GpuOpenP
 layout(std430, set = 0, binding = 2) readonly buffer LightBuffer      { GpuLight lights[]; };
 layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer   { GpuInstanceData instances[]; };
 layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer { GpuSubMeshRef subMeshRefs[]; };
-layout(set = 0, binding = 5) uniform sampler2D bindlessTextures[256];
 
 // Set 1: Non-RT Fallback Gather Pass Resources (SSGI + Analytical OpenPBR Direct + Dome/Sky IBL)
 layout(set = 1, binding = 1) uniform sampler2D gWorldPosDepth;
@@ -93,9 +93,14 @@ void main() {
     uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
 
     GpuOpenPBRMaterial mat = materials[matIdx];
+    float localMetal = clamp(albMet.a, 0.0, 1.0);
+    float localTrans = (albMet.a < 0.0)
+                           ? clamp(-albMet.a, 0.0, 1.0)
+                           : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
     mat.baseColorWeight.rgb           = albMet.rgb;
-    mat.baseRoughMetalSpecWeightIor.y = albMet.a;
+    mat.baseRoughMetalSpecWeightIor.y = localMetal;
     mat.specularColorRoughness.a      = nRough.w;
+    mat.specularAnisoTransWeightDepth.z = localTrans;
 
     vec3 P    = wpDepth.xyz;
     vec3 N    = normalize(nRough.xyz);
@@ -124,8 +129,8 @@ void main() {
         return;
     }
 
-    // Analytical OpenPBR direct lighting (unshadowed in non-RT fallback) + HDR emission
-    vec3 directEmissive = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, rng) + emMat.rgb);
+    // Analytical OpenPBR direct lighting (unshadowed in non-RT fallback); crisp emissive added in lumen_atrous.comp
+    vec3 directEmissive = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, rng));
 
     // Screen-Space SSGI diffuse bounce + analytical hemisphere/Dome sky fallback
     vec3 ssgiIrrad = vec3(0.0);
@@ -146,7 +151,7 @@ void main() {
 
     // Screen-Space SSR + analytical Fresnel/Coat/Thin-Film/Fuzz environment IBL
     float NdotV      = max(dot(N, V), 1e-4);
-    float metalness  = albMet.a;
+    float metalness  = localMetal;
     float specWeight = clamp(mat.baseRoughMetalSpecWeightIor.z, 0.0, 1.0);
     float specIor    = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
     float coatWeight = clamp(mat.coatColorWeight.a, 0.0, 1.0);

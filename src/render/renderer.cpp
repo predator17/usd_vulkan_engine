@@ -148,6 +148,9 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_asyncComputeEnabled(std::exchange(other.m_asyncComputeEnabled, false))
     , m_upscalerConfigDirty(std::exchange(other.m_upscalerConfigDirty, false))
     , m_cullInstancesDirty(std::exchange(other.m_cullInstancesDirty, true))
+    , m_maxTextureDimension(std::exchange(other.m_maxTextureDimension, 0u))
+    , m_textureVramBudgetBytes(std::exchange(other.m_textureVramBudgetBytes, 0ull))
+    , m_convertExrAcesCgToLinearSrgb(std::exchange(other.m_convertExrAcesCgToLinearSrgb, false))
     , m_shaderHotReloadEnabled(std::exchange(other.m_shaderHotReloadEnabled, false))
     , m_shaderWatchSeeded(std::exchange(other.m_shaderWatchSeeded, false))
     , m_shaderWatchDir(std::move(other.m_shaderWatchDir))
@@ -215,6 +218,9 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_asyncComputeEnabled = std::exchange(other.m_asyncComputeEnabled, false);
         m_upscalerConfigDirty = std::exchange(other.m_upscalerConfigDirty, false);
         m_cullInstancesDirty = std::exchange(other.m_cullInstancesDirty, true);
+        m_maxTextureDimension = std::exchange(other.m_maxTextureDimension, 0u);
+        m_textureVramBudgetBytes = std::exchange(other.m_textureVramBudgetBytes, 0ull);
+        m_convertExrAcesCgToLinearSrgb = std::exchange(other.m_convertExrAcesCgToLinearSrgb, false);
         m_shaderHotReloadEnabled = std::exchange(other.m_shaderHotReloadEnabled, false);
         m_shaderWatchSeeded = std::exchange(other.m_shaderWatchSeeded, false);
         m_shaderWatchDir = std::move(other.m_shaderWatchDir);
@@ -291,6 +297,13 @@ bool Renderer::initialize(VulkanContext& context) {
     m_sceneBridge = std::make_unique<usd_vk::SceneGpuBridge>();
     m_sceneBridge->setGpuSkinningEnabled(m_gpuSkinningEnabled);
     m_sceneBridge->setMaterialXLiveShadersEnabled(m_materialXLiveShadersEnabled);
+    if (m_maxTextureDimension > 0u) {
+        m_sceneBridge->getTextureManager().setMaxTextureDimension(m_maxTextureDimension);
+    }
+    if (m_textureVramBudgetBytes > 0ull) {
+        m_sceneBridge->getTextureManager().setVramBudgetBytes(m_textureVramBudgetBytes);
+    }
+    m_sceneBridge->getTextureManager().setConvertExrAcesCgToLinearSrgb(m_convertExrAcesCgToLinearSrgb);
     if (!m_sceneBridge->initialize(context, !m_giSettings.forceDisableRT)) {
         SPDLOG_ERROR("Renderer: Failed to initialize SceneGpuBridge");
         m_initialized = true;
@@ -555,6 +568,27 @@ TextureResidencyStats Renderer::getTextureResidencyStats() const {
     return TextureResidencyStats{};
 }
 
+void Renderer::setMaxTextureDimension(uint32_t maxDim) {
+    m_maxTextureDimension = maxDim;
+    if (m_sceneBridge && maxDim > 0u) {
+        m_sceneBridge->getTextureManager().setMaxTextureDimension(maxDim);
+    }
+}
+
+void Renderer::setTextureVramBudgetBytes(uint64_t bytes) {
+    m_textureVramBudgetBytes = bytes;
+    if (m_sceneBridge && bytes > 0ull) {
+        m_sceneBridge->getTextureManager().setVramBudgetBytes(bytes);
+    }
+}
+
+void Renderer::setConvertExrAcesCgToLinearSrgb(bool enabled) {
+    m_convertExrAcesCgToLinearSrgb = enabled;
+    if (m_sceneBridge) {
+        m_sceneBridge->getTextureManager().setConvertExrAcesCgToLinearSrgb(enabled);
+    }
+}
+
 std::filesystem::path Renderer::discoverShaderWatchDir() const {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -715,8 +749,14 @@ usd_vk::LumenGIStats Renderer::getGIStats() const {
         stats.materialCount = m_sceneBridge->getMaterialCount();
         stats.proceduralMaterialCount = m_sceneBridge->getProceduralMaterialCount();
         stats.textureCount = static_cast<uint32_t>(m_sceneBridge->getTextureManager().getTextureCount());
+        stats.udimSetCount = m_sceneBridge->getUdimSetCount();
+        stats.udimTileCount = m_sceneBridge->getUdimTileCount();
         stats.lightCount = m_sceneBridge->getLightCount();
         stats.blasCount = m_sceneBridge->getAccelStructures().getBLASCount();
+        stats.triangleCount = m_sceneBridge->getTotalTriangleCount();
+        stats.prototypeTriangleCount = m_sceneBridge->getPrototypeTriangleCount();
+        stats.geometryVramBytes = m_sceneBridge->getGeometryVramBytes();
+        stats.accelStructVramBytes = m_sceneBridge->getAccelStructures().getTotalAccelStructureBytes();
         stats.rtActive = isRayTracingActive();
         stats.surfaceCacheCellSize = m_sceneBridge->getSurfaceCacheCellSize();
     }
@@ -881,7 +921,7 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
         effectiveNormalBias
     );
     ubo.giParams1 = glm::vec4(
-        std::clamp(m_giSettings.exposure, 0.05f, 16.0f),
+        std::clamp(m_giSettings.exposure, 1e-5f, 1000.0f),
         static_cast<float>(std::clamp(m_giSettings.giBounceCount, 0u, 8u)),
         m_cameraNearClip,
         m_cameraFarClip
@@ -960,7 +1000,8 @@ void Renderer::render(VulkanContext& context, float time) {
         const auto syncFlags = m_sceneBridge->syncScene(context, m_scene);
         if (syncFlags.descriptorsDirty || m_descriptorsDirty) {
             if (m_giPipeline) {
-                m_giPipeline->updateSceneDescriptors(context, *m_sceneBridge);
+                const bool rewriteBindless = syncFlags.geometryRebuilt || m_descriptorsDirty;
+                m_giPipeline->updateSceneDescriptors(context, *m_sceneBridge, rewriteBindless);
             }
             m_descriptorsDirty = false;
         }

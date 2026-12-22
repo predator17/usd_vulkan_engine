@@ -13,12 +13,46 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <vector>
+
+#if defined(__linux__) || defined(__APPLE__)
+#  include <sys/resource.h>
+#elif defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <psapi.h>
+#endif
 
 namespace usd_vk {
 
 namespace {
+
+double queryPeakRssMB() {
+#if defined(__linux__)
+    struct rusage ru{};
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+        return static_cast<double>(ru.ru_maxrss) / 1024.0;
+    }
+#elif defined(__APPLE__)
+    struct rusage ru{};
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+        return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
+    }
+#elif defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return static_cast<double>(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+    }
+#endif
+    return 0.0;
+}
 
 Application* getAppFromWindow(GLFWwindow* window) {
     if (window) {
@@ -267,6 +301,13 @@ bool Application::initialize(const std::string& windowTitle,
     m_renderer->setAsyncComputeEnabled(m_asyncComputeEnabled);
     m_renderer->setMultithreadedRecording(m_mtRecordingEnabled);
     m_renderer->setShaderHotReloadEnabled(m_shaderHotReloadEnabled);
+    if (m_maxTextureDimension > 0u) {
+        m_renderer->setMaxTextureDimension(m_maxTextureDimension);
+    }
+    if (m_textureVramBudgetBytes > 0ull) {
+        m_renderer->setTextureVramBudgetBytes(m_textureVramBudgetBytes);
+    }
+    m_renderer->setConvertExrAcesCgToLinearSrgb(m_convertExrAcesCgToLinearSrgb);
 
     if (!m_renderer->initialize(*m_context)) {
         SPDLOG_ERROR("Failed to initialize renderer");
@@ -335,13 +376,18 @@ bool Application::initialize(const std::string& windowTitle,
 }
 
 bool Application::loadScene(const std::string& filePath) {
+    return loadScene(filePath, m_sceneLoadOptions);
+}
+
+bool Application::loadScene(const std::string& filePath, const SceneLoadOptions& options) {
     if (!m_scene) {
         SPDLOG_ERROR("Scene not initialized");
         return false;
     }
 
+    m_sceneLoadOptions = options;
     SPDLOG_INFO("Loading scene: {}", filePath);
-    if (!m_scene->load(filePath)) {
+    if (!m_scene->loadFromFile(filePath, options)) {
         SPDLOG_ERROR("Failed to load scene: {}", filePath);
         return false;
     }
@@ -358,6 +404,11 @@ bool Application::loadScene(const std::string& filePath) {
     } else {
         m_animPlayer.setTimeCodeRange(0.0, 0.0, fps);
     }
+    if (options.initialTimeCode.has_value()) {
+        m_animPlayer.seekTimeCode(*options.initialTimeCode);
+    }
+    m_lastAppliedTimeCode = m_animPlayer.getCurrentTimeCode();
+    m_hasAppliedTimeCode  = true;
 
     if (m_imguiUI) {
         const float uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
@@ -372,11 +423,21 @@ bool Application::loadScene(const std::string& filePath) {
     }
 
     if (!m_scene->getCameras().empty()) {
-        const int camIdx = (m_requestedCameraIndex >= 0 &&
-                            m_requestedCameraIndex < static_cast<int>(m_scene->getCameras().size()))
-                               ? m_requestedCameraIndex
-                               : 0;
-        selectSceneCamera(camIdx);
+        bool selected = false;
+        if (!m_requestedCameraName.empty()) {
+            selected = selectSceneCameraByPathOrName(m_requestedCameraName);
+            if (!selected) {
+                SPDLOG_WARN("Requested USD camera '{}' not found; falling back to camera [0]",
+                            m_requestedCameraName);
+            }
+        }
+        if (!selected) {
+            const int camIdx = (m_requestedCameraIndex >= 0 &&
+                                m_requestedCameraIndex < static_cast<int>(m_scene->getCameras().size()))
+                                   ? m_requestedCameraIndex
+                                   : 0;
+            selectSceneCamera(camIdx);
+        }
     } else {
         m_activeCameraIndex = -1;
         frameSceneBounds();
@@ -384,6 +445,23 @@ bool Application::loadScene(const std::string& filePath) {
 
     refreshSceneUIState();
     return true;
+}
+
+bool Application::selectSceneCameraByPathOrName(const std::string& pathOrName) {
+    if (!m_scene || pathOrName.empty()) {
+        return false;
+    }
+    const SceneCamera* matched = m_scene->findCameraByPathOrName(pathOrName);
+    if (!matched) {
+        return false;
+    }
+    const auto& cameras = m_scene->getCameras();
+    for (size_t i = 0; i < cameras.size(); ++i) {
+        if (&cameras[i] == matched) {
+            return selectSceneCamera(static_cast<int>(i));
+        }
+    }
+    return false;
 }
 
 bool Application::selectSceneCamera(int index) {
@@ -573,7 +651,7 @@ void Application::setForceDisableRT(bool disable) {
 }
 
 void Application::setExposure(float exposure) {
-    m_initialGISettings.exposure = std::clamp(exposure, 0.05f, 16.0f);
+    m_initialGISettings.exposure = std::clamp(exposure, 1e-5f, 1000.0f);
     if (m_renderer) {
         auto s = m_renderer->getGISettings();
         s.exposure = m_initialGISettings.exposure;
@@ -672,11 +750,87 @@ void Application::setShaderHotReloadEnabled(bool enabled) {
     }
 }
 
+void Application::setMaxTextureDimension(uint32_t maxDim) {
+    m_maxTextureDimension = maxDim;
+    if (m_renderer && maxDim > 0u) {
+        m_renderer->setMaxTextureDimension(maxDim);
+    }
+}
+
+void Application::setTextureVramBudgetBytes(uint64_t bytes) {
+    m_textureVramBudgetBytes = bytes;
+    if (m_renderer && bytes > 0ull) {
+        m_renderer->setTextureVramBudgetBytes(bytes);
+    }
+}
+
+void Application::setConvertExrAcesCgToLinearSrgb(bool enabled) {
+    m_convertExrAcesCgToLinearSrgb = enabled;
+    if (m_renderer) {
+        m_renderer->setConvertExrAcesCgToLinearSrgb(enabled);
+    }
+}
+
 void Application::setRequestedCameraIndex(int index) {
     m_requestedCameraIndex = std::max(0, index);
+    m_requestedCameraName.clear();
     if (m_scene && m_scene->isLoaded() && !m_scene->getCameras().empty()) {
         selectSceneCamera(m_requestedCameraIndex);
     }
+}
+
+void Application::setRequestedCameraName(const std::string& pathOrName) {
+    m_requestedCameraName = pathOrName;
+    if (!pathOrName.empty() && m_scene && m_scene->isLoaded() && !m_scene->getCameras().empty()) {
+        selectSceneCameraByPathOrName(m_requestedCameraName);
+    }
+}
+
+void Application::logDiagnosticsSummary() const {
+    const LumenGIStats gi = m_renderer ? m_renderer->getGIStats() : LumenGIStats{};
+    const TextureResidencyStats tex = m_renderer ? m_renderer->getTextureResidencyStats() : TextureResidencyStats{};
+    constexpr double kToMB = 1.0 / (1024.0 * 1024.0);
+    const double texVramMB = static_cast<double>(tex.vramUsageBytes) * kToMB;
+    const double geoBlasMB = static_cast<double>(gi.geometryVramBytes + gi.accelStructVramBytes) * kToMB;
+    const double totalVmaMB = m_context ? (static_cast<double>(m_context->getVmaAllocatedBytes()) * kToMB) : 0.0;
+    const double peakRssMB = queryPeakRssMB();
+    const uint32_t valErrors = m_context ? m_context->getValidationErrorCount() : 0u;
+
+    std::string gpuBreakdown;
+    if (m_renderer && m_renderer->isGpuProfilerSupported()) {
+        const auto& passes = m_renderer->getGpuPassTimings();
+        const double totalGpuMs = m_renderer->getTotalGpuMs();
+        if (!passes.empty() || totalGpuMs > 0.0) {
+            gpuBreakdown = fmt::format(" gpuTotal={:.2f} ms [", totalGpuMs);
+            for (size_t i = 0; i < passes.size(); ++i) {
+                if (i > 0u) gpuBreakdown += ", ";
+                gpuBreakdown += fmt::format("{}={:.2f}", passes[i].name, passes[i].durationMs);
+            }
+            gpuBreakdown += "]";
+        }
+    }
+
+    SPDLOG_INFO("[Diagnostics] prototypes={} instances={} triangles={} (protoTris={}) "
+                "textures={} (udimSets={} udimTiles={} droppedMips={}) "
+                "texVRAM={:.2f} MB geo+BLAS={:.2f} MB totalVMA={:.2f} MB "
+                "peakRSS={:.2f} MB avgFrame={:.2f} ms (firstFrame={:.2f} ms){} frames={} validationErrors={}",
+                gi.prototypeCount,
+                gi.instanceCount,
+                gi.triangleCount,
+                gi.prototypeTriangleCount,
+                gi.textureCount,
+                gi.udimSetCount,
+                gi.udimTileCount,
+                tex.droppedMipLevels,
+                texVramMB,
+                geoBlasMB,
+                totalVmaMB,
+                peakRssMB,
+                m_avgFrameTimeMs,
+                m_firstFrameTimeMs,
+                gpuBreakdown,
+                m_renderedFrames,
+                valErrors);
 }
 
 void Application::run() {
@@ -716,16 +870,22 @@ void Application::togglePlayback() {
 void Application::seekFrame(float frame) {
     m_animPlayer.seekTimeCode(static_cast<double>(frame));
     m_animPlayer.pause();
+    const double tc = m_animPlayer.getCurrentTimeCode();
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
-        m_scene->updateAnimationAtTimeCode(m_animPlayer.getCurrentTimeCode());
+        m_scene->updateAnimationAtTimeCode(tc);
+        m_lastAppliedTimeCode = tc;
+        m_hasAppliedTimeCode  = true;
     }
 }
 
 void Application::stepFrames(int delta) {
     m_animPlayer.stepFrames(delta);
     m_animPlayer.pause();
+    const double tc = m_animPlayer.getCurrentTimeCode();
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
-        m_scene->updateAnimationAtTimeCode(m_animPlayer.getCurrentTimeCode());
+        m_scene->updateAnimationAtTimeCode(tc);
+        m_lastAppliedTimeCode = tc;
+        m_hasAppliedTimeCode  = true;
     }
 }
 
@@ -950,9 +1110,17 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
 
     const double animTime = getCurrentTime();
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
-        m_scene->updateAnimationAtTimeCode(m_animPlayer.getCurrentTimeCode());
-        if (m_imguiUI && !m_scene->getSkeletonInspectors().empty()) {
-            m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
+        const double tc = m_animPlayer.getCurrentTimeCode();
+        const bool timeChanged = !m_hasAppliedTimeCode || (std::abs(tc - m_lastAppliedTimeCode) > 1e-6);
+        if (m_animPlayer.isPlaying() || timeChanged) {
+            if (timeChanged) {
+                m_scene->updateAnimationAtTimeCode(tc);
+                m_lastAppliedTimeCode = tc;
+                m_hasAppliedTimeCode  = true;
+                if (m_imguiUI && !m_scene->getSkeletonInspectors().empty()) {
+                    m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
+                }
+            }
         }
     }
 
@@ -1000,11 +1168,15 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
 void Application::mainLoop() {
     m_lastFrameTime = static_cast<float>(glfwGetTime());
     m_renderedFrames = 0;
+    m_firstFrameTimeMs = 0.0;
+    m_avgFrameTimeMs = 0.0;
+    double steadyTotalFrameMs = 0.0;
 
     while (m_running.load(std::memory_order_relaxed) &&
            !s_globalShutdownRequested.load(std::memory_order_relaxed) &&
            m_window != nullptr &&
            !glfwWindowShouldClose(m_window)) {
+        const auto frameStart = std::chrono::steady_clock::now();
         bool skippedMinimized = false;
         if (!renderFrameInternal(0.0f, /*pollEvents=*/true, &skippedMinimized)) {
             break;
@@ -1013,6 +1185,16 @@ void Application::mainLoop() {
         if (skippedMinimized) {
             glfwWaitEventsTimeout(0.05);
             continue;
+        }
+
+        const auto frameEnd = std::chrono::steady_clock::now();
+        const double frameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+        if (m_renderedFrames == 1u) {
+            m_firstFrameTimeMs = frameMs;
+            m_avgFrameTimeMs   = frameMs;
+        } else if (m_renderedFrames > 1u) {
+            steadyTotalFrameMs += frameMs;
+            m_avgFrameTimeMs = steadyTotalFrameMs / static_cast<double>(m_renderedFrames - 1u);
         }
 
         if (m_maxFrames > 0 && m_renderedFrames >= m_maxFrames) {
@@ -1036,6 +1218,8 @@ void Application::mainLoop() {
             }
         }
     }
+
+    logDiagnosticsSummary();
 }
 
 void Application::handleInput() {

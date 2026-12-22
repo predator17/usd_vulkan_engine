@@ -94,7 +94,19 @@ int main(int argc, char* argv[]) {
     app.setAsyncComputeEnabled(opts.asyncCompute);
     app.setMultithreadedRecording(opts.mtRecording);
     app.setShaderHotReloadEnabled(opts.shaderHotReload);
-    app.setRequestedCameraIndex(opts.cameraIndex);
+    app.setSceneLoadOptions(opts.sceneLoadOptions);
+    if (opts.maxTextureDimension > 0u) {
+        app.setMaxTextureDimension(opts.maxTextureDimension);
+    }
+    if (opts.vramBudgetMB > 0u) {
+        app.setTextureVramBudgetBytes(opts.vramBudgetMB * 1024ull * 1024ull);
+    }
+    app.setConvertExrAcesCgToLinearSrgb(opts.convertExrAcesCgToLinearSrgb);
+    if (!opts.cameraName.empty()) {
+        app.setRequestedCameraName(opts.cameraName);
+    } else {
+        app.setRequestedCameraIndex(opts.cameraIndex);
+    }
     if (!opts.screenshotPath.empty()) {
         app.setScreenshotPath(opts.screenshotPath);
     }
@@ -116,7 +128,7 @@ int main(int argc, char* argv[]) {
         SPDLOG_INFO("Usage: {} [options] <path/to/file.usda>", argv[0]);
     }
 
-    if (opts.startFrame >= 0.0f) {
+    if (opts.hasStartFrame || opts.startFrame >= 0.0f) {
         app.seekFrame(opts.startFrame);
         if (!opts.pauseAnimation) {
             app.setPlaying(true);

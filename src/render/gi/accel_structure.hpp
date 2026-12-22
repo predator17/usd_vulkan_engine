@@ -88,6 +88,7 @@ public:
     uint32_t getBLASCount() const { return static_cast<uint32_t>(m_blases.size()); }
     bool hasValidBLAS(uint32_t prototypeId) const;
     bool isPrototypeDynamic(uint32_t prototypeId) const;
+    uint64_t getTotalAccelStructureBytes() const;
 
 private:
     struct AccelStructureEntry {

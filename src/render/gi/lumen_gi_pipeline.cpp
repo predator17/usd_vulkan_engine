@@ -229,6 +229,8 @@ bool LumenGIPipeline::initialize(VulkanContext& context,
     m_swapchainRenderPass = swapchainRenderPass;
     m_displayExtent       = extent;
     m_renderExtent        = computeEffectiveRenderExtent(extent);
+    m_maxBindlessTextures = std::min(context.getMaxBindlessTextures(), kMaxBindlessTextures);
+    m_lastWrittenBindlessCount = 0u;
 
     if (!m_gpuCullingUserOverridden) {
         m_gpuCullingEnabled = context.supportsDrawIndirectCount() &&
@@ -466,9 +468,10 @@ void LumenGIPipeline::cleanup(VulkanContext& context) {
     m_allocator             = VK_NULL_HANDLE;
     m_lastCullStats         = GpuCullStats{};
     m_cullDataUploaded      = false;
-    m_lastFrameUsedUpscaler = false;
-    m_hasValidCaptureFrame  = false;
-    m_initialized           = false;
+    m_lastFrameUsedUpscaler    = false;
+    m_hasValidCaptureFrame     = false;
+    m_lastWrittenBindlessCount = 0u;
+    m_initialized              = false;
 }
 
 bool LumenGIPipeline::createSamplers(VulkanContext& context) {
@@ -574,20 +577,57 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
         return dev.createDescriptorSetLayout(&info, nullptr, &outLayout) == vk::Result::eSuccess;
     };
 
-    // Set 0: Global Scene Set (UBO + Materials + Lights + Instances + SubMeshRefs + 256 Bindless Textures)
+    // Set 0: Global Scene Set (UBO + Materials + Lights + Instances + SubMeshRefs + Bindless Textures + UDIM Table)
+    const bool usePartiallyBound = context.supportsDescriptorBindingPartiallyBound();
+    const bool useUpdateAfterBind = context.supportsDescriptorBindingSampledImageUpdateAfterBind();
     {
         const auto allStages = vk::ShaderStageFlagBits::eVertex |
                                vk::ShaderStageFlagBits::eFragment |
                                vk::ShaderStageFlagBits::eCompute;
         std::vector<vk::DescriptorSetLayoutBinding> b = {
-            {0, vk::DescriptorType::eUniformBuffer,        1,                    allStages},
-            {1, vk::DescriptorType::eStorageBuffer,        1,                    vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-            {2, vk::DescriptorType::eStorageBuffer,        1,                    vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-            {3, vk::DescriptorType::eStorageBuffer,        1,                    allStages},
-            {4, vk::DescriptorType::eStorageBuffer,        1,                    vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute},
-            {5, vk::DescriptorType::eCombinedImageSampler, kMaxBindlessTextures, vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+            {0, vk::DescriptorType::eUniformBuffer,        1,                     allStages},
+            {1, vk::DescriptorType::eStorageBuffer,        1,                     vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eStorageBuffer,        1,                     vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+            {3, vk::DescriptorType::eStorageBuffer,        1,                     allStages},
+            {4, vk::DescriptorType::eStorageBuffer,        1,                     vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute},
+            {5, vk::DescriptorType::eCombinedImageSampler, m_maxBindlessTextures, vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+            {6, vk::DescriptorType::eStorageBuffer,        1,                     vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(b, m_sceneSetLayout)) return false;
+
+        vk::DescriptorBindingFlags bindlessFlags{};
+        if (usePartiallyBound) {
+            bindlessFlags |= vk::DescriptorBindingFlagBits::ePartiallyBound;
+        }
+        if (useUpdateAfterBind) {
+            bindlessFlags |= vk::DescriptorBindingFlagBits::eUpdateAfterBind;
+        }
+
+        std::array<vk::DescriptorBindingFlags, 7> flagsArr = {
+            vk::DescriptorBindingFlags{},
+            vk::DescriptorBindingFlags{},
+            vk::DescriptorBindingFlags{},
+            vk::DescriptorBindingFlags{},
+            vk::DescriptorBindingFlags{},
+            bindlessFlags,
+            vk::DescriptorBindingFlags{},
+        };
+
+        vk::DescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{};
+        flagsInfo.setBindingCount(static_cast<uint32_t>(flagsArr.size()));
+        flagsInfo.setPBindingFlags(flagsArr.data());
+
+        vk::DescriptorSetLayoutCreateInfo info{};
+        info.setBindingCount(static_cast<uint32_t>(b.size()));
+        info.setPBindings(b.data());
+        if (usePartiallyBound || useUpdateAfterBind) {
+            info.setPNext(&flagsInfo);
+        }
+        if (useUpdateAfterBind) {
+            info.setFlags(vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool);
+        }
+        if (dev.createDescriptorSetLayout(&info, nullptr, &m_sceneSetLayout) != vk::Result::eSuccess) {
+            return false;
+        }
     }
 
     // Pass 2: Hi-Z Build
@@ -653,7 +693,7 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
         if (!makeLayout(b, m_gatherFallbackSetLayout)) return false;
     }
 
-    // Pass 5a: Temporal Denoise
+    // Pass 5a: Temporal Denoise (Direct + Indirect Diffuse + Indirect Specular)
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
             {0,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
@@ -667,11 +707,14 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
             {8,  vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
             {9,  vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
             {10, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+            {11, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {12, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {13, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
         };
         if (!makeLayout(b, m_denoiseSetLayout)) return false;
     }
 
-    // Pass 5b: À-Trous Spatial Filter + Compose
+    // Pass 5b: À-Trous Spatial Filter (Direct + Diff + Spec) + Compose
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
             {0,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
@@ -687,6 +730,7 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
             {10, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
             {11, vk::DescriptorType::eStorageBuffer,        1, vk::ShaderStageFlagBits::eCompute},
             {12, vk::DescriptorType::eStorageBuffer,        1, vk::ShaderStageFlagBits::eCompute},
+            {13, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
         };
         if (!makeLayout(b, m_atrousSetLayout)) return false;
     }
@@ -701,18 +745,21 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
 
     std::vector<vk::DescriptorPoolSize> poolSizes = {
         {vk::DescriptorType::eUniformBuffer,        16},
-        {vk::DescriptorType::eStorageBuffer,        64},
-        {vk::DescriptorType::eCombinedImageSampler, kMaxBindlessTextures * 4 + 280},
-        {vk::DescriptorType::eStorageImage,         128},
+        {vk::DescriptorType::eStorageBuffer,        96},
+        {vk::DescriptorType::eCombinedImageSampler, m_maxBindlessTextures * kMaxFramesInFlight + 320},
+        {vk::DescriptorType::eStorageImage,         160},
     };
     if (hwRT) {
         poolSizes.push_back({vk::DescriptorType::eAccelerationStructureKHR, 16});
     }
 
     vk::DescriptorPoolCreateInfo poolInfo{};
+    if (useUpdateAfterBind) {
+        poolInfo.setFlags(vk::DescriptorPoolCreateFlagBits::eUpdateAfterBind);
+    }
     poolInfo.setPoolSizeCount(static_cast<uint32_t>(poolSizes.size()));
     poolInfo.setPPoolSizes(poolSizes.data());
-    poolInfo.setMaxSets(80);
+    poolInfo.setMaxSets(96);
     if (dev.createDescriptorPool(&poolInfo, nullptr, &m_descriptorPool) != vk::Result::eSuccess) {
         return false;
     }
@@ -740,7 +787,7 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
         }
         if (!allocSet(m_gatherFallbackSetLayout, m_gatherFallbackSets[p])) return false;
         if (!allocSet(m_denoiseSetLayout, m_denoiseSets[p])) return false;
-        for (uint32_t s = 0; s < 3; ++s) {
+        for (uint32_t s = 0; s < 4; ++s) {
             if (!allocSet(m_atrousSetLayout, m_atrousSets[p][s])) return false;
         }
         if (!allocSet(m_tonemapSetLayout, m_tonemapSets[p])) return false;
@@ -844,9 +891,11 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
     }
 
     for (uint32_t i = 0; i < 2; ++i) {
-        if (!createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_accumDiff[i]) ||
+        if (!createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_accumDirect[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_accumDiff[i]) ||
             !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_accumSpec[i]) ||
             !createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_historyGeo[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_atrousDirect[i]) ||
             !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_atrousDiff[i]) ||
             !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_atrousSpec[i]) ||
             !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, hdrUsage,  vk::ImageAspectFlagBits::eColor, m_hdrDisplay[i])) {
@@ -885,9 +934,11 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
     clearToReadOnly(m_rawIndirectDiff);
     clearToReadOnly(m_rawIndirectSpec);
     for (uint32_t i = 0; i < 2; ++i) {
+        clearToReadOnly(m_accumDirect[i]);
         clearToReadOnly(m_accumDiff[i]);
         clearToReadOnly(m_accumSpec[i]);
         clearToReadOnly(m_historyGeo[i]);
+        clearToReadOnly(m_atrousDirect[i]);
         clearToReadOnly(m_atrousDiff[i]);
         clearToReadOnly(m_atrousSpec[i]);
         clearToReadOnly(m_hdrDisplay[i]);
@@ -923,9 +974,11 @@ void LumenGIPipeline::destroyScreenSizedResources(vk::Device device,
     destroyImage(device, allocator, m_rawIndirectDiff);
     destroyImage(device, allocator, m_rawIndirectSpec);
     for (uint32_t i = 0; i < 2; ++i) {
+        destroyImage(device, allocator, m_accumDirect[i]);
         destroyImage(device, allocator, m_accumDiff[i]);
         destroyImage(device, allocator, m_accumSpec[i]);
         destroyImage(device, allocator, m_historyGeo[i]);
+        destroyImage(device, allocator, m_atrousDirect[i]);
         destroyImage(device, allocator, m_atrousDiff[i]);
         destroyImage(device, allocator, m_atrousSpec[i]);
         destroyImage(device, allocator, m_hdrDisplay[i]);
@@ -1654,16 +1707,19 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
         }
 
         {
-            vk::DescriptorImageInfo rawD  = imgInfo(m_rawIndirectDiff.view,  m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo rawS  = imgInfo(m_rawIndirectSpec.view,  m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo prevD = imgInfo(m_accumDiff[prev].view,  m_linearSampler,  vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo prevS = imgInfo(m_accumSpec[prev].view,  m_linearSampler,  vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo prevG = imgInfo(m_historyGeo[prev].view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo dstD  = imgInfo(m_accumDiff[p].view,     vk::Sampler(),    vk::ImageLayout::eGeneral);
-            vk::DescriptorImageInfo dstS  = imgInfo(m_accumSpec[p].view,     vk::Sampler(),    vk::ImageLayout::eGeneral);
-            vk::DescriptorImageInfo dstG  = imgInfo(m_historyGeo[p].view,    vk::Sampler(),    vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo rawDir  = imgInfo(m_directEmissive.view,    m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo rawD    = imgInfo(m_rawIndirectDiff.view,   m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo rawS    = imgInfo(m_rawIndirectSpec.view,   m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo prevDir = imgInfo(m_accumDirect[prev].view, m_linearSampler,  vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo prevD   = imgInfo(m_accumDiff[prev].view,   m_linearSampler,  vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo prevS   = imgInfo(m_accumSpec[prev].view,   m_linearSampler,  vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo prevG   = imgInfo(m_historyGeo[prev].view,  m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo dstDir  = imgInfo(m_accumDirect[p].view,    vk::Sampler(),    vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo dstD    = imgInfo(m_accumDiff[p].view,      vk::Sampler(),    vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo dstS    = imgInfo(m_accumSpec[p].view,      vk::Sampler(),    vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo dstG    = imgInfo(m_historyGeo[p].view,     vk::Sampler(),    vk::ImageLayout::eGeneral);
 
-            std::array<vk::WriteDescriptorSet, 11> wd = {
+            std::array<vk::WriteDescriptorSet, 14> wd = {
                 vk::WriteDescriptorSet{m_denoiseSets[p], 0,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
                 vk::WriteDescriptorSet{m_denoiseSets[p], 1,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
                 vk::WriteDescriptorSet{m_denoiseSets[p], 2,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
@@ -1675,32 +1731,38 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
                 vk::WriteDescriptorSet{m_denoiseSets[p], 8,  0, 1, vk::DescriptorType::eStorageImage, &dstD},
                 vk::WriteDescriptorSet{m_denoiseSets[p], 9,  0, 1, vk::DescriptorType::eStorageImage, &dstS},
                 vk::WriteDescriptorSet{m_denoiseSets[p], 10, 0, 1, vk::DescriptorType::eStorageImage, &dstG},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 11, 0, 1, vk::DescriptorType::eCombinedImageSampler, &rawDir},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 12, 0, 1, vk::DescriptorType::eCombinedImageSampler, &prevDir},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 13, 0, 1, vk::DescriptorType::eStorageImage, &dstDir},
             };
             device.updateDescriptorSets(static_cast<uint32_t>(wd.size()), wd.data(), 0, nullptr);
         }
 
         {
-            vk::DescriptorImageInfo dirTex   = imgInfo(m_directEmissive.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
             vk::DescriptorImageInfo finalHdr = imgInfo(m_hdrDisplay[p].view,  vk::Sampler(),    vk::ImageLayout::eGeneral);
 
-            const std::array<vk::ImageView, 3> srcDiffV = {m_accumDiff[p].view, m_atrousDiff[0].view, m_atrousDiff[1].view};
-            const std::array<vk::ImageView, 3> srcSpecV = {m_accumSpec[p].view, m_atrousSpec[0].view, m_atrousSpec[1].view};
-            const std::array<vk::ImageView, 3> dstDiffV = {m_atrousDiff[0].view, m_atrousDiff[1].view, m_atrousDiff[0].view};
-            const std::array<vk::ImageView, 3> dstSpecV = {m_atrousSpec[0].view, m_atrousSpec[1].view, m_atrousSpec[0].view};
+            const std::array<vk::ImageView, 4> srcDirV  = {m_accumDirect[p].view, m_atrousDirect[0].view, m_atrousDirect[1].view, m_atrousDirect[0].view};
+            const std::array<vk::ImageView, 4> srcDiffV = {m_accumDiff[p].view,   m_atrousDiff[0].view,   m_atrousDiff[1].view,   m_atrousDiff[0].view};
+            const std::array<vk::ImageView, 4> srcSpecV = {m_accumSpec[p].view,   m_atrousSpec[0].view,   m_atrousSpec[1].view,   m_atrousSpec[0].view};
+            const std::array<vk::ImageView, 4> dstDirV  = {m_atrousDirect[0].view, m_atrousDirect[1].view, m_atrousDirect[0].view, m_atrousDirect[1].view};
+            const std::array<vk::ImageView, 4> dstDiffV = {m_atrousDiff[0].view,   m_atrousDiff[1].view,   m_atrousDiff[0].view,   m_atrousDiff[1].view};
+            const std::array<vk::ImageView, 4> dstSpecV = {m_atrousSpec[0].view,   m_atrousSpec[1].view,   m_atrousSpec[0].view,   m_atrousSpec[1].view};
 
-            for (uint32_t pass = 0; pass < 3; ++pass) {
-                vk::DescriptorImageInfo sD = imgInfo(srcDiffV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-                vk::DescriptorImageInfo sS = imgInfo(srcSpecV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-                vk::DescriptorImageInfo dD = imgInfo(dstDiffV[pass], vk::Sampler(),    vk::ImageLayout::eGeneral);
-                vk::DescriptorImageInfo dS = imgInfo(dstSpecV[pass], vk::Sampler(),    vk::ImageLayout::eGeneral);
+            for (uint32_t pass = 0; pass < 4; ++pass) {
+                vk::DescriptorImageInfo sDir = imgInfo(srcDirV[pass],  m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+                vk::DescriptorImageInfo sD   = imgInfo(srcDiffV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+                vk::DescriptorImageInfo sS   = imgInfo(srcSpecV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+                vk::DescriptorImageInfo dDir = imgInfo(dstDirV[pass],  vk::Sampler(),    vk::ImageLayout::eGeneral);
+                vk::DescriptorImageInfo dD   = imgInfo(dstDiffV[pass], vk::Sampler(),    vk::ImageLayout::eGeneral);
+                vk::DescriptorImageInfo dS   = imgInfo(dstSpecV[pass], vk::Sampler(),    vk::ImageLayout::eGeneral);
 
-                std::array<vk::WriteDescriptorSet, 13> wa = {
+                std::array<vk::WriteDescriptorSet, 14> wa = {
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 0,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 1,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g1},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 2,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g2},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 3,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 4,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 5,  0, 1, vk::DescriptorType::eCombinedImageSampler, &dirTex},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 5,  0, 1, vk::DescriptorType::eCombinedImageSampler, &sDir},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 6,  0, 1, vk::DescriptorType::eCombinedImageSampler, &sD},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 7,  0, 1, vk::DescriptorType::eCombinedImageSampler, &sS},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 8,  0, 1, vk::DescriptorType::eStorageImage, &dD},
@@ -1708,6 +1770,7 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 10, 0, 1, vk::DescriptorType::eStorageImage, &finalHdr},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 11, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bCells},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 12, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bTotCurr},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 13, 0, 1, vk::DescriptorType::eStorageImage, &dDir},
                 };
                 device.updateDescriptorSets(static_cast<uint32_t>(wa.size()), wa.data(), 0, nullptr);
             }
@@ -1809,34 +1872,51 @@ void LumenGIPipeline::recordAsyncComputeCull(vk::CommandBuffer computeCmd,
     }
 }
 
-void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge) {
+void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context,
+                                             const SceneGpuBridge& bridge,
+                                             bool forceUpdateBindless) {
     if (!m_initialized || !bridge.isInitialized()) {
         return;
     }
 
     vk::Device dev = context.getDevice();
-    std::vector<vk::DescriptorImageInfo> texInfos =
-        bridge.getTextureManager().getDescriptorImageInfos(kMaxBindlessTextures);
-    if (texInfos.size() > kMaxBindlessTextures) {
-        texInfos.resize(kMaxBindlessTextures);
+    const bool usePartiallyBound = context.supportsDescriptorBindingPartiallyBound();
+    const uint32_t currentTexCount = static_cast<uint32_t>(bridge.getTextureManager().getTextureCount());
+    const uint32_t targetWriteCount = usePartiallyBound
+                                          ? std::min(std::max(currentTexCount, m_lastWrittenBindlessCount), m_maxBindlessTextures)
+                                          : m_maxBindlessTextures;
+    const bool needBindlessWrite =
+        forceUpdateBindless || (m_lastWrittenBindlessCount == 0u) || (currentTexCount != m_lastWrittenBindlessCount);
+
+    std::vector<vk::DescriptorImageInfo> texInfos;
+    if (needBindlessWrite) {
+        texInfos = bridge.getTextureManager().getDescriptorImageInfos(std::max(targetWriteCount, 1u));
+        if (texInfos.size() > m_maxBindlessTextures) {
+            texInfos.resize(m_maxBindlessTextures);
+        }
+        m_lastWrittenBindlessCount = std::max(m_lastWrittenBindlessCount, static_cast<uint32_t>(texInfos.size()));
     }
 
     vk::DescriptorBufferInfo matBuf{bridge.getMaterialBuffer(), 0, VK_WHOLE_SIZE};
     vk::DescriptorBufferInfo lightBuf{bridge.getLightBuffer(), 0, VK_WHOLE_SIZE};
     vk::DescriptorBufferInfo instBuf{bridge.getInstanceBuffer(), 0, VK_WHOLE_SIZE};
     vk::DescriptorBufferInfo subBuf{bridge.getSubMeshRefBuffer(), 0, VK_WHOLE_SIZE};
+    vk::DescriptorBufferInfo udimBuf{bridge.getUdimTableBuffer(), 0, VK_WHOLE_SIZE};
 
     for (uint32_t f = 0; f < kMaxFramesInFlight; ++f) {
         vk::DescriptorBufferInfo uboBuf{m_frameUBOs[f].getBuffer(), 0, sizeof(GpuFrameUniforms)};
-        std::array<vk::WriteDescriptorSet, 6> writes = {
-            vk::WriteDescriptorSet{m_sceneSets[f], 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &uboBuf},
-            vk::WriteDescriptorSet{m_sceneSets[f], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &matBuf},
-            vk::WriteDescriptorSet{m_sceneSets[f], 2, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &lightBuf},
-            vk::WriteDescriptorSet{m_sceneSets[f], 3, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &instBuf},
-            vk::WriteDescriptorSet{m_sceneSets[f], 4, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &subBuf},
-            vk::WriteDescriptorSet{m_sceneSets[f], 5, 0, static_cast<uint32_t>(texInfos.size()),
-                                   vk::DescriptorType::eCombinedImageSampler, texInfos.data()},
-        };
+        std::vector<vk::WriteDescriptorSet> writes;
+        writes.reserve(7u);
+        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &uboBuf});
+        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &matBuf});
+        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 2, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &lightBuf});
+        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 3, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &instBuf});
+        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 4, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &subBuf});
+        if (needBindlessWrite && !texInfos.empty()) {
+            writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 5, 0, static_cast<uint32_t>(texInfos.size()),
+                                                    vk::DescriptorType::eCombinedImageSampler, texInfos.data()});
+        }
+        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 6, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &udimBuf});
         dev.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
 
@@ -2094,26 +2174,27 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                         secCmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
                                                   m_gbufferPipelineLayout, 0, 1, &sceneSet, 0, nullptr);
 
-                        vk::Pipeline boundPipe;
-                        uint32_t boundProto = UINT32_MAX;
-                        for (uint32_t idx = start; idx < start + count; ++idx) {
-                            const auto& item = prepared[idx];
-                            if (item.pipeline != boundPipe) {
-                                secCmd.bindPipeline(vk::PipelineBindPoint::eGraphics, item.pipeline);
-                                boundPipe = item.pipeline;
+                        if (bridge.hasMergedGeometry()) {
+                            vk::Buffer mergedVb[]    = {bridge.getMergedVertexBuffer()};
+                            vk::DeviceSize zeroOff[] = {0};
+                            secCmd.bindVertexBuffers(0, 1, mergedVb, zeroOff);
+                            secCmd.bindIndexBuffer(bridge.getMergedIndexBuffer(), 0, vk::IndexType::eUint32);
+
+                            vk::Pipeline boundPipe;
+                            for (uint32_t idx = start; idx < start + count; ++idx) {
+                                const auto& item = prepared[idx];
+                                if (item.pipeline != boundPipe) {
+                                    secCmd.bindPipeline(vk::PipelineBindPoint::eGraphics, item.pipeline);
+                                    boundPipe = item.pipeline;
+                                }
+                                const auto& proto = prototypes[item.cmd.prototypeId];
+                                const std::array<uint32_t, 4> pc = {item.cmd.instanceId, item.cmd.materialIndex, 0u, 0u};
+                                secCmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
+                                                     0, sizeof(pc), pc.data());
+                                secCmd.drawIndexed(item.cmd.indexCount, 1,
+                                                   proto.mergedIndexOffset + item.cmd.indexOffset,
+                                                   static_cast<int32_t>(proto.mergedVertexOffset), 0);
                             }
-                            if (item.cmd.prototypeId != boundProto) {
-                                const auto& proto    = prototypes[item.cmd.prototypeId];
-                                vk::Buffer vbs[]     = {proto.vertexBuffer.getBuffer()};
-                                vk::DeviceSize off[] = {0};
-                                secCmd.bindVertexBuffers(0, 1, vbs, off);
-                                secCmd.bindIndexBuffer(proto.indexBuffer.getBuffer(), 0, vk::IndexType::eUint32);
-                                boundProto = item.cmd.prototypeId;
-                            }
-                            const std::array<uint32_t, 4> pc = {item.cmd.instanceId, item.cmd.materialIndex, 0u, 0u};
-                            secCmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
-                                                 0, sizeof(pc), pc.data());
-                            secCmd.drawIndexed(item.cmd.indexCount, 1, item.cmd.indexOffset, 0, 0);
                         }
                     });
 
@@ -2161,62 +2242,57 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                     sizeof(VkDrawIndexedIndirectCommand));
 
                 // Draw live compiled MaterialX procedural G-Buffer submeshes with their specialized pipelines
+                // (reuses already-bound unified merged VB/IB with per-prototype offsets!)
                 if (!mtlxDirectDraws.empty()) {
                     vk::Pipeline boundPipe = m_gbufferPipeline;
-                    uint32_t boundProto    = UINT32_MAX;
                     for (const auto& item : mtlxDirectDraws) {
                         if (item.pipeline != boundPipe) {
                             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, item.pipeline);
                             boundPipe = item.pipeline;
                         }
-                        if (item.cmd.prototypeId != boundProto) {
-                            const auto& proto    = prototypes[item.cmd.prototypeId];
-                            vk::Buffer vbs[]     = {proto.vertexBuffer.getBuffer()};
-                            vk::DeviceSize off[] = {0};
-                            cmd.bindVertexBuffers(0, 1, vbs, off);
-                            cmd.bindIndexBuffer(proto.indexBuffer.getBuffer(), 0, vk::IndexType::eUint32);
-                            boundProto = item.cmd.prototypeId;
-                        }
+                        const auto& proto = prototypes[item.cmd.prototypeId];
                         const std::array<uint32_t, 4> pc = {item.cmd.instanceId, item.cmd.materialIndex, 0u, 0u};
                         cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
                                           0, sizeof(pc), pc.data());
-                        cmd.drawIndexed(item.cmd.indexCount, 1, item.cmd.indexOffset, 0, 0);
+                        cmd.drawIndexed(item.cmd.indexCount, 1,
+                                        proto.mergedIndexOffset + item.cmd.indexOffset,
+                                        static_cast<int32_t>(proto.mergedVertexOffset), 0);
                     }
                 }
             } else {
                 // Direct draw path (when GPU culling is disabled or device lacks drawIndirectCount)
-                vk::Pipeline boundPipe;
-                uint32_t boundProto   = UINT32_MAX;
-                uint32_t drawnCount   = 0u;
+                uint32_t drawnCount = 0u;
+                if (bridge.hasMergedGeometry()) {
+                    vk::Buffer mergedVb[]    = {bridge.getMergedVertexBuffer()};
+                    vk::DeviceSize zeroOff[] = {0};
+                    cmd.bindVertexBuffers(0, 1, mergedVb, zeroOff);
+                    cmd.bindIndexBuffer(bridge.getMergedIndexBuffer(), 0, vk::IndexType::eUint32);
 
-                for (const auto& dc : draws) {
-                    if (dc.prototypeId >= prototypes.size() || !prototypes[dc.prototypeId].valid) {
-                        continue;
-                    }
-                    vk::Pipeline targetPipe = m_gbufferPipeline;
-                    if (liveMtlx) {
-                        if (vk::Pipeline custom = bridge.getMaterialGBufferPipeline(
-                                context, dc.materialIndex, m_gbufferRenderPass, m_gbufferPipelineLayout)) {
-                            targetPipe = custom;
+                    vk::Pipeline boundPipe;
+                    for (const auto& dc : draws) {
+                        if (dc.prototypeId >= prototypes.size() || !prototypes[dc.prototypeId].valid) {
+                            continue;
                         }
+                        vk::Pipeline targetPipe = m_gbufferPipeline;
+                        if (liveMtlx) {
+                            if (vk::Pipeline custom = bridge.getMaterialGBufferPipeline(
+                                    context, dc.materialIndex, m_gbufferRenderPass, m_gbufferPipelineLayout)) {
+                                targetPipe = custom;
+                            }
+                        }
+                        if (targetPipe != boundPipe) {
+                            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, targetPipe);
+                            boundPipe = targetPipe;
+                        }
+                        const auto& proto = prototypes[dc.prototypeId];
+                        const std::array<uint32_t, 4> pc = {dc.instanceId, dc.materialIndex, 0u, 0u};
+                        cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
+                                          0, sizeof(pc), pc.data());
+                        cmd.drawIndexed(dc.indexCount, 1,
+                                        proto.mergedIndexOffset + dc.indexOffset,
+                                        static_cast<int32_t>(proto.mergedVertexOffset), 0);
+                        ++drawnCount;
                     }
-                    if (targetPipe != boundPipe) {
-                        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, targetPipe);
-                        boundPipe = targetPipe;
-                    }
-                    if (dc.prototypeId != boundProto) {
-                        const auto& proto    = prototypes[dc.prototypeId];
-                        vk::Buffer vbs[]     = {proto.vertexBuffer.getBuffer()};
-                        vk::DeviceSize off[] = {0};
-                        cmd.bindVertexBuffers(0, 1, vbs, off);
-                        cmd.bindIndexBuffer(proto.indexBuffer.getBuffer(), 0, vk::IndexType::eUint32);
-                        boundProto = dc.prototypeId;
-                    }
-                    const std::array<uint32_t, 4> pc = {dc.instanceId, dc.materialIndex, 0u, 0u};
-                    cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
-                                      0, sizeof(pc), pc.data());
-                    cmd.drawIndexed(dc.indexCount, 1, dc.indexOffset, 0, 0);
-                    ++drawnCount;
                 }
 
                 m_lastCullStats.totalInstances   = static_cast<uint32_t>(draws.size());
@@ -2358,8 +2434,8 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
     {
         beginScope("Denoise");
 
-        // Pass 5a: Temporal Reprojection & Accumulation
-        for (const auto* img : {&m_accumDiff[parity], &m_accumSpec[parity], &m_historyGeo[parity]}) {
+        // Pass 5a: Temporal Reprojection & Accumulation (Direct + Diff + Spec)
+        for (const auto* img : {&m_accumDirect[parity], &m_accumDiff[parity], &m_accumSpec[parity], &m_historyGeo[parity]}) {
             cmdImageBarrier(cmd, img->image,
                             vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                             vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
@@ -2372,14 +2448,14 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                                0, 2, denoiseSets.data(), 0, nullptr);
         cmd.dispatch(divUp(m_renderExtent.width, 8u), divUp(m_renderExtent.height, 8u), 1u);
 
-        for (const auto* img : {&m_accumDiff[parity], &m_accumSpec[parity], &m_historyGeo[parity]}) {
+        for (const auto* img : {&m_accumDirect[parity], &m_accumDiff[parity], &m_accumSpec[parity], &m_historyGeo[parity]}) {
             cmdImageBarrier(cmd, img->image,
                             vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
                             vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
                             vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
         }
 
-        // Pass 5b: 3-Pass Edge-Stopping À-Trous Spatial Filter + Final Linear HDR Compose
+        // Pass 5b: 4-Pass Edge-Stopping À-Trous Spatial Filter (steps 1,2,4,8) + Final Linear HDR Compose
         cmdImageBarrier(cmd, m_hdrDisplay[parity].image,
                         vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                         vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
@@ -2387,12 +2463,16 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                         vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite);
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_atrousPipeline);
-        const std::array<int32_t, 3> stepSizes = {1, 2, 4};
+        const std::array<int32_t, 4> stepSizes = {1, 2, 4, 8};
 
-        for (uint32_t pass = 0; pass < 3; ++pass) {
-            const uint32_t dstIdx  = (pass == 1u) ? 1u : 0u;
-            const bool isFinalPass = (pass == 2u);
+        for (uint32_t pass = 0; pass < 4; ++pass) {
+            const uint32_t dstIdx  = pass & 1u;
+            const bool isFinalPass = (pass == 3u);
 
+            cmdImageBarrier(cmd, m_atrousDirect[dstIdx].image,
+                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
+                            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite);
             cmdImageBarrier(cmd, m_atrousDiff[dstIdx].image,
                             vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                             vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
@@ -2409,6 +2489,10 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
             cmd.pushConstants(m_atrousPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), pc.data());
             cmd.dispatch(divUp(m_renderExtent.width, 8u), divUp(m_renderExtent.height, 8u), 1u);
 
+            cmdImageBarrier(cmd, m_atrousDirect[dstIdx].image,
+                            vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
             cmdImageBarrier(cmd, m_atrousDiff[dstIdx].image,
                             vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
                             vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
@@ -2640,7 +2724,7 @@ bool LumenGIPipeline::captureTonemappedRGBA8(VulkanContext& context,
         settings.debugView == DebugView::RoughnessMetallic ||
         settings.debugView == DebugView::MotionVectors;
 
-    const float exposure = std::max(settings.exposure, 1e-4f);
+    const float exposure = std::clamp(settings.exposure, 1e-5f, 1000.0f);
 
     for (size_t p = 0; p < pixelCount; ++p) {
         glm::vec3 c(hdr[p * 4u + 0], hdr[p * 4u + 1], hdr[p * 4u + 2]);

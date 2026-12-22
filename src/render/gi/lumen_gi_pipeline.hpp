@@ -135,7 +135,9 @@ public:
     /**
      * @brief Update descriptor sets when scene buffers, textures, or TLAS changed.
      */
-    void updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge);
+    void updateSceneDescriptors(VulkanContext& context,
+                                const SceneGpuBridge& bridge,
+                                bool forceUpdateBindless = true);
 
     /**
      * @brief Recompile all GI & tonemap shaders from GLSL source in `shaderDir` and rebuild
@@ -257,9 +259,11 @@ private:
     GpuImage                m_directEmissive;
     GpuImage                m_rawIndirectDiff;
     GpuImage                m_rawIndirectSpec;
+    std::array<GpuImage, 2> m_accumDirect;
     std::array<GpuImage, 2> m_accumDiff;
     std::array<GpuImage, 2> m_accumSpec;
     std::array<GpuImage, 2> m_historyGeo;
+    std::array<GpuImage, 2> m_atrousDirect;
     std::array<GpuImage, 2> m_atrousDiff;
     std::array<GpuImage, 2> m_atrousSpec;
     std::array<GpuImage, 2> m_hdrDisplay;
@@ -303,7 +307,7 @@ private:
     std::array<vk::DescriptorSet, 2>                  m_gatherRtSets;
     std::array<vk::DescriptorSet, 2>                  m_gatherFallbackSets;
     std::array<vk::DescriptorSet, 2>                  m_denoiseSets;
-    std::array<std::array<vk::DescriptorSet, 3>, 2>   m_atrousSets;
+    std::array<std::array<vk::DescriptorSet, 4>, 2>   m_atrousSets;
     std::array<vk::DescriptorSet, 2>                  m_tonemapSets;
     std::array<vk::DescriptorSet, kMaxFramesInFlight> m_tonemapUpscaledSets;
 
@@ -333,6 +337,8 @@ private:
     vk::Pipeline       m_tonemapPipeline;
 
     // State
+    uint32_t m_maxBindlessTextures      = kMaxBindlessTextures;
+    uint32_t m_lastWrittenBindlessCount = 0u;
     uint32_t m_frameCounter             = 0u;
     uint32_t m_lastWrittenParity        = 0u;
     uint32_t m_lastTonemapSlot          = 0u;

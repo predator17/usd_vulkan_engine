@@ -115,8 +115,14 @@ public:
     double getTotalGpuMs() const;
     bool isGpuProfilerSupported() const;
 
-    // VRAM Texture Residency Stats
+    // VRAM Texture Residency & EXR Controls
     TextureResidencyStats getTextureResidencyStats() const;
+    void setMaxTextureDimension(uint32_t maxDim);
+    uint32_t getMaxTextureDimension() const { return m_maxTextureDimension; }
+    void setTextureVramBudgetBytes(uint64_t bytes);
+    uint64_t getTextureVramBudgetBytes() const { return m_textureVramBudgetBytes; }
+    void setConvertExrAcesCgToLinearSrgb(bool enabled);
+    bool getConvertExrAcesCgToLinearSrgb() const { return m_convertExrAcesCgToLinearSrgb; }
 
     // Live Shader Hot-Reload File Watcher
     void setShaderHotReloadEnabled(bool enabled);
@@ -250,6 +256,11 @@ private:
     bool m_asyncComputeEnabled         = false;
     bool m_upscalerConfigDirty         = false;
     bool m_cullInstancesDirty          = true;
+
+    // Texture Residency & ACEScg EXR Controls (forwarded to TextureManager)
+    uint32_t m_maxTextureDimension          = 0u;    // 0 = TextureManager default
+    uint64_t m_textureVramBudgetBytes       = 0ull;  // 0 = auto safe default (min(3.5 GiB, 35% VRAM))
+    bool     m_convertExrAcesCgToLinearSrgb = false;
 
     // Live Shader Hot-Reload File Watcher State
     bool m_shaderHotReloadEnabled = false;

@@ -19,6 +19,9 @@ layout(set = 1, binding = 7) uniform sampler2D prevHistoryGeo; // xy=octGeoN, z=
 layout(set = 1, binding = 8,  rgba16f) writeonly uniform image2D outAccumDiff;
 layout(set = 1, binding = 9,  rgba16f) writeonly uniform image2D outAccumSpec;
 layout(set = 1, binding = 10, rgba32f) writeonly uniform image2D outHistoryGeo;
+layout(set = 1, binding = 11) uniform sampler2D rawDirect;
+layout(set = 1, binding = 12) uniform sampler2D prevAccumDirect;
+layout(set = 1, binding = 13, rgba16f) writeonly uniform image2D outAccumDirect;
 
 void main() {
     ivec2 px  = ivec2(gl_GlobalInvocationID.xy);
@@ -31,20 +34,23 @@ void main() {
     vec4 emMat   = texelFetch(gEmissiveMatId, px, 0);
     vec4 motGeo  = texelFetch(gMotionGeoNorm, px, 0);
 
-    vec3 currDiff = sanitizeColor(texelFetch(rawIndirectDiff, px, 0).rgb);
-    vec3 currSpec = sanitizeColor(texelFetch(rawIndirectSpec, px, 0).rgb);
+    vec3 currDirect = sanitizeColor(texelFetch(rawDirect, px, 0).rgb);
+    vec3 currDiff   = sanitizeColor(texelFetch(rawIndirectDiff, px, 0).rgb);
+    vec3 currSpec   = sanitizeColor(texelFetch(rawIndirectSpec, px, 0).rgb);
 
     // Store current frame geometry metadata for next frame's disocclusion rejection
     imageStore(outHistoryGeo, px, vec4(motGeo.zw, wpDepth.w, emMat.a));
 
     bool resetHistory = ((ubo.flags.z & FRAME_FLAG_RESET_HISTORY) != 0u) ||
                         ((ubo.flags.z & FRAME_FLAG_DENOISE_ENABLED) == 0u) ||
+                        (ubo.flags.x == RENDER_MODE_SOLID) ||
                         (ubo.counts.w == 0u) ||
                         (wpDepth.w <= 0.0);
 
     if (resetHistory) {
-        imageStore(outAccumDiff, px, vec4(currDiff, 1.0));
-        imageStore(outAccumSpec, px, vec4(currSpec, 1.0));
+        imageStore(outAccumDirect, px, vec4(currDirect, 1.0));
+        imageStore(outAccumDiff,   px, vec4(currDiff, 1.0));
+        imageStore(outAccumSpec,   px, vec4(currSpec, 1.0));
         return;
     }
 
@@ -54,8 +60,9 @@ void main() {
     bool validHistory = all(greaterThanEqual(prevUV, vec2(0.0))) &&
                         all(lessThanEqual(prevUV, vec2(1.0)));
 
-    vec4 histDiff = vec4(0.0);
-    vec4 histSpec = vec4(0.0);
+    vec4 histDirect = vec4(0.0);
+    vec4 histDiff   = vec4(0.0);
+    vec4 histSpec   = vec4(0.0);
 
     if (validHistory) {
         ivec2 prevPx = clamp(ivec2(prevUV * ubo.viewportParams.xy), ivec2(0), res - ivec2(1));
@@ -74,10 +81,12 @@ void main() {
         if (prevDepth <= 0.0 || currMatId != prevMatId || relDepthDiff > 0.06 || normalDot < 0.85) {
             validHistory = false;
         } else {
-            histDiff = textureLod(prevAccumDiff, prevUV, 0.0);
-            histSpec = textureLod(prevAccumSpec, prevUV, 0.0);
-            histDiff.rgb = sanitizeColor(histDiff.rgb);
-            histSpec.rgb = sanitizeColor(histSpec.rgb);
+            histDirect = textureLod(prevAccumDirect, prevUV, 0.0);
+            histDiff   = textureLod(prevAccumDiff,   prevUV, 0.0);
+            histSpec   = textureLod(prevAccumSpec,   prevUV, 0.0);
+            histDirect.rgb = sanitizeColor(histDirect.rgb);
+            histDiff.rgb   = sanitizeColor(histDiff.rgb);
+            histSpec.rgb   = sanitizeColor(histSpec.rgb);
             if (histDiff.a < 0.5) {
                 validHistory = false;
             }
@@ -85,12 +94,14 @@ void main() {
     }
 
     if (!validHistory) {
-        imageStore(outAccumDiff, px, vec4(currDiff, 1.0));
-        imageStore(outAccumSpec, px, vec4(currSpec, 1.0));
+        imageStore(outAccumDirect, px, vec4(currDirect, 1.0));
+        imageStore(outAccumDiff,   px, vec4(currDiff, 1.0));
+        imageStore(outAccumSpec,   px, vec4(currSpec, 1.0));
         return;
     }
 
     // 5x5 neighborhood statistics (averages out Monte Carlo variance while detecting true lighting shifts!)
+    vec3 m1Dir  = vec3(0.0), m2Dir  = vec3(0.0);
     vec3 m1Diff = vec3(0.0), m2Diff = vec3(0.0);
     vec3 m1Spec = vec3(0.0), m2Spec = vec3(0.0);
     float nDiffCount = 0.0;
@@ -113,6 +124,9 @@ void main() {
             if (dot(currGeoN, sGeoN) < 0.85) {
                 continue;
             }
+            vec3 dirS = sanitizeColor(texelFetch(rawDirect, sp, 0).rgb);
+            m1Dir += dirS; m2Dir += dirS * dirS;
+
             vec3 dS = sanitizeColor(texelFetch(rawIndirectDiff, sp, 0).rgb);
             m1Diff += dS; m2Diff += dS * dS;
             nDiffCount += 1.0;
@@ -124,19 +138,24 @@ void main() {
             }
         }
     }
+    m1Dir  /= max(nDiffCount, 1.0);
+    m2Dir  /= max(nDiffCount, 1.0);
     m1Diff /= max(nDiffCount, 1.0);
     m2Diff /= max(nDiffCount, 1.0);
     m1Spec /= max(nSpecCount, 1.0);
     m2Spec /= max(nSpecCount, 1.0);
+    vec3 sigmaDir  = sqrt(max(m2Dir  - m1Dir  * m1Dir,  vec3(0.0)));
     vec3 sigmaDiff = sqrt(max(m2Diff - m1Diff * m1Diff, vec3(0.0)));
     vec3 sigmaSpec = sqrt(max(m2Spec - m1Spec * m1Spec, vec3(0.0)));
 
-    // Wide clamp box preserves smooth converged GI on static scenes while capping stale outliers
-    vec3 clampedHistDiff = clamp(histDiff.rgb, max(m1Diff - sigmaDiff * 4.5, vec3(0.0)), m1Diff + sigmaDiff * 4.5 + vec3(0.08));
-    vec3 clampedHistSpec = clamp(histSpec.rgb, max(m1Spec - sigmaSpec * 3.0, vec3(0.0)), m1Spec + sigmaSpec * 3.0 + vec3(0.04));
+    // Wide clamp box preserves smooth converged lighting on static scenes while capping stale outliers
+    vec3 clampedHistDir  = clamp(histDirect.rgb, max(m1Dir  - sigmaDir  * 4.0, vec3(0.0)), m1Dir  + sigmaDir  * 4.0 + vec3(0.06));
+    vec3 clampedHistDiff = clamp(histDiff.rgb,   max(m1Diff - sigmaDiff * 4.5, vec3(0.0)), m1Diff + sigmaDiff * 4.5 + vec3(0.08));
+    vec3 clampedHistSpec = clamp(histSpec.rgb,   max(m1Spec - sigmaSpec * 3.0, vec3(0.0)), m1Spec + sigmaSpec * 3.0 + vec3(0.04));
 
     float historyLen = min(histDiff.a + 1.0, 48.0);
     float minAlpha   = clamp(ubo.giParams0.z, 0.025, 0.5);
+    float alphaDir   = max(1.0 / historyLen, minAlpha * 1.2);
     float alphaDiff  = max(1.0 / historyLen, minAlpha);
     float alphaSpec  = max(1.0 / historyLen, minAlpha * 1.4);
 
@@ -144,14 +163,24 @@ void main() {
     float histLum = openpbrLuminance(histDiff.rgb);
     float meanLum = openpbrLuminance(m1Diff);
     float relShift = abs(meanLum - histLum) / max(max(histLum, meanLum), 0.08);
-    if (relShift > 0.40) {
+    float histDirLum = openpbrLuminance(histDirect.rgb);
+    float meanDirLum = openpbrLuminance(m1Dir);
+    float relShiftDir = abs(meanDirLum - histDirLum) / max(max(histDirLum, meanDirLum), 0.08);
+    if (relShift > 0.40 || relShiftDir > 0.45) {
+        alphaDir  = max(alphaDir,  0.30);
         alphaDiff = max(alphaDiff, 0.28);
         alphaSpec = max(alphaSpec, 0.32);
     }
 
-    vec3 outDiff = mix(clampedHistDiff, currDiff, alphaDiff);
-    vec3 outSpec = mix(clampedHistSpec, currSpec, alphaSpec);
+    // Suppress isolated single-frame specular/direct fireflies vs 3x3/5x5 neighborhood
+    vec3 safeCurrDirect = min(currDirect, m1Dir  + sigmaDir  * 3.0 + vec3(0.25));
+    vec3 safeCurrSpec   = min(currSpec,   m1Spec + sigmaSpec * 3.5 + vec3(0.35));
 
-    imageStore(outAccumDiff, px, vec4(sanitizeColor(outDiff), historyLen));
-    imageStore(outAccumSpec, px, vec4(sanitizeColor(outSpec), historyLen));
+    vec3 outDirect = mix(clampedHistDir,  safeCurrDirect, alphaDir);
+    vec3 outDiff   = mix(clampedHistDiff, currDiff,       alphaDiff);
+    vec3 outSpec   = mix(clampedHistSpec, safeCurrSpec,   alphaSpec);
+
+    imageStore(outAccumDirect, px, vec4(sanitizeColor(outDirect), historyLen));
+    imageStore(outAccumDiff,   px, vec4(sanitizeColor(outDiff),   historyLen));
+    imageStore(outAccumSpec,   px, vec4(sanitizeColor(outSpec),   historyLen));
 }

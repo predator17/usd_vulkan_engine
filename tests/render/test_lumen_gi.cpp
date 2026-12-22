@@ -1584,3 +1584,731 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU Skinning+BLAS Refit, Async C
 
     REQUIRE(h.context.getValidationErrorCount() == 0u);
 }
+
+// ============================================================================
+// Test 13: True GPU Multi-UDIM Rendering (1001, 1002, 1011, 1111), >256 Bindless
+//          Texture Slot Indexing, & Single-VB Unified BDA BLAS Verification
+// ============================================================================
+
+TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindless textures & single-VB BDA",
+          "[lumen_gi][udim][bindless][single_vb]") {
+    namespace fs = std::filesystem;
+
+    auto writeCustomExrRGB = [](const fs::path& outPath, float r, float g, float b) {
+        constexpr int kSize = 16;
+        std::vector<float> pR(kSize * kSize, r);
+        std::vector<float> pG(kSize * kSize, g);
+        std::vector<float> pB(kSize * kSize, b);
+
+        EXRHeader header{};
+        InitEXRHeader(&header);
+        EXRImage image{};
+        InitEXRImage(&image);
+
+        image.num_channels = 3;
+        image.width        = kSize;
+        image.height       = kSize;
+        float* ptrs[3]     = {pB.data(), pG.data(), pR.data()};
+        image.images       = reinterpret_cast<unsigned char**>(ptrs);
+
+        header.num_channels = 3;
+        header.channels = static_cast<EXRChannelInfo*>(std::calloc(3, sizeof(EXRChannelInfo)));
+        header.pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+        header.requested_pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+        header.compression_type = TINYEXR_COMPRESSIONTYPE_ZIP;
+
+        const char* names[3] = {"rgb.B", "rgb.G", "rgb.R"};
+        for (int i = 0; i < 3; ++i) {
+            std::snprintf(header.channels[i].name, sizeof(header.channels[i].name), "%s", names[i]);
+            header.pixel_types[i]           = TINYEXR_PIXELTYPE_FLOAT;
+            header.requested_pixel_types[i] = TINYEXR_PIXELTYPE_HALF;
+        }
+
+        const char* err = nullptr;
+        const int ret = SaveEXRImageToFile(&image, &header, outPath.string().c_str(), &err);
+        if (err) FreeEXRErrorMessage(err);
+        std::free(header.channels);
+        std::free(header.pixel_types);
+        std::free(header.requested_pixel_types);
+        REQUIRE(ret == TINYEXR_SUCCESS);
+    };
+
+    const fs::path tmpDir = fs::temp_directory_path() / "usd_vk_lumen_udim_256_test";
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir, ec);
+    struct DirCleanup {
+        fs::path p;
+        ~DirCleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } dirGuard{tmpDir};
+
+    // --- Part A: 4-Tile Multi-UDIM (1001=Red, 1002=Green, 1011=Blue, 1111=Yellow) + RT Bounce ---
+    {
+        writeCustomExrRGB(tmpDir / "udim_albedo.1001.exr", 0.92f, 0.06f, 0.06f);
+        writeCustomExrRGB(tmpDir / "udim_albedo.1002.exr", 0.06f, 0.92f, 0.06f);
+        writeCustomExrRGB(tmpDir / "udim_albedo.1011.exr", 0.06f, 0.06f, 0.92f);
+        writeCustomExrRGB(tmpDir / "udim_albedo.1111.exr", 0.92f, 0.92f, 0.06f);
+
+        const fs::path udimUsda = tmpDir / "multi_udim_scene.usda";
+        {
+            std::ofstream ofs(udimUsda);
+            ofs << "#usda 1.0\n"
+                   "(\n"
+                   "    defaultPrim = \"World\"\n"
+                   "    metersPerUnit = 1.0\n"
+                   "    upAxis = \"Y\"\n"
+                   ")\n"
+                   "def Xform \"World\" {\n"
+                   "    def Scope \"Looks\" {\n"
+                   "        def Material \"Mat_Udim\" {\n"
+                   "            token outputs:surface.connect = </World/Looks/Mat_Udim/PBR.outputs:surface>\n"
+                   "            def Shader \"PBR\" {\n"
+                   "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                   "                color3f inputs:diffuseColor.connect = </World/Looks/Mat_Udim/Tex.outputs:rgb>\n"
+                   "                float inputs:roughness = 0.6\n"
+                   "                token outputs:surface\n"
+                   "            }\n"
+                   "            def Shader \"Tex\" {\n"
+                   "                uniform token info:id = \"UsdUVTexture\"\n"
+                   "                asset inputs:file = @./udim_albedo.<UDIM>.exr@\n"
+                   "                float2 inputs:st.connect = </World/Looks/Mat_Udim/ST.outputs:result>\n"
+                   "                float3 outputs:rgb\n"
+                   "            }\n"
+                   "            def Shader \"ST\" {\n"
+                   "                uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+                   "                token inputs:varname = \"st\"\n"
+                   "                float2 outputs:result\n"
+                   "            }\n"
+                   "        }\n"
+                   "    }\n"
+                   "    def DistantLight \"Sun\" {\n"
+                   "        float inputs:intensity = 3.0\n"
+                   "        float3 xformOp:rotateXYZ = (-20, 10, 0)\n"
+                   "        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n"
+                   "    }\n"
+                   "    def Mesh \"UdimQuads\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                   "        rel material:binding = </World/Looks/Mat_Udim>\n"
+                   "        int[] faceVertexCounts = [4, 4, 4, 4]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15]\n"
+                   "        point3f[] points = [\n"
+                   "            (-2.0,  0.1, 0), (-0.1,  0.1, 0), (-0.1,  2.0, 0), (-2.0,  2.0, 0),\n"
+                   "            ( 0.1,  0.1, 0), ( 2.0,  0.1, 0), ( 2.0,  2.0, 0), ( 0.1,  2.0, 0),\n"
+                   "            (-2.0, -2.0, 0), (-0.1, -2.0, 0), (-0.1, -0.1, 0), (-2.0, -0.1, 0),\n"
+                   "            ( 0.1, -2.0, 0), ( 2.0, -2.0, 0), ( 2.0, -0.1, 0), ( 0.1, -0.1, 0)\n"
+                   "        ]\n"
+                   "        texCoord2f[] primvars:st = [\n"
+                   "            (0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9),\n"
+                   "            (1.1, 0.1), (1.9, 0.1), (1.9, 0.9), (1.1, 0.9),\n"
+                   "            (0.1, 1.1), (0.9, 1.1), (0.9, 1.9), (0.1, 1.9),\n"
+                   "            (0.1, 11.1), (0.9, 11.1), (0.9, 11.9), (0.1, 11.9)\n"
+                   "        ] (interpolation = \"vertex\")\n"
+                   "    }\n"
+                   "}\n";
+        }
+
+        HeadlessHarness h;
+        REQUIRE(h.init(/*forceDisableRT=*/false, 640u, 480u));
+
+        Scene scene;
+        REQUIRE(scene.load(udimUsda.string()));
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+        h.camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        h.camera.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+        h.camera.setPosition(glm::vec3(0.0f, 0.0f, 6.0f));
+        h.activeFovY = 45.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        h.renderFrames(4, 0.0f);
+
+        const usd_vk::LumenGIStats stats = h.renderer.getGIStats();
+        REQUIRE(stats.udimSetCount == 1u);
+        REQUIRE(stats.udimTileCount == 4u);
+        REQUIRE(stats.geometryVramBytes > 0u);
+        REQUIRE(stats.triangleCount == 8u);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrAlb;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAlb));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+        const ImageStats q1001 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(-1.05f,  1.05f, 0.0f), 10);
+        const ImageStats q1002 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3( 1.05f,  1.05f, 0.0f), 10);
+        const ImageStats q1011 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(-1.05f, -1.05f, 0.0f), 10);
+        const ImageStats q1111 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3( 1.05f, -1.05f, 0.0f), 10);
+
+        SPDLOG_INFO("Multi-UDIM Albedo: 1001=({:.2f},{:.2f},{:.2f}) 1002=({:.2f},{:.2f},{:.2f}) "
+                    "1011=({:.2f},{:.2f},{:.2f}) 1111=({:.2f},{:.2f},{:.2f})",
+                    q1001.mean.r, q1001.mean.g, q1001.mean.b,
+                    q1002.mean.r, q1002.mean.g, q1002.mean.b,
+                    q1011.mean.r, q1011.mean.g, q1011.mean.b,
+                    q1111.mean.r, q1111.mean.g, q1111.mean.b);
+
+        CHECK(q1001.mean.r > 0.70f);
+        CHECK(q1001.mean.g < 0.15f);
+        CHECK(q1002.mean.g > 0.70f);
+        CHECK(q1002.mean.r < 0.15f);
+        CHECK(q1011.mean.b > 0.70f);
+        CHECK(q1011.mean.r < 0.15f);
+        CHECK(q1111.mean.r > 0.70f);
+        CHECK(q1111.mean.g > 0.70f);
+        CHECK(q1111.mean.b < 0.15f);
+
+        // Also run full LumenGI RT pass on the single-VB BDA BLAS + UDIM scene!
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderFrames(8, 0.0f);
+        std::vector<float> hdrGI;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrGI));
+        const ImageStats giFull = analyzeRect(hdrGI, w, hgt, 0, 0, w, hgt);
+        REQUIRE(giFull.nonFiniteCount == 0u);
+        REQUIRE(giFull.meanLuminance > 0.05f);
+
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: >256 Bindless Textures Rendered End-to-End (Material #265 Samples Slot > 260) ---
+    {
+        const fs::path texDir = tmpDir / "many_tex";
+        fs::create_directories(texDir, ec);
+
+        constexpr uint32_t kNumMats = 266u;
+        const fs::path manyUsda = tmpDir / "many_bindless_266.usda";
+        {
+            std::ofstream ofs(manyUsda);
+            ofs << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1.0\n    upAxis = \"Y\"\n)\n"
+                   "def Xform \"World\" {\n"
+                   "    def Scope \"Looks\" {\n";
+            for (uint32_t m = 0; m < kNumMats; ++m) {
+                const fs::path texFile = texDir / ("t_" + std::to_string(m) + ".exr");
+                if (m + 1u == kNumMats) {
+                    // Final material (> slot 265!) is bright magenta
+                    writeCustomExrRGB(texFile, 0.95f, 0.05f, 0.95f);
+                } else {
+                    writeCustomExrRGB(texFile, 0.1f, 0.1f, 0.1f);
+                }
+                ofs << "        def Material \"Mat_" << m << "\" {\n"
+                    << "            token outputs:surface.connect = </World/Looks/Mat_" << m << "/PBR.outputs:surface>\n"
+                    << "            def Shader \"PBR\" {\n"
+                    << "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                    << "                color3f inputs:diffuseColor.connect = </World/Looks/Mat_" << m << "/Tex.outputs:rgb>\n"
+                    << "                token outputs:surface\n"
+                    << "            }\n"
+                    << "            def Shader \"Tex\" {\n"
+                    << "                uniform token info:id = \"UsdUVTexture\"\n"
+                    << "                asset inputs:file = @./many_tex/t_" << m << ".exr@\n"
+                    << "                float2 inputs:st.connect = </World/Looks/Mat_" << m << "/ST.outputs:result>\n"
+                    << "                float3 outputs:rgb\n"
+                    << "            }\n"
+                    << "            def Shader \"ST\" {\n"
+                    << "                uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+                    << "                token inputs:varname = \"st\"\n"
+                    << "                float2 outputs:result\n"
+                    << "            }\n"
+                    << "        }\n";
+            }
+            ofs << "    }\n";
+            // Emit 1 small hidden/distant quad per material 0..264 so all materials stay referenced,
+            // and put material 265 (slot > 260!) right in front of the camera!
+            for (uint32_t m = 0; m + 1u < kNumMats; ++m) {
+                ofs << "    def Mesh \"Q_" << m << "\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                    << "        rel material:binding = </World/Looks/Mat_" << m << ">\n"
+                    << "        int[] faceVertexCounts = [4]\n"
+                    << "        int[] faceVertexIndices = [0,1,2,3]\n"
+                    << "        point3f[] points = [(20,20,-5),(20.1,20,-5),(20.1,20.1,-5),(20,20.1,-5)]\n"
+                    << "        texCoord2f[] primvars:st = [(0,0),(1,0),(1,1),(0,1)] (interpolation = \"vertex\")\n"
+                    << "    }\n";
+            }
+            ofs << "    def Mesh \"HeroHighSlotQuad\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                << "        rel material:binding = </World/Looks/Mat_" << (kNumMats - 1u) << ">\n"
+                << "        int[] faceVertexCounts = [4]\n"
+                << "        int[] faceVertexIndices = [0,1,2,3]\n"
+                << "        point3f[] points = [(-1.5,-1.5,0),(1.5,-1.5,0),(1.5,1.5,0),(-1.5,1.5,0)]\n"
+                << "        texCoord2f[] primvars:st = [(0,0),(1,0),(1,1),(0,1)] (interpolation = \"vertex\")\n"
+                << "    }\n"
+                << "}\n";
+        }
+
+        HeadlessHarness h;
+        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+
+        Scene scene;
+        REQUIRE(scene.load(manyUsda.string()));
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+        h.camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        h.camera.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+        h.camera.setPosition(glm::vec3(0.0f, 0.0f, 4.0f));
+        h.activeFovY = 45.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        h.renderFrames(3, 0.0f);
+
+        const usd_vk::LumenGIStats stats = h.renderer.getGIStats();
+        SPDLOG_INFO("High-Slot Bindless Test: textures={}, prototypes={}, geoVram={} B",
+                    stats.textureCount, stats.prototypeCount, stats.geometryVramBytes);
+        REQUIRE(stats.textureCount >= kNumMats + 4u);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrAlb;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAlb));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats hero = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 12);
+        SPDLOG_INFO("High-Slot (>260) Magenta Quad RGB=({:.2f},{:.2f},{:.2f})",
+                    hero.mean.r, hero.mean.g, hero.mean.b);
+        CHECK(hero.mean.r > 0.75f);
+        CHECK(hero.mean.g < 0.15f);
+        CHECK(hero.mean.b > 0.75f);
+
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// TEST 14: Wave-2 Look-Dev & Performance Fixes
+//   - P0-2 / P0-3: Transparent Dielectric Glass RT Shadow Transmission & G-Buffer Preservation
+//   - P0-1 / P1-2 / P2-2: Multi-Light RIS (> 6 lights) + Spatiotemporal Direct Denoising + 2-Sided CylinderLight
+//   - P1-3: Fast Dynamic Geocache In-Place VB + BLAS Refit (No Static Rebuild!)
+// ============================================================================
+
+TEST_CASE("Lumen GI Wave 2: Transparent Glass RT Shadows, Multi-Light RIS & Dynamic Geocache Refit",
+          "[lumen_gi][glass][ris][geocache]")
+{
+    namespace fs = std::filesystem;
+    const fs::path tmpDir = fs::temp_directory_path() / "usd_vk_wave2_tests";
+    std::error_code ec;
+    fs::create_directories(tmpDir, ec);
+
+    // --- Part A: Dielectric Glass Transmits Sunlight in RT & Renders Through G-Buffer ---
+    {
+        const fs::path glassUsda = tmpDir / "glass_rt_shadows.usda";
+        {
+            std::ofstream ofs(glassUsda);
+            ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Floor" {
+            token outputs:surface.connect = </World/Looks/Mat_Floor/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.85, 0.85, 0.85)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Glass" {
+            token outputs:surface.connect = </World/Looks/Mat_Glass/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.95, 0.98, 1.0)
+                float inputs:roughness = 0.04
+                float inputs:metallic = 0.0
+                float inputs:ior = 1.5
+                float inputs:opacity = 0.05
+                float inputs:opacityThreshold = 0.0
+                token outputs:surface
+            }
+        }
+        def Material "Mat_OpaqueBlocker" {
+            token outputs:surface.connect = </World/Looks/Mat_OpaqueBlocker/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.15, 0.15, 0.15)
+                float inputs:roughness = 0.9
+                token outputs:surface
+            }
+        }
+    }
+    def DistantLight "OverheadSun" {
+        color3f inputs:color = (1.0, 0.98, 0.92)
+        float inputs:intensity = 5.0
+        float inputs:angle = 0.53
+        float3 xformOp:rotateXYZ = (-90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def Mesh "Floor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Floor>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-5, 0, -5), (5, 0, -5), (5, 0, 5), (-5, 0, 5)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+    def Mesh "GlassRoofLeft" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Glass>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4.0, 2.0, -4.0), (-0.2, 2.0, -4.0), (-0.2, 2.0, 4.0), (-4.0, 2.0, 4.0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+    def Mesh "OpaqueRoofRight" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_OpaqueBlocker>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.2, 2.0, -4.0), (4.0, 2.0, -4.0), (4.0, 2.0, 4.0), (0.2, 2.0, 4.0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+}
+)";
+        }
+
+        HeadlessHarness h;
+        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+
+        Scene scene;
+        REQUIRE(scene.load(glassUsda.string()));
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::DirectLighting);
+        h.camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        h.camera.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+        h.camera.setPosition(glm::vec3(0.0f, 1.4f, 4.2f));
+        h.activeFovY = 48.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        h.renderFrames(8, 0.0f);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrDirect;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrDirect));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats underGlass  = sampleWorldROI(hdrDirect, w, hgt, vp, glm::vec3(-1.8f, 0.0f, 0.0f), 10);
+        const ImageStats underOpaque = sampleWorldROI(hdrDirect, w, hgt, vp, glm::vec3( 1.8f, 0.0f, 0.0f), 10);
+
+        SPDLOG_INFO("Glass RT Shadow Test: underGlass lum={:.3f} vs underOpaque lum={:.4f}",
+                    underGlass.meanLuminance, underOpaque.meanLuminance);
+        REQUIRE(underGlass.nonFiniteCount == 0u);
+        REQUIRE(underOpaque.nonFiniteCount == 0u);
+        CHECK(underGlass.meanLuminance > 0.50f);
+        CHECK(underOpaque.meanLuminance < 0.05f);
+        CHECK(underGlass.meanLuminance > underOpaque.meanLuminance * 8.0f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: Multi-Light RIS (> 6 lights) + 2-Sided CylinderLight + Direct Denoising ---
+    {
+        const fs::path risUsda = tmpDir / "multi_light_ris_16.usda";
+        {
+            std::ofstream ofs(risUsda);
+            ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Floor" {
+            token outputs:surface.connect = </World/Looks/Mat_Floor/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.8, 0.8, 0.8)
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+    }
+    def Mesh "Floor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Floor>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-5, 0, -5), (5, 0, -5), (5, 0, 5), (-5, 0, 5)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+    def RectLight "MainOverhead" {
+        float inputs:intensity = 6.0
+        float inputs:width = 2.5
+        float inputs:height = 2.5
+        color3f inputs:color = (1.0, 0.96, 0.90)
+        float3 xformOp:translate = (0, 2.5, 0)
+        float3 xformOp:rotateXYZ = (-90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def CylinderLight "FluorescentTube" {
+        float inputs:intensity = 8.0
+        float inputs:length = 2.0
+        float inputs:radius = 0.1
+        color3f inputs:color = (0.85, 0.95, 1.0)
+        float3 xformOp:translate = (0, 2.0, -0.5)
+        float3 xformOp:rotateXYZ = (90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+)";
+            // Add 14 additional small sphere LEDs so lightCount = 16 (> 6 RIS threshold!)
+            for (int i = 0; i < 14; ++i) {
+                const float x = -3.0f + 0.45f * static_cast<float>(i);
+                ofs << "    def SphereLight \"Led_" << i << "\" {\n"
+                    << "        float inputs:intensity = 0.5\n"
+                    << "        float inputs:radius = 0.08\n"
+                    << "        color3f inputs:color = (0.4, 0.9, 0.5)\n"
+                    << "        float3 xformOp:translate = (" << x << ", 1.8, -1.5)\n"
+                    << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                    << "    }\n";
+            }
+            ofs << "}\n";
+        }
+
+        HeadlessHarness h;
+        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+
+        Scene scene;
+        REQUIRE(scene.load(risUsda.string()));
+        REQUIRE(scene.getLightCount() == 16u);
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::DirectLighting);
+        h.camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        h.camera.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+        h.camera.setPosition(glm::vec3(0.0f, 2.2f, 3.8f));
+        h.activeFovY = 48.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        h.renderFrames(16, 0.0f);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrDirect;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrDirect));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats centerPatch = sampleWorldROI(hdrDirect, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 16);
+        SPDLOG_INFO("Multi-Light RIS (16 lights) Direct: meanLum={:.3f} maxR={:.3f} stdDev={:.4f}",
+                    centerPatch.meanLuminance, centerPatch.maxVal.r, centerPatch.lumaStddev);
+        REQUIRE(centerPatch.nonFiniteCount == 0u);
+        CHECK(centerPatch.meanLuminance > 0.20f);
+        // Spatiotemporal direct denoiser keeps patch smooth (relative stdDev < 30% of mean!)
+        CHECK(centerPatch.lumaStddev < centerPatch.meanLuminance * 0.30f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part C: Dynamic Geocache In-Place VB + BLAS Refit (No Full Static Rebuild) ---
+    {
+        const fs::path geoUsda = tmpDir / "dynamic_geocache_refit.usda";
+        {
+            std::ofstream ofs(geoUsda);
+            ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+    startTimeCode = 1
+    endTimeCode = 5
+    timeCodesPerSecond = 24
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Green" {
+            token outputs:surface.connect = </World/Looks/Mat_Green/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.05, 0.92, 0.08)
+                float inputs:roughness = 0.6
+                token outputs:surface
+            }
+        }
+    }
+    def DistantLight "Sun" {
+        float inputs:intensity = 3.0
+        float3 xformOp:rotateXYZ = (-20, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def Mesh "MovingGeocacheQuad" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Green>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points.timeSamples = {
+            1: [(-2.0, -0.8, 0), (-0.4, -0.8, 0), (-0.4, 0.8, 0), (-2.0, 0.8, 0)],
+            5: [( 0.4, -0.8, 0), ( 2.0, -0.8, 0), ( 2.0, 0.8, 0), ( 0.4, 0.8, 0)],
+        }
+        normal3f[] normals (
+            interpolation = "vertex"
+        )
+        normal3f[] normals.timeSamples = {
+            1: [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)],
+            5: [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)],
+        }
+    }
+}
+)";
+        }
+
+        HeadlessHarness h;
+        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.initialTimeCode = 1.0;
+        REQUIRE(scene.load(geoUsda.string(), opts));
+        REQUIRE(!scene.getDynamicPrototypeIds().empty());
+
+        const uint64_t geomRev0 = scene.getGeometryRevision();
+        const uint64_t dynRev0  = scene.getDynamicVertexRevision();
+
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+        h.camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        h.camera.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+        h.camera.setPosition(glm::vec3(0.0f, 0.0f, 5.0f));
+        h.activeFovY = 45.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        h.renderFrames(3, 0.0f);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> albF1;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, albF1));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats leftF1  = sampleWorldROI(albF1, w, hgt, vp, glm::vec3(-1.2f, 0.0f, 0.0f), 8);
+        const ImageStats rightF1 = sampleWorldROI(albF1, w, hgt, vp, glm::vec3( 1.2f, 0.0f, 0.0f), 8);
+        CHECK(leftF1.mean.g > 0.70f);
+        CHECK(rightF1.mean.g < 0.05f);
+
+        // Advance to frame 5 -> constant-topology geocache updates ONLY dynamic vertex revision!
+        REQUIRE(scene.updateAnimationAtTimeCode(5.0));
+        CHECK(scene.getGeometryRevision() == geomRev0);
+        CHECK(scene.getDynamicVertexRevision() > dynRev0);
+
+        // Second call at identical timeCode must early-out cleanly (P1-1!)
+        CHECK_FALSE(scene.updateAnimationAtTimeCode(5.0));
+
+        h.renderFrames(3, 0.0f);
+
+        std::vector<float> albF5;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, albF5));
+        const ImageStats leftF5  = sampleWorldROI(albF5, w, hgt, vp, glm::vec3(-1.2f, 0.0f, 0.0f), 8);
+        const ImageStats rightF5 = sampleWorldROI(albF5, w, hgt, vp, glm::vec3( 1.2f, 0.0f, 0.0f), 8);
+        SPDLOG_INFO("Dynamic Geocache Refit: F1(L={:.2f},R={:.2f}) -> F5(L={:.2f},R={:.2f})",
+                    leftF1.mean.g, rightF1.mean.g, leftF5.mean.g, rightF5.mean.g);
+        CHECK(leftF5.mean.g < 0.05f);
+        CHECK(rightF5.mean.g > 0.70f);
+
+        // Verify hardware RT trace also reflects refitted BLAS at frame 5!
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderFrames(4, 0.0f);
+        std::vector<float> hdrF5;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrF5));
+        const ImageStats rightFinalF5 = sampleWorldROI(hdrF5, w, hgt, vp, glm::vec3(1.2f, 0.0f, 0.0f), 8);
+        CHECK(rightFinalF5.mean.g > 0.25f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part D: R2-P0-2 Textured Material Ignores Houdini Groom-Debug displayColor ---
+    {
+        const fs::path vcolTex = tmpDir / "white_fur.exr";
+        {
+            EXRHeader header{};
+            InitEXRHeader(&header);
+            EXRImage image{};
+            InitEXRImage(&image);
+            image.num_channels = 3;
+            image.width = 4;
+            image.height = 4;
+            std::vector<float> pR(16, 0.92f), pG(16, 0.90f), pB(16, 0.85f);
+            float* ptrs[3] = {pR.data(), pG.data(), pB.data()};
+            image.images = reinterpret_cast<unsigned char**>(ptrs);
+            header.num_channels = 3;
+            header.channels = static_cast<EXRChannelInfo*>(std::calloc(3, sizeof(EXRChannelInfo)));
+            header.pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+            header.requested_pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+            std::snprintf(header.channels[0].name, sizeof(header.channels[0].name), "R");
+            std::snprintf(header.channels[1].name, sizeof(header.channels[1].name), "G");
+            std::snprintf(header.channels[2].name, sizeof(header.channels[2].name), "B");
+            for (int c = 0; c < 3; ++c) {
+                header.pixel_types[c] = TINYEXR_PIXELTYPE_FLOAT;
+                header.requested_pixel_types[c] = TINYEXR_PIXELTYPE_HALF;
+            }
+            const char* err = nullptr;
+            REQUIRE(SaveEXRImageToFile(&image, &header, vcolTex.string().c_str(), &err) == TINYEXR_SUCCESS);
+            if (err) FreeEXRErrorMessage(err);
+            std::free(header.channels);
+            std::free(header.pixel_types);
+            std::free(header.requested_pixel_types);
+        }
+
+        const fs::path vcolUsda = tmpDir / "use_vertex_color_guard.usda";
+        {
+            std::ofstream ofs(vcolUsda);
+            ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_TexturedFur" {
+            token outputs:surface.connect = </World/Looks/Mat_TexturedFur/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Mat_TexturedFur/Tex.outputs:rgb>
+                float inputs:roughness = 0.8
+                token outputs:surface
+            }
+            def Shader "Tex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./white_fur.exr@
+                float2 inputs:st.connect = </World/Looks/Mat_TexturedFur/ST.outputs:result>
+                float3 outputs:rgb
+            }
+            def Shader "ST" {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+    }
+    def Mesh "TexturedQuadWithCyanDebugDisplayColor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_TexturedFur>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.5, -1.5, 0), (1.5, -1.5, 0), (1.5, 1.5, 0), (-1.5, 1.5, 0)]
+        texCoord2f[] primvars:st = [(0,0), (1,0), (1,1), (0,1)] (interpolation = "vertex")
+        color3f[] primvars:displayColor = [(0.05, 0.52, 0.42)] (interpolation = "constant")
+    }
+}
+)";
+        }
+
+        HeadlessHarness h;
+        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+
+        Scene scene;
+        REQUIRE(scene.load(vcolUsda.string()));
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+        h.camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+        h.camera.setTarget(glm::vec3(0.0f, 0.0f, 0.0f));
+        h.camera.setPosition(glm::vec3(0.0f, 0.0f, 4.0f));
+        h.activeFovY = 45.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        h.renderFrames(3, 0.0f);
+
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> alb;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, alb));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats quad = sampleWorldROI(alb, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 12);
+        SPDLOG_INFO("Textured Fur displayColor Guard RGB=({:.2f},{:.2f},{:.2f})",
+                    quad.mean.r, quad.mean.g, quad.mean.b);
+        // Must render warm cream-white from texture (0.92,0.90,0.85), NOT multiplied by cyan (0.05,0.52,0.42)!
+        CHECK(quad.mean.r > 0.80f);
+        CHECK(quad.mean.g > 0.78f);
+        CHECK(quad.mean.b > 0.72f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}

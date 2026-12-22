@@ -2,6 +2,7 @@
 
 #include "render/gi/gi_types.hpp"
 #include "render/gi/temporal_upscaler.hpp"
+#include "scene/scene.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -30,8 +31,14 @@ struct CliOptions {
     bool mtRecording = false;
     bool shaderHotReload = false;
     int cameraIndex = 0;
+    std::string cameraName;
     float exposure = 1.0f;
     float startFrame = -1.0f;
+    bool hasStartFrame = false;
+    SceneLoadOptions sceneLoadOptions{};
+    uint32_t maxTextureDimension = 0u; // 0 = TextureManager default
+    uint64_t vramBudgetMB = 0u;        // 0 = auto min(3.5 GiB, 35% VRAM)
+    bool convertExrAcesCgToLinearSrgb = false;
     UpscalerConfig upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
     RenderMode renderMode = RenderMode::LumenGI;
     DebugView debugView = DebugView::Final;
