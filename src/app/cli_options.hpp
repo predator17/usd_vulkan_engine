@@ -33,7 +33,7 @@ struct CliOptions {
     int cameraIndex = 0;
     std::string cameraName;
     float exposure = 1.0f;
-    float startFrame = -1.0f;
+    double startFrame = -1.0;
     bool hasStartFrame = false;
     SceneLoadOptions sceneLoadOptions{};
     uint32_t maxTextureDimension = 0u; // 0 = TextureManager default

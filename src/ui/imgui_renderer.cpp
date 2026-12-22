@@ -12,10 +12,40 @@
 
 namespace usd_vk {
 
+namespace {
+
+void checkImGuiVkResult(VkResult err) {
+    if (err != VK_SUCCESS) {
+        SPDLOG_ERROR("ImGui Vulkan error: {}", static_cast<int>(err));
+    }
+}
+
+} // namespace
+
 ImGuiRenderer::ImGuiRenderer() = default;
 
 ImGuiRenderer::~ImGuiRenderer() {
     shutdown();
+}
+
+bool ImGuiRenderer::initVulkanBackend() {
+    // Dear ImGui v1.93.1 Vulkan initialization using PipelineInfoMain
+    ImGui_ImplVulkan_InitInfo initInfo{};
+    initInfo.ApiVersion = m_apiVersion;
+    initInfo.Instance = static_cast<VkInstance>(m_instance);
+    initInfo.PhysicalDevice = static_cast<VkPhysicalDevice>(m_physicalDevice);
+    initInfo.Device = static_cast<VkDevice>(m_device);
+    initInfo.QueueFamily = m_queueFamily;
+    initInfo.Queue = static_cast<VkQueue>(m_queue);
+    initInfo.DescriptorPool = static_cast<VkDescriptorPool>(m_descriptorPool);
+    initInfo.MinImageCount = m_minImageCount;
+    initInfo.ImageCount = m_imageCount;
+    initInfo.PipelineInfoMain.RenderPass = static_cast<VkRenderPass>(m_renderPass);
+    initInfo.PipelineInfoMain.Subpass = m_subpass;
+    initInfo.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    initInfo.CheckVkResultFn = checkImGuiVkResult;
+
+    return ImGui_ImplVulkan_Init(&initInfo);
 }
 
 bool ImGuiRenderer::initialize(VulkanContext& context,
@@ -26,6 +56,11 @@ bool ImGuiRenderer::initialize(VulkanContext& context,
     if (m_initialized) {
         SPDLOG_WARN("ImGuiRenderer already initialized");
         return true;
+    }
+
+    if (ImGui::GetCurrentContext() == nullptr) {
+        SPDLOG_ERROR("ImGuiRenderer::initialize requires an active Dear ImGui context");
+        return false;
     }
 
     if (!renderPass) {
@@ -43,7 +78,13 @@ bool ImGuiRenderer::initialize(VulkanContext& context,
         return false;
     }
 
+    m_boundContext = ImGui::GetCurrentContext();
+    m_apiVersion = context.getApiVersion();
+    m_instance = instance;
+    m_physicalDevice = physicalDevice;
     m_device = device;
+    m_queueFamily = context.getGraphicsQueueFamilyIndex();
+    m_queue = queue;
     m_renderPass = renderPass;
     m_minImageCount = std::max(minImageCount, 2u);
     m_imageCount = std::max(imageCount, m_minImageCount);
@@ -51,51 +92,39 @@ bool ImGuiRenderer::initialize(VulkanContext& context,
 
     if (!createDescriptorPool(m_device)) {
         SPDLOG_ERROR("Failed to create ImGui descriptor pool");
+        m_boundContext = nullptr;
+        m_instance = vk::Instance{};
+        m_physicalDevice = vk::PhysicalDevice{};
         m_device = vk::Device{};
+        m_queue = vk::Queue{};
         m_renderPass = vk::RenderPass{};
         return false;
     }
 
-    // Dear ImGui v1.93.1 Vulkan initialization using PipelineInfoMain
-    ImGui_ImplVulkan_InitInfo initInfo{};
-    initInfo.ApiVersion = context.getApiVersion();
-    initInfo.Instance = static_cast<VkInstance>(instance);
-    initInfo.PhysicalDevice = static_cast<VkPhysicalDevice>(physicalDevice);
-    initInfo.Device = static_cast<VkDevice>(m_device);
-    initInfo.QueueFamily = context.getGraphicsQueueFamilyIndex();
-    initInfo.Queue = static_cast<VkQueue>(queue);
-    initInfo.DescriptorPool = static_cast<VkDescriptorPool>(m_descriptorPool);
-    initInfo.MinImageCount = m_minImageCount;
-    initInfo.ImageCount = m_imageCount;
-    initInfo.PipelineInfoMain.RenderPass = static_cast<VkRenderPass>(m_renderPass);
-    initInfo.PipelineInfoMain.Subpass = m_subpass;
-    initInfo.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-    initInfo.CheckVkResultFn = [](VkResult err) {
-        if (err != VK_SUCCESS) {
-            SPDLOG_ERROR("ImGui Vulkan error: {}", static_cast<int>(err));
-        }
-    };
-
-    if (!ImGui_ImplVulkan_Init(&initInfo)) {
+    if (!initVulkanBackend()) {
         SPDLOG_ERROR("Failed to initialize ImGui Vulkan backend");
         destroyDescriptorPool();
+        m_boundContext = nullptr;
+        m_instance = vk::Instance{};
+        m_physicalDevice = vk::PhysicalDevice{};
         m_device = vk::Device{};
+        m_queue = vk::Queue{};
         m_renderPass = vk::RenderPass{};
         return false;
     }
 
     m_initialized = true;
     SPDLOG_INFO("ImGuiRenderer initialized (API {}.{}.{}, images {}/{})",
-                VK_API_VERSION_MAJOR(initInfo.ApiVersion),
-                VK_API_VERSION_MINOR(initInfo.ApiVersion),
-                VK_API_VERSION_PATCH(initInfo.ApiVersion),
+                VK_API_VERSION_MAJOR(m_apiVersion),
+                VK_API_VERSION_MINOR(m_apiVersion),
+                VK_API_VERSION_PATCH(m_apiVersion),
                 m_minImageCount,
                 m_imageCount);
     return true;
 }
 
 void ImGuiRenderer::newFrame() {
-    if (!m_initialized) {
+    if (!m_initialized || ImGui::GetCurrentContext() == nullptr) {
         return;
     }
 
@@ -103,7 +132,7 @@ void ImGuiRenderer::newFrame() {
 }
 
 void ImGuiRenderer::renderDrawData(vk::CommandBuffer cmdBuffer, ImDrawData* drawData) {
-    if (!m_initialized || !cmdBuffer) {
+    if (!m_initialized || !cmdBuffer || ImGui::GetCurrentContext() == nullptr) {
         return;
     }
 
@@ -119,18 +148,56 @@ void ImGuiRenderer::renderDrawData(vk::CommandBuffer cmdBuffer, ImDrawData* draw
 void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass,
                                          uint32_t minImageCount,
                                          uint32_t imageCount) {
-    if (!m_initialized) {
+    if (!m_initialized || ImGui::GetCurrentContext() == nullptr) {
         return;
     }
 
     const uint32_t clampedMin = std::max(minImageCount, 2u);
     const uint32_t clampedCount = std::max(imageCount, clampedMin);
+    const vk::RenderPass targetRenderPass = renderPass ? renderPass : m_renderPass;
+
+    // Dear ImGui's ImGui_ImplVulkan_SetMinImageCount() only updates MinImageCount and
+    // leaves VulkanInitInfo.ImageCount (and MainWindowRenderBuffers.Count) untouched.
+    // Re-initialize the Vulkan backend cleanly whenever ImageCount changes so buffer
+    // ring size and MinImageCount <= ImageCount always stay synchronized.
+    if (clampedCount != m_imageCount || clampedMin > m_imageCount) {
+        if (m_device) {
+            static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
+        }
+        if (ImGui::GetIO().BackendRendererUserData != nullptr) {
+            ImGui_ImplVulkan_Shutdown();
+        }
+        if (m_descriptorPool && m_device) {
+            m_device.resetDescriptorPool(m_descriptorPool);
+        }
+
+        m_minImageCount = clampedMin;
+        m_imageCount = clampedCount;
+        m_renderPass = targetRenderPass;
+
+        if (!initVulkanBackend()) {
+            SPDLOG_ERROR("ImGuiRenderer: Failed to re-initialize Vulkan backend after swapchain image count change ({}/{})",
+                         m_minImageCount, m_imageCount);
+            m_initialized = false;
+            return;
+        }
+
+        // Re-upload destroyed dynamic font/UI textures immediately so any ImDrawData
+        // already constructed for the current frame holds valid VkDescriptorSet TexIDs.
+        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+            if (tex && tex->Status == ImTextureStatus_Destroyed &&
+                !tex->WantDestroyNextFrame && tex->Pixels != nullptr) {
+                tex->SetStatus(ImTextureStatus_WantCreate);
+                ImGui_ImplVulkan_UpdateTexture(tex);
+            }
+        }
+        return;
+    }
 
     if (clampedMin != m_minImageCount) {
         ImGui_ImplVulkan_SetMinImageCount(clampedMin);
         m_minImageCount = clampedMin;
     }
-    m_imageCount = clampedCount;
 
     if (renderPass) {
         if (m_device) {
@@ -158,11 +225,18 @@ void ImGuiRenderer::shutdown() {
         static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
     }
 
-    ImGui_ImplVulkan_Shutdown();
+    if (ImGui::GetCurrentContext() != nullptr &&
+        ImGui::GetIO().BackendRendererUserData != nullptr) {
+        ImGui_ImplVulkan_Shutdown();
+    }
     destroyDescriptorPool();
 
+    m_boundContext = nullptr;
     m_renderPass = vk::RenderPass{};
+    m_queue = vk::Queue{};
     m_device = vk::Device{};
+    m_physicalDevice = vk::PhysicalDevice{};
+    m_instance = vk::Instance{};
     m_initialized = false;
 
     SPDLOG_INFO("ImGuiRenderer shutdown");

@@ -70,9 +70,16 @@ public:
 private:
     bool createDescriptorPool(vk::Device device);
     void destroyDescriptorPool();
+    bool initVulkanBackend();
 
     bool m_initialized = false;
+    void* m_boundContext = nullptr;
+    uint32_t m_apiVersion = 0;
+    vk::Instance m_instance{};
+    vk::PhysicalDevice m_physicalDevice{};
     vk::Device m_device{};
+    uint32_t m_queueFamily = 0;
+    vk::Queue m_queue{};
     vk::DescriptorPool m_descriptorPool{};
     vk::RenderPass m_renderPass{};
     uint32_t m_minImageCount = 2;

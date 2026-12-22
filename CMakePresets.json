@@ -67,6 +67,16 @@
       }
     },
     {
+      "name": "linux-gcc-debug",
+      "displayName": "Linux GCC Debug (Ninja, C++23)",
+      "description": "Generic Linux Debug build with system GCC, Ninja, C++23, and Vulkan validation",
+      "inherits": "linux-gcc-release",
+      "binaryDir": "${sourceDir}/build/linux-gcc-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
       "name": "msvc-base",
       "hidden": true,
       "generator": "Ninja",
@@ -132,6 +142,16 @@
         "USD_VULKAN_ENGINE_BUILD_TESTS": "ON",
         "USD_VULKAN_ENGINE_VALIDATION": "ON"
       }
+    },
+    {
+      "name": "macos-debug",
+      "displayName": "macOS AppleClang Debug (Ninja, C++23, MoltenVK)",
+      "description": "macOS Debug build with AppleClang, Ninja, C++23, MoltenVK, and Vulkan validation",
+      "inherits": "macos-release",
+      "binaryDir": "${sourceDir}/build/macos-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
     }
   ],
   "buildPresets": [
@@ -163,6 +183,15 @@
       }
     },
     {
+      "name": "linux-gcc-debug",
+      "configurePreset": "linux-gcc-debug",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
       "name": "msvc-release",
       "configurePreset": "msvc-release",
       "condition": {
@@ -183,6 +212,15 @@
     {
       "name": "macos-release",
       "configurePreset": "macos-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    },
+    {
+      "name": "macos-debug",
+      "configurePreset": "macos-debug",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -228,6 +266,18 @@
       }
     },
     {
+      "name": "linux-gcc-debug",
+      "configurePreset": "linux-gcc-debug",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "msvc-release",
       "configurePreset": "msvc-release",
       "condition": {
@@ -254,6 +304,18 @@
     {
       "name": "macos-release",
       "configurePreset": "macos-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "macos-debug",
+      "configurePreset": "macos-debug",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",

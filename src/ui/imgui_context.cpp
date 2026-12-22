@@ -5,7 +5,31 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <cmath>
+
 namespace usd_vk {
+
+namespace {
+
+float srgbToLinearChannel(float c) {
+    c = std::clamp(c, 0.0f, 1.0f);
+    if (c <= 0.04045f) {
+        return c / 12.92f;
+    }
+    return std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+void linearizeStyleColors(ImGuiStyle& style) {
+    for (int i = 0; i < ImGuiCol_COUNT; ++i) {
+        ImVec4& col = style.Colors[i];
+        col.x = srgbToLinearChannel(col.x);
+        col.y = srgbToLinearChannel(col.y);
+        col.z = srgbToLinearChannel(col.z);
+    }
+}
+
+} // namespace
 
 ImGuiContext::ImGuiContext() = default;
 
@@ -13,7 +37,9 @@ ImGuiContext::~ImGuiContext() {
     shutdown();
 }
 
-bool ImGuiContext::initialize(GLFWwindow* window, bool enableIniPersistence) {
+bool ImGuiContext::initialize(GLFWwindow* window,
+                              bool enableIniPersistence,
+                              bool srgbSwapchain) {
     if (m_initialized) {
         SPDLOG_WARN("ImGuiContext already initialized");
         return true;
@@ -25,10 +51,18 @@ bool ImGuiContext::initialize(GLFWwindow* window, bool enableIniPersistence) {
     }
 
     IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
+    ::ImGuiContext* ctx = ImGui::CreateContext();
+    if (!ctx) {
+        SPDLOG_ERROR("Failed to create Dear ImGui context");
+        return false;
+    }
+    m_context = ctx;
+    ImGui::SetCurrentContext(ctx);
 
     m_io = &ImGui::GetIO();
     m_style = &ImGui::GetStyle();
+    m_linearizeForSrgb = srgbSwapchain;
+    m_isDarkTheme = true;
 
     if (!enableIniPersistence) {
         m_io->IniFilename = nullptr;
@@ -42,16 +76,27 @@ bool ImGuiContext::initialize(GLFWwindow* window, bool enableIniPersistence) {
 
     if (!ImGui_ImplGlfw_InitForVulkan(window, true)) {
         SPDLOG_ERROR("Failed to initialize ImGui GLFW backend");
-        ImGui::DestroyContext();
+        ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
+        ImGui::DestroyContext(static_cast<::ImGuiContext*>(m_context));
+        m_context = nullptr;
         m_io = nullptr;
         m_style = nullptr;
         return false;
     }
 
-    m_io->Fonts->AddFontDefault();
+    // Apply GLFW per-window HiDPI content scaling cleanly and let Dear ImGui v1.93.1
+    // select its embedded vector/bitmap font automatically for crisp scaling.
+    float mainScale = ImGui_ImplGlfw_GetContentScaleForWindow(window);
+    if (!std::isfinite(mainScale) || mainScale <= 0.1f) {
+        mainScale = 1.0f;
+    }
+    m_contentScale = std::clamp(mainScale, 0.5f, 4.0f);
+    m_style->ScaleAllSizes(m_contentScale);
+    m_style->FontScaleDpi = m_contentScale;
 
     m_initialized = true;
-    SPDLOG_INFO("ImGuiContext initialized");
+    SPDLOG_INFO("ImGuiContext initialized (scale={:.2f}x, srgbLinearized={})",
+                m_contentScale, m_linearizeForSrgb ? "yes" : "no");
     return true;
 }
 
@@ -60,36 +105,65 @@ void ImGuiContext::shutdown() {
         return;
     }
 
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
+    if (m_context) {
+        auto* ctx = static_cast<::ImGuiContext*>(m_context);
+        ImGui::SetCurrentContext(ctx);
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext(ctx);
+        m_context = nullptr;
+    }
 
     m_io = nullptr;
     m_style = nullptr;
+    m_contentScale = 1.0f;
     m_hasSimulatedMousePos = false;
     m_initialized = false;
 
     SPDLOG_INFO("ImGuiContext shutdown");
 }
 
-void ImGuiContext::setDarkTheme() {
-    if (!m_style) {
+void ImGuiContext::setLinearizeStyleForSrgb(bool enabled) {
+    if (m_linearizeForSrgb == enabled) {
         return;
     }
-    ImGui::StyleColorsDark();
+    m_linearizeForSrgb = enabled;
+    if (m_isDarkTheme) {
+        setDarkTheme();
+    } else {
+        setLightTheme();
+    }
+}
+
+void ImGuiContext::setDarkTheme() {
+    m_isDarkTheme = true;
+    if (!m_context || !m_style) {
+        return;
+    }
+    ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
+    ImGui::StyleColorsDark(m_style);
+    if (m_linearizeForSrgb) {
+        linearizeStyleColors(*m_style);
+    }
 }
 
 void ImGuiContext::setLightTheme() {
-    if (!m_style) {
+    m_isDarkTheme = false;
+    if (!m_context || !m_style) {
         return;
     }
-    ImGui::StyleColorsLight();
+    ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
+    ImGui::StyleColorsLight(m_style);
+    if (m_linearizeForSrgb) {
+        linearizeStyleColors(*m_style);
+    }
 }
 
 void ImGuiContext::setSimulatedMousePos(float x, float y) {
     m_hasSimulatedMousePos = true;
     m_simulatedMouseX = x;
     m_simulatedMouseY = y;
-    if (m_initialized && m_io) {
+    if (m_initialized && m_context && m_io) {
+        ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
         m_io->AddMousePosEvent(x, y);
     }
 }
@@ -99,11 +173,12 @@ void ImGuiContext::clearSimulatedMousePos() {
 }
 
 void ImGuiContext::newFrame() {
-    if (!m_initialized) {
+    if (!m_initialized || !m_context) {
         SPDLOG_ERROR("ImGuiContext::newFrame called before initialization");
         return;
     }
 
+    ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
     ImGui_ImplGlfw_NewFrame();
     if (m_hasSimulatedMousePos && m_io) {
         m_io->AddMousePosEvent(m_simulatedMouseX, m_simulatedMouseY);
@@ -112,10 +187,11 @@ void ImGuiContext::newFrame() {
 }
 
 void ImGuiContext::render() {
-    if (!m_initialized) {
+    if (!m_initialized || !m_context) {
         return;
     }
 
+    ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
     ImGui::Render();
 }
 

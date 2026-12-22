@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -35,9 +37,14 @@ bool parsePositiveInt(const char* arg, int& outValue) {
     if (!arg || *arg == '\0') {
         return false;
     }
-    char* end = nullptr;
-    const long val = std::strtol(arg, &end, 10);
-    if (end == arg || *end != '\0' || val <= 0 || val > 16384) {
+    const std::string_view sv(arg);
+    if (!std::isdigit(static_cast<unsigned char>(sv.front()))) {
+        return false;
+    }
+    long val = 0;
+    const char* end = sv.data() + sv.size();
+    const auto [ptr, ec] = std::from_chars(sv.data(), end, val, 10);
+    if (ec != std::errc{} || ptr != end || val <= 0 || val > 16384) {
         return false;
     }
     outValue = static_cast<int>(val);
@@ -48,9 +55,14 @@ bool parseNonNegativeInt(const char* arg, int& outValue) {
     if (!arg || *arg == '\0') {
         return false;
     }
-    char* end = nullptr;
-    const long val = std::strtol(arg, &end, 10);
-    if (end == arg || *end != '\0' || val < 0 || val > 100000) {
+    const std::string_view sv(arg);
+    if (!std::isdigit(static_cast<unsigned char>(sv.front()))) {
+        return false;
+    }
+    long val = 0;
+    const char* end = sv.data() + sv.size();
+    const auto [ptr, ec] = std::from_chars(sv.data(), end, val, 10);
+    if (ec != std::errc{} || ptr != end || val < 0 || val > 100000) {
         return false;
     }
     outValue = static_cast<int>(val);
@@ -58,25 +70,45 @@ bool parseNonNegativeInt(const char* arg, int& outValue) {
 }
 
 bool parseNonNegativeUint64(const char* arg, uint64_t& outValue) {
-    if (!arg || *arg == '\0' || arg[0] == '-') {
+    if (!arg || *arg == '\0') {
         return false;
     }
-    char* end = nullptr;
-    const unsigned long long val = std::strtoull(arg, &end, 10);
-    if (end == arg || *end != '\0') {
+    const std::string_view sv(arg);
+    if (!std::isdigit(static_cast<unsigned char>(sv.front()))) {
         return false;
     }
-    outValue = static_cast<uint64_t>(val);
+    uint64_t val = 0;
+    const char* end = sv.data() + sv.size();
+    const auto [ptr, ec] = std::from_chars(sv.data(), end, val, 10);
+    if (ec != std::errc{} || ptr != end) {
+        return false;
+    }
+    outValue = val;
     return true;
 }
 
 bool parseFiniteFloat(const char* arg, float& outValue) {
-    if (!arg || *arg == '\0') {
+    if (!arg || *arg == '\0' || std::isspace(static_cast<unsigned char>(arg[0]))) {
         return false;
     }
+    errno = 0;
     char* end = nullptr;
     const float val = std::strtof(arg, &end);
-    if (end == arg || *end != '\0' || !std::isfinite(val)) {
+    if (errno == ERANGE || end == arg || *end != '\0' || !std::isfinite(val)) {
+        return false;
+    }
+    outValue = val;
+    return true;
+}
+
+bool parseFiniteDouble(const char* arg, double& outValue) {
+    if (!arg || *arg == '\0' || std::isspace(static_cast<unsigned char>(arg[0]))) {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const double val = std::strtod(arg, &end);
+    if (errno == ERANGE || end == arg || *end != '\0' || !std::isfinite(val)) {
         return false;
     }
     outValue = val;
@@ -291,7 +323,7 @@ void printCliUsage(const char* programName, std::ostream& out) {
         << "                            indirect, reflections, surface_cache, motion\n"
         << "  --tonemap <mode>          aces (default), agx, none\n"
         << "  --no-rt                   Force-disable hardware ray tracing (run fallback GI)\n"
-        << "  --upscaler <backend>      none (default), taau (built-in TAAU + RCAS)\n"
+        << "  --upscaler <backend>      none (default), taau, dlss, fsr, xess\n"
         << "  --upscale-scale <float>   Internal render scale in [0.5, 1.0] (e.g. 0.67)\n"
         << "  --gpu-skinning            Enable GPU compute skeletal skinning + in-place BLAS refit\n"
         << "  --no-gpu-culling          Disable GPU frustum culling & indirect multi-draw\n"
@@ -403,7 +435,7 @@ bool parseCommandLineArgs(int argc,
             opts.vramBudgetMB = val;
         } else if (arg == "--upscaler" && i + 1 < argc) {
             if (!parseUpscalerBackend(argv[++i], opts.upscalerConfig.backend)) {
-                reportCliError("Invalid --upscaler value (expected: none, taau)", outError);
+                reportCliError("Invalid --upscaler value (expected: none, taau, dlss, fsr, xess)", outError);
                 return false;
             }
         } else if (arg == "--upscale-scale" && i + 1 < argc) {
@@ -468,20 +500,34 @@ bool parseCommandLineArgs(int argc,
                 return false;
             }
         } else if ((arg == "--start-frame" || arg == "--frame") && i + 1 < argc) {
-            if (!parseFiniteFloat(argv[++i], opts.startFrame)) {
+            if (!parseFiniteDouble(argv[++i], opts.startFrame)) {
                 reportCliError("Invalid --frame / --start-frame value", outError);
                 return false;
             }
             opts.hasStartFrame = true;
-            opts.sceneLoadOptions.initialTimeCode = static_cast<double>(opts.startFrame);
+            opts.sceneLoadOptions.initialTimeCode = opts.startFrame;
         } else if (arg == "--screenshot" && i + 1 < argc) {
-            opts.screenshotPath = argv[++i];
+            const char* val = argv[++i];
+            if (!val || val[0] == '\0' || val[0] == '-') {
+                reportCliError("Invalid --screenshot value", outError);
+                return false;
+            }
+            opts.screenshotPath = val;
         } else if (arg == "--exr-out" && i + 1 < argc) {
-            opts.exrOutPath = argv[++i];
+            const char* val = argv[++i];
+            if (!val || val[0] == '\0' || val[0] == '-') {
+                reportCliError("Invalid --exr-out value", outError);
+                return false;
+            }
+            opts.exrOutPath = val;
         } else if (!arg.empty() && arg[0] == '-') {
             reportCliError(std::string("Unknown or incomplete option: ") + std::string(arg), outError);
             return false;
         } else {
+            if (!opts.assetPath.empty()) {
+                reportCliError(std::string("Unexpected extra positional argument: ") + std::string(arg), outError);
+                return false;
+            }
             opts.assetPath = std::string(arg);
         }
     }

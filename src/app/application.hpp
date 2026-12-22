@@ -202,7 +202,7 @@ public:
     bool isPlaying() const { return m_animPlayer.isPlaying(); }
 
     void togglePlayback();
-    void seekFrame(float frame);
+    void seekFrame(double frame);
     void stepFrames(int delta);
     void previousFrame();
     void nextFrame();
@@ -291,6 +291,7 @@ private:
     int             m_requestedCameraIndex   = 0;
     std::string     m_requestedCameraName;
     int             m_activeCameraIndex      = -1;
+    bool            m_cameraHasAuthoredUp    = false;
     std::string     m_selectedPrimPath;
 
     // Output capture paths

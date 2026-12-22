@@ -78,6 +78,12 @@ bool imguiWantsMouse() {
     return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
 }
 
+bool isSrgbSwapchainFormat(vk::Format format) {
+    return format == vk::Format::eB8G8R8A8Srgb ||
+           format == vk::Format::eR8G8B8A8Srgb ||
+           format == vk::Format::eA8B8G8R8SrgbPack32;
+}
+
 ImGuiKey glfwKeyToImGuiKey(int key) {
     switch (key) {
         case GLFW_KEY_TAB: return ImGuiKey_Tab;
@@ -324,14 +330,16 @@ bool Application::initialize(const std::string& windowTitle,
     m_camera->setViewportSize(swapExtent.width, swapExtent.height);
     m_renderer->setCamera(m_camera.get());
 
+    const VulkanSwapchain& swapchain = m_context->getSwapchain();
+    const bool srgbSwapchain = isSrgbSwapchainFormat(swapchain.getImageFormat());
+
     m_imguiContext = std::make_unique<ImGuiContext>();
-    if (!m_imguiContext->initialize(m_window, m_iniPersistenceEnabled && !headless)) {
+    if (!m_imguiContext->initialize(m_window, m_iniPersistenceEnabled && !headless, srgbSwapchain)) {
         SPDLOG_ERROR("Failed to initialize ImGui context");
         shutdown();
         return false;
     }
 
-    const VulkanSwapchain& swapchain = m_context->getSwapchain();
     const uint32_t imageCount = swapchain.getImageCount();
     const uint32_t minImageCount = std::max(swapchain.getMinImageCount(), 2u);
 
@@ -476,29 +484,51 @@ bool Application::selectSceneCamera(int index) {
     const int clamped = std::clamp(index, 0, static_cast<int>(cameras.size()) - 1);
     const SceneCamera& cam = cameras[static_cast<size_t>(clamped)];
 
-    const glm::vec3 sceneCenter = 0.5f * (m_scene->getMinBounds() + m_scene->getMaxBounds());
-    float focusDist = glm::dot(sceneCenter - cam.position, cam.forward);
-    if (focusDist < 0.5f) {
-        focusDist = std::max(glm::length(sceneCenter - cam.position), 2.0f);
+    float focusDist = 5.0f;
+    if (m_scene->getBounds().isValid()) {
+        const glm::vec3 sceneCenter = 0.5f * (m_scene->getMinBounds() + m_scene->getMaxBounds());
+        focusDist = glm::dot(sceneCenter - cam.position, cam.forward);
+        if (!std::isfinite(focusDist) || focusDist < 0.5f) {
+            focusDist = std::max(glm::length(sceneCenter - cam.position), 2.0f);
+        }
+    }
+    if (!std::isfinite(focusDist)) {
+        focusDist = 5.0f;
     }
     focusDist = std::clamp(focusDist, 0.5f, 100.0f);
 
-    const bool isLevelHorizon = (std::abs(cam.right.y) < 0.05f) &&
-                                (cam.up.y > 0.0f) &&
-                                (std::abs(cam.forward.y) < 0.995f);
-    m_camera->setUp(isLevelHorizon ? glm::vec3(0.0f, 1.0f, 0.0f) : cam.up);
+    // Preserve exact authored UsdGeomCamera up vector (including subtle roll such as ALab renderCam ~0.8 deg).
+    // Interactive Maya tumble will cleanly level the horizon to +Y once the user begins orbiting.
+    glm::vec3 authoredUp(0.0f, 1.0f, 0.0f);
+    const float upLen = glm::length(cam.up);
+    if (std::isfinite(upLen) && upLen > 1e-6f) {
+        const glm::vec3 normUp = cam.up / upLen;
+        if (glm::length(glm::cross(cam.forward, normUp)) > 1e-4f) {
+            authoredUp = normUp;
+        }
+    }
+    m_camera->setUp(authoredUp);
+    m_cameraHasAuthoredUp = (glm::length(authoredUp - glm::vec3(0.0f, 1.0f, 0.0f)) > 1e-4f);
 
     m_camera->setTarget(cam.position + cam.forward * focusDist);
     m_camera->setPosition(cam.position);
 
-    const float fovY = std::clamp(std::max(cam.fovYDegrees, cam.fovXDegrees), 15.0f, 120.0f);
+    const float fovY = std::clamp(
+        (std::isfinite(cam.fovYDegrees) && cam.fovYDegrees > 1e-3f) ? cam.fovYDegrees : 45.0f,
+        10.0f, 150.0f);
+    const float nearClip = (std::isfinite(cam.nearClip) && cam.nearClip > 1e-4f)
+                               ? std::max(cam.nearClip, 0.001f)
+                               : 0.01f;
+    const float farClip = (std::isfinite(cam.farClip) && cam.farClip > nearClip + 0.1f)
+                              ? std::max(cam.farClip, 100.0f)
+                              : std::max(nearClip + 100.0f, 100.0f);
     if (m_renderer) {
-        m_renderer->setCameraLens(fovY, std::max(cam.nearClip, 0.01f), std::max(cam.farClip, 100.0f));
+        m_renderer->setCameraLens(fovY, nearClip, farClip);
         m_renderer->resetTemporalHistory();
     }
 
     m_activeCameraIndex = clamped;
-    SPDLOG_INFO("Selected USD camera [{}] '{}' (pos=({:.2f},{:.2f},{:.2f}), fovY={:.1f} deg)",
+    SPDLOG_INFO("Selected USD camera [{}] '{}' (pos=({:.2f},{:.2f},{:.2f}), fovY={:.2f} deg)",
                 clamped, cam.name, cam.position.x, cam.position.y, cam.position.z, fovY);
     refreshSceneUIState();
     return true;
@@ -518,6 +548,7 @@ void Application::frameBounds(const Bounds& bounds) {
     const float boundRadius = glm::length(bMax - bMin) * 0.5f;
     const float fovY = m_renderer ? m_renderer->getCameraFovY() : 45.0f;
     m_camera->frameBounds(bMin, bMax, fovY);
+    m_cameraHasAuthoredUp = false;
     if (m_renderer) {
         const float nearClip = std::clamp(boundRadius * 0.01f, 0.0001f, 0.05f);
         const float farClip  = std::max(boundRadius * 100.0f, 500.0f);
@@ -535,6 +566,7 @@ void Application::frameSceneBounds() {
         frameBounds(m_scene->getBounds());
     } else {
         m_camera->reset();
+        m_cameraHasAuthoredUp = false;
         if (m_renderer) {
             m_renderer->resetTemporalHistory();
         }
@@ -851,7 +883,10 @@ double Application::getCurrentTime() const {
 }
 
 void Application::setPlaybackSpeed(float speed) {
-    m_animPlayer.setSpeed(static_cast<double>(std::clamp(speed, 0.0f, 10.0f)));
+    if (!std::isfinite(speed)) {
+        return;
+    }
+    m_animPlayer.setSpeed(static_cast<double>(std::clamp(speed, -10.0f, 10.0f)));
 }
 
 void Application::setPlaying(bool playing) {
@@ -867,8 +902,11 @@ void Application::togglePlayback() {
     SPDLOG_INFO("Animation {}", m_animPlayer.isPlaying() ? "playing" : "paused");
 }
 
-void Application::seekFrame(float frame) {
-    m_animPlayer.seekTimeCode(static_cast<double>(frame));
+void Application::seekFrame(double frame) {
+    if (!std::isfinite(frame)) {
+        return;
+    }
+    m_animPlayer.seekTimeCode(frame);
     m_animPlayer.pause();
     const double tc = m_animPlayer.getCurrentTimeCode();
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
@@ -1444,6 +1482,10 @@ void Application::handleMouseMotion(double xpos, double ypos) {
 
     switch (m_activeDragMode) {
         case ViewportDragMode::Tumble:
+            if (m_cameraHasAuthoredUp && (dx != 0.0f || dy != 0.0f)) {
+                m_camera->setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+                m_cameraHasAuthoredUp = false;
+            }
             m_camera->tumble(dx, dy);
             break;
         case ViewportDragMode::Track: {

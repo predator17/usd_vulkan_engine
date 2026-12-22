@@ -22,7 +22,7 @@ set(USD_HEADERS
 add_library(usd_vk_usd ${USD_SOURCES} ${USD_HEADERS})
 target_include_directories(usd_vk_usd PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(usd_vk_usd PUBLIC usd_vk_core)
-target_compile_options(usd_vk_usd PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall -Wextra>)
+target_compile_options(usd_vk_usd PRIVATE "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>")
 
 set(_REQUIRED_USD_TARGETS
     usd

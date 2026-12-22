@@ -48,3 +48,14 @@ target_link_libraries(usd_vulkan_engine
 )
 
 add_dependencies(usd_vulkan_engine shaders)
+
+if(WIN32)
+    add_custom_command(TARGET usd_vulkan_engine POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E
+            $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:usd_vulkan_engine>>,copy_if_different,true>
+            $<TARGET_RUNTIME_DLLS:usd_vulkan_engine>
+            "$<TARGET_FILE_DIR:usd_vulkan_engine>"
+        COMMAND_EXPAND_LISTS
+        COMMENT "Copying runtime DLLs for usd_vulkan_engine"
+    )
+endif()

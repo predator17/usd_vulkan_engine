@@ -52,13 +52,16 @@ struct LoggerScopeGuard {
 } // namespace
 
 int main(int argc, char* argv[]) {
+    const char* programName =
+        (argc > 0 && argv && argv[0] && argv[0][0] != '\0') ? argv[0] : "usd_vulkan_engine";
+
     usd_vk::CliOptions opts;
     if (!usd_vk::parseCommandLineArgs(argc, argv, opts)) {
-        usd_vk::printCliUsage(argv[0], std::cout);
+        usd_vk::printCliUsage(programName, std::cerr);
         return 1;
     }
     if (opts.showHelp) {
-        usd_vk::printCliUsage(argv[0], std::cout);
+        usd_vk::printCliUsage(programName, std::cout);
         return 0;
     }
 
@@ -76,7 +79,7 @@ int main(int argc, char* argv[]) {
     SetConsoleCtrlHandler(win32ConsoleCtrlHandler, TRUE);
 #endif
 
-    const std::string usdFile = usd_vk::resolveAssetPath(opts.assetPath, argv[0]);
+    const std::string usdFile = usd_vk::resolveAssetPath(opts.assetPath, programName);
 
     usd_vk::Application app;
     app.setMaxFrames(opts.maxFrames);
@@ -123,12 +126,18 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    if (!app.loadScene(usdFile)) {
+    const bool sceneLoaded = app.loadScene(usdFile);
+    if (!sceneLoaded) {
+        if (!opts.assetPath.empty() || opts.headless) {
+            SPDLOG_ERROR("Failed to load requested USD file: {}", usdFile);
+            app.shutdown();
+            return 1;
+        }
         SPDLOG_WARN("Failed to load USD file: {}", usdFile);
-        SPDLOG_INFO("Usage: {} [options] <path/to/file.usda>", argv[0]);
+        SPDLOG_INFO("Usage: {} [options] <path/to/file.usda>", programName);
     }
 
-    if (opts.hasStartFrame || opts.startFrame >= 0.0f) {
+    if (opts.hasStartFrame && !sceneLoaded) {
         app.seekFrame(opts.startFrame);
         if (!opts.pauseAnimation) {
             app.setPlaying(true);

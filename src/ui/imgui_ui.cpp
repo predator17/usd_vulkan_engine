@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <optional>
+#include <utility>
 
 namespace usd_vk {
 
@@ -56,6 +58,30 @@ constexpr const char* kUsdFileFilter =
 
 ImGuiUI::ImGuiUI() {
     m_filePathBuffer[0] = '\0';
+}
+
+ImGuiUI::~ImGuiUI() {
+    closeFileDialogIfOpen();
+}
+
+void ImGuiUI::setFrameRange(float start, float end) {
+    if (!std::isfinite(start)) {
+        start = 0.0f;
+    }
+    if (!std::isfinite(end)) {
+        end = start;
+    }
+    if (start > end) {
+        std::swap(start, end);
+    }
+    m_startFrame = start;
+    m_endFrame = end;
+}
+
+void ImGuiUI::closeFileDialogIfOpen() {
+    if (IGFD::FileDialog::Instance()->IsOpened(kUsdFileDialogKey)) {
+        IGFD::FileDialog::Instance()->Close();
+    }
 }
 
 void ImGuiUI::setWireframeMode(bool wireframe) {
@@ -143,6 +169,8 @@ void ImGuiUI::render() {
     }
     if (m_showFileLoader) {
         renderFileLoader();
+    } else {
+        closeFileDialogIfOpen();
     }
 }
 
@@ -151,15 +179,25 @@ void ImGuiUI::renderMainMenuBar() {
         return;
     }
 
+    struct PendingVariantSelection {
+        size_t index = 0;
+        std::string primPath;
+        std::string variantSetName;
+        std::string variant;
+    };
+
+    bool pendingExit = false;
+    bool pendingResetCamera = false;
+    std::optional<int> pendingCameraSelect;
+    std::optional<PendingVariantSelection> pendingVariant;
+
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("Open USD / MaterialX...", "Ctrl+O")) {
             m_showFileLoader = true;
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Exit", "Alt+F4")) {
-            if (m_exitCallback) {
-                m_exitCallback();
-            }
+            pendingExit = true;
         }
         ImGui::EndMenu();
     }
@@ -172,9 +210,7 @@ void ImGuiUI::renderMainMenuBar() {
         ImGui::Checkbox("GPU Profiler & Telemetry", &m_showGpuProfiler);
         ImGui::Separator();
         if (ImGui::MenuItem("Reset / Frame Camera", "Home")) {
-            if (m_resetCameraCallback) {
-                m_resetCameraCallback();
-            }
+            pendingResetCamera = true;
         }
         ImGui::Separator();
 
@@ -258,30 +294,29 @@ void ImGuiUI::renderMainMenuBar() {
             for (int i = 0; i < static_cast<int>(m_cameraNames.size()); ++i) {
                 const bool selected = (m_activeCameraIndex == i);
                 if (ImGui::MenuItem(m_cameraNames[static_cast<size_t>(i)].c_str(), nullptr, selected)) {
-                    m_activeCameraIndex = i;
-                    if (m_cameraSelectCallback) {
-                        m_cameraSelectCallback(i);
-                    }
+                    pendingCameraSelect = i;
                 }
             }
             ImGui::EndMenu();
         }
 
         if (!m_variantSets.empty() && ImGui::BeginMenu("USD Variants")) {
-            for (auto& vs : m_variantSets) {
+            for (size_t vsIdx = 0; vsIdx < m_variantSets.size(); ++vsIdx) {
+                const auto& vs = m_variantSets[vsIdx];
+                ImGui::PushID(static_cast<int>(vsIdx));
                 const std::string label = vs.primPath + " : " + vs.variantSetName;
                 if (ImGui::BeginMenu(label.c_str())) {
                     for (const auto& variant : vs.variants) {
                         const bool selected = (vs.currentSelection == variant);
                         if (ImGui::MenuItem(variant.c_str(), nullptr, selected)) {
-                            vs.currentSelection = variant;
-                            if (m_variantSelectCallback) {
-                                m_variantSelectCallback(vs.primPath, vs.variantSetName, variant);
-                            }
+                            pendingVariant = PendingVariantSelection{
+                                vsIdx, vs.primPath, vs.variantSetName, variant
+                            };
                         }
                     }
                     ImGui::EndMenu();
                 }
+                ImGui::PopID();
             }
             ImGui::EndMenu();
         }
@@ -297,6 +332,31 @@ void ImGuiUI::renderMainMenuBar() {
     }
 
     ImGui::EndMainMenuBar();
+
+    // Dispatch re-entrant callbacks strictly AFTER menu loops finish so container
+    // updates (setVariantSets / setSceneCameras / setHierarchy) never invalidate iterators.
+    if (pendingExit && m_exitCallback) {
+        m_exitCallback();
+    }
+    if (pendingResetCamera && m_resetCameraCallback) {
+        m_resetCameraCallback();
+    }
+    if (pendingCameraSelect.has_value()) {
+        if (m_cameraSelectCallback) {
+            m_cameraSelectCallback(*pendingCameraSelect);
+        } else {
+            m_activeCameraIndex = *pendingCameraSelect;
+        }
+    }
+    if (pendingVariant.has_value()) {
+        if (m_variantSelectCallback) {
+            m_variantSelectCallback(pendingVariant->primPath,
+                                    pendingVariant->variantSetName,
+                                    pendingVariant->variant);
+        } else if (pendingVariant->index < m_variantSets.size()) {
+            m_variantSets[pendingVariant->index].currentSelection = pendingVariant->variant;
+        }
+    }
 }
 
 void ImGuiUI::renderGIControls() {
@@ -336,26 +396,40 @@ void ImGuiUI::renderGIControls() {
 
             ImGui::Separator();
 
-            if (ImGui::SliderFloat("Exposure", &m_giSettings.exposure, 0.1f, 4.0f, "%.2f")) {
+            if (ImGui::SliderFloat("Exposure", &m_giSettings.exposure, 0.1f, 4.0f,
+                                   "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                m_giSettings.exposure = std::isfinite(m_giSettings.exposure)
+                                            ? std::clamp(m_giSettings.exposure, 0.1f, 4.0f)
+                                            : 1.0f;
                 changed = true;
             }
-            if (ImGui::SliderFloat("GI Intensity", &m_giSettings.giIntensity, 0.0f, 3.0f, "%.2f")) {
+            if (ImGui::SliderFloat("GI Intensity", &m_giSettings.giIntensity, 0.0f, 3.0f,
+                                   "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                m_giSettings.giIntensity = std::isfinite(m_giSettings.giIntensity)
+                                               ? std::clamp(m_giSettings.giIntensity, 0.0f, 3.0f)
+                                               : 1.0f;
                 changed = true;
             }
 
-            int bounces = static_cast<int>(m_giSettings.giBounceCount);
-            if (ImGui::SliderInt("GI Bounces", &bounces, 0, 4)) {
+            int bounces = std::clamp(static_cast<int>(m_giSettings.giBounceCount), 0, 4);
+            if (ImGui::SliderInt("GI Bounces", &bounces, 0, 4, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                bounces = std::clamp(bounces, 0, 4);
                 m_giSettings.giBounceCount = static_cast<uint32_t>(bounces);
                 changed = true;
             }
 
-            int rpp = static_cast<int>(m_giSettings.raysPerPixel);
-            if (ImGui::SliderInt("Rays / Pixel", &rpp, 1, 4)) {
+            int rpp = std::clamp(static_cast<int>(m_giSettings.raysPerPixel), 1, 4);
+            if (ImGui::SliderInt("Rays / Pixel", &rpp, 1, 4, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                rpp = std::clamp(rpp, 1, 4);
                 m_giSettings.raysPerPixel = static_cast<uint32_t>(rpp);
                 changed = true;
             }
 
-            if (ImGui::SliderFloat("Temporal Alpha", &m_giSettings.temporalBlendAlpha, 0.02f, 0.50f, "%.2f")) {
+            if (ImGui::SliderFloat("Temporal Alpha", &m_giSettings.temporalBlendAlpha, 0.02f, 0.50f,
+                                   "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                m_giSettings.temporalBlendAlpha = std::isfinite(m_giSettings.temporalBlendAlpha)
+                                                      ? std::clamp(m_giSettings.temporalBlendAlpha, 0.02f, 0.50f)
+                                                      : 0.06f;
                 changed = true;
             }
 
@@ -368,11 +442,36 @@ void ImGuiUI::renderGIControls() {
         if (ImGui::CollapsingHeader("Temporal Upscaling (TAAU + RCAS)", ImGuiTreeNodeFlags_DefaultOpen)) {
             bool upChanged = false;
 
-            const char* backendNames[] = {"Off (Native)", "Builtin TAAU"};
-            int backendIdx = (m_upscalerConfig.backend == UpscalerBackend::None) ? 0 : 1;
-            if (ImGui::Combo("Upscaler", &backendIdx, backendNames, 2)) {
-                m_upscalerConfig.backend = (backendIdx == 0) ? UpscalerBackend::None
-                                                             : UpscalerBackend::BuiltinTAAU;
+            std::vector<UpscalerBackend> availableBackends;
+            std::vector<const char*> backendLabels;
+            availableBackends.push_back(UpscalerBackend::None);
+            backendLabels.push_back("Off (Native)");
+            availableBackends.push_back(UpscalerBackend::BuiltinTAAU);
+            backendLabels.push_back("Builtin TAAU");
+            const UpscalerBackend optionalBackends[] = {
+                UpscalerBackend::DLSS,
+                UpscalerBackend::FSR,
+                UpscalerBackend::XeSS,
+            };
+            for (UpscalerBackend candidate : optionalBackends) {
+                if (TemporalUpscaler::isBackendAvailable(candidate) ||
+                    m_upscalerConfig.backend == candidate) {
+                    availableBackends.push_back(candidate);
+                    backendLabels.push_back(TemporalUpscaler::getBackendName(candidate));
+                }
+            }
+            int backendIdx = 0;
+            for (size_t i = 0; i < availableBackends.size(); ++i) {
+                if (availableBackends[i] == m_upscalerConfig.backend) {
+                    backendIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (ImGui::Combo("Upscaler", &backendIdx, backendLabels.data(),
+                             static_cast<int>(backendLabels.size()))) {
+                const size_t idx = static_cast<size_t>(
+                    std::clamp(backendIdx, 0, static_cast<int>(availableBackends.size()) - 1));
+                m_upscalerConfig.backend = availableBackends[idx];
                 upChanged = true;
             }
 
@@ -396,7 +495,11 @@ void ImGuiUI::renderGIControls() {
             if (ImGui::Checkbox("RCAS Sharpening", &m_upscalerConfig.enableRCAS)) {
                 upChanged = true;
             }
-            if (ImGui::SliderFloat("RCAS Sharpness", &m_upscalerConfig.sharpness, 0.0f, 1.0f, "%.2f")) {
+            if (ImGui::SliderFloat("RCAS Sharpness", &m_upscalerConfig.sharpness, 0.0f, 1.0f,
+                                   "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                m_upscalerConfig.sharpness = std::isfinite(m_upscalerConfig.sharpness)
+                                                 ? std::clamp(m_upscalerConfig.sharpness, 0.0f, 1.0f)
+                                                 : 0.25f;
                 upChanged = true;
             }
 
@@ -478,7 +581,7 @@ void ImGuiUI::renderGIControls() {
     ImGui::End();
 }
 
-void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx) {
+void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx, PendingOutlinerActions& pending) {
     if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= m_hierarchy.size()) {
         return;
     }
@@ -488,9 +591,9 @@ void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx) {
 
     bool vis = node.visible;
     if (ImGui::Checkbox("##vis", &vis)) {
-        if (m_primVisibilityCallback) {
-            m_primVisibilityCallback(node.primPath, vis);
-        }
+        pending.hasVisibilityToggle = true;
+        pending.visibilityPrimPath = node.primPath;
+        pending.visibilityValue = vis;
     }
     ImGui::SameLine();
 
@@ -511,20 +614,17 @@ void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx) {
     const bool opened = ImGui::TreeNodeEx("##node", flags, "%s", label.c_str());
 
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
-        m_selectedPrimPath = node.primPath;
-        if (m_primSelectCallback) {
-            m_primSelectCallback(node.primPath);
-        }
+        pending.hasSelect = true;
+        pending.selectPrimPath = node.primPath;
     }
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        m_selectedPrimPath = node.primPath;
-        if (m_primSelectCallback) {
-            m_primSelectCallback(node.primPath);
-        }
-        if (m_frameBoundsCallback && node.worldBounds.isValid()) {
-            m_frameBoundsCallback(node.worldBounds);
-        } else if (m_resetCameraCallback) {
-            m_resetCameraCallback();
+        pending.hasSelect = true;
+        pending.selectPrimPath = node.primPath;
+        if (node.worldBounds.isValid()) {
+            pending.hasFrameBounds = true;
+            pending.frameBounds = node.worldBounds;
+        } else {
+            pending.hasResetCamera = true;
         }
     }
 
@@ -535,7 +635,7 @@ void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx) {
 
     if (opened && !node.childrenIndices.empty()) {
         for (int32_t childIdx : node.childrenIndices) {
-            renderHierarchyNodeRecursive(childIdx);
+            renderHierarchyNodeRecursive(childIdx, pending);
         }
         ImGui::TreePop();
     }
@@ -551,6 +651,8 @@ void ImGuiUI::renderSceneOutliner() {
     );
     ImGui::SetNextWindowSize(ImVec2(320.0f, 360.0f), ImGuiCond_FirstUseEver);
 
+    PendingOutlinerActions pending{};
+
     if (ImGui::Begin("Scene Outliner", &m_showOutliner)) {
         ImGui::Text("Prims: %zu", m_hierarchy.size());
         if (!m_selectedPrimPath.empty()) {
@@ -558,10 +660,11 @@ void ImGuiUI::renderSceneOutliner() {
             if (ImGui::SmallButton("Frame (F)")) {
                 for (const auto& node : m_hierarchy) {
                     if (node.primPath == m_selectedPrimPath) {
-                        if (m_frameBoundsCallback && node.worldBounds.isValid()) {
-                            m_frameBoundsCallback(node.worldBounds);
-                        } else if (m_resetCameraCallback) {
-                            m_resetCameraCallback();
+                        if (node.worldBounds.isValid()) {
+                            pending.hasFrameBounds = true;
+                            pending.frameBounds = node.worldBounds;
+                        } else {
+                            pending.hasResetCamera = true;
                         }
                         break;
                     }
@@ -576,12 +679,33 @@ void ImGuiUI::renderSceneOutliner() {
         } else {
             for (size_t i = 0; i < m_hierarchy.size(); ++i) {
                 if (m_hierarchy[i].parentIndex < 0) {
-                    renderHierarchyNodeRecursive(static_cast<int32_t>(i));
+                    renderHierarchyNodeRecursive(static_cast<int32_t>(i), pending);
                 }
             }
         }
     }
     ImGui::End();
+
+    // Dispatch deferred outliner callbacks strictly AFTER m_hierarchy traversal completes
+    // so re-entrant refreshSceneUIState() -> setHierarchy() cannot invalidate references.
+    if (pending.hasSelect) {
+        m_selectedPrimPath = pending.selectPrimPath;
+        if (m_primSelectCallback) {
+            m_primSelectCallback(pending.selectPrimPath);
+        }
+    }
+    if (pending.hasVisibilityToggle && m_primVisibilityCallback) {
+        m_primVisibilityCallback(pending.visibilityPrimPath, pending.visibilityValue);
+    }
+    if (pending.hasFrameBounds) {
+        if (m_frameBoundsCallback) {
+            m_frameBoundsCallback(pending.frameBounds);
+        }
+    } else if (pending.hasResetCamera) {
+        if (m_resetCameraCallback) {
+            m_resetCameraCallback();
+        }
+    }
 }
 
 void ImGuiUI::renderJointNodeRecursive(const SkeletonInspectorData& skel,
@@ -743,12 +867,16 @@ void ImGuiUI::renderGpuProfiler() {
 
 void ImGuiUI::renderFileLoader() {
     if (!m_showFileLoader) {
+        closeFileDialogIfOpen();
         return;
     }
 
     ImGui::SetNextWindowSize(ImVec2(600.0f, 400.0f), ImGuiCond_FirstUseEver);
     const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoScrollbar |
                                          ImGuiWindowFlags_NoScrollWithMouse;
+
+    std::string pendingLoadPath;
+    const bool wasOpen = m_showFileLoader;
 
     if (ImGui::Begin("Open USD / MaterialX File", &m_showFileLoader, windowFlags)) {
         ImGui::Text("Select a USD or MaterialX file to load:");
@@ -796,11 +924,9 @@ void ImGuiUI::renderFileLoader() {
         ImGui::SetCursorPosX(std::max(10.0f, ImGui::GetWindowWidth() - 185.0f));
         if (ImGui::Button("Load", ImVec2(80.0f, 0.0f))) {
             const std::string path(m_filePathBuffer);
-            if (!path.empty() && m_loadFileCallback) {
-                setCurrentFile(path);
-                m_loadFileCallback(path);
+            if (!path.empty()) {
+                pendingLoadPath = path;
                 m_showFileLoader = false;
-                SPDLOG_INFO("Requested load of asset: {}", path);
             }
         }
         ImGui::SameLine();
@@ -810,27 +936,54 @@ void ImGuiUI::renderFileLoader() {
     }
     ImGui::End();
 
-    if (IGFD::FileDialog::Instance()->Display(kUsdFileDialogKey,
-                                              ImGuiWindowFlags_NoCollapse,
-                                              ImVec2(640.0f, 420.0f))) {
+    if (wasOpen && !m_showFileLoader) {
+        closeFileDialogIfOpen();
+    } else if (IGFD::FileDialog::Instance()->Display(kUsdFileDialogKey,
+                                                     ImGuiWindowFlags_NoCollapse,
+                                                     ImVec2(640.0f, 420.0f))) {
         if (IGFD::FileDialog::Instance()->IsOk()) {
             const std::string selectedPath = IGFD::FileDialog::Instance()->GetFilePathName();
             copyPathToBuffer(selectedPath);
         }
         IGFD::FileDialog::Instance()->Close();
     }
+
+    if (!pendingLoadPath.empty()) {
+        if (m_loadFileCallback) {
+            m_loadFileCallback(pendingLoadPath);
+        } else {
+            setCurrentFile(pendingLoadPath);
+        }
+        SPDLOG_INFO("Requested load of asset: {}", pendingLoadPath);
+    }
 }
 
 void ImGuiUI::renderPlaybackControls() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float dpiScale = (style.FontScaleDpi > 0.1f) ? style.FontScaleDpi : 1.0f;
+
     ImGui::SetNextWindowPos(
         ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
                viewport->WorkPos.y + viewport->WorkSize.y - 16.0f),
         ImGuiCond_Always,
         ImVec2(0.5f, 1.0f)
     );
-    const float barWidth = std::min(560.0f, std::max(260.0f, viewport->WorkSize.x - 16.0f));
-    ImGui::SetNextWindowSize(ImVec2(barWidth, 48.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.78f);
+
+    const float maxBarWidth = std::max(260.0f * dpiScale, viewport->WorkSize.x - 16.0f);
+    const float targetBarWidth = std::min(560.0f * dpiScale, maxBarWidth);
+    const ImVec2 buttonSize(38.0f * dpiScale, 28.0f * dpiScale);
+    const float speedWidth = 70.0f * dpiScale;
+    const float loopWidth = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                            ImGui::CalcTextSize("Loop").x;
+    const float fixedControlsWidth = 3.0f * buttonSize.x + speedWidth + loopWidth +
+                                     5.0f * style.ItemSpacing.x + 2.0f * style.WindowPadding.x;
+    const float sliderWidth = std::clamp(
+        targetBarWidth - fixedControlsWidth,
+        80.0f * dpiScale,
+        220.0f * dpiScale
+    );
 
     const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoTitleBar |
                                          ImGuiWindowFlags_NoResize |
@@ -838,10 +991,11 @@ void ImGuiUI::renderPlaybackControls() {
                                          ImGuiWindowFlags_NoScrollbar |
                                          ImGuiWindowFlags_NoScrollWithMouse |
                                          ImGuiWindowFlags_NoCollapse |
-                                         ImGuiWindowFlags_NoBackground;
+                                         ImGuiWindowFlags_AlwaysAutoResize |
+                                         ImGuiWindowFlags_NoNavFocus |
+                                         ImGuiWindowFlags_NoNavInputs;
 
     if (ImGui::Begin("PlaybackControls", nullptr, windowFlags)) {
-        const ImVec2 buttonSize(38.0f, 28.0f);
         const char* playIcon = m_playing ? "||" : ">";
         if (ImGui::Button(playIcon, buttonSize)) {
             if (m_playPauseCallback) {
@@ -869,9 +1023,13 @@ void ImGuiUI::renderPlaybackControls() {
 
         ImGui::SameLine();
 
-        ImGui::PushItemWidth(220.0f);
-        float sliderFrame = m_currentFrame;
-        if (ImGui::SliderFloat("##FrameSlider", &sliderFrame, m_startFrame, m_endFrame, "Frame %.1f")) {
+        ImGui::PushItemWidth(sliderWidth);
+        float sliderFrame = std::clamp(m_currentFrame, m_startFrame, m_endFrame);
+        if (ImGui::SliderFloat("##FrameSlider", &sliderFrame, m_startFrame, m_endFrame,
+                               "Frame %.1f", ImGuiSliderFlags_AlwaysClamp)) {
+            sliderFrame = std::isfinite(sliderFrame)
+                              ? std::clamp(sliderFrame, m_startFrame, m_endFrame)
+                              : m_startFrame;
             if (m_seekFrameCallback) {
                 m_seekFrameCallback(sliderFrame);
             } else if (m_stepFrameCallback) {
@@ -899,16 +1057,17 @@ void ImGuiUI::renderPlaybackControls() {
 
         ImGui::SameLine();
 
-        ImGui::PushItemWidth(70.0f);
-        float speed = m_playbackSpeed;
-        if (ImGui::DragFloat("##Speed", &speed, 0.05f, 0.0f, 4.0f, "%.2fx")) {
-            m_playbackSpeed = std::clamp(speed, 0.0f, 4.0f);
+        ImGui::PushItemWidth(speedWidth);
+        float speed = std::clamp(m_playbackSpeed, -4.0f, 4.0f);
+        if (ImGui::DragFloat("##Speed", &speed, 0.05f, -4.0f, 4.0f,
+                             "%.2fx", ImGuiSliderFlags_AlwaysClamp)) {
+            m_playbackSpeed = std::isfinite(speed) ? std::clamp(speed, -4.0f, 4.0f) : 1.0f;
             if (m_playbackSpeedCallback) {
                 m_playbackSpeedCallback(m_playbackSpeed);
             }
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Playback Speed");
+            ImGui::SetTooltip("Playback Speed (negative = reverse)");
         }
         ImGui::PopItemWidth();
 

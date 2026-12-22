@@ -76,8 +76,6 @@ elseif(APPLE)
 
     if(USD_VK_MOLTENVK_LIBRARY)
         get_filename_component(_MOLTENVK_LIB_DIR "${USD_VK_MOLTENVK_LIBRARY}" DIRECTORY)
-        list(APPEND CMAKE_BUILD_RPATH "${_MOLTENVK_LIB_DIR}")
-        list(REMOVE_DUPLICATES CMAKE_BUILD_RPATH)
         message(STATUS "macOS MoltenVK library: ${USD_VK_MOLTENVK_LIBRARY}")
     else()
         message(STATUS "macOS MoltenVK library not found in VULKAN_SDK/Homebrew (relying on runtime ICD discovery)")
@@ -197,6 +195,24 @@ if(Vulkan-Headers_ADDED AND Vulkan-Hpp_ADDED)
 else()
     message(FATAL_ERROR "Failed to fetch Vulkan-Headers / Vulkan-Hpp v1.4.370 via CPM")
 endif()
+
+#==============================================================================
+# Detect Local OpenUSD Stack Availability (Avoid GUI/Shaderc Fetch in Core-Only Builds)
+#==============================================================================
+set(USD_VERSION "26.11.1" CACHE STRING "OpenUSD version")
+set(_USD_STACK_AVAILABLE FALSE)
+if(DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "" AND EXISTS "$ENV{USD_ROOT}/pxrConfig.cmake")
+    set(_USD_STACK_AVAILABLE TRUE)
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}/pxrConfig.cmake")
+    set(_USD_STACK_AVAILABLE TRUE)
+endif()
+
+set(_USD_VK_BUILD_FULL FALSE)
+if(USD_VK_REQUIRE_USD OR _USD_STACK_AVAILABLE OR USD_VK_PREFETCH_DEPS_ONLY)
+    set(_USD_VK_BUILD_FULL TRUE)
+endif()
+
+if(_USD_VK_BUILD_FULL)
 
 set(_VULKAN_LOADER_OPTIONS
     "BUILD_TESTS OFF"
@@ -425,24 +441,26 @@ if(NOT USD_VK_BUILD_SHADERC_FROM_SOURCE)
         )
     endif()
 
+    set(_SHADERC_LIB_SUFFIXES lib lib64 Lib)
+    if(CMAKE_LIBRARY_ARCHITECTURE)
+        list(APPEND _SHADERC_LIB_SUFFIXES "lib/${CMAKE_LIBRARY_ARCHITECTURE}")
+    endif()
+
     find_path(SHADERC_INCLUDE_DIR
         NAMES shaderc/shaderc.hpp
         HINTS ${_VULKAN_SDK_HINTS}
         PATH_SUFFIXES include Include
-        NO_DEFAULT_PATH
     )
     find_library(SHADERC_SHARED_LIBRARY
         NAMES shaderc_shared
         HINTS ${_VULKAN_SDK_HINTS}
-        PATH_SUFFIXES lib lib64 Lib
-        NO_DEFAULT_PATH
+        PATH_SUFFIXES ${_SHADERC_LIB_SUFFIXES}
     )
     if(WIN32)
         find_file(SHADERC_SHARED_DLL
             NAMES shaderc_shared.dll
             HINTS ${_VULKAN_SDK_HINTS}
             PATH_SUFFIXES Bin bin
-            NO_DEFAULT_PATH
         )
     endif()
 
@@ -472,8 +490,6 @@ if(NOT USD_VK_BUILD_SHADERC_FROM_SOURCE)
                 INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${SHADERC_INCLUDE_DIR}"
             )
             get_filename_component(_SHADERC_LIB_DIR "${SHADERC_SHARED_LIBRARY}" DIRECTORY)
-            list(APPEND CMAKE_BUILD_RPATH "${_SHADERC_LIB_DIR}")
-            list(REMOVE_DUPLICATES CMAKE_BUILD_RPATH)
         endif()
         set(_SHADERC_FOUND_LOCAL TRUE)
         message(STATUS "shaderc_shared (local Vulkan SDK): ${SHADERC_SHARED_LIBRARY}")
@@ -524,6 +540,8 @@ if(USD_VK_BUILD_SHADERC_FROM_SOURCE OR NOT _SHADERC_FOUND_LOCAL)
     )
 endif()
 
+endif() # _USD_VK_BUILD_FULL
+
 if(USD_VK_PREFETCH_DEPS_ONLY)
     message(STATUS "USD_VK_PREFETCH_DEPS_ONLY=ON: CPM dependency cache populated cleanly.")
     return()
@@ -533,17 +551,61 @@ endif()
 find_package(Threads REQUIRED)
 
 #==============================================================================
-# OpenUSD v26.11.1 + MaterialX v1.39.6 + oneTBB v2023.2.0 (Local Native Stack)
+# OpenUSD + MaterialX + oneTBB (Local Native Stack)
 #==============================================================================
-set(_USD_STACK_AVAILABLE FALSE)
-if(DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "" AND EXISTS "$ENV{USD_ROOT}/pxrConfig.cmake")
-    set(_USD_STACK_AVAILABLE TRUE)
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/install/26.11.1/pxrConfig.cmake")
-    set(_USD_STACK_AVAILABLE TRUE)
-endif()
-
 if(USD_VK_REQUIRE_USD OR _USD_STACK_AVAILABLE)
     include(${CMAKE_SOURCE_DIR}/cmake/UsdConfig.cmake)
+
+    #==========================================================================
+    # Ordered Build RPATH (CPM Loader -> Local OpenUSD/oneTBB/MaterialX -> SDK)
+    #==========================================================================
+    # Keep project-built Vulkan-Loader and local OpenUSD/oneTBB/MaterialX ahead
+    # of any external SDK directories, and never inject system lib dirs (/usr/lib64)
+    # into RPATH where they could shadow local libraries.
+    if(NOT WIN32)
+        if(TARGET vulkan)
+            list(PREPEND CMAKE_BUILD_RPATH "$<TARGET_FILE_DIR:vulkan>")
+        endif()
+
+        set(_USD_VK_SYSTEM_LIB_DIRS "/lib" "/lib64" "/usr/lib" "/usr/lib64")
+        if(CMAKE_LIBRARY_ARCHITECTURE)
+            list(APPEND _USD_VK_SYSTEM_LIB_DIRS
+                "/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+                "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+            )
+        endif()
+
+        set(_USD_VK_EXTRA_RPATH_DIRS)
+        if(DEFINED _SHADERC_LIB_DIR AND NOT "${_SHADERC_LIB_DIR}" STREQUAL "")
+            if(EXISTS "${_SHADERC_LIB_DIR}/VulkanLoader/lib")
+                list(APPEND _USD_VK_EXTRA_RPATH_DIRS "${_SHADERC_LIB_DIR}/VulkanLoader/lib")
+            endif()
+            list(APPEND _USD_VK_EXTRA_RPATH_DIRS "${_SHADERC_LIB_DIR}")
+        elseif(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+            if(EXISTS "$ENV{VULKAN_SDK}/lib/VulkanLoader/lib")
+                list(APPEND _USD_VK_EXTRA_RPATH_DIRS "$ENV{VULKAN_SDK}/lib/VulkanLoader/lib")
+            endif()
+            if(EXISTS "$ENV{VULKAN_SDK}/lib")
+                list(APPEND _USD_VK_EXTRA_RPATH_DIRS "$ENV{VULKAN_SDK}/lib")
+            endif()
+        endif()
+        if(DEFINED _MOLTENVK_LIB_DIR AND NOT "${_MOLTENVK_LIB_DIR}" STREQUAL "")
+            list(APPEND _USD_VK_EXTRA_RPATH_DIRS "${_MOLTENVK_LIB_DIR}")
+        endif()
+
+        foreach(_rpath_dir IN LISTS _USD_VK_EXTRA_RPATH_DIRS)
+            cmake_path(NORMAL_PATH _rpath_dir)
+            string(REGEX REPLACE "/+$" "" _rpath_dir "${_rpath_dir}")
+            if(NOT _rpath_dir IN_LIST _USD_VK_SYSTEM_LIB_DIRS)
+                list(APPEND CMAKE_BUILD_RPATH "${_rpath_dir}")
+            endif()
+        endforeach()
+
+        if(CMAKE_BUILD_RPATH)
+            list(REMOVE_DUPLICATES CMAKE_BUILD_RPATH)
+        endif()
+        message(STATUS "Ordered CMAKE_BUILD_RPATH: ${CMAKE_BUILD_RPATH}")
+    endif()
 
     #==========================================================================
     # Project Subdirectories (Full Engine + All Test Suites)
@@ -569,6 +631,7 @@ else()
                 PRIVATE
                     usd_vk_core
                     usd_vk_camera
+                    usd_vk_animation
                     Catch2::Catch2WithMain
                     Vulkan::Vulkan
                     glm::glm

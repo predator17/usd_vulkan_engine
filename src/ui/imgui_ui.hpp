@@ -78,7 +78,7 @@ public:
     using ManualShaderReloadCallback     = std::function<void()>;
 
     ImGuiUI();
-    ~ImGuiUI() = default;
+    ~ImGuiUI();
 
     // Callbacks
     void setLoadFileCallback(LoadFileCallback cb) { m_loadFileCallback = std::move(cb); }
@@ -177,10 +177,7 @@ public:
     void setLoop(bool loop) { m_loop = loop; }
     bool isLoop() const { return m_loop; }
 
-    void setFrameRange(float start, float end) {
-        m_startFrame = start;
-        m_endFrame = end;
-    }
+    void setFrameRange(float start, float end);
 
     // Current file
     void setCurrentFile(const std::string& file);
@@ -215,8 +212,23 @@ public:
     bool isGIControlsVisible() const { return m_showGIControls; }
 
 private:
+    struct PendingOutlinerActions {
+        bool hasVisibilityToggle = false;
+        std::string visibilityPrimPath;
+        bool visibilityValue = true;
+
+        bool hasSelect = false;
+        std::string selectPrimPath;
+
+        bool hasFrameBounds = false;
+        Bounds frameBounds{};
+
+        bool hasResetCamera = false;
+    };
+
     void copyPathToBuffer(const std::string& path);
-    void renderHierarchyNodeRecursive(int32_t nodeIdx);
+    void closeFileDialogIfOpen();
+    void renderHierarchyNodeRecursive(int32_t nodeIdx, PendingOutlinerActions& pending);
     void renderJointNodeRecursive(const SkeletonInspectorData& skel,
                                   const std::vector<std::vector<uint32_t>>& children,
                                   uint32_t jointIdx);
@@ -293,7 +305,7 @@ private:
     bool m_showGpuProfiler       = false;
 
     // File path input buffer (always null-terminated)
-    char m_filePathBuffer[512] = "";
+    char m_filePathBuffer[4096] = "";
 };
 
 } // namespace usd_vk

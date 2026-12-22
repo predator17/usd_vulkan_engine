@@ -118,6 +118,11 @@ file(GLOB_RECURSE GLSL_SHADERS CONFIGURE_DEPENDS
     "${SHADER_SOURCE_DIR}/*.rint"
 )
 
+file(GLOB_RECURSE GLSL_SHADER_HEADERS CONFIGURE_DEPENDS
+    "${SHADER_SOURCE_DIR}/*.glsl"
+    "${SHADER_SOURCE_DIR}/*.h"
+)
+
 set(SPIRV_BINARY_FILES)
 
 foreach(GLSL ${GLSL_SHADERS})
@@ -150,7 +155,7 @@ foreach(GLSL ${GLSL_SHADERS})
                 "-I${SHADER_SOURCE_DIR}"
                 "${GLSL}"
                 -o "${OUTPUT_SPIRV}"
-            DEPENDS "${GLSL}"
+            DEPENDS "${GLSL}" ${GLSL_SHADER_HEADERS}
             COMMENT "Compiling GLSL -> SPIR-V: ${SHADER_REL_PATH}"
             VERBATIM
         )

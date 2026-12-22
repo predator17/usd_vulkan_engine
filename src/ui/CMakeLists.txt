@@ -20,6 +20,7 @@ target_include_directories(usd_vk_ui PUBLIC
 
 target_link_libraries(usd_vk_ui PUBLIC
     usd_vk_core
+    usd_vk_scene
     usd_vk_render
     Vulkan::Vulkan
     Vulkan::Loader
