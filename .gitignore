@@ -37,6 +37,9 @@ OpenUSD/
 #==============================================================================
 data/downloads/
 data/external/*
+data/external/alab
+data/external/alab/
+*.zip
 !data/external/.gitkeep
 !data/external/README.md
 !data/external/manifest.sha256
@@ -58,6 +61,9 @@ data/external/*
 *.ilk
 *.exp
 *.idb
+scripts/bc_encode
+__pycache__/
+*.py[cod]
 
 #==============================================================================
 # Compiled Shaders, SPIR-V & GPU Pipeline/Material Caches

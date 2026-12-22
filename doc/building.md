@@ -9,11 +9,11 @@ This guide documents the verified toolchain, dependency setup, all 6 cross-platf
 | Component | Verified Primary Environment |
 | --- | --- |
 | **OS / Platform** | **Native Rocky Linux 9.9 (Blue Onyx, `x86_64`)** |
-| **GPU & Driver** | NVIDIA GeForce RTX 3080 (10 GB VRAM), Driver `595.99.02`, Vulkan `1.4.329` |
+| **GPU & Driver** | NVIDIA GeForce RTX 3080 (10 GB VRAM), Driver `595.99.02`, Vulkan Device `1.4.329` |
 | **Compiler** | `gcc-toolset-15` — GCC `15.2.1` (`/opt/rh/gcc-toolset-15/root/usr/bin/g++`), **C++23** (`-std=c++23`) |
 | **CMake** | `/usr/bin/cmake` **`3.31.8`** (minimum required: `3.27`) |
 | **Build Generator** | Ninja `1.10.2` (`/usr/bin/ninja`) |
-| **Vulkan SDK (Shader Tools)** | LunarG Vulkan SDK (`$VULKAN_SDK`: `shaderc_shared`, `glslc`, `VK_LAYER_KHRONOS_validation`) |
+| **Vulkan SDK (Shader Tools)** | LunarG **Vulkan SDK `1.4.370.0`** (`$VULKAN_SDK`: `shaderc_shared`, `glslc`, `VK_LAYER_KHRONOS_validation 1.4.370.0`) |
 | **Native USD Stack** | `oneTBB v2023.2.0` → `MaterialX v1.39.6` → `OpenUSD v26.11.1` (built via `./scripts/setup_usd.sh`) |
 
 > **Important `PATH` Note:** On hosts where an older user-local CMake (e.g., `~/.local/bin/cmake` `3.27.6`) shadows `/usr/bin/cmake` (`3.31.8`), invoke `/usr/bin/cmake` explicitly (as used in `scripts/setup_usd.sh` and `scripts/download_dependencies.sh`).
@@ -199,6 +199,16 @@ Compiled `.spv` binaries are **not** tracked in Git (ignored via `*.spv` in `.gi
 - **Fallback compiler:** `glslangValidator -V --target-env vulkan1.3`.
 
 At runtime, shaders are also compiled in-process via `shaderc::Compiler` (`src/render/shader_compiler.cpp` and `src/material/materialx_compiler.cpp`) for live MaterialX G-Buffer ShaderGen (`--mtlx-live-shaders`) and the live Shader Hot-Reload watcher (`--shader-hot-reload`).
+
+---
+
+## 5.1 Optional ASWF ALab Asset Tailoring Toolchain (`scripts/tailor_alab.py` + `scripts/bc_encode.cpp`)
+
+This offline asset-prep pipeline is **strictly optional** and is NOT required to configure, build, or run `usd_vulkan_engine` or its 6 CTest suites. It is used only when preparing a local external copy of the ASWF DPEL ALab dataset (`alab_techvars/` or `alab_full/`) for 10 GB real-time GPU rendering:
+
+- **Zero-dependency C++20 DDS DX10 block compressor ([`scripts/bc_encode.cpp`](../scripts/bc_encode.cpp)):** Compiled automatically once into a cached shared library (via GCC 15.2.1 / `g++ -std=c++20 -O3 -shared -fPIC`) and loaded through `ctypes` by `scripts/tailor_alab.py`. Encodes `BC7_UNORM_SRGB`, `BC7_UNORM` (with normal UV-gutter repair and unit-renormalized mipchains), `BC4_UNORM`, and `BC6H_UF16`.
+- **Python runtime ([`scripts/tailor_alab.py`](../scripts/tailor_alab.py)):** Requires Python 3 with OpenUSD (`pxr`), `OpenImageIO`, and `numpy` (automatically re-executes under Houdini's `hython` if available, e.g., `/opt/hfs22.0.508/bin/hython` with OpenUSD `26.05` + `OpenImageIO 2.5.18` + `numpy 2.3.2`).
+- See [`doc/USD_TEST_DATASETS.md`](USD_TEST_DATASETS.md#6-production-stress-test-aswf-alab-v230--v220-non-3dgs--rtx-3080-tailoring-pipeline) for full CLI flags and verified outputs.
 
 ---
 

@@ -1,6 +1,6 @@
 # OpenUSD, MaterialX & OpenPBR Surface Pipeline
 
-This document details the real OpenUSD `v26.11.1` scene ingestion pipeline (meshes, curves, points, volumes, `UsdSkel`, USDZ embedded assets), the official ASWF MaterialX `v1.39.6` Vulkan ShaderGen & live G-Buffer specialization pipeline, the full 8-lobe OpenPBR Surface `v1.1.2` BSDF contract, the `UsdPreviewSurface` fallback translator, and the VMA-backed bindless `TextureManager` (including BC7/BC6H, UDIM, and virtual mip residency caps). All engine symbols reside strictly inside **`namespace usd_vk`**.
+This document details the real OpenUSD `v26.11.1` scene ingestion pipeline (purpose filtering, meshes, Ribbon & Tubular curves, points, volumes, parallel geocache/fur playback, `UsdSkel`, USDZ embedded assets), the official ASWF MaterialX `v1.39.6` Vulkan ShaderGen & live G-Buffer specialization pipeline, the full 8-lobe OpenPBR Surface `v1.1.2` BSDF contract, the `UsdPreviewSurface` fallback translator (with dielectric glass vs. alpha-cutout classification), and the VMA-backed 8192-slot bindless `TextureManager` (including BC7/BC4/BC6H DDS DX10, tiled/mipmapped OpenEXR + ACEScg, true GPU multi-UDIM `1001..1120`, sampler deduplication, and fair batch VRAM caps). All engine symbols reside strictly inside **`namespace usd_vk`**.
 
 ---
 
@@ -15,11 +15,11 @@ This document details the real OpenUSD `v26.11.1` scene ingestion pipeline (mesh
   │            usdLux, usdSkel, usdMtlx, gf, vt, sdf, tf, arch)          │
   │                                                                      │
   │   usd_vk::USDStage          ──► LoadAll/LoadNone, VariantSets, units │
-  │   usd_vk::MeshExtractor     ──► n-gon Mesh, BasisCurves (Bishop),    │
-  │                                 Points (icosahedron splats), SubMesh │
+  │   usd_vk::MeshExtractor     ──► n-gon Mesh, BasisCurves (Ribbon &    │
+  │                                 Bishop Tube), Points, SubMesh, UVs   │
   │   usd_vk::VolumeExtractor   ──► UsdVolVolume / OpenVDBAsset grids    │
-  │   usd_vk::MaterialExtractor ──► External .mtlx | Inline OpenPBR |    │
-  │                                 UsdPreviewSurface -> UsdMaterialData │
+  │   usd_vk::MaterialExtractor ──► MaterialBindingCaches (purpose),     │
+  │                                 <UDIM> anchoring, OpenPBR/MtlX/Prev  │
   └──────────────────────────────────────────────────────────────────────┘
                  │  (verified boundary: ZERO <pxr/...> headers leak out!)
                  ▼
@@ -42,8 +42,9 @@ This document details the real OpenUSD `v26.11.1` scene ingestion pipeline (mesh
   │   usd_vk::MaterialXCompiler ─► VkShaderGenerator + Live G-Buffer MRT │
   │                                specialization + bakeProceduralMaps() │
   │   usd_vk::MaterialPipelineCache ─► FNV-1a SPIR-V + G-Buffer cache    │
-  │   usd_vk::TextureManager  ──► stb/tinyexr + USDZ memory + DDS/KTX2   │
-  │                               BC7/BC6H + UDIM + VRAM mip cap         │
+  │   usd_vk::TextureManager  ──► 8192 Bindless + Sampler Dedup, Tiled   │
+  │                               EXR (rgb.R / ACEScg), DDS BC7/BC4/BC6H,│
+  │                               GPU Multi-UDIM 1001..1120, Fair VRAM   │
   │   src/shaders/openpbr_bsdf.glsl (shared 8-lobe GLSL 460 BSDF)        │
   └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -68,36 +69,53 @@ This document details the real OpenUSD `v26.11.1` scene ingestion pipeline (mesh
 [`src/usd/mesh_extractor.hpp`](../src/usd/mesh_extractor.hpp) converts USD geometry prims into indexed GPU-ready triangle meshes ([`src/usd/mesh.hpp`](../src/usd/mesh.hpp)):
 
 - **Arbitrary n-gon `UsdGeomMesh` triangulation:** Fan-triangulates triangles, quads, and arbitrary polygons while honoring `UsdGeomTokens->leftHanded` vs `rightHanded` face winding orientation (complemented by `gl_FrontFacing` normal orientation for negative-scale mirrored instances in `gbuffer.frag`).
-- **All 5 USD primvar interpolation modes:** Extracts normals, UVs (`st` / `UVMap` / `texCoords`), and display colors (`displayColor`) across `constant`, `uniform`, `varying`, `vertex`, and `faceVarying` (indexed and non-indexed), performing exact vertex splitting/deduplication while preserving `originalPointIndices` for `UsdSkel` skinning.
+- **All 5 USD primvar interpolation modes & UV Primvar Matching:** Extracts normals, UVs, and display colors (`displayColor`) across `constant`, `uniform`, `varying`, `vertex`, and `faceVarying` (indexed and non-indexed), performing exact vertex splitting/deduplication while preserving `originalPointIndices` for `UsdSkel` skinning and constant-topology geocache updates. Queries the bound material's upstream `UsdPrimvarReader_float2` `varname` first (supporting `primvars:st`, `perfuv`, `st0`, `UVMap`, plus runtime `primvars:surfaceU`+`surfaceV` synthesis fallback on curves/meshes lacking `st`).
 - **Derived surface frames & `UsdGeomSubset`:** Auto-computes smooth area-weighted vertex normals when unauthored, computes Gram-Schmidt orthogonalized `glm::vec4` tangents (bitangent handedness in `w`), and buckets `familyName = "materialBind"` `UsdGeomSubset`s into contiguous `SubMesh` ranges.
-- **`UsdGeomBasisCurves` (`MeshExtractor::extractBasisCurves`):** Tessellates linear and cubic (`bezier`, `bspline`, `catmullRom`) hair/fur/wire curves with `nonperiodic`, `periodic`, and `pinned` wraps (`curveVertexCounts`, `points`, `widths` / `primvars:widths` across all interpolation modes, `displayColor`, UVs, optional normals) using parallel-transport Bishop frames into closed CCW tubular meshes with end caps (`radialSegments >= 4`, default `6`) ready for native G-Buffer and RT BLAS/TLAS rendering.
+- **`UsdGeomBasisCurves` — Tubular & Production Ribbon Tessellation (`CurveTessellationMode`):**
+  - `MeshExtractor::estimateBasisCurvesStats()` performs a fast metadata-only pre-scan across curves without reading control points so `Scene` can plan global budgets ahead of extraction.
+  - **`CurveTessellationMode::Tubular` (`extractBasisCurves`):** Tessellates linear and cubic (`bezier`, `bspline`, `catmullRom`) curves with `nonperiodic`, `periodic`, and `pinned` wraps using parallel-transport Bishop frames into closed CCW tubular meshes with end caps (`radialSegments >= 4`, default `6`).
+  - **`CurveTessellationMode::Ribbon` (`extractBasisCurvesRibbon`):** Ultra-lean flat ribbon strips (2 tris/step) or cross-ribbons (4 tris/step) with analytic along-strand tangents, hoisted per-strand frame buffers, strand striding (`strandStride >= 1`) with automatic `width * sqrt(strandStride)` volume compensation, and a hard `maxVertices` safety cap.
+  - **`CurveTessellationMode::Auto` (default, `--curves auto`):** Uses closed tubes for small curve bundles (`<= 20,000` segments) and automatically switches dense production fur/hair (`> 20,000` segments) to `Ribbon` with stride computed against `SceneLoadOptions::maxCurveVerticesBudget` (default `3,000,000`, `--max-curve-verts`).
 - **`UsdGeomPoints` (`MeshExtractor::extractPoints`):** Converts point clouds (`points`, `widths`, `normals`, `displayColor`, `ids`) into per-point 12-vertex / 20-triangle CCW icosahedron splats scaled by `width * 0.5f`, preserving per-point colors and bound materials. Both curves and points work across direct prims, native scenegraph instances, and `UsdGeomPointInstancer` prototypes.
 
-### 2.3 Volumes, Instancing, `UsdLux`, `UsdGeomCamera`, `UsdSkel`, USDZ & Outliner (`usd_vk::Scene`)
+### 2.3 Purpose Filtering, Volumes, Instancing, `UsdLux`, Dynamic Geocaches, `UsdSkel` & USDZ (`usd_vk::Scene`)
 
-[`src/scene/scene.hpp`](../src/scene/scene.hpp) and [`src/scene/volume.hpp`](../src/scene/volume.hpp) expose a **100% `<pxr/...>`-free API** to the renderer, UI, and application:
+[`src/scene/scene.hpp`](../src/scene/scene.hpp) and [`src/scene/volume.hpp`](../src/scene/volume.hpp) expose a **100% `<pxr/...>`-free API** to the renderer, UI, and application via `Scene::load(path, SceneLoadOptions)` / `Scene::loadFromFile(path, opts)`:
 
+- **`UsdGeomImageable` Purpose Filtering (`RenderPurposeMode`):** Filters regular meshes, native scenegraph instances, AND `UsdGeomPointInstancer` prototypes via `Render` (`default` + `render`, skipping `proxy`/`guide` to eliminate studio proxy duplication and Z-fighting; default `--purpose render`), `Proxy` (`default` + `proxy`), or `RenderAndProxy` (`default` + `render` + `proxy`).
 - **`UsdVolVolume` & `UsdVolOpenVDBAsset` (`VolumeExtractor`, `SceneVolume`):**
   - [`src/usd/volume_extractor.hpp`](../src/usd/volume_extractor.hpp) extracts `field:density` and `field:emission` `UsdVolOpenVDBAsset` metadata (`filePath`, `fieldName`, `fieldClass`, `fieldDataType`, `vdbFileExists`, `vdbHeaderValid` via `validateOpenVDBHeader`), world/local bounds, scattering/absorption/anisotropy/emission parameters, and generates deterministic 3D voxel grids (`densityGrid`, `emissionGrid`, `32×32×32` X-major) consumed by `usd_vk::VolumetricPass`.
 - **Prototype / Instance Split (Hardware RT BLAS/TLAS ready):**
   - `Scene::getPrototypes()` holds deduplicated unique local-space `Mesh` geometry (1 BLAS per `prototypeId`).
-  - `Scene::getInstances()` holds the flat `SceneInstance` table (`prototypeId`, `meshIndex`, `materialIndex`, `transform`, `prevTransform`, `worldBounds`, `isEmissive`, `isSkinned`, `visible`).
+  - `Scene::getInstances()` holds the flat `SceneInstance` table (`prototypeId`, `meshIndex`, `materialIndex`, `transform`, `prevTransform`, `worldBounds`, `isEmissive`, `isSkinned`, `isDynamicGeometry`, `visible`).
   - Supports **USD Native Scenegraph Instancing** (`instanceable = true`) and **`UsdGeomPointInstancer`** (`ComputeMaskAtTime` honoring `invisibleIds`, `protoIndices`, `positions`, `orientations`, `scales`).
-- **`UsdLux` Lights (`src/scene/light.hpp`):** Extracts all 5 core USD light schemas (`DistantLight`, `RectLight`, `SphereLight`, `DiskLight`, `DomeLight`) into canonical Y-up world space with `effectiveRadiance = color * intensity * exp2(exposure)`.
-- **`UsdGeomCamera` (`SceneCamera`):** Extracts world pose, focal length, apertures, FOV, clip planes, and orthographic flag.
+- **`UsdLux` Lights (`src/scene/light.hpp`):** Extracts `DistantLight`, `RectLight`, `SphereLight`, `DiskLight`, `DomeLight`, AND **`UsdLuxCylinderLight`** (approximated as a double-sided `RectLight` of dimensions `length × 2*radius` with `SceneLight::twoSided = true`) into canonical Y-up meter world space (`metersPerUnit` scaling applied cleanly, including `0.01` cm studio stages), supporting both modern `inputs:` and legacy pre-21.02 attributes, `enableColorTemperature` blackbody tinting, and `effectiveRadiance = color * intensity * exp2(exposure)`.
+- **`UsdGeomCamera` (`SceneCamera`):** Extracts world pose (including animated time-sampled cameras across non-zero start frames like `1004..1057`), focal length, apertures, FOV, `metersPerUnit`-scaled clip planes, and orthographic flag, with lookup via `Scene::findCameraByPathOrName()`.
+- **Parallel Dynamic Geocache & Fur Playback + Paused No-Op Guard:**
+  - Time-sampled non-skinned `UsdGeomMesh` geocaches with constant topology and animated `UsdGeomBasisCurves` are tagged `isDynamicGeometry = true` at load time.
+  - During animation stepping (`Scene::setTimeCode()` / `updateAnimationAtTimeCode()`, returning `bool`), an exact `std::abs(timeCode - m_currentTimeCode) <= 1e-6` guard short-circuits unchanged paused frames in **~19 ns** (zero revision bumps).
+  - When time changes, `pxr::WorkParallelForN` updates dynamic `UsdGeomMesh` vertices/normals in-place via `originalPointIndices` (`O(V)`, bypassing full `MeshExtractor::extract`) and re-tessellates animated `Ribbon` curves in parallel — bumping `getDynamicVertexRevision()` + `getTransformRevision()` **without** bumping structural `getGeometryRevision()`, enabling `SceneGpuBridge` to stream only dirty vertex slices and `UPDATE_KHR`-refit BLASes.
 - **Skeletal Animation (`UsdSkel`) — CPU + GPU Compute Skinning & Inspector:**
   - Evaluates `UsdSkelRoot`, `UsdSkelSkeleton`, and `UsdSkelAnimation` via `UsdSkelCache` / `UsdSkelSkinningQuery` from cached rest-pose points (zero-drift timeline scrubbing), including **`primvars:normals` skinning** and **`Skeleton` prim transforms** (verified on `BrainStem.usdz` and `walk_cycle.usda`).
   - Exposes **`GpuSkinnedMeshData`** (`Scene::getGpuSkinnedMeshes()`, `setGpuSkinningEnabled(bool)`) with rest vertices, `jointIndices` (`uvec4`), `jointWeights` (`vec4`), `geomBindTransform`, and pre-multiplied `skinningMatrices` (`S_j * geomBindTransform`) for `usd_vk::GpuSkinner` + in-place BLAS refit (updating only `transformRevision` without bumping `geometryRevision`).
   - Exposes **`SkeletonInspectorData`** (`Scene::getSkeletonInspectors()`) with joint names, parent indices, and animated world transforms for the ImGui Skeleton Joint Inspector.
 - **USDZ Embedded `ArAsset` Textures (`Scene::findEmbeddedAsset`):** Resolves and reads binary texture payloads packaged directly inside `.usdz` archives via Pixar's `ArResolver` / `ArAsset` API (e.g., `CesiumMan.usdz`), handing raw memory buffers straight to `TextureManager::loadTextureFromMemory()`.
 - **Scene Outliner & VariantSets (`SceneHierarchyNode`, `SceneVariantSetInfo`):** Exposes `Scene::getHierarchy()`, `setPrimVisible(primPath, bool)` (cascading visibility onto `SceneInstance::visible`), `isPrimVisible()`, and `Scene::getVariantSets()`.
-- **Dirty Revision Counters & `AnimationPlayer`:** Watches `getGeometryRevision()` (load, variant/payload change, CPU skinning) vs `getTransformRevision()` (rigid animation, GPU skinning matrices, visibility). `usd_vk::AnimationPlayer` (`src/animation/player.hpp`) is the single unified playback clock used by both `Application` and tests.
+- **Dirty Revision Counters & `AnimationPlayer`:** Watches `getGeometryRevision()` (structural load, variant/payload change, CPU skinning, topology-changing caches), `getDynamicVertexRevision()` (in-place geocache/fur vertex updates), and `getTransformRevision()` (rigid animation, GPU skinning matrices, visibility). `usd_vk::AnimationPlayer` (`src/animation/player.hpp`) is the single unified playback clock used by both `Application` and tests.
 
 ---
 
-## 3. Material Extraction & Authoring Modes (`usd_vk::MaterialExtractor`)
+## 3. Material Extraction, Purpose Fallback, `<UDIM>` Anchoring & Glass Classification (`usd_vk::MaterialExtractor`)
 
-[`src/usd/material_extractor.hpp`](../src/usd/material_extractor.hpp) uses cached `UsdShadeMaterialBindingAPI::ComputeBoundMaterial` queries to resolve material bindings on meshes, curves, points, and `UsdGeomSubset`s into [`UsdMaterialData`](../src/usd/usd_material_data.hpp):
+[`src/usd/material_extractor.hpp`](../src/usd/material_extractor.hpp) resolves material bindings on meshes, curves, points, and `UsdGeomSubset`s into pure-C++/GLM [`UsdMaterialData`](../src/usd/usd_material_data.hpp):
+
+- **Purpose-Aware Resolution & `MaterialBindingCaches`:** Because OpenUSD's `UsdShadeMaterialBindingAPI::BindingsCache` keys only on `SdfPath` (not `materialPurpose`), `MaterialBindingCaches` maintains **three separate caches** (`fullBindingsCache`, `previewBindingsCache`, `allPurposeBindingsCache`) plus a shared `CollectionQueryCache`. `MaterialPurposeMode::Full` (default, `--mat-purpose full`) resolves `full` → falls back to `preview` when absent or RenderMan-only → falls back to `allPurpose`.
+- **Upstream UV Primvar, Color-Space & Channel Metadata (`UsdTextureInfo`):** Traces `UsdUVTexture` → `inputs:st` → `UsdPrimvarReader_float2` (including `UsdTransform2d` passthrough and Material interface inputs) to record `uvPrimvarName`, output channel (`RGB`/`R`/`G`/`B`/`A`/`RGBA`), `sourceColorSpace` (`Auto`/`Raw`/`SRGB`/`LinearHDR`), `isUdim`, `isExr`, and `isAcesCgCandidate` (true for `.exr` color maps like `baseColor`/`emission`, false for scalar/normal data maps).
+- **Sublayer & Bare-Relative `<UDIM>` Layer Anchoring:** Preserves the `<UDIM>` token verbatim while anchoring relative asset paths against the authoring layer via `attr.GetPropertyStack(timeCode)` → `layer->ComputeAbsolutePath()` (plus bare-relative fallback against `layer->GetRealPath()` parent directory when paths omit `./`, e.g., `@textures/stoat_outfit01/...<UDIM>.dds@`) and `inputs:file.connect` to Material interface inputs.
+- **Dielectric Glass vs. Alpha-Cutout & `useVertexColor` Guard:**
+  - `opacityThreshold > 0` sets `isAlphaCutout = true` (binary foliage/cutout masking).
+  - `opacityThreshold == 0` with low or textured `opacity` on a dielectric (`ior > 1.05` and `!metallicTex.empty() || baseMetalness < 0.2`) sets `isDielectricGlass = true` and `geometryThinWalled = true`, enabling mixed opaque-frame + clear-glass UDIM materials (like ALab windows, beakers, goggles, and oscilloscopes) to render Fresnel + RT transmission and transparent RT shadows without discarding glass pixels.
+  - `UsdMaterialData::useVertexColor` defaults to `false` and is enabled only for `Default` fallback materials, explicit `UsdPrimvarReader("displayColor")`, untextured OpenPBR (preserving `06_curves_points_volumes.usda`), or unauthored-diffuse `UsdPreviewSurface`, preventing Houdini groom-debug `primvars:displayColor` from tinting textured assets.
 
 | Mode (`UsdMaterialSourceType`) | Trigger in USD Stage | Behavior |
 | --- | --- | --- |
@@ -145,11 +163,11 @@ This document details the real OpenUSD `v26.11.1` scene ingestion pipeline (mesh
 | `144` | `emissionColorLuminance` | `rgb = emission_color`, `a = emission_luminance` (**nits / cd·m⁻²**) |
 | `160` | `geometryParams` | `x = normal_scale`, `y = subsurface_weight`, `z = subsurface_radius`, `w = subsurface_scatter_anisotropy` |
 | `176` | `subsurfaceColorPad` | `rgb = subsurface_color`, `a = reserved` |
-| `192` | `texIndices0` | `ivec4(baseColor, metallic, roughness, normal)` (`-1` = unbound) |
-| `208` | `texIndices1` | `ivec4(emission, coatRoughness, transmission, opacity)` (`-1` = unbound) |
+| `192` | `texIndices0` | `ivec4(baseColor, metallic, roughness, normal)` (`-1` = unbound; `0..8191` = direct bindless slot; bit 30 `0x40000000` = `GpuUdimTableEntry` index) |
+| `208` | `texIndices1` | `ivec4(emission, coatRoughness, transmission, opacity)` (`-1` = unbound; direct slot or `0x40000000` UDIM table index) |
 | `224` | `flags` | `uvec4(bitFlags, sourceKind, shaderPipelineId, materialId)` |
 
-Bit flags in `flags.x`: `bit 0 = thinWalled`, `bit 1 = procedural`, `bit 2 = emissive`, `bit 3 = transmissive`, `bit 4 = alphaCutout`.
+Bit flags in `flags.x`: `bit 0 = thinWalled`, `bit 1 = procedural`, `bit 2 = emissive`, `bit 3 = transmissive`, `bit 4 = alphaCutout`, `bit 5 = kGiMatFlagUseVertexColor` (`1u << 5`).
 
 ### 5.2 Physical Lobe Models in `src/shaders/openpbr_bsdf.glsl`
 
@@ -186,23 +204,29 @@ GLSL entry points exposed by `#include "openpbr_bsdf.glsl"`: `evalOpenPBR(...)`,
 
 ---
 
-## 7. Bindless `usd_vk::TextureManager` (BC7/BC6H, UDIM, USDZ & VRAM Cap)
+## 7. Bindless `usd_vk::TextureManager` (8192 Slots, BC7/BC4/BC6H, Tiled EXR + ACEScg, GPU Multi-UDIM & Fair VRAM Cap)
 
-[`src/render/texture_manager.hpp`](../src/render/texture_manager.hpp) manages VMA-allocated GPU images, views, and anisotropic samplers for material textures, compressed BCn streams, UDIM tile sets, and HDR environment domes:
+[`src/render/texture_manager.hpp`](../src/render/texture_manager.hpp) manages VMA-allocated GPU images, image views, and deduplicated anisotropic samplers (`kMaxBindlessTextures = 8192`, clamped to `VulkanContext::getMaxBindlessTextures()`):
 
-- **Uncompressed & USDZ In-Memory Formats:**
-  - **LDR (PNG, JPG, TGA, BMP):** Decoded via `stb_image v2.34` (`src/material/image_io_impl.cpp`).
-  - **Radiance HDR (`.hdr`) & OpenEXR (`.exr` fp16/fp32):** Decoded via `stb_image` (`stbi_loadf`) and `tinyexr v1.0.13`.
+- **`VkSampler` Deduplication Cache (`m_samplerCache`):** Shares immutable samplers keyed by filter/addressing/anisotropy parameters (`maxLod = VK_LOD_CLAMP_NONE`), keeping total Vulkan sampler allocations to **~3** even with 4,675+ production textures (avoiding RTX 3080's `maxSamplerAllocationCount = 4000` hardware limit).
+- **Low-Level Tiled/Mipmapped OpenEXR, ACEScg & Normal Gutter Repair:**
+  - **LDR (PNG, JPG, TGA, BMP) & Radiance HDR (`.hdr`):** Decoded via `stb_image v2.34` (`src/material/image_io_impl.cpp`).
+  - **OpenEXR (`.exr` fp16/fp32):** Uses low-level `tinyexr v1.0.13` (`ParseEXRVersion` / `ParseEXRHeader` / `LoadEXRImage` + multipart) to decode scanline, `64×64` tiled, and pre-mipmapped (`EXRImage::next_level` direct level selection) studio EXRs across layered channel layouts (`rgb.R`, `rgb.R,G,B`, `R,G,B,A`, `Y`). Single-channel EXRs upload directly as **`R16_SFLOAT`** with `{R, R, R, 1}` view swizzle (**4× VRAM savings**).
+  - **Academy ACEScg → Linear Rec.709/sRGB (`--acescg-exr`):** Applies the exact 3×3 AP1 (D60) → Linear Rec.709 (D65 via Bradford CAT) transform (`TextureManager::convertAcesCgToLinearSrgb`) strictly to color maps (`baseColor`/`emission`, never scalar/normal data maps), plus negative mip-ringing clamps.
+  - **Normal-Map UV-Gutter Repair (`TextureCreateParams::isNormalMap`):** Remaps `(0, 0, 0)` UV gutters to flat tangent normal `(0.5, 0.5, 1.0)` prior to unit-renormalized 2×2 pre-upload downsampling, preventing black seam bleed along UV borders.
   - **USDZ In-Memory Decoding (`loadTextureFromMemory`):** Decodes raw image bytes extracted via `Scene::findEmbeddedAsset()` with cache-key deduplication and `TextureCreateParams::flipVertically` (honoring `UsdUVTexture`'s bottom-left UV origin).
-- **Direct Hardware BC7 / BC6H Compressed Streaming (0 CPU Decompression):**
-  - `loadCompressedFromMemory()` and `loadCompressedFile()` (also auto-detected by `loadTexture()` / `loadTextureFromMemory()`) parse **DDS DX10** (`DXGI_FORMAT_BC7_UNORM`/`SRGB`, `BC6H_UF16`/`SF16`, plus BC1/3/4/5) and **KTX2** (`eBc7UnormBlock`, `eBc7SrgbBlock`, `eBc6HUfloatBlock`, `eBc6HSfloatBlock`, plus BC1/3/4/5).
+- **Direct Hardware BC7 / BC4 / BC6H Compressed Streaming (0 CPU Decompression):**
+  - `loadCompressedFromMemory()` and `loadCompressedFile()` (also auto-detected by `loadTexture()` / `loadTextureFromMemory()`) parse **DDS DX10** (`DXGI_FORMAT_BC7_UNORM`/`SRGB`, `DXGI_FORMAT_BC6H_UF16`/`SF16`, **`DXGI_FORMAT_BC4_UNORM` (80) → `eBc4UnormBlock` (8 B/block) with `{R, R, R, 1}` view swizzle**, plus BC1/BC3/BC5) and **KTX2**.
   - Verifies hardware `eSampledImage` support via `getFormatProperties` and uploads all resident mip levels through 16-byte-aligned VMA staging buffers directly into compressed GPU formats.
-- **UDIM Tile Resolver:**
-  - `TextureManager::resolveUdimTiles(pathPattern)` discovers `<UDIM>` and numbered `1001..1099` tiles into sorted maps, and `loadUdimTextureSet()` binds all discovered tiles into a `UdimTextureSet` (`pattern`, `tileSlots`, `baseSlot`).
-- **VRAM Budget & Virtual Mip Residency Cap:**
-  - `setVramBudgetBytes()` (default 4 GiB), `setMaxTextureDimension()`, and `getResidencyStats()` (`TextureResidencyStats`: `vramUsageBytes`, `vramBudgetBytes`, `residentTextureCount`, `droppedMipLevels`) automatically drop top mip levels (`GpuTexture::firstResidentMip`, `originalWidth/Height`, `vramBytes`, `isCompressed`) on both compressed and uncompressed uploads so 4K/UDIM production scenes stay safely inside 10 GB VRAM.
+- **True GPU Multi-UDIM Table (`1001..1120`):**
+  - `TextureManager::resolveUdimTiles(pathPattern)` discovers `<UDIM>` and numbered **`1001..1120`** tiles (10×12 UDIM grid covering ALab up to `1111`), and `loadUdimTextureSet()` uploads every tile with `eClampToEdge` addressing to eliminate cross-tile seam bleeding.
+  - `SceneGpuBridge` packs each set into a 496-byte `GpuUdimTableEntry` (`tileSlots[120]` + `fallbackSlot`) on Set 0 binding 6, indexed via bit 30 (`0x40000000`) in `GpuOpenPBRMaterial::texIndices0/1`. `gbuffer.frag` samples tiles with uniform-control-flow `dFdx`/`dFdy` + `textureGrad`.
+- **Smart Default VRAM Budget, Parallel EXR Batch Pre-Scan & Virtual Mip Cap:**
+  - `computeSafeDefaultVramBudget()` defaults to `clamp(35% of device VRAM, 256 MiB, 3.5 GiB)` (`3584 MiB` on RTX 3080; overridable via `--vram-budget-mb` / `setVramBudgetBytes()`).
+  - `loadTexturesBatch()` runs a parallel EXR header pre-scan to compute a fair uniform `fairBatchMaxDim` across the entire batch (preventing late-loaded textures from starving down to `1×1` clay) and decodes EXRs in parallel memory-bounded chunks (~4× faster raw EXR ingestion) before sequential GPU upload.
+  - `setMaxTextureDimension()` (`--max-tex-dim`) and `getResidencyStats()` (`TextureResidencyStats`) track `vramUsageBytes`, `vramBudgetBytes`, `residentTextureCount`, and `droppedMipLevels` cleanly.
 - **Strict Color-Space Handling & Default Reserved Slots:**
-  - Color/albedo/emissive LDR → `eR8G8B8A8Srgb` (or `eBc7SrgbBlock`); data maps → `eR8G8B8A8Unorm` (or `eBc7UnormBlock`); HDR/EXR → `eR16G16B16A16Sfloat` / `eR32G32B32A32Sfloat` (or `eBc6HUfloatBlock`).
+  - Color/albedo/emissive LDR → `eR8G8B8A8Srgb` (or `eBc7SrgbBlock`); data maps → `eR8G8B8A8Unorm` (or `eBc7UnormBlock` / `eBc4UnormBlock`); HDR/EXR → `eR16_SFLOAT` / `eR16G16B16A16Sfloat` / `eR32G32B32A32Sfloat` (or `eBc6HUfloatBlock`).
   - GPU `vkCmdBlitImage` mipmaps with automatic CPU float32 box-filter fallback; equirectangular `loadEnvironmentHDR()` (`eRepeat` U, `eClampToEdge` V).
   - Reserved default slots `0..3`: `0` = opaque white, `1` = flat tangent normal `(0.5, 0.5, 1.0)`, `2` = black, `3` = neutral linear HDR environment.
 

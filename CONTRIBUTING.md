@@ -6,7 +6,7 @@ Thank you for helping improve `usd_vulkan_engine`! All development targets the s
 
 ## 1. Development Environment & CI Matrix
 
-- **Primary Live-GPU Verified Target:** Native **Rocky Linux 9.9 (`x86_64`)**, `gcc-toolset-15` (GCC `15.2.1`, `-std=c++23`), `/usr/bin/cmake` (`3.31.8`, min `3.27`), Ninja, Vulkan `1.3/1.4` (`VK_LAYER_KHRONOS_validation` active).
+- **Primary Live-GPU Verified Target:** Native **Rocky Linux 9.9 (`x86_64`)**, `gcc-toolset-15` (GCC `15.2.1`, `-std=c++23`), `/usr/bin/cmake` (`3.31.8`, min `3.27`), Ninja, LunarG **Vulkan SDK `1.4.370.0`** (`VK_LAYER_KHRONOS_validation` active).
 - **GitHub Actions CI Matrix (`main` branch, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):**
   - **Linux (`ubuntu-24.04`, `linux-gcc-release`):** GCC + Ninja + LunarG Vulkan SDK + full OpenUSD/MaterialX stack + SPIR-V validation + `usd_vk_core_tests`, `usd_vk_usd_tests`, `xvfb-run` Mesa `llvmpipe` `usd_vk_render_tests`, CLI checks, and headless `--no-rt` smoke tests.
   - **Windows 11 (`windows-latest`, `msvc-release`):** MSVC 2022+ x64 + Ninja + C++23 + Vulkan SDK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
@@ -29,7 +29,7 @@ Every pull request targeting **`main`** MUST pass the full clean build and verif
 /usr/bin/cmake --build --preset gcc15-release
 
 # 2. Run all 6 Catch2 / CTest suites with Vulkan validation enabled
-#    (must be 6/6 PASS — 152 cases / 5,771,280 assertions, 0 validation errors)
+#    (must be 6/6 PASS — 164/164 test cases, 0 Vulkan 1.4.370 validation errors)
 /usr/bin/ctest --preset gcc15-release --output-on-failure
 
 # 3. Validate any added or modified .usda files with Pixar usdchecker --strict (0 errors, 0 warnings)
@@ -61,7 +61,7 @@ Include your host OS, compiler version, GPU model, and Vulkan driver version in 
   - Never mask failures behind `if (op())` skips or `REQUIRE(true)` stubs.
   - Add real Catch2 v3 assertions covering core/camera utilities, OpenUSD extraction, MaterialX/OpenPBR/BCn/UDIM/upscaling, Vulkan GPU scalability passes, headless radiometric checks, and human-mimicking interactive GUI scenarios (`usd_vk_gui_tests`).
 - **Repository Hygiene:**
-  - Never commit build outputs (`build/`, `out/`, `cmake-build-*/`), compiled SPIR-V (`*.spv`), CPM caches (`.cpm-cache/`), native builds (`OpenUSD/`), `imgui.ini`, or Tier-2 external datasets (`data/external/*`, `data/downloads/` — all explicitly gitignored in `.gitignore`).
+  - Never commit build outputs (`build/`, `out/`, `cmake-build-*/`), compiled SPIR-V (`*.spv`), CPM caches (`.cpm-cache/`), native builds (`OpenUSD/`), `imgui.ini`, compressed archives (`*.zip`), or Tier-2 external datasets (`data/external/*`, `data/external/alab`, `data/downloads/` — all explicitly gitignored in `.gitignore`).
   - Keep Tier-1 committed synthetic assets under `data/` pure ASCII, MIT-compatible, `usdchecker --strict` clean, and `<= 500 KiB` total.
 
 ---

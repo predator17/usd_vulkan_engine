@@ -1,6 +1,6 @@
 # USD, OpenPBR, MaterialX & Hybrid-RT Lumen GI Test Datasets
 
-**Target Stack:** OpenUSD `v26.11.1` (`usdMtlx` & `usdVol` enabled), ASWF MaterialX `v1.39.6` (`MaterialXGenGlsl` / `VkShaderGenerator`), OpenPBR Surface `v1.1.2`, Vulkan `1.3/1.4` (`VK_KHR_ray_query`, `VK_KHR_acceleration_structure`), NVIDIA GeForce RTX 3080 (10 GB VRAM).
+**Target Stack:** OpenUSD `v26.11.1` (`usdMtlx` & `usdVol` enabled), ASWF MaterialX `v1.39.6` (`MaterialXGenGlsl` / `VkShaderGenerator`), OpenPBR Surface `v1.1.2`, LunarG Vulkan SDK `1.4.370.0` (`VK_KHR_ray_query`, `VK_KHR_acceleration_structure`), NVIDIA GeForce RTX 3080 (10 GB VRAM).
 
 ---
 
@@ -51,7 +51,7 @@ To keep the Git repository lightweight while supporting comprehensive unit, radi
 | --- | --- | --- | --- | ---: | --- | --- | :---: |
 | `moore-lane` | **Intel "4004 Moore Lane"** ([dpel.aswf.io/4004-moore-lane/](https://dpel.aswf.io/4004-moore-lane/)) | `v1.2.0` | ASWF Digital Assets License v1.1 | **7.7 GB** | Multi-room interior + exterior, thin walls, recessed lights, deep indirect bounce, `PointInstancer` foliage, `UsdPreviewSurface` | Fits well (~4–6 GB VRAM w/ BCn/mips) | `standard` |
 | `intel-sponza` | **Intel Sponza Atrium 2.0 (USD)** ([intel.com/graphics-research/samples](https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-research/samples.html)) | `2022+` Base (+ optional Curtains, Ivy, Trees, Candles) | Intel Open Research Samples License | **3.71 GB** (+6.9 GB add-ons) | Native USD courtyard GI, colored curtain bleed, emissive candle GI, alpha-tested foliage any-hit RT | Fits well (~2–3 GB base; ~6–7 GB full) | `standard` |
-| `alab` | **ASWF DPEL Netflix / Animal Logic ALab** ([dpel.aswf.io/alab/](https://dpel.aswf.io/alab/), [GitHub](https://github.com/DigitalProductionExampleLibrary/ALab)) | `v2.3.0` (`d191bf4875b1`) | ASWF Digital Assets License v1.1 | **10.8 GB** (Structure `1.87 GB` + Techvar `8.9 GB`; +18 GB optional 4K/UDIM textures) | 300+ studio assets, Sublayers, References, Payloads, Variants, `UsdSkel`, `BasisCurves`, `UsdLux`, UDIM textures | Structure+Techvar fits w/ `TextureManager` VRAM/mip cap | `full` |
+| `alab` | **ASWF DPEL Netflix Animation Studios / Animal Logic ALab** ([dpel.aswf.io/alab/](https://dpel.aswf.io/alab/), [GitHub](https://github.com/DigitalProductionExampleLibrary/ALab)) | `v2.3.0` + `v2.2.0` packages (non-3DGS) | ASWF Digital Assets License v1.1 | **`101 GiB` archives → `99 GiB` pristine `alab_full/`** (`11 GiB` Stage A `alab_techvars/`); **tailored: `3.0 GiB` disk** | 300+ studio assets, 3,244 layers, `28.81M` instanced tris, `6,854` tiled EXR UDIMs (`1001..1111`), 53 lights, 28 cameras, 338 animated geocaches, 12 animated fur/cloth `BasisCurves` | **Verified Ship-Ready** (`2.36 GiB` active tex VRAM, `4.19–4.63 GiB` VMA, **`64.0 FPS`** 720p TAAU / **`31.1 FPS`** 1080p TAAU via `scripts/tailor_alab.py`) | `full` / external symlink |
 | `pixar-samples` | **Pixar OpenUSD Samples** (`Kitchen_set`, `PointInstancedMedCity`, `UsdSkelExamples`) ([openusd.org/release/downloads.html](https://openusd.org/release/downloads.html)) | Official Pixar packages | **Pixar USD Asset EULA** (non-commercial eval only; no redistribution) | ~100–170 MB | Canonical composition arcs, `PointInstancer` city BLAS/TLAS reuse, `UsdSkel` + `BlendShape` | Excellent (< 1 GB VRAM) | Optional (`--accept-pixar-eula`) |
 | `caldera` | **Activision Call of Duty: Caldera USD** ([github.com/Activision/caldera](https://github.com/Activision/caldera)) | `v1.0.1` (`03feaa1886c0`) | Activision Non-Commercial Use License | **~4.0 GB** | Geometry-only 5M+ meshes / 28M+ prims, heavy instancing — extreme BLAS/TLAS & GPU culling scaling | Tile/chunk streaming required | `full` (`--accept-noncommercial`) |
 | `gltf-pbr-samples` | **Khronos `glTF-Sample-Assets` PBR Calibration Subset** ([github.com/KhronosGroup/glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets), convertible via [`pablode/guc`](https://github.com/pablode/guc)) | `6927e3f72051` | CC0 / CC BY 4.0 / MIT | ~150 MB (sparse) | `DamagedHelmet`, `TransmissionTest`, `IridescenceLamp`, `SheenChair`, `ClearCoatTest`, `DragonAttenuation` | Trivial (< 0.5 GB VRAM) | `full` |
@@ -99,3 +99,95 @@ To keep the Git repository lightweight while supporting comprehensive unit, radi
 ```
 
 For portal-gated packages (e.g., Pixar EULA downloads, Intel Sponza web links, Disney Moana, Amazon Bistro), download the official archive via browser into `data/downloads/` (gitignored) and re-run `./scripts/download_usd_test_assets.sh --dataset <name>` to verify checksums, guard against HTML error pages, and extract cleanly into `data/external/<name>/`.
+
+---
+
+## 6. Production Stress-Test: ASWF ALab (v2.3.0 / v2.2.0 Non-3DGS) & RTX 3080 Tailoring Pipeline
+
+`usd_vulkan_engine` is end-to-end verified on the complete non-3DGS **ASWF DPEL Netflix Animation Studios / Animal Logic ALab** production scene (`v2.3.0` + `v2.2.0` packages, licensed under the **ASWF Digital Assets License v1.1**). ALab is **never committed or vendored** — it resides externally on local NVMe storage and is linked via the explicitly gitignored symlink `data/external/alab`.
+
+### 6.1 Pristine Non-3DGS Package Breakdown (`101 GiB` Archives → `99 GiB` `alab_full/`)
+
+| Archive / Tree | Verified Size | Contents & Notes |
+| --- | ---: | --- |
+| `v2.3.0.zip` | `2,016,093,878 B` | Core ALab structure, 300+ assets, shots, shaders, `3,244` composed USD layers (`metersPerUnit = 0.01`, `Y`-up, `24 fps`, frames `1004..1057`). |
+| `alab-cameras.v2.2.0.zip` | `529,804 B` | 28 authored production & trailer `UsdGeomCamera` rigs (`renderCam`, `mk020_0030`, `mk020_0080`, `mk020_0280`, etc.). |
+| `alab-techvars.v2.2.0.zip` | `9,609,335,555 B` | Stage A 1K tiled/mipmapped EXR texture set (`6,831 × 1024×1024` + 3 HDRIs = `6,834` EXRs, `7.486 GiB`). |
+| `alab-procedurals.v2.2.0.zip` | `19,458,037,437 B` | Stage B `baked_procedurals/` (`23 GiB` unpacked): 12 animated cubic BSpline `UsdGeomBasisCurves` prims (`4,192,097` curves / `17,802,482` segs at frame `1004`) + 22 EXR textures (`135.24 MiB`). |
+| `alab-textures.v2.2.0.zip` | `76,693,521,526 B` | Stage B 4K Texture Pack (`73.494 GiB` EXR data: `6,775 × 4096×4096` + `56 × 1024×1024` + 3 HDRIs, 100% `64×64` tiled half-float zip-compressed mipmapped EXRs across `rgb.R`, `rgb.R,G,B`, `R,G,B,A`). |
+| **3DGS Exclusion** | *Excluded* | `alab-splatdata.v2.3.0.zip` is NOT downloaded, and all 6 bundled 3DGS files from `v2.3.0.zip` (`alab_{hdr,sdr}_splat.{ply,usdc}`, `alab_splat*.usda`, `1.885 GB`) are excluded from both extracted trees (`0` splat/ply files). |
+| **Stage A (`alab_techvars/`)** | `11 GiB` | Pristine untouched Stage A baseline (`entry.usda`: 1K EXRs, placeholder `baked_procedurals`, 28 cameras, 53 visible lights). |
+| **Stage B (`alab_full/`)** | `99 GiB` | Pristine untouched full non-3DGS dataset (`entry.usda`: 4K Texture Pack + full 23 GiB `baked_procedurals`). |
+
+### 6.2 Reproducible RTX 3080 Tailoring Pipeline (`scripts/tailor_alab.py` + `scripts/bc_encode.cpp`)
+
+To run the full `99 GiB` Stage-B ALab (4K hero assets + 23 GiB animated fur/cloth) at interactive frame rates inside **10 GB VRAM** without modifying the pristine source tree, run [`scripts/tailor_alab.py`](../scripts/tailor_alab.py), which automatically compiles and loads the zero-dependency C++20 block compressor [`scripts/bc_encode.cpp`](../scripts/bc_encode.cpp):
+
+```bash
+# Link external NVMe ALab directory (gitignored)
+ln -sfn /path/to/assets/alab data/external/alab
+
+# Tailor Stage B (alab_full/ -> alab_tailored/): 99 GiB -> 3.0 GiB disk (33x reduction)
+python3 scripts/tailor_alab.py \
+  --source data/external/alab/alab_full \
+  --output data/external/alab/alab_tailored \
+  --tier hero --curve-budget 450000 --threads 16
+```
+
+**What `scripts/tailor_alab.py` + `scripts/bc_encode.cpp` produce (`145.7 s` full run; `17.6 s` with `--skip-existing`):**
+- **Non-destructive hardlinked mirroring:** Hardlinks `6,684` untouched USD/geometry/animation files (zero extra geometry bytes on the same filesystem) with real directory inodes inside `--output` so relative USD paths stay strictly self-contained.
+- **Hardware BC7 / BC4 / BC6H DDS DX10 (`6,854` EXRs → `2.36 GiB` active GPU texture VRAM, `2.46 GiB` incl. AO):**
+  - `surfaceColor` → Academy ACEScg (AP1) → Linear Rec.709 → sRGB, vertical V-flip, linear-space mipchain, **`BC7_UNORM_SRGB`** (DXGI 99, Mode 6 + all-64-partition Mode 1; `54 × 2048×2048` hero character maps + 1K/512/256 tiered props, `1,064.1 MiB`).
+  - `ntu` (normals) → UV-gutter repair (`r<0.05 && g<0.05 && b<0.10` → `(0.5, 0.5, 1.0)` before mip resampling), unit-renormalized mipchain, V-flip, **`BC7_UNORM`** (DXGI 98; `34 × 2048×2048` hero maps, `954.8 MiB`).
+  - `roughness` (`163.7 MiB`), `metallic` (`163.9 MiB`), `opacity` (`65.5 MiB`), `ao` (`106.2 MiB`) → clamped `[0,1]`, V-flip, **`BC4_UNORM`** (DXGI 80, 0.5 B/px).
+  - `DomeLight` HDRI (`8000×4000` → `2048×1024`) → ACEScg → Linear Rec.709, unflipped equirectangular, full mipchain, **`BC6H_UF16`** (DXGI 95, `2.67 MiB`).
+  - `ior` → compact `128×128` scanline FP16 EXR (`0 B` GPU VRAM).
+- **Tailored Animated `baked_procedurals` (`23 GiB → 295.0 MiB`, 79.4× disk reduction):**
+  - Adaptively decimates all `12/12` animated `UsdGeomBasisCurves` prims across frames `1004..1057` from `4,192,097` curves / `17,802,482` segs down to **`57,787` curves / `447,507` segs/frame** (39.8× reduction) with silhouette-preserving per-prim strides + `width * sqrt(stride)` volume compensation + organic fiber width caps (`<= 0.035–0.075 cm`).
+  - Synthesizes vertex-interpolated `primvars:st` directly from `surfaceU`/`surfaceV` on all 4 previously UV-less curve prims, strips Houdini groom-debug `primvars:displayColor`, binds all 5 procedural `.dds` materials (`./textures/...<UDIM>.dds`), and fixes upstream Remi material binding.
+- **Generated Entry Points (`alab_tailored/ALab/`):**
+  - `entry_tailored_realtime.usda` — Complete production scene (all 300+ assets, 2K hero BC7, 28 cameras, 53 lights, **+ all 12 tailored animated fur/cloth curves**).
+  - `entry_tailored_no_fur.usda` — Clean A/B baseline without `baked_procedurals`.
+
+### 6.3 Verified Round-3 RTX 3080 Performance & Resource Telemetry
+
+Measured on native Rocky Linux 9.9, NVIDIA GeForce RTX 3080 (10 GB VRAM, Driver `595.99.02`), LunarG Vulkan SDK `1.4.370.0`, full Stage-B `entry_tailored_realtime.usda` (**`4,039` prototypes**, **`12,480` instances**, **`28.81M` instanced triangles** / `13.42M` unique, **`4,675` resident textures** / `1,386` UDIM sets / `4,651` UDIM tiles / `0` dropped mips, `texVRAM = 2,432.51 MB`, `geo+BLAS = 1,589.83 MB`, **`0` Vulkan validation errors** across all runs):
+
+| Mode (`renderCam`, frame `1004`, `--exposure 1.0`) | Resolution | Validation | `avgFrame` | **FPS** | `gpuTotal` (`Gather / Denoise / GBuffer`) | `totalVMA` | `nvidia-smi` `fb` | `peakRSS` |
+| --- | --- | :---: | ---: | ---: | --- | ---: | ---: | ---: |
+| Native 720p (30f paused) | `1280×720` | OFF | `31.95 ms` | **`31.3`** | `32.59 ms` (`28.19 / 2.33 / 1.52`) | `4,315.8 MB` | `5,954 MB` | `4,074 MB` |
+| Native 720p (30f paused) | `1280×720` | ON | `32.21 ms` | **`31.0`** | `33.10 ms` (`28.34 / 2.32 / 1.92`) | `4,315.8 MB` | — | `4,110 MB` |
+| **TAAU `0.67×`** (`858×482 → 720p`, 30f) | `1280×720` | OFF | **`15.63 ms`** | **`64.0`** | `16.15 ms` (`13.57 / 0.95 / 1.09`) | `4,192.4 MB` | — | `4,074 MB` |
+| Native 1080p ACES (32f paused) | `1920×1080` | OFF | `67.34 ms` | **`14.9`** | `68.57 ms` (`60.88 / 4.83 / 2.10`) | `4,629.2 MB` | `6,162 MB` | `4,077 MB` |
+| Native 1080p AgX (32f paused) | `1920×1080` | OFF | `68.68 ms` | **`14.6`** | `72.20 ms` (`63.44 / 5.80 / 2.19`) | `4,629.2 MB` | — | `4,074 MB` |
+| **TAAU `0.67×`** (`1286×724 → 1080p`, 30f) | `1920×1080` | OFF | **`32.11 ms`** | **`31.1`** | `32.41 ms` (`27.35 / 2.52 / 1.54`) | `4,350.1 MB` | — | `4,074 MB` |
+| **Live Unpaused Playback** (+fur & 338 geocaches, 16f) | `1280×720` | ON | **`129.39 ms`** | **`7.7`** | `33.32 ms` (`29.39 / 2.03 / 1.39`) | `4,429.5 MB` | — | `4,151 MB` |
+
+### 6.4 Verified ALab Launch Commands
+
+```bash
+# Interactive 720p @ ~64 FPS (TAAU 0.67x) on tailored Stage-B ALab (2K hero BC7 + animated fur/cloth)
+./build/gcc15-release/src/app/usd_vulkan_engine \
+  --scene data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda \
+  --camera renderCam --frame 1004 --max-tex-dim 2048 --exposure 1.0 \
+  --upscaler taau --upscale-scale 0.67 --no-validation
+
+# Headless 1080p TAAU 0.67x (~31.1 FPS) AgX hero render
+./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 30 \
+  --width 1920 --height 1080 --upscaler taau --upscale-scale 0.67 --tonemap agx \
+  --scene data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda \
+  --camera renderCam --frame 1004 --max-tex-dim 2048 --exposure 1.0 --pause --no-validation \
+  --screenshot /tmp/alab_1080p_taau_agx.png
+
+# Close-up Stoat fur & Hinge camera (mk020_0280), wide windows (mk020_0030), workbench glassware (mk020_0080)
+./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 16 \
+  --width 1920 --height 1080 --scene data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda \
+  --camera mk020_0280 --frame 1004 --max-tex-dim 2048 --exposure 1.0 --pause \
+  --screenshot /tmp/alab_stoat_closeup.png
+
+# Raw untailored Stage-A EXR load (ACEScg -> Linear Rec.709 on the fly, 0 validation errors)
+./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 8 \
+  --width 960 --height 540 --scene data/external/alab/alab_techvars/ALab/entry.usda \
+  --camera renderCam --frame 1004 --max-tex-dim 256 --acescg-exr --exposure 1.0 --pause \
+  --screenshot /tmp/alab_raw_exr.png
+```

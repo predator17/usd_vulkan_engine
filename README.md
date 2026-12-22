@@ -6,7 +6,7 @@ A modern **C++23 / Vulkan 1.3–1.4** real-time rendering engine featuring **rea
 
 ## Verified Platform & Capabilities
 
-- **Primary Live-GPU Verified Environment:** Native **Rocky Linux 9.9 (`x86_64`)**, **GCC 15.2.1 (`-std=c++23`)**, `/usr/bin/cmake` (`3.31.8`), Ninja, NVIDIA GeForce RTX 3080 (10 GB VRAM, Driver `595.99.02`, Vulkan `1.4.329`, `VK_LAYER_KHRONOS_validation` active).
+- **Primary Live-GPU Verified Environment:** Native **Rocky Linux 9.9 (`x86_64`)**, **GCC 15.2.1 (`-std=c++23`)**, `/usr/bin/cmake` (`3.31.8`), Ninja, LunarG **Vulkan SDK `1.4.370.0`** (`shaderc_shared`, `glslc`, `VK_LAYER_KHRONOS_validation` active), NVIDIA GeForce RTX 3080 (10 GB VRAM, Driver `595.99.02`, Vulkan Device `1.4.329`).
 - **Cross-Platform Presets & CI (`main` branch, [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):**
   - **Linux (`gcc15-release`, `gcc15-debug`, `linux-gcc-release`):** X11/XCB default with optional native Wayland WSI (`-DUSD_VK_ENABLE_WAYLAND=ON`); CI builds full OpenUSD + shaders + unit/render/CLI/headless `llvmpipe` smoke checks.
   - **Windows 11 (`msvc-release`, `msvc-debug`):** MSVC 2022+ / Ninja / C++23 CI build + `usd_vk_core_tests`.
@@ -16,30 +16,31 @@ A modern **C++23 / Vulkan 1.3–1.4** real-time rendering engine featuring **rea
 ### What Is Implemented & Verified
 
 - **Real OpenUSD `v26.11.1` Scene Ingestion (`src/usd/`, `src/scene/`, `src/animation/`):**
-  - `usd_vk::USDStage` (`pxr::UsdStage::Open`) with `LoadAll`/`LoadNone` payload switching, runtime `VariantSet` selection (`Scene::getVariantSets()`), and canonical `metersPerUnit`/`upAxis` (Z-up → Y-up meters) normalization.
-  - Arbitrary n-gon `UsdGeomMesh` triangulation, all 5 USD primvar interpolation modes (`constant`, `uniform`, `varying`, `vertex`, `faceVarying`), auto smooth normals, Gram-Schmidt `vec4` tangents, mirrored-scale winding (`gl_FrontFacing`), and `UsdGeomSubset` (`materialBind`) per-face submeshes.
-  - **`UsdGeomBasisCurves` & `UsdGeomPoints` (`MeshExtractor`):** Linear & cubic (`bezier`, `bspline`, `catmullRom`) curves with `nonperiodic`/`periodic`/`pinned` wraps tessellated via parallel-transport Bishop frames into closed tubular meshes, plus per-point icosahedron splats (`widths`, `displayColor`, bound materials) for native G-Buffer + RT BLAS/TLAS rendering.
+  - `usd_vk::USDStage` (`pxr::UsdStage::Open`) with `LoadAll`/`LoadNone` payload switching, runtime `VariantSet` selection (`Scene::getVariantSets()`), canonical `metersPerUnit`/`upAxis` (Z-up → Y-up meters) normalization, **`RenderPurposeMode`** (`render`/`proxy`/`both` across regular meshes, scenegraph instances, and `PointInstancer` prototypes), and **`MaterialPurposeMode`** (`full`/`preview`/`all` with separate `MaterialBindingCaches` preventing OpenUSD `SdfPath` cache aliasing).
+  - Arbitrary n-gon `UsdGeomMesh` triangulation, all 5 USD primvar interpolation modes (`constant`, `uniform`, `varying`, `vertex`, `faceVarying`), bound-material UV primvar matching (`primvars:st` / `perfuv` / `UVMap` + `primvars:surfaceU`+`surfaceV` synthesis fallback), bare-relative `<UDIM>` authoring-layer path anchoring, `UsdMaterialData::useVertexColor` guard (preventing groom-debug `displayColor` tinting on textured assets), dielectric glass vs. alpha-cutout classification (`isDielectricGlass` / `isAlphaCutout`), auto smooth normals, Gram-Schmidt `vec4` tangents, mirrored-scale winding (`gl_FrontFacing`), and `UsdGeomSubset` (`materialBind`) per-face submeshes.
+  - **`UsdGeomBasisCurves` & `UsdGeomPoints` (`MeshExtractor`):** Linear & cubic (`bezier`, `bspline`, `catmullRom`) curves with `nonperiodic`/`periodic`/`pinned` wraps supporting both parallel-transport Bishop tubular meshes and production **`CurveTessellationMode::Ribbon`** (`Auto`/`Ribbon`/`Tubular`) with `width * sqrt(strandStride)` volume compensation, analytic along-strand tangents, and a global `maxCurveVerticesBudget` (default `3,000,000`), plus per-point icosahedron splats (`widths`, `displayColor`, bound materials) for native G-Buffer + RT BLAS/TLAS rendering.
   - **`UsdVolVolume` & `UsdVolOpenVDBAsset` (`VolumeExtractor`, `SceneVolume`):** OpenVDB asset field extraction (`field:density`, `field:emission`), magic-header validation, and 3D density/emission voxel grids feeding the volumetric raymarch pass.
-  - Native USD Scenegraph Instancing (`instanceable=true`) and `UsdGeomPointInstancer` (`ComputeMaskAtTime`, `invisibleIds`) mapped to deduplicated prototypes + instance transforms (`prevTransform` motion vectors).
-  - All 5 `UsdLux` light schemas (`Distant`, `Rect`, `Sphere`, `Disk`, `Dome`), `UsdGeomCamera`, **`UsdSkel`** (deterministic rest-pose CPU skinning with `primvars:normals` & `Skeleton` prim transforms, plus GPU compute skinning `GpuSkinnedMeshData` & `SkeletonInspectorData`), **USDZ embedded `ArAsset` texture loading** (`Scene::findEmbeddedAsset()`), `SceneHierarchyNode` outliner with cascading visibility, and unified `usd_vk::AnimationPlayer`.
+  - Native USD Scenegraph Instancing (`instanceable=true`) and `UsdGeomPointInstancer` (`ComputeMaskAtTime`, `invisibleIds`) mapped to deduplicated prototypes + instance transforms (`prevTransform` motion vectors), **`pxr::WorkParallelForN`** parallel dynamic geocache & fur playback (constant-topology O(V) in-place vertex updates with `timeCode` no-op guard for paused frames), and `Scene::findCameraByPathOrName()`.
+  - All `UsdLux` light schemas (`Distant`, `Rect`, `Sphere`, `Disk`, `Dome`, plus `UsdLuxCylinderLight` mapped to two-sided `RectLight` with `SceneLight::twoSided = true`, legacy pre-21.02 attributes, and `enableColorTemperature` blackbody tinting), `UsdGeomCamera`, **`UsdSkel`** (deterministic rest-pose CPU skinning with `primvars:normals` & `Skeleton` prim transforms, plus GPU compute skinning `GpuSkinnedMeshData` & `SkeletonInspectorData`), **USDZ embedded `ArAsset` texture loading** (`Scene::findEmbeddedAsset()`), `SceneHierarchyNode` outliner with cascading visibility, and unified `usd_vk::AnimationPlayer`.
 - **Official ASWF MaterialX `v1.39.6` & 8-Lobe OpenPBR Surface `v1.1.2` (`src/material/`, `src/shaders/openpbr_bsdf.glsl`):**
   - Single shared `MaterialX v1.39.6` build linked by both OpenUSD (`libusd_usdMtlx.so`) and `MaterialX::VkShaderGenerator` → in-process `shaderc` (Vulkan 1.3 / SPIR-V 1.6), strictly encapsulated inside `src/material/`.
   - **Live MaterialX G-Buffer Specialization (`--mtlx-live-shaders`):** Subclasses `MaterialX::VkShaderGenerator` (`UsdVkGBufferShaderGenerator`) to emit live procedural nodegraph GLSL 460 into the 5-MRT G-Buffer interface (`MaterialPipelineCache::getOrCreateGBufferPipeline`), alongside decoupled 256×256 procedural baking fallback (`MaterialXCompiler::bakeProceduralMaps`).
   - Shared 240-byte `GpuOpenPBRMaterial` std430/std140 layout and GLSL 460 BSDF implementing all 8 OpenPBR `v1.1.2` lobes (EON diffuse, anisotropic GGX + multi-scattering conductor/dielectric specular, thin-walled/solid transmission, subsurface, clearcoat + `coat_darkening`, Zeltner LTC fuzz/sheen, Belcour/Airy thin-film iridescence, linear HDR emission in nits) plus `UsdPreviewSurface` + `UsdUVTexture` fallback translation.
-  - VMA-backed bindless **`TextureManager`**: PNG/JPG/TGA/BMP/HDR (`stb_image v2.34`), OpenEXR fp16/fp32 (`tinyexr v1.0.13`), USDZ in-memory texture decoding (`loadTextureFromMemory` with `flipVertically`), **direct hardware BC7/BC6H DDS DX10 & KTX2 streaming** (0 CPU decompression), **UDIM tile resolver** (`<UDIM>` / `1001..1099`), **VRAM budget & virtual mip residency cap**, strict sRGB vs linear formats, and FNV-1a memory+disk `MaterialPipelineCache`.
+  - VMA-backed bindless **`TextureManager`** (`kMaxBindlessTextures = 8192` with `VkSampler` deduplication): PNG/JPG/TGA/BMP/HDR (`stb_image v2.34`), low-level tiled/mipmapped/multipart OpenEXR (`tinyexr v1.0.13`, supporting `rgb.R` `R16_SFLOAT` 1-channel, `rgb.R,G,B`, `R,G,B,A`, `Y`, Academy ACEScg → Linear Rec.709 `--acescg-exr`, and normal-map `(0,0,0)` UV-gutter remapping), USDZ in-memory texture decoding (`loadTextureFromMemory` with `flipVertically`), **direct hardware BC7 / BC4 / BC6H DDS DX10 & KTX2 streaming** (0 CPU decompression), **true GPU multi-UDIM table (`1001..1120` with `textureGrad`)**, fair batch VRAM budget (`clamp(35% VRAM, 256 MiB, 3.5 GiB)`) & virtual mip residency cap, strict sRGB vs linear formats, and FNV-1a memory+disk `MaterialPipelineCache`.
 - **Hybrid Hardware-RT Lumen-Style GI & GPU Scalability (`src/render/gi/`, 20 GLSL 460 files — 17 compiled SPIR-V stages + 3 shared BSDF/RT libraries):**
   - **GPU Frustum Culling & Indirect Multi-Draw (`GpuFrustumCuller`, `gi/frustum_cull.comp`):** Gribb-Hartmann Vulkan `[0,1]` frustum culling emitting compacted `vkCmdDrawIndexedIndirectCount` batches with zero-stall readback telemetry (`--no-gpu-culling` override).
-  - **GPU Compute Skinning & In-Place BLAS Refit (`GpuSkinner`, `gi/skel_skin.comp`, `AccelStructureManager::refitPrototypeBLAS`):** Moves `UsdSkel` deformation to GPU compute (`--gpu-skinning`) and refits dynamic prototype BLAS in-place (`eUpdate`) with zero per-frame allocations.
-  - **Multi-Pass Lumen GI Pipeline (`LumenGIPipeline`):** (1) Deferred 5-MRT G-Buffer + Motion Vectors (`gbuffer.{vert,frag}` + live MaterialX specialized pipelines), (2) Hi-Z Min/Max Depth Pyramid (`gi/hiz_build.comp`), (3) Persistent 256K 6-face voxel World-Space Surface/Radiance Cache (`gi/surface_cache_update.comp`, `cellSize <= 0.075 m`), (4) Hybrid OpenPBR direct (4-sample stratified Rect area shadows) + Hi-Z SSGI + `VK_KHR_ray_query` 4-spp diffuse/GGX/coat/thin-film/fuzz/transmission gather (`gi/lumen_gather.comp`) with non-RT fallback (`gi/lumen_gather_fallback.comp` / `--no-rt`), (5) Spatiotemporal denoiser (`gi/lumen_denoise.comp`) + 3-pass edge-stopping À-Trous filter (`gi/lumen_atrous.comp`), (6) Depth-aware 3D **Volumetric Raymarching** (`VolumetricPass`, `gi/volumetric_raymarch.comp`), (7) **Temporal Super-Resolution Upscaler** (`TemporalUpscaler`: Halton `(2,3)` jitter, `BuiltinTAAU` + FidelityFX-style RCAS `gi/temporal_{upscale,rcas}.comp`, plus `DLSS`/`FSR`/`XeSS` backend hook interface), (8) Linear HDR `R16G16B16A16_SFLOAT` → **ACES / AgX / None** tonemap (`tonemap.{vert,frag}`) → sRGB swapchain + Dear ImGui overlay, plus pre-ImGui PNG (`--screenshot`) and linear HDR EXR (`--exr-out`) capture.
-  - **Concurrency, Profiling & Hot-Reload:** Multi-threaded secondary command-buffer recording (`ThreadedCommandRecorder`, `--mt-recording`), dedicated async compute queue timeline semaphore sync (`AsyncComputeSync`, `--async-compute`), Vulkan hardware timestamp profiler (`GpuProfiler`), and live GLSL shader hot-reload watcher (`--shader-hot-reload`).
+  - **50% Static Geometry VRAM Reduction & Dynamic Geocache/Skel BLAS Refit (`SceneGpuBridge`, `GpuSkinner`, `AccelStructureManager`):** Static prototypes share ONE unified merged VB/IB with direct BDA offsets for BLAS & RT lookups (zero duplicate per-prototype VBs/IBs). Dynamic `UsdSkel` (`--gpu-skinning`, `gi/skel_skin.comp`) and constant-topology animated geocaches/fur stream only dirty vertex slices via persistent staging and refit prototype BLASes in-place (`UPDATE_KHR`) with zero per-frame allocations or static rebuilds.
+  - **Multi-Pass Lumen GI Pipeline (`LumenGIPipeline`):** (1) Deferred 5-MRT G-Buffer + Motion Vectors (`gbuffer.{vert,frag}` with `shaderDemoteToHelperInvocation`, uniform-control-flow UDIM `textureGrad`, mixed opaque/glass `effTrans` encoding, and live MaterialX specialized pipelines), (2) Hi-Z Min/Max Depth Pyramid (`gi/hiz_build.comp`), (3) Persistent 256K 6-face voxel World-Space Surface/Radiance Cache (`gi/surface_cache_update.comp`, `cellSize <= 0.075 m`), (4) Hybrid OpenPBR direct (exact multi-sample for `<= 6` lights; **unbiased weighted RIS multi-light sampling** for `> 6` lights, **transparent dielectric glass RT shadow transmittance** + Fresnel/RT transmission) + Hi-Z SSGI + `VK_KHR_ray_query` 4-spp diffuse/GGX/coat/thin-film/fuzz/transmission gather (`gi/lumen_gather.comp`) with non-RT fallback (`gi/lumen_gather_fallback.comp` / `--no-rt`), (5) Spatiotemporal denoiser (`gi/lumen_denoise.comp`) + **4-pass edge-stopping À-Trous direct/diffuse/specular filter** (`gi/lumen_atrous.comp`, `stepSizes = {1,2,4,8}`), (6) Depth-aware 3D **Volumetric Raymarching** (`VolumetricPass`, `gi/volumetric_raymarch.comp`), (7) **Temporal Super-Resolution Upscaler** (`TemporalUpscaler`: Halton `(2,3)` jitter, `BuiltinTAAU` + FidelityFX-style RCAS `gi/temporal_{upscale,rcas}.comp`, plus `DLSS`/`FSR`/`XeSS` backend hook interface), (8) Linear HDR `R16G16B16A16_SFLOAT` → **ACES / AgX / None** tonemap (`tonemap.{vert,frag}`) → sRGB swapchain + Dear ImGui overlay, plus pre-ImGui PNG (`--screenshot`) and linear HDR EXR (`--exr-out`) capture.
+  - **Concurrency, Profiling & Hot-Reload:** Multi-threaded secondary command-buffer recording (`ThreadedCommandRecorder`, `--mt-recording`), dedicated async compute queue timeline semaphore sync (`AsyncComputeSync`, `--async-compute`), Vulkan hardware timestamp profiler (`GpuProfiler`) with `[Diagnostics]` CLI/log per-pass breakdown, and live GLSL shader hot-reload watcher (`--shader-hot-reload`).
 - **Autodesk Maya Viewport Controls, Real-Time Resize & Dear ImGui `v1.93.1` (`src/camera/`, `src/ui/`, `src/app/`):**
   - 100% `namespace usd_vk` across all engine modules (zero global-namespace engine types).
   - Exact **Autodesk Maya navigation** (`Alt+LMB`/`LMB` Tumble, `Alt+MMB`/`MMB` 1:1 Track, `Alt+RMB`/`RMB` & Scroll Exponential Dolly, `F`/`A` Frame All, `Home` Reset) with strict ImGui mouse capture isolation.
   - **Dynamic real-time viewport resize:** Live border-drag redraw (`glfwSetWindowRefreshCallback` with re-entrancy guard), clean `0×0` minimize/restore, and full `VulkanSwapchain` + `LumenGIPipeline::resize` + `TemporalUpscaler::resize` + `ImGuiRenderer::onSwapchainRecreated` recreation with **0 Vulkan validation errors**.
   - Dear ImGui `v1.93.1` (`PipelineInfoMain`), `ImGuiFileDialog v0.6.8`, **Scene Outliner** (hierarchy + visibility + frame), **Skeleton Joint Inspector**, **GPU Timestamp Profiler & Telemetry Overlay**, **Upscaling / Hot-Reload / GI Controls**, USD `VariantSet` switcher, authored `UsdGeomCamera` selector, and unified timeline controls.
-- **Tier-1 Synthetic Verification Suite & Automated Tests:**
-  - **10 `usdchecker --strict`-clean `.usda` scenes + 1 `.mtlx`** (`461.0 KiB` total, `< 500 KiB` budget) under `data/` (including `06_curves_points_volumes.usda`) and reproducible Tier-2 industry benchmark downloader (`scripts/download_usd_test_assets.sh`).
-  - **6/6 CTest suites passing** (**152 test cases**, **5,771,280 assertions**, **0 compiler warnings**, **0 Vulkan validation errors** on RTX 3080), including the 10-scenario human-mimicking interactive GUI suite **`usd_vk_gui_tests`**.
+- **Tier-1 Synthetic Verification Suite, Production ASWF ALab Stress-Test & Automated Tests:**
+  - **10 `usdchecker --strict`-clean `.usda` scenes + 1 `.mtlx`** (`461.0 KiB` total, `< 500 KiB` budget) under `data/` (including `06_curves_points_volumes.usda`), reproducible Tier-2 industry benchmark downloader (`scripts/download_usd_test_assets.sh`), and reproducible **ASWF ALab non-3DGS RTX 3080 tailoring pipeline** (`scripts/tailor_alab.py` + `scripts/bc_encode.cpp`).
+  - **6/6 CTest suites passing** (**164/164 test cases**, **0 compiler warnings**, **0 Vulkan `1.4.370.0` validation errors** on RTX 3080), including `test_alab_compat.cpp`, `test_scalable_tex_geo.cpp`, `test_lumen_gi.cpp` (14 cases), and the 10-scenario human-mimicking interactive GUI suite **`usd_vk_gui_tests`**.
+  - **Verified Production ASWF ALab Stage-B Telemetry (`entry_tailored_realtime.usda`, `28.81M` instanced tris, `4,675` textures / 2K hero BC7 + all 12 tailored animated fur/cloth `BasisCurves`, RTX 3080 10 GB, `0` validation errors):** **`64.0 FPS`** (720p TAAU `0.67×`), **`31.3 FPS`** (720p native), **`31.1 FPS`** (1080p TAAU `0.67×`), **`14.9 FPS`** (1080p native), **`129.4 ms`** live unpaused fur + 338 geocache playback, **`4.19–4.63 GiB`** VMA VRAM (`<= 6.16 GiB` `nvidia-smi` fb).
 
 ### Current Platform & SDK Notes
 
@@ -58,7 +59,7 @@ A modern **C++23 / Vulkan 1.3–1.4** real-time rendering engine featuring **rea
 | **Threading (USD)** | **oneTBB `v2023.2.0`** | Apache-2.0 |
 | **Vulkan Stack** | **Vulkan-Headers / Vulkan-Hpp / Vulkan-Loader `v1.4.370`** (CPM) | Apache-2.0 / MIT |
 | **GPU Memory** | **VulkanMemoryAllocator (VMA) `v3.5.0`** (CPM) | MIT |
-| **Shader Compilation** | **shaderc** (local `$VULKAN_SDK` `shaderc_shared` / `glslc`, or CPM `shaderc v2026.5` fallback) | Apache-2.0 |
+| **Shader Compilation** | **shaderc** (local `$VULKAN_SDK` `1.4.370.0` `shaderc_shared` / `glslc`, or CPM `shaderc v2026.5` fallback) | Apache-2.0 |
 | **Math** | **GLM `1.0.3`** (`GLM_FORCE_DEPTH_ZERO_TO_ONE`, `GLM_FORCE_RADIANS`) | MIT |
 | **Windowing & UI** | **GLFW `3.5.1`**, **Dear ImGui `v1.93.1`**, **ImGuiFileDialog `v0.6.8`** | zlib / MIT |
 | **Image / HDRI I/O** | **`stb` @ `21866938dc82`** (`stb_image v2.34`), **`tinyexr v1.0.13`** | Public Domain / MIT & BSD-3-Clause |
@@ -132,9 +133,15 @@ Optionally pre-fetch CPM dependencies into `.cpm-cache/` (CMake also fetches aut
 ./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 8 --no-rt \
   data/scenes/01_cornell_box_gi.usda
 
-# Select camera index & debug visualization pass
+# Select authored camera by index, name, or prim path & debug visualization pass
 ./build/gcc15-release/src/app/usd_vulkan_engine --camera 2 --debug-view indirect \
   data/scenes/05_lumen_gi_alcove_corridor.usda
+
+# Launch tailored ASWF ALab Stage-B (28.81M tris, 2K hero BC7 + animated fur/cloth)
+./build/gcc15-release/src/app/usd_vulkan_engine \
+  --scene data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda \
+  --camera renderCam --frame 1004 --max-tex-dim 2048 --exposure 1.0 \
+  --upscaler taau --upscale-scale 0.67 --no-validation
 
 # Print all supported CLI options
 ./build/gcc15-release/src/app/usd_vulkan_engine --help
@@ -144,11 +151,22 @@ Optionally pre-fetch CPM dependencies into `.cpm-cache/` (CMake also fetches aut
 
 | Flag | Values / Default | Description |
 | --- | --- | --- |
+| `--scene <path>` | USD / MaterialX file path | Path to USD/MaterialX scene (equivalent to positional scene argument). |
 | `--render-mode <mode>` | `lumen` *(default)*, `openpbr`, `solid`, `wireframe` | Select active rendering path (aliases: `lumen_gi`, `hybrid`, `pbr`, `wire`). |
 | `--debug-view <view>` | `final` *(default)*, `albedo`, `normals`, `roughness_metallic`, `direct`, `indirect`, `reflections`, `surface_cache`, `motion` | Visualize intermediate G-Buffer, GI, radiance cache, or motion-vector passes. |
 | `--tonemap <mode>` | `aces` *(default)*, `agx`, `none` | Linear HDR → display tonemapping curve (hardware sRGB swapchain; zero double gamma). |
 | `--upscaler <backend>` | `none` *(default)*, `taau` (`dlss`/`fsr`/`xess` hook fallback) | Select temporal super-resolution backend (`taau` enables BuiltinTAAU + RCAS). |
 | `--upscale-scale <float>` | float in `[0.5, 1.0]` (default `1.0`) | Internal render scale ratio prior to temporal upscaling (e.g., `0.67`). |
+| `--camera <idx\|name\|path>` | integer index, camera name, or USD prim path (default `0`) | Select authored `UsdGeomCamera` (e.g., `0`, `renderCam`, `/root/cameras/renderCam`). |
+| `--frame <timeCode>` | finite float (alias: `--start-frame`) | Evaluate and seek USD stage to the specified timeCode on startup (e.g., `1004`). |
+| `--purpose <mode>` | `render` *(default)*, `proxy`, `both` | Filter `UsdGeomImageable` geometry purpose across meshes, instances, and `PointInstancer`. |
+| `--mat-purpose <mode>` | `full` *(default)*, `preview`, `all` | Select `UsdShadeMaterialBindingAPI` material purpose with automatic fallback. |
+| `--curves <mode>` | `auto` *(default)*, `ribbon`, `tube` | Select `UsdGeomBasisCurves` tessellation strategy (`auto` uses lean ribbons for dense fur). |
+| `--max-curve-verts <N>` | uint64 (default `3000000`, `0` = unlimited) | Global `UsdGeomBasisCurves` vertex budget with adaptive stride + width compensation. |
+| `--max-tex-dim <N>` | integer in `[1, 16384]` (default: uncapped) | Maximum resident texture dimension cap (e.g., `1024`, `2048`). |
+| `--vram-budget-mb <MB>` | integer in `[1, 65536]` (default: `clamp(35% VRAM, 256 MiB, 3.5 GiB)`) | Texture VRAM budget in MiB driving fair batch downsampling & virtual mip clamping. |
+| `--acescg-exr` | flag | Convert color-channel OpenEXR maps from Academy ACEScg (AP1) to Linear Rec.709/sRGB. |
+| `--exposure <value>` | positive float (default `1.0`, clamped `[1e-5, 1000.0]`) | Linear exposure multiplier applied prior to tonemapping. |
 | `--gpu-skinning` | flag | Enable GPU compute `UsdSkel` skinning (`skel_skin.comp`) + in-place BLAS refit. |
 | `--no-gpu-culling` | flag | Disable GPU frustum culling & `vkCmdDrawIndexedIndirectCount` indirect draw. |
 | `--mtlx-live-shaders` | flag | Enable live compiled MaterialX procedural G-Buffer MRT pipelines (with baked fallback). |
@@ -156,11 +174,8 @@ Optionally pre-fetch CPM dependencies into `.cpm-cache/` (CMake also fetches aut
 | `--mt-recording` | flag | Enable multi-threaded secondary command-buffer recording (`ThreadedCommandRecorder`). |
 | `--shader-hot-reload` | flag | Enable live GLSL shader hot-reload file watcher (`src/shaders/`). |
 | `--no-rt` | flag | Force-disable hardware ray tracing and run screen-space + analytical OpenPBR GI fallback. |
-| `--camera <index>` | `0`-based integer | Select authored `UsdGeomCamera` by index (falls back to `frameBounds()` orbit framing). |
-| `--exposure <value>` | positive float (default `1.0`) | Linear exposure multiplier applied prior to tonemapping. |
-| `--start-frame <frame>` | finite float | Seek animation to the specified frame on startup. |
 | `--pause` | flag | Start with animation playback paused. |
-| `--headless` / `--frames <N>` | flag / integer (`0` = unlimited) | Hidden window for automated runs; exits cleanly after `N` rendered frames. |
+| `--headless` / `--frames <N>` | flag / integer (`0` = unlimited; alias `--max-frames`) | Hidden window for automated runs; exits cleanly after `N` rendered frames. |
 | `--width <px>` / `--height <px>` | integers (default `1280` × `720`) | Initial framebuffer/window resolution. |
 | `--screenshot <out.png>` / `--exr-out <out.exr>` | file paths | Capture pre-ImGui tonemapped PNG and/or linear HDR EXR after the final frame. |
 | `--no-validation` / `--wireframe` | flags | Disable Vulkan validation layers / shortcut for `--render-mode wireframe`. |
@@ -198,13 +213,21 @@ Viewport navigation follows exact **Autodesk Maya** conventions with strict Dear
 - [`data/scenes/06_curves_points_volumes.usda`](data/scenes/06_curves_points_volumes.usda) — `UsdGeomBasisCurves` (28 cubic BSpline fur strands), `UsdGeomPoints` (48 multi-colored varying-width luminous particles), and `UsdVolVolume` + `UsdVolOpenVDBAsset` volumetric cloud plume (`DensityField` & `EmissionField`).
 - [`data/spinning_cube.usda`](data/spinning_cube.usda) & [`data/walk_cycle.usda`](data/walk_cycle.usda) — Repaired animated cube and 19-joint `UsdSkel` skinned humanoid loop (CPU & `--gpu-skinning`).
 
-### Tier-2 Industry Benchmarks (Gitignored via `scripts/download_usd_test_assets.sh`)
+### Tier-2 Industry Benchmarks & Production ASWF ALab Tailoring (Gitignored)
 
 ```bash
 ./scripts/download_usd_test_assets.sh --list
 ./scripts/download_usd_test_assets.sh --tier minimal          # ~200 MB CI-safe permissive pack
 ./scripts/download_usd_test_assets.sh --tier standard --accept-aswf-license  # ~13.5 GB RTX 3080 pack
+
+# Tailor external ASWF ALab v2.3.0/v2.2.0 non-3DGS (99 GiB -> 3.0 GiB disk, 2.36 GiB active texture VRAM)
+python3 scripts/tailor_alab.py \
+  --source data/external/alab/alab_full \
+  --output data/external/alab/alab_tailored \
+  --tier hero --curve-budget 450000
 ```
+
+See [`doc/USD_TEST_DATASETS.md`](doc/USD_TEST_DATASETS.md#6-production-stress-test-aswf-alab-v230--v220-non-3dgs--rtx-3080-tailoring-pipeline) for the full ALab non-3DGS package breakdown, `scripts/tailor_alab.py` + `scripts/bc_encode.cpp` pipeline, and verified Round-3 RTX 3080 benchmark telemetry.
 
 ---
 

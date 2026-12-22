@@ -1,6 +1,6 @@
 # Graphics Engineering Research Reference Notes
 
-> **Study Reference Notice:** This document compiles **general industry graphics-engineering study notes** (OpenUSD, Vulkan, ray tracing, and UE5 concepts) and does **not** document `usd_vulkan_engine`'s concrete implementation. For authoritative project documentation, see [`doc/architecture.md`](../architecture.md), [`doc/usd_and_materials.md`](../usd_and_materials.md), [`doc/building.md`](../building.md), [`doc/testing.md`](../testing.md), and [`doc/FORENSIC_AUDIT.md`](../FORENSIC_AUDIT.md).
+> **Study Reference Notice:** This document compiles **general industry graphics-engineering study notes** (OpenUSD, Vulkan 1.3/1.4, ray tracing, UDIM, RIS, and UE5 Lumen concepts) and does **not** document `usd_vulkan_engine`'s concrete implementation. For authoritative project documentation (including Vulkan SDK `1.4.370.0`, 8192 bindless + GPU UDIM `1001..1120`, unbiased weighted RIS, 4-pass À-Trous Lumen GI, and ASWF ALab benchmarks), see [`doc/architecture.md`](../architecture.md), [`doc/usd_and_materials.md`](../usd_and_materials.md), [`doc/USD_TEST_DATASETS.md`](../USD_TEST_DATASETS.md), [`doc/building.md`](../building.md), [`doc/testing.md`](../testing.md), and [`doc/FORENSIC_AUDIT.md`](../FORENSIC_AUDIT.md).
 
 This document compiles general research notes on OpenUSD, Vulkan, advanced rendering techniques, and Unreal Engine architectures for background study.
 
@@ -3689,7 +3689,7 @@ if (lostAllocationCount > 0) {
 
 ### Overview
 
-**VK_EXT_shader_object** (an optional Vulkan extension — not core in Vulkan 1.4) allows that allows using Vulkan without traditional pipeline objects. Shader objects provide a simpler, more flexible interface for shader management, enabling dynamism-heavy applications to avoid pipeline permutation explosion.
+**VK_EXT_shader_object** (an optional Vulkan extension — not core in Vulkan 1.4) allows using Vulkan without traditional pipeline objects. Shader objects provide a simpler, more flexible interface for shader management, enabling dynamism-heavy applications to avoid pipeline permutation explosion.
 
 **Key Benefits:**
 - No pipeline compilation for every shader combination
@@ -3801,7 +3801,7 @@ VK_EXT_shader_object implementations must meet:
 
 ### Overview
 
-**VK_KHR_synchronization2** (core in Vulkan 1.2) significantly improves Vulkan's synchronization API by making barriers more precise and easier to use.
+**VK_KHR_synchronization2** (core in Vulkan 1.3) significantly improves Vulkan's synchronization API by making barriers more precise and easier to use.
 
 **Key Improvements:**
 - Pipeline stage masks stored in barrier structures (not function parameters)
@@ -5008,37 +5008,36 @@ normal.Set(GfVec3f(0.0, 0.0, 1.0));
 ### OpenPBR Surface
 
 ```c++
-// OpenPBR is the next-generation PBR specification
-// Supported in MaterialX 1.39+ and USD 24.05+
+// OpenPBR Surface v1.1.2 is the ASWF/MaterialX next-generation PBR specification
+// Supported in MaterialX v1.39+ (e.g. v1.39.6) and OpenUSD (e.g. v26.11.1 via usdMtlx)
 
-// Create OpenPBR shader
+// Create OpenPBR Surface shader (canonical MaterialX nodedef)
 UsdShadeShader openpbrShader = UsdShadeShader::Define(
     stage, SdfPath("/Materials/openpbr/surface")
 );
-openpbrShader.CreateIdAttr(VtValue("ND_openpbr_surface"));
+openpbrShader.CreateIdAttr(VtValue("ND_open_pbr_surface_surfaceshader"));
 
-// OpenPBR inputs
-UsdShadeInput bsdf = openpbrShader.CreateInput("bxdf", SdfValueTypeNames->Token);
-bsdf.Set(TfToken("diffuse_bsdf"));
-
-UsdShadeInput diffuseColor = openpbrShader.CreateInput("diffuse_color",
-                                                             SdfValueTypeNames->Color3f);
-UsdShadeInput diffuseRoughness = openpbrShader.CreateInput("diffuse_roughness",
-                                                                SdfValueTypeNames->Float);
+// Core OpenPBR Surface v1.1.2 inputs (Base, Specular, Subsurface lobes)
+UsdShadeInput baseColor = openpbrShader.CreateInput("base_color",
+                                                    SdfValueTypeNames->Color3f);
+UsdShadeInput baseDiffuseRoughness = openpbrShader.CreateInput("base_diffuse_roughness",
+                                                               SdfValueTypeNames->Float);
+UsdShadeInput baseMetalness = openpbrShader.CreateInput("base_metalness",
+                                                        SdfValueTypeNames->Float);
 UsdShadeInput specularColor = openpbrShader.CreateInput("specular_color",
-                                                             SdfValueTypeNames->Color3f);
+                                                        SdfValueTypeNames->Color3f);
 UsdShadeInput specularRoughness = openpbrShader.CreateInput("specular_roughness",
-                                                                 SdfValueTypeNames->Float);
+                                                            SdfValueTypeNames->Float);
 UsdShadeInput specularIOR = openpbrShader.CreateInput("specular_ior",
-                                                         SdfValueTypeNames->Float);
+                                                      SdfValueTypeNames->Float);
 
 // Subsurface scattering
 UsdShadeInput subsurfaceColor = openpbrShader.CreateInput("subsurface_color",
-                                                             SdfValueTypeNames->Color3f);
+                                                          SdfValueTypeNames->Color3f);
 UsdShadeInput subsurfaceRadius = openpbrShader.CreateInput("subsurface_radius",
-                                                             SdfValueTypeNames->Float3);
-UsdShadeInput subsurfaceScale = openpbrShader.CreateInput("subsurface_scale",
-                                                            SdfValueTypeNames->Float);
+                                                           SdfValueTypeNames->Float);
+UsdShadeInput subsurfaceRadiusScale = openpbrShader.CreateInput("subsurface_radius_scale",
+                                                                SdfValueTypeNames->Color3f);
 ```
 
 ---

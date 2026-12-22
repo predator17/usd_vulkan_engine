@@ -44,7 +44,7 @@ Fetched automatically via `CPM.cmake` into `.cpm-cache/` (gitignored).
 
 | Mode | Dependency | Verified Version / Pin | Upstream Repository | License |
 | --- | --- | --- | --- | --- |
-| **Primary (Default)** | **shaderc** (`libshaderc_shared.so`) & **`glslc`** | Local `$VULKAN_SDK` (tested with LunarG Vulkan SDK `1.3.290.0`) | [google/shaderc](https://github.com/google/shaderc) | **Apache License 2.0** |
+| **Primary (Default)** | **shaderc** (`libshaderc_shared.so`) & **`glslc`** | Local `$VULKAN_SDK` (tested with LunarG Vulkan SDK `1.4.370.0`) | [google/shaderc](https://github.com/google/shaderc) | **Apache License 2.0** |
 | **Optional Source Fallback** (`-DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON`) | **shaderc** | `v2026.5` | [google/shaderc](https://github.com/google/shaderc) | **Apache License 2.0** |
 | **Optional Source Fallback** | **glslang** | `16.7.0` | [KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) | **BSD 3-Clause / Apache-2.0 / MIT** (see upstream `LICENSE.txt`) |
 | **Optional Source Fallback** | **SPIRV-Headers** | `vulkan-sdk-1.4.370.0` | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | **MIT / Khronos Permissive** |
@@ -70,7 +70,7 @@ Tier-2 datasets are **NOT committed to or redistributed by this repository**. Th
 | `openpbr-playground` | **ASWF DPEL OpenPBR Shader Playground** ([dpel.aswf.io/openpbr-shader-playground/](https://dpel.aswf.io/openpbr-shader-playground/)) | `v1.1` (`50afea120244`) | **ASWF Digital Assets License v1.1** | `--accept-aswf-license` |
 | `moore-lane` | **Intel "4004 Moore Lane"** ([dpel.aswf.io/4004-moore-lane/](https://dpel.aswf.io/4004-moore-lane/)) | `v1.2.0` | **ASWF Digital Assets License v1.1** | `--accept-aswf-license` |
 | `intel-sponza` | **Intel Sponza Atrium 2.0 (USD)** ([intel.com/graphics-research/samples](https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-research/samples.html)) | `2022+` Base (+ optional add-ons) | **Intel Open Research Samples License** | Manual browser drop-in (`data/downloads/`) |
-| `alab` | **ASWF DPEL Netflix / Animal Logic ALab** ([dpel.aswf.io/alab/](https://dpel.aswf.io/alab/)) | `v2.3.0` (`d191bf4875b1`) | **ASWF Digital Assets License v1.1** | `--accept-aswf-license` |
+| `alab` | **ASWF DPEL Netflix Animation Studios / Animal Logic ALab** ([dpel.aswf.io/alab/](https://dpel.aswf.io/alab/)) | `v2.3.0` / `v2.2.0` packages (non-3DGS) | **ASWF Digital Assets License v1.1** (external & gitignored; **not vendored**) | `--accept-aswf-license` / external symlink `data/external/alab` |
 | `pixar-samples` | **Pixar OpenUSD Samples** (`Kitchen_set`, `PointInstancedMedCity`, `UsdSkelExamples`) ([openusd.org/release/downloads.html](https://openusd.org/release/downloads.html)) | Official Pixar releases | **Pixar USD Asset EULA** (non-commercial evaluation only; no redistribution) | `--accept-pixar-eula` + manual drop-in |
 | `caldera` | **Activision Call of Duty: Caldera USD** ([github.com/Activision/caldera](https://github.com/Activision/caldera)) | `v1.0.1` (`03feaa1886c0`) | **Activision Non-Commercial Use License** | `--accept-noncommercial` |
 | `gltf-pbr-samples` | **Khronos `glTF-Sample-Assets`** (PBR Calibration Subset) ([github.com/KhronosGroup/glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)) | `6927e3f720516e33929f0361d564a2c075f4b3d2` | **CC0 / CC BY 4.0 / MIT** (per-model) | None (`full` tier) |
@@ -80,10 +80,12 @@ Tier-2 datasets are **NOT committed to or redistributed by this repository**. Th
 
 When Tier-2 datasets are installed locally, `scripts/download_usd_test_assets.sh` automatically generates an up-to-date `data/external/LICENSES_SUMMARY.md` reflecting the exact refs and licenses present on disk.
 
+> **ASWF ALab Non-Vendored External Asset Notice:** The **ASWF DPEL ALab** production dataset (created by Animal Logic / Netflix Animation Studios and distributed via the Academy Software Foundation Digital Production Example Library under the **ASWF Digital Assets License v1.1**) is strictly **external and gitignored** (`data/external/alab` symlink, `data/external/alab/`, `*.zip` in `.gitignore`). Zero ALab geometry, animation caches, textures, or 3DGS splat data are vendored or redistributed in this repository. Only the MIT-licensed reproducible tailoring scripts ([`scripts/tailor_alab.py`](scripts/tailor_alab.py) and zero-dependency C++20 [`scripts/bc_encode.cpp`](scripts/bc_encode.cpp)) reside in Git.
+
 ---
 
 ## 5. System & Runtime Components (Not Bundled)
 
-- **GPU Vulkan ICD Driver:** Provided by the host graphics driver (verified on NVIDIA Driver `595.99.02` / GeForce RTX 3080, Vulkan `1.4.329`).
-- **Vulkan Validation Layers (`VK_LAYER_KHRONOS_validation`):** Provided by the host Vulkan SDK / `vulkan-validation-layers` package (**Apache License 2.0**).
+- **GPU Vulkan ICD Driver:** Provided by the host graphics driver (verified on NVIDIA Driver `595.99.02` / GeForce RTX 3080, Vulkan Device `1.4.329`).
+- **Vulkan Validation Layers (`VK_LAYER_KHRONOS_validation`):** Provided by the host LunarG Vulkan SDK `1.4.370.0` / `vulkan-validation-layers` package (**Apache License 2.0**).
 - **Platform Windowing & Runtime Libraries:** Provided by the host OS — Linux X11/XCB (plus optional Wayland when `USD_VK_ENABLE_WAYLAND=ON`) & GCC `libstdc++`, Windows Win32 & MSVC runtime, or macOS Cocoa & MoltenVK (**Apache License 2.0**).
