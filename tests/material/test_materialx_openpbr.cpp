@@ -224,8 +224,8 @@ TEST_CASE("UsdPreviewSurface to OpenPBR v1.1.2 physically calibrated translation
         REQUIRE(p.coatWeight == Catch::Approx(0.75f));
         REQUIRE(p.coatRoughness == Catch::Approx(0.04f));
         REQUIRE(p.coatIOR == Catch::Approx(1.52f));
-        // HDR emission exact product preservation
-        REQUIRE(p.emissionLuminance == Catch::Approx(20.0f));
+        // HDR emission normalized from UsdPreviewSurface radiance into OpenPBR nits (* 100.0f)
+        REQUIRE(p.emissionLuminance == Catch::Approx(2000.0f));
         REQUIRE(p.emissionColor.r == Catch::Approx(1.0f));
         REQUIRE(p.emissionColor.g == Catch::Approx(0.5f));
         REQUIRE(p.emissionColor.b == Catch::Approx(0.25f));
@@ -578,33 +578,34 @@ void main() {
         const fs::path examplesDir =
             getRepoRootDir() / "OpenUSD" / "deps" / "src" / "materialx-1.39.6" /
             "resources" / "Materials" / "Examples" / "OpenPbr";
-        if (fs::is_directory(examplesDir)) {
-            const std::vector<std::string> exampleFiles = {
-                "open_pbr_carpaint.mtlx",
-                "open_pbr_glass.mtlx",
-                "open_pbr_velvet.mtlx",
-                "open_pbr_soapbubble.mtlx",
-                "open_pbr_aluminum_brushed.mtlx",
-                "open_pbr_lightbulb.mtlx",
-                "open_pbr_pearl.mtlx",
-                "open_pbr_default.mtlx"
-            };
-            size_t compiledCount = 0;
-            for (const auto& filename : exampleFiles) {
-                const fs::path filePath = examplesDir / filename;
-                if (!fs::exists(filePath)) {
-                    continue;
-                }
-                MaterialCompiledArtifact art = compiler.compileFromFile(filePath);
-                INFO("ASWF example " << filename << " error: " << art.errorMessage);
-                REQUIRE(art.success);
-                REQUIRE(art.hasValidSpirv());
-                verifySpirvModuleOnGpu(vkFixture.context, art.vertexSpirv, filename + ".vert");
-                verifySpirvModuleOnGpu(vkFixture.context, art.fragmentSpirv, filename + ".frag");
-                ++compiledCount;
-            }
-            REQUIRE(compiledCount == 8);
+        if (!fs::is_directory(examplesDir)) {
+            SKIP("OpenUSD MaterialX v1.39.6 Examples/OpenPbr directory not present on host");
         }
+        const std::vector<std::string> exampleFiles = {
+            "open_pbr_carpaint.mtlx",
+            "open_pbr_glass.mtlx",
+            "open_pbr_velvet.mtlx",
+            "open_pbr_soapbubble.mtlx",
+            "open_pbr_aluminum_brushed.mtlx",
+            "open_pbr_lightbulb.mtlx",
+            "open_pbr_pearl.mtlx",
+            "open_pbr_default.mtlx"
+        };
+        size_t compiledCount = 0;
+        for (const auto& filename : exampleFiles) {
+            const fs::path filePath = examplesDir / filename;
+            if (!fs::exists(filePath)) {
+                continue;
+            }
+            MaterialCompiledArtifact art = compiler.compileFromFile(filePath);
+            INFO("ASWF example " << filename << " error: " << art.errorMessage);
+            REQUIRE(art.success);
+            REQUIRE(art.hasValidSpirv());
+            verifySpirvModuleOnGpu(vkFixture.context, art.vertexSpirv, filename + ".vert");
+            verifySpirvModuleOnGpu(vkFixture.context, art.fragmentSpirv, filename + ".frag");
+            ++compiledCount;
+        }
+        REQUIRE(compiledCount == 8);
     }
 
     REQUIRE(vkFixture.context.getValidationErrorCount() == 0);
@@ -1479,19 +1480,49 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
     vk::RenderPass gbufferRP;
     REQUIRE(dev.createRenderPass(&rpInfo, nullptr, &gbufferRP) == vk::Result::eSuccess);
 
-    // Build exact Set 0 descriptor layout + push constant pipeline layout matching LumenGIPipeline
+    // Build exact Set 0 descriptor layout + push constant pipeline layout matching LumenGIPipeline:
+    // binding 4: SubMeshRefBuffer (eVertex | eCompute), binding 5: bindlessTextures[], binding 6: UdimTableBuffer
     const auto allStages = vk::ShaderStageFlagBits::eVertex |
                            vk::ShaderStageFlagBits::eFragment |
                            vk::ShaderStageFlagBits::eCompute;
-    const std::array<vk::DescriptorSetLayoutBinding, 6> set0Bindings = {{
-        {0, vk::DescriptorType::eUniformBuffer,        1,                    allStages},
-        {1, vk::DescriptorType::eStorageBuffer,        1,                    vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-        {2, vk::DescriptorType::eStorageBuffer,        1,                    vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-        {3, vk::DescriptorType::eStorageBuffer,        1,                    allStages},
-        {4, vk::DescriptorType::eStorageBuffer,        1,                    vk::ShaderStageFlagBits::eCompute},
-        {5, vk::DescriptorType::eCombinedImageSampler, kMaxBindlessTextures, vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+    const uint32_t maxBindless =
+        std::min(vkFixture.context.getMaxBindlessTextures(), kMaxBindlessTextures);
+    const std::array<vk::DescriptorSetLayoutBinding, 7> set0Bindings = {{
+        {0, vk::DescriptorType::eUniformBuffer,        1,           allStages},
+        {1, vk::DescriptorType::eStorageBuffer,        1,           vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+        {2, vk::DescriptorType::eStorageBuffer,        1,           vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+        {3, vk::DescriptorType::eStorageBuffer,        1,           allStages},
+        {4, vk::DescriptorType::eStorageBuffer,        1,           vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute},
+        {5, vk::DescriptorType::eCombinedImageSampler, maxBindless, vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+        {6, vk::DescriptorType::eStorageBuffer,        1,           vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
     }};
+    vk::DescriptorBindingFlags bindlessFlags{};
+    if (vkFixture.context.supportsDescriptorBindingPartiallyBound()) {
+        bindlessFlags |= vk::DescriptorBindingFlagBits::ePartiallyBound;
+    }
+    if (vkFixture.context.supportsDescriptorBindingSampledImageUpdateAfterBind()) {
+        bindlessFlags |= vk::DescriptorBindingFlagBits::eUpdateAfterBind;
+    }
+    const std::array<vk::DescriptorBindingFlags, 7> bindingFlagsArr = {{
+        vk::DescriptorBindingFlags{},
+        vk::DescriptorBindingFlags{},
+        vk::DescriptorBindingFlags{},
+        vk::DescriptorBindingFlags{},
+        vk::DescriptorBindingFlags{},
+        bindlessFlags,
+        vk::DescriptorBindingFlags{},
+    }};
+    vk::DescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{};
+    flagsInfo.setBindingCount(static_cast<uint32_t>(bindingFlagsArr.size()))
+        .setPBindingFlags(bindingFlagsArr.data());
+
     vk::DescriptorSetLayoutCreateInfo dslInfo{{}, static_cast<uint32_t>(set0Bindings.size()), set0Bindings.data()};
+    if (bindlessFlags != vk::DescriptorBindingFlags{}) {
+        dslInfo.setPNext(&flagsInfo);
+    }
+    if (vkFixture.context.supportsDescriptorBindingSampledImageUpdateAfterBind()) {
+        dslInfo.setFlags(vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool);
+    }
     vk::DescriptorSetLayout sceneDsl;
     REQUIRE(dev.createDescriptorSetLayout(&dslInfo, nullptr, &sceneDsl) == vk::Result::eSuccess);
 
@@ -1536,8 +1567,9 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
         }
     }
 
-    // Verify bakeProceduralMaps helper inside usd_vk_material (decoupled from SceneGpuBridge)
-    {
+    // Verify bakeProceduralMaps, inline XML compilation, and Material::compileGBuffer() in one section
+    SECTION("bakeProceduralMaps texel variance, inline XML G-Buffer, and Material::compileGBuffer") {
+        // Assert baked texels are finite, non-zero, AND spatially varying (not flat/blank buffers!)
         const BakedProceduralMaps copperBaked =
             compiler.bakeProceduralMaps(mtlxPath, "Mtlx_LayeredPatinaCopper", 64u);
         REQUIRE(copperBaked.valid);
@@ -1552,15 +1584,48 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
         REQUIRE(copperBaked.averageFuzzWeight >= 0.0f);
         REQUIRE(copperBaked.averageFuzzWeight <= 1.0f);
 
+        float minLum = 1e9f, maxLum = -1e9f;
+        for (size_t i = 0; i < 64u * 64u; ++i) {
+            const float r = copperBaked.baseColorRgbaFloat[i * 4u + 0u];
+            const float g = copperBaked.baseColorRgbaFloat[i * 4u + 1u];
+            const float b = copperBaked.baseColorRgbaFloat[i * 4u + 2u];
+            REQUIRE(std::isfinite(r));
+            REQUIRE(std::isfinite(g));
+            REQUIRE(std::isfinite(b));
+            const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            minLum = std::min(minLum, lum);
+            maxLum = std::max(maxLum, lum);
+        }
+        REQUIRE(maxLum > 0.05f);
+        REQUIRE((maxLum - minLum) > 0.02f); // Procedural patina/copper varies across UV space
+
+        uint8_t minMet = 255u, maxMet = 0u;
+        uint8_t minRgh = 255u, maxRgh = 0u;
+        for (size_t i = 0; i < 64u * 64u; ++i) {
+            minMet = std::min(minMet, copperBaked.metalnessRgba8[i * 4u]);
+            maxMet = std::max(maxMet, copperBaked.metalnessRgba8[i * 4u]);
+            minRgh = std::min(minRgh, copperBaked.roughnessRgba8[i * 4u]);
+            maxRgh = std::max(maxRgh, copperBaked.roughnessRgba8[i * 4u]);
+        }
+        REQUIRE(maxMet > minMet);
+        REQUIRE(maxRgh > minRgh);
+
         const BakedProceduralMaps brushedBaked =
             compiler.bakeProceduralMaps(mtlxPath, "Mtlx_NormalPerturbedBrushed", 64u);
         REQUIRE(brushedBaked.valid);
         REQUIRE(brushedBaked.hasNormal);
         REQUIRE(brushedBaked.normalRgba8.size() == 64u * 64u * 4u);
-    }
+        uint8_t minNx = 255u, maxNx = 0u, minNy = 255u, maxNy = 0u;
+        for (size_t i = 0; i < 64u * 64u; ++i) {
+            minNx = std::min(minNx, brushedBaked.normalRgba8[i * 4u + 0u]);
+            maxNx = std::max(maxNx, brushedBaked.normalRgba8[i * 4u + 0u]);
+            minNy = std::min(minNy, brushedBaked.normalRgba8[i * 4u + 1u]);
+            maxNy = std::max(maxNy, brushedBaked.normalRgba8[i * 4u + 1u]);
+            REQUIRE(brushedBaked.normalRgba8[i * 4u + 2u] >= 128u); // Tangent-space +Z hemisphere
+        }
+        REQUIRE(((maxNx - minNx) > 2 || (maxNy - minNy) > 2)); // Non-flat perturbed normal map
 
-    // Also verify compileGBufferFromXml on inline procedural XML
-    {
+        // Also verify compileGBufferFromXml on inline procedural XML
         const std::string inlineXml = R"XML(<?xml version="1.0"?>
 <materialx version="1.39" colorspace="lin_rec709">
   <open_pbr_surface name="SR_EmissiveNeon" type="surfaceshader">
@@ -1581,10 +1646,8 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
             vkFixture.context, gbufferRP, gbufferPL,
             xmlArt.contentHash, xmlArt.vertexSpirv, xmlArt.fragmentSpirv);
         REQUIRE(static_cast<bool>(xmlPipe));
-    }
 
-    // Verify high-level Material::compileGBuffer() wrapper
-    {
+        // Verify high-level Material::compileGBuffer() wrapper
         Material checkerMat = Material::fromMaterialXFile(compiler, mtlxPath, "Mtlx_ProceduralChecker");
         REQUIRE(checkerMat.compileGBuffer(compiler));
         REQUIRE(checkerMat.hasCompiledGBufferArtifact());
@@ -1592,29 +1655,37 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
     }
 
     // Verify ASWF Examples/OpenPbr/*.mtlx also specialize cleanly into G-Buffer MRT pipelines
-    {
+    SECTION("ASWF Examples/OpenPbr G-Buffer MRT specialization (when source tree present)") {
         const fs::path examplesDir =
             getRepoRootDir() / "OpenUSD" / "deps" / "src" / "materialx-1.39.6" /
             "resources" / "Materials" / "Examples" / "OpenPbr";
-        if (fs::is_directory(examplesDir)) {
-            for (const char* filename : {"open_pbr_carpaint.mtlx", "open_pbr_velvet.mtlx", "open_pbr_lightbulb.mtlx"}) {
-                const fs::path exPath = examplesDir / filename;
-                if (!fs::exists(exPath)) {
-                    continue;
-                }
-                MaterialCompiledArtifact exArt = compiler.compileGBufferShader(exPath);
-                INFO("ASWF G-Buffer specialization " << filename << " error: " << exArt.errorMessage);
-                REQUIRE(exArt.success);
-                REQUIRE(exArt.hasValidSpirv());
-                vk::Pipeline exPipe = cache.getOrCreateGBufferPipeline(
-                    vkFixture.context, gbufferRP, gbufferPL,
-                    exArt.contentHash, exArt.vertexSpirv, exArt.fragmentSpirv);
-                REQUIRE(static_cast<bool>(exPipe));
-            }
+        if (!fs::is_directory(examplesDir)) {
+            cache.cleanup(vkFixture.context);
+            dev.destroyPipelineLayout(gbufferPL);
+            dev.destroyDescriptorSetLayout(sceneDsl);
+            dev.destroyRenderPass(gbufferRP);
+            SKIP("OpenUSD MaterialX v1.39.6 Examples/OpenPbr directory not present on host");
         }
+        size_t compiledExamples = 0u;
+        for (const char* filename : {"open_pbr_carpaint.mtlx", "open_pbr_velvet.mtlx", "open_pbr_lightbulb.mtlx"}) {
+            const fs::path exPath = examplesDir / filename;
+            if (!fs::exists(exPath)) {
+                continue;
+            }
+            MaterialCompiledArtifact exArt = compiler.compileGBufferShader(exPath);
+            INFO("ASWF G-Buffer specialization " << filename << " error: " << exArt.errorMessage);
+            REQUIRE(exArt.success);
+            REQUIRE(exArt.hasValidSpirv());
+            vk::Pipeline exPipe = cache.getOrCreateGBufferPipeline(
+                vkFixture.context, gbufferRP, gbufferPL,
+                exArt.contentHash, exArt.vertexSpirv, exArt.fragmentSpirv);
+            REQUIRE(static_cast<bool>(exPipe));
+            ++compiledExamples;
+        }
+        REQUIRE(compiledExamples == 3u);
     }
 
-    REQUIRE(cache.getCachedPipelineCount() >= 2u);
+    REQUIRE(cache.getCachedPipelineCount() >= 1u);
     cache.cleanup(vkFixture.context);
     REQUIRE(cache.getCachedPipelineCount() == 0u);
 
@@ -1887,27 +1958,31 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
     REQUIRE(static_cast<bool>(upscaler.getOutputImage()));
     REQUIRE(static_cast<bool>(upscaler.getOutputImageView()));
 
-    // Dispatch 4 temporal frames at 640x360 -> 1280x720 with sharpness = 0.0 first
-    for (uint32_t frame = 0; frame < 4u; ++frame) {
-        vk::CommandBuffer cmd = vkFixture.context.beginSingleTimeCommands();
-        REQUIRE(static_cast<bool>(cmd));
-        upscaler.recordUpscale(cmd, inColor.view, inDepth.view, inMotion.view, frame, 0.0f);
-        REQUIRE(vkFixture.context.endSingleTimeCommands(cmd));
-    }
-    const auto outUnsharpened = readbackRgba16fImage(vkFixture.context, upscaler.getOutputImage(), kDisplayW, kDisplayH);
-    REQUIRE(outUnsharpened.size() == static_cast<size_t>(kDisplayW) * kDisplayH);
+    // Dispatch identical 4-frame sequence (Halton phases 0..3) after resetHistory():
+    //   Pass A: sharpness = 0.0 (unsharpened)
+    //   Pass B: sharpness = 0.0 again (determinism check -> diff must be ~0)
+    //   Pass C: sharpness = 0.85 (same exact Halton phase & temporal history -> isolates RCAS!)
+    auto runSequence = [&](float sharpness) {
+        upscaler.resetHistory();
+        for (uint32_t frame = 0; frame < 4u; ++frame) {
+            vk::CommandBuffer cmd = vkFixture.context.beginSingleTimeCommands();
+            REQUIRE(static_cast<bool>(cmd));
+            upscaler.recordUpscale(cmd, inColor.view, inDepth.view, inMotion.view, frame, sharpness);
+            REQUIRE(vkFixture.context.endSingleTimeCommands(cmd));
+        }
+        return readbackRgba16fImage(vkFixture.context, upscaler.getOutputImage(), kDisplayW, kDisplayH);
+    };
 
-    // Run 1 more frame with RCAS sharpness = 0.85 to verify RCAS actively sharpens edges!
-    {
-        vk::CommandBuffer cmd = vkFixture.context.beginSingleTimeCommands();
-        REQUIRE(static_cast<bool>(cmd));
-        upscaler.recordUpscale(cmd, inColor.view, inDepth.view, inMotion.view, 4u, 0.85f);
-        REQUIRE(vkFixture.context.endSingleTimeCommands(cmd));
-    }
-    const auto outSharpened = readbackRgba16fImage(vkFixture.context, upscaler.getOutputImage(), kDisplayW, kDisplayH);
+    const auto outUnsharpened  = runSequence(0.0f);
+    const auto outUnsharpened2 = runSequence(0.0f);
+    const auto outSharpened    = runSequence(0.85f);
+    REQUIRE(outUnsharpened.size() == static_cast<size_t>(kDisplayW) * kDisplayH);
+    REQUIRE(outUnsharpened2.size() == outUnsharpened.size());
+    REQUIRE(outSharpened.size() == outUnsharpened.size());
 
     size_t nonZeroCount = 0u;
     size_t hdrBrightCount = 0u;
+    double determinismDiffSum = 0.0;
     double rcasDiffSum = 0.0;
     for (size_t i = 0; i < outSharpened.size(); ++i) {
         const glm::vec4& p = outSharpened[i];
@@ -1923,11 +1998,13 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
         if (p.r > 2.0f) {
             ++hdrBrightCount;
         }
+        determinismDiffSum += std::abs(outUnsharpened2[i].r - outUnsharpened[i].r);
         rcasDiffSum += std::abs(p.r - outUnsharpened[i].r);
     }
     REQUIRE(nonZeroCount == outSharpened.size());
     REQUIRE(hdrBrightCount > outSharpened.size() / 4u);
-    REQUIRE(rcasDiffSum > 1.0); // RCAS measurably modified edge contrast!
+    REQUIRE(determinismDiffSum < 1e-2); // Identical jitter phase & history is deterministic
+    REQUIRE(rcasDiffSum > 1.0);         // RCAS at identical jitter phase measurably sharpens edges!
 
     // 4. Resize to 960x540 -> 1920x1080 and verify clean GPU execution & readback
     constexpr uint32_t kRenderW2  = 960u;

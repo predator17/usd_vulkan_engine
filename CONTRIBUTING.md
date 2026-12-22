@@ -29,7 +29,7 @@ Every pull request targeting **`main`** MUST pass the full clean build and verif
 /usr/bin/cmake --build --preset gcc15-release
 
 # 2. Run all 6 Catch2 / CTest suites with Vulkan validation enabled
-#    (must be 6/6 PASS — 164/164 test cases, 0 Vulkan 1.4.370 validation errors)
+#    (must be 6/6 PASS — 169 default + 2 hidden = 171 test cases, 5,960,754 assertions, 0 Vulkan 1.4.370.0 validation errors)
 /usr/bin/ctest --preset gcc15-release --output-on-failure
 
 # 3. Validate any added or modified .usda files with Pixar usdchecker --strict (0 errors, 0 warnings)
@@ -58,11 +58,11 @@ Include your host OS, compiler version, GPU model, and Vulkan driver version in 
   - Keep creation, synchronization (`synchronization2`, per-frame fences, per-swapchain-image present semaphores, timeline semaphores for async compute), real-time viewport resize (`0×0` minimize/restore + swapchain/GI/upscaler/ImGui recreation), and reverse-order destruction explicit and leak-free with **0 Vulkan validation errors**.
   - Support both Hardware-RT (`VK_KHR_ray_query` + `VK_KHR_acceleration_structure`) and non-RT fallback (`--no-rt` / devices without RT extensions), as well as portable temp directories (`std::filesystem::temp_directory_path()`, never hardcoded `/tmp/`).
 - **No Placeholder / Theater Tests:**
-  - Never mask failures behind `if (op())` skips or `REQUIRE(true)` stubs.
-  - Add real Catch2 v3 assertions covering core/camera utilities, OpenUSD extraction, MaterialX/OpenPBR/BCn/UDIM/upscaling, Vulkan GPU scalability passes, headless radiometric checks, and human-mimicking interactive GUI scenarios (`usd_vk_gui_tests`).
+  - Never mask failures behind `if (op())` skips, silent early returns, or `REQUIRE(true)` stubs; use explicit Catch2 `SKIP` for optional external datasets and keep zero hardcoded developer paths (`USD_VK_ALAB_DIR` + `TEST_DATA_DIR/external/alab`).
+  - Add real Catch2 v3 assertions covering core/camera/animation utilities, OpenUSD extraction, MaterialX/OpenPBR/BCn/UDIM/upscaling, Vulkan GPU scalability passes, headless radiometric/temporal-stability/VMA-leak checks, and real ID-verified interactive GUI scenarios (`usd_vk_gui_tests`).
 - **Repository Hygiene:**
-  - Never commit build outputs (`build/`, `out/`, `cmake-build-*/`), compiled SPIR-V (`*.spv`), CPM caches (`.cpm-cache/`), native builds (`OpenUSD/`), `imgui.ini`, compressed archives (`*.zip`), or Tier-2 external datasets (`data/external/*`, `data/external/alab`, `data/downloads/` — all explicitly gitignored in `.gitignore`).
-  - Keep Tier-1 committed synthetic assets under `data/` pure ASCII, MIT-compatible, `usdchecker --strict` clean, and `<= 500 KiB` total.
+  - Never commit build outputs (`build/`, `out/`, `cmake-build-*/`), compiled SPIR-V (`*.spv`), CPM caches (`.cpm-cache/`), native builds (`OpenUSD/`), `imgui.ini`, compressed archives (`*.zip`, `*.tar.gz`, `*.tgz`, `*.tar.xz`), or Tier-2 external datasets (`data/external/*`, `data/external/alab`, `data/downloads/` — all explicitly gitignored in `.gitignore`).
+  - Keep Tier-1 committed synthetic assets under `data/` pure ASCII, MIT-compatible, `usdchecker --strict` clean (with `inputs:normalize = true` on `DistantLight`s and explicit `verticalAperture`), and `<= 500 KiB` total (`461.58 KiB`).
 
 ---
 

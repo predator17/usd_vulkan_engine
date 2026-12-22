@@ -7,7 +7,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
+#include <thread>
+#include <vector>
 
 using Catch::Approx;
 using namespace usd_vk;
@@ -31,12 +34,14 @@ TEST_CASE("Transform: Default construction", "[core][transform]") {
         REQUIRE(transform.getScale() == glm::vec3(1.0f));
     }
 
-    SECTION("Default local matrix is identity") {
+    SECTION("Default local matrix is exact 4x4 identity") {
         const glm::mat4 matrix = transform.getLocalMatrix();
-        REQUIRE(matrix[0][0] == Approx(1.0f));
-        REQUIRE(matrix[1][1] == Approx(1.0f));
-        REQUIRE(matrix[2][2] == Approx(1.0f));
-        REQUIRE(matrix[3][3] == Approx(1.0f));
+        for (int col = 0; col < 4; ++col) {
+            for (int row = 0; row < 4; ++row) {
+                const float expected = (col == row) ? 1.0f : 0.0f;
+                REQUIRE(matrix[col][row] == Approx(expected).margin(1e-6f));
+            }
+        }
     }
 
     SECTION("No parent by default") {
@@ -230,5 +235,60 @@ TEST_CASE("Transform: Hierarchy safety (cycles, duplicates, destructor detachmen
         REQUIRE(parent.getChildren().size() == 1);
         REQUIRE(parent.getChildren()[0] == &child2);
         REQUIRE(child1.getParent() == nullptr);
+    }
+}
+
+TEST_CASE("Transform: Non-finite input guards and thread-safe cached world matrix", "[core][transform]") {
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    const float infVal = std::numeric_limits<float>::infinity();
+
+    SECTION("NaN/Inf setters and degenerate rotations preserve valid finite state") {
+        Transform t;
+        t.setPosition(glm::vec3(1.0f, 2.0f, 3.0f));
+        t.setScale(glm::vec3(2.0f, 3.0f, 4.0f));
+        t.setRotation(glm::angleAxis(glm::radians(30.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
+
+        t.setPosition(glm::vec3(nanVal, 0.0f, 0.0f));
+        t.translate(glm::vec3(0.0f, infVal, 0.0f));
+        t.setScale(glm::vec3(1.0f, nanVal, 1.0f));
+        t.setScale(infVal);
+        t.rotate(nanVal, glm::vec3(0.0f, 1.0f, 0.0f));
+        t.rotate(glm::radians(45.0f), glm::vec3(0.0f, 0.0f, 0.0f));
+
+        REQUIRE(t.getPosition() == glm::vec3(1.0f, 2.0f, 3.0f));
+        REQUIRE(t.getScale() == glm::vec3(2.0f, 3.0f, 4.0f));
+        REQUIRE(glm::length(t.getRotation()) == Approx(1.0f).margin(1e-5f));
+
+        // Non-finite quaternion resets to identity rather than leaving NaN
+        t.setRotation(glm::quat(nanVal, 0.0f, 0.0f, 0.0f));
+        REQUIRE(t.getRotation().w == Approx(1.0f));
+        REQUIRE(t.getRotation().x == Approx(0.0f));
+        REQUIRE(t.getRotation().y == Approx(0.0f));
+        REQUIRE(t.getRotation().z == Approx(0.0f));
+    }
+
+    SECTION("Concurrent getWorldMatrix() calls are race-free and consistent") {
+        Transform parent;
+        Transform child;
+        child.setParent(&parent);
+        parent.setPosition(glm::vec3(10.0f, 0.0f, -5.0f));
+        child.setPosition(glm::vec3(2.0f, 3.0f, 4.0f));
+
+        std::vector<std::thread> workers;
+        std::vector<glm::vec3> translations(4, glm::vec3(0.0f));
+        for (size_t i = 0; i < translations.size(); ++i) {
+            workers.emplace_back([&child, &translations, i]() {
+                const glm::mat4 m = child.getWorldMatrix();
+                translations[i] = glm::vec3(m[3]);
+            });
+        }
+        for (auto& w : workers) {
+            w.join();
+        }
+        for (const auto& tr : translations) {
+            REQUIRE(tr.x == Approx(12.0f));
+            REQUIRE(tr.y == Approx(3.0f));
+            REQUIRE(tr.z == Approx(-1.0f));
+        }
     }
 }

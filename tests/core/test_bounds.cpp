@@ -4,6 +4,7 @@
 #include <glm/glm.hpp>
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 using Catch::Approx;
@@ -278,5 +279,59 @@ TEST_CASE("Bounds: Single dimension", "[core][bounds]") {
 
         REQUIRE(bounds.getCenter() == glm::vec3(0.0f, 0.0f, 0.0f));
         REQUIRE(bounds.getRadius() == Approx(10.0f));
+    }
+}
+
+TEST_CASE("Bounds: NaN/Inf sanitization and extreme FLT_MAX overflow safety", "[core][bounds]") {
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    const float infVal = std::numeric_limits<float>::infinity();
+
+    SECTION("Non-finite vertices and expand() points are ignored") {
+        Bounds bounds;
+        bounds.computeFromVertices({
+            {nanVal, 0.0f, 0.0f},
+            {1.0f, 2.0f, 3.0f},
+            {0.0f, infVal, 0.0f},
+            {5.0f, 6.0f, 7.0f},
+            {0.0f, 0.0f, -infVal},
+        });
+        REQUIRE(bounds.isValid());
+        REQUIRE(bounds.getMin() == glm::vec3(1.0f, 2.0f, 3.0f));
+        REQUIRE(bounds.getMax() == glm::vec3(5.0f, 6.0f, 7.0f));
+
+        bounds.expand(glm::vec3(nanVal, 100.0f, 0.0f));
+        bounds.expand(glm::vec3(infVal, 0.0f, 0.0f));
+        REQUIRE(bounds.getMax() == glm::vec3(5.0f, 6.0f, 7.0f));
+        REQUIRE_FALSE(bounds.contains(glm::vec3(nanVal, 3.0f, 4.0f)));
+    }
+
+    SECTION("All-non-finite vertex list leaves bounds invalid") {
+        Bounds bounds;
+        bounds.computeFromVertices({{nanVal, nanVal, nanVal}, {infVal, 0.0f, -infVal}});
+        REQUIRE_FALSE(bounds.isValid());
+        REQUIRE(bounds.getCenter() == glm::vec3(0.0f));
+        REQUIRE(bounds.getSize() == glm::vec3(0.0f));
+        REQUIRE(bounds.getRadius() == 0.0f);
+    }
+
+    SECTION("Extreme symmetric bounds near FLT_MAX do not overflow center/size/radius") {
+        const float big = std::numeric_limits<float>::max() * 0.75f;
+        Bounds bounds;
+        bounds.expand(glm::vec3(-big, -big, -big));
+        bounds.expand(glm::vec3(+big, +big, +big));
+
+        REQUIRE(bounds.isValid());
+        const glm::vec3 center = bounds.getCenter();
+        const glm::vec3 size   = bounds.getSize();
+        const float radius     = bounds.getRadius();
+        REQUIRE(std::isfinite(center.x));
+        REQUIRE(std::isfinite(center.y));
+        REQUIRE(std::isfinite(center.z));
+        REQUIRE(center.x == Approx(0.0f));
+        REQUIRE(std::isfinite(size.x));
+        REQUIRE(std::isfinite(size.y));
+        REQUIRE(std::isfinite(size.z));
+        REQUIRE(std::isfinite(radius));
+        REQUIRE(radius > 0.0f);
     }
 }

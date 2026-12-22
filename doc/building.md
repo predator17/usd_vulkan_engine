@@ -1,6 +1,6 @@
 # Building `usd_vulkan_engine`
 
-This guide documents the verified toolchain, dependency setup, all 6 cross-platform `CMakePresets.json` presets (Linux, Windows 11, macOS 15), optional Wayland WSI, GitHub Actions CI, proxy configuration, and troubleshooting procedures for building `usd_vulkan_engine` on **`main`**.
+This guide documents the verified toolchain, dependency setup, all 8 user-facing cross-platform `CMakePresets.json` presets (Linux, Windows 11, macOS 15; plus 2 hidden base presets), optional Wayland WSI, GitHub Actions CI, proxy configuration, and troubleshooting procedures for building `usd_vulkan_engine` on **`main`**.
 
 ---
 
@@ -47,7 +47,7 @@ sudo apt-get update && sudo apt-get install -y \
 
 1. **Optional Native Wayland WSI (`USD_VK_ENABLE_WAYLAND`):** By default (`USD_VK_ENABLE_WAYLAND=OFF`), Linux builds target X11/XCB only (`BUILD_WSI_WAYLAND_SUPPORT=OFF`, `GLFW_BUILD_WAYLAND=OFF`), so no Wayland headers are required. To opt in to native Linux Wayland WSI alongside X11/XCB, install `wayland-devel` / `libwayland-dev` (and `wayland-protocols` + `extra-cmake-modules` if needed) and configure with `-DUSD_VK_ENABLE_WAYLAND=ON` (automatically ignored on Windows and macOS).
 2. **Do not rely on Rocky 9's legacy `tbb-devel` (2020.3):** OpenUSD `v26.11.1` requires modern **oneTBB** (`v2023.2.0`), which `./scripts/setup_usd.sh` builds and installs locally into `OpenUSD/deps/onetbb/2023.2.0`. If legacy `/usr/include/tbb/tbb_stddef.h` happens to be installed on the host, `setup_usd.sh` automatically patches OpenUSD's `pxr/base/work/workTBB/tbb_version.h` to check `<tbb/version.h>` first so local oneTBB always wins cleanly.
-3. **Portable Vulkan SDK / `shaderc` Discovery:** `CMakeLists.txt` discovers `shaderc_shared` and `glslc` strictly from `$ENV{VULKAN_SDK}` and standard OS install prefixes (`/usr`, `/usr/local`, `/opt/vulkan`, Windows `$ENV{ProgramFiles}/VulkanSDK`, macOS `/opt/homebrew` & `~/VulkanSDK` — zero hardcoded developer paths). If no local Vulkan SDK is installed, pass `-DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON` to build `shaderc v2026.5` + `glslang 16.7.0` + `SPIRV-Tools` + `SPIRV-Headers` from source via CPM.
+3. **Portable Vulkan SDK / `shaderc` Discovery:** `CMakeLists.txt` discovers `shaderc_shared` and `glslc` from `$ENV{VULKAN_SDK}` and standard OS/multiarch install prefixes (`/usr`, `/usr/local`, `/opt/vulkan`, `lib/${CMAKE_LIBRARY_ARCHITECTURE}` on Debian/Ubuntu without restrictive `NO_DEFAULT_PATH`, Windows `$ENV{ProgramFiles}/VulkanSDK`, macOS `/opt/homebrew` & `~/VulkanSDK` — zero hardcoded developer paths). If no local Vulkan SDK is installed, pass `-DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON` to build `shaderc v2026.5` + `glslang 16.7.0` + `SPIRV-Tools` + `SPIRV-Headers` from source via CPM. Core-only builds (`-DUSD_VK_REQUIRE_USD=OFF`) skip fetching GUI, `Vulkan-Loader`, and `shaderc` dependencies.
 
 ---
 
@@ -119,16 +119,18 @@ OpenUSD/
 
 ### Step 3: Configure, Build, and Test Using `CMakePresets.json`
 
-[`CMakePresets.json`](../CMakePresets.json) (schema v6) defines **6 cross-platform C++23 + Ninja presets** across `configurePresets`, `buildPresets`, and `testPresets`:
+[`CMakePresets.json`](../CMakePresets.json) (schema v6) defines **8 user-facing cross-platform C++23 + Ninja presets** (inheriting from 2 hidden base presets `gcc15-base` and `msvc-base` = 10 `configurePresets`, 8 `buildPresets`, and 8 `testPresets`):
 
 | Preset | Host OS | Compiler / Generator | Build Type | Binary Directory | Key Settings |
 | --- | --- | --- | --- | --- | --- |
 | **`gcc15-release`** | Linux (Rocky 9.9) | GCC 15.2.1 (`gcc-toolset-15`) + Ninja | `Release` | `build/gcc15-release` | C++23, Tests ON, Validation ON |
 | **`gcc15-debug`** | Linux (Rocky 9.9) | GCC 15.2.1 (`gcc-toolset-15`) + Ninja | `Debug` | `build/gcc15-debug` | C++23, Tests ON, Validation ON |
 | **`linux-gcc-release`** | Linux (Ubuntu / CI) | System `gcc`/`g++` + Ninja | `Release` | `build/linux-gcc-release` | C++23, Tests ON, Validation ON, `USD_VK_ENABLE_WAYLAND=OFF` |
+| **`linux-gcc-debug`** | Linux (Ubuntu / Generic) | System `gcc`/`g++` + Ninja | `Debug` | `build/linux-gcc-debug` | C++23, Tests ON, Validation ON, `USD_VK_ENABLE_WAYLAND=OFF` |
 | **`msvc-release`** | Windows 11 (`x64`) | MSVC 2022+ (`cl`) + Ninja | `Release` | `build/msvc-release` | C++23, `/utf-8 /permissive- /Zc:__cplusplus /W4`, Win32 WSI |
 | **`msvc-debug`** | Windows 11 (`x64`) | MSVC 2022+ (`cl`) + Ninja | `Debug` | `build/msvc-debug` | C++23, Validation ON, Win32 WSI |
 | **`macos-release`** | macOS 15 (`Darwin`) | AppleClang + Ninja | `Release` | `build/macos-release` | C++23, MoltenVK (`VK_KHR_portability_enumeration`, non-RT fallback) |
+| **`macos-debug`** | macOS 15 (`Darwin`) | AppleClang + Ninja | `Debug` | `build/macos-debug` | C++23, Validation ON, MoltenVK (`VK_KHR_portability_enumeration`, non-RT fallback) |
 
 Configure, build, and run all 6 test suites from the repository root:
 
@@ -149,7 +151,7 @@ ctest --preset linux-gcc-release --output-on-failure
 /usr/bin/ctest --preset gcc15-debug --output-on-failure
 ```
 
-Because `cmake/UsdConfig.cmake` and `CMakeLists.txt` populate `CMAKE_BUILD_RPATH` cleanly (no leading colon) with the OpenUSD, oneTBB, MaterialX, and `shaderc` library directories, **no `LD_LIBRARY_PATH` override is required** to run binaries or tests from the build tree:
+Because `CMakeLists.txt` and `cmake/UsdConfig.cmake` populate `CMAKE_BUILD_RPATH` in strict precedence order — **CPM `Vulkan-Loader` (`$<TARGET_FILE_DIR:vulkan>`) → local `OpenUSD` / `oneTBB` / `MaterialX` → non-system `$VULKAN_SDK` `VulkanLoader/lib` & `shaderc` lib dir** (never injecting `/usr/lib64` or system multiarch directories, and with no leading colon) — **no `LD_LIBRARY_PATH` override is required** to run binaries or tests from the build tree (and Windows builds automatically copy `TARGET_RUNTIME_DLLS` next to the executable):
 
 ```bash
 ./build/gcc15-release/src/app/usd_vulkan_engine
@@ -206,7 +208,7 @@ At runtime, shaders are also compiled in-process via `shaderc::Compiler` (`src/r
 
 This offline asset-prep pipeline is **strictly optional** and is NOT required to configure, build, or run `usd_vulkan_engine` or its 6 CTest suites. It is used only when preparing a local external copy of the ASWF DPEL ALab dataset (`alab_techvars/` or `alab_full/`) for 10 GB real-time GPU rendering:
 
-- **Zero-dependency C++20 DDS DX10 block compressor ([`scripts/bc_encode.cpp`](../scripts/bc_encode.cpp)):** Compiled automatically once into a cached shared library (via GCC 15.2.1 / `g++ -std=c++20 -O3 -shared -fPIC`) and loaded through `ctypes` by `scripts/tailor_alab.py`. Encodes `BC7_UNORM_SRGB`, `BC7_UNORM` (with normal UV-gutter repair and unit-renormalized mipchains), `BC4_UNORM`, and `BC6H_UF16`.
+- **Zero-dependency C++20 DDS DX10 block compressor ([`scripts/bc_encode.cpp`](../scripts/bc_encode.cpp)):** Compiled automatically once into `/tmp/usd_vk_bc_encode_<hash>.so` (via GCC 15.2.1 / `g++ -O3 -march=native -std=c++20 -Wall -Wextra -shared -fPIC`) and loaded through `ctypes` by `scripts/tailor_alab.py`. Encodes `BC7_UNORM_SRGB`, `BC7_UNORM` (with normal UV-gutter repair and unit-renormalized mipchains), `BC4_UNORM`, and `BC6H_UF16`.
 - **Python runtime ([`scripts/tailor_alab.py`](../scripts/tailor_alab.py)):** Requires Python 3 with OpenUSD (`pxr`), `OpenImageIO`, and `numpy` (automatically re-executes under Houdini's `hython` if available, e.g., `/opt/hfs22.0.508/bin/hython` with OpenUSD `26.05` + `OpenImageIO 2.5.18` + `numpy 2.3.2`).
 - See [`doc/USD_TEST_DATASETS.md`](USD_TEST_DATASETS.md#6-production-stress-test-aswf-alab-v230--v220-non-3dgs--rtx-3080-tailoring-pipeline) for full CLI flags and verified outputs.
 
@@ -244,7 +246,7 @@ CI runs automatically on every `push` and `pull_request` targeting **`main`** (a
 1. **`linux-build-and-test` (`ubuntu-24.04`):** Installs GCC/Ninja/X11/Mesa `llvmpipe`/`xvfb`, LunarG Vulkan SDK, cached CPM + OpenUSD/MaterialX/oneTBB stack, configures `linux-gcc-release`, verifies all compiled SPIR-V shaders, runs `usd_vk_core_tests` + `usd_vk_usd_tests`, and runs `xvfb-run` Mesa `llvmpipe` `usd_vk_render_tests`, `usd_vk_gui_tests "[cli]"`, and headless `--no-rt` smoke tests on Scenes 01 & 06.
 2. **`windows-msvc-build` (`windows-latest`):** Activates MSVC 2022 x64 Developer Environment + Ninja + LunarG Vulkan SDK, configures `msvc-release` (`-DUSD_VK_REQUIRE_USD=OFF`), builds with `/W4` (0 warnings), and runs `usd_vk_core_tests` (including `Camera` Maya tests).
 3. **`macos-appleclang-build` (`macos-15`):** Installs Ninja + LunarG Vulkan SDK (with MoltenVK), configures `macos-release` (`-DUSD_VK_REQUIRE_USD=OFF`), builds with AppleClang + `-Wall -Wextra`, and runs `usd_vk_core_tests`.
-4. **`docs-and-assets-lint` (`ubuntu-24.04`):** Validates `CMakePresets.json` (all 6 presets across configure/build/test), checks 100% of relative Markdown links across `README.md`, `CONTRIBUTING.md`, `THIRD_PARTY_LICENSES.md`, `data/external/README.md`, and `doc/**/*.md`, runs `bash -n scripts/*.sh`, and verifies all 10 Tier-1 `.usda` + 1 `.mtlx` files exist with valid `#usda 1.0` headers under the `500 KiB` budget (`461.0 KiB`).
+4. **`docs-and-assets-lint` (`ubuntu-24.04`):** Validates `CMakePresets.json` across configure/build/test, checks 100% of relative Markdown links across `README.md`, `CONTRIBUTING.md`, `THIRD_PARTY_LICENSES.md`, `data/external/README.md`, and `doc/**/*.md`, runs `bash -n scripts/*.sh`, and verifies all 10 Tier-1 `.usda` + 1 `.mtlx` files exist with valid `#usda 1.0` headers under the `500 KiB` budget (`461.58 KiB`).
 
 ### Windows 11 (MSVC 2022+ / Ninja)
 
@@ -291,6 +293,7 @@ ctest --preset macos-release -R "^usd_vk_core_tests$" --output-on-failure
 | OpenUSD build fails with `tbb_stddef.h` / TBB 2020 API errors | Host has legacy `tbb-devel-2020.3` in `/usr/include/tbb/` | Run `./scripts/setup_usd.sh --clean`; the script patches `workTBB/tbb_version.h` to prefer local oneTBB `<tbb/version.h>`. |
 | `find_package(pxr)` fails looking for `TBB` | Missing `ONETBB_ROOT` or `CMAKE_PREFIX_PATH` | `cmake/UsdConfig.cmake` prepends `OpenUSD/deps/onetbb/2023.2.0` automatically; verify `OpenUSD/deps/onetbb/2023.2.0/lib/cmake/TBB/TBBConfig.cmake` exists. |
 | `shaderc_shared` not found | `$VULKAN_SDK` is not set | Set `export VULKAN_SDK=/path/to/vulkan/sdk/x86_64`, or configure with `-DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON`. |
+| Shell `$VULKAN_SDK` points to older SDK (e.g., `1.3.290.0` vs `1.4.370.0`) | Default shell profile activates an older Vulkan SDK than the configured build cache | Export `VULKAN_SDK=/path/to/vulkan/1.4.370.0/x86_64` (and prepend `$VULKAN_SDK/bin` to `PATH` / `$VULKAN_SDK/share/vulkan/explicit_layer.d` to `VK_ADD_LAYER_PATH`) before reconfiguring or running validation suites. |
 | `VK_LAYER_KHRONOS_validation` not available | Validation layer package/SDK not installed | Install `vulkan-validation-layers` or source Vulkan SDK `setup-env.sh`, or run with `--no-validation`. |
 | Running tests in a headless SSH / CI session | No active X11 display or hidden window desired | Use `--headless --frames N` for the app; ensure `$DISPLAY` (or `xvfb-run`) is available for GLFW surface creation in render/GUI tests. |
 | OpenUSD `usdchecker` check on modified `.usda` | Verifying USD schema compliance | Run `./OpenUSD/install/26.11.1/bin/usdchecker --strict data/scenes/<file>.usda`. |

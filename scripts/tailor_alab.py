@@ -46,6 +46,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -135,9 +136,26 @@ def compile_and_load_bc_encoder() -> ctypes.CDLL:
 # Hero-Aware Resolution Tiering & VRAM Math
 # ============================================================================
 
+# Foreground renderCam story props promoted to crisp 1024px-2048px BC7
+# (checked BEFORE CLUTTER_PREFIXES so hero toy boxes / surgery board are never demoted)
+HERO_FOREGROUND_PREFIXES = (
+    "decor_foam_hand",
+    "decor_helmet_head01",
+    "toy_box02",
+    "toy_box03",
+    "toy_curly_surgery",
+    "electronics_oscilloscope01",
+    "furniture_workbench01",
+    "furniture_blackboard01",
+    "furniture_chalkboard01",
+)
+
 HERO_PROP_EXACT_PREFIXES = (
     "structure_",
     "furniture_",
+    "chemistry_beaker01",
+    "chemistry_beaker02",
+    "chemistry_beaker03",
     "decor_choko_experiment",
     "decor_pitch_experiment",
     "electronics_oscilloscope",
@@ -178,6 +196,8 @@ def classify_entity_class(entity_name: str) -> str:
     low = entity_name.lower()
     if low.startswith(("stoat", "hinge", "lab_remi")):
         return "character"
+    if low.startswith(HERO_FOREGROUND_PREFIXES):
+        return "hero_foreground"
     if low.startswith(CLUTTER_PREFIXES):
         return "clutter"
     if low.startswith(HERO_PROP_EXACT_PREFIXES):
@@ -187,10 +207,14 @@ def classify_entity_class(entity_name: str) -> str:
 
 # Target resolution table: (tier_preset, entity_class) -> {slot: target_dim}
 RESOLUTION_POLICY: Dict[Tuple[str, str], Dict[str, int]] = {
-    # realtime preset: <= 1.9 GiB active GPU VRAM (crisp 1K characters + 1K architecture/hero props)
+    # realtime preset: <= 2.0 GiB active GPU VRAM (crisp 1K characters + 1K foreground/hero props)
     ("realtime", "character"): {
         "surfaceColor": 1024, "ntu": 1024,
         "roughness": 1024, "metallic": 1024, "opacity": 1024, "ao": 512, "ior": 128,
+    },
+    ("realtime", "hero_foreground"): {
+        "surfaceColor": 1024, "ntu": 1024,
+        "roughness": 512, "metallic": 512, "opacity": 1024, "ao": 512, "ior": 128,
     },
     ("realtime", "hero_set"): {
         "surfaceColor": 1024, "ntu": 1024,
@@ -204,10 +228,14 @@ RESOLUTION_POLICY: Dict[Tuple[str, str], Dict[str, int]] = {
         "surfaceColor": 256, "ntu": 256,
         "roughness": 256, "metallic": 256, "opacity": 512, "ao": 256, "ior": 128,
     },
-    # hero preset: <= 2.40 GiB active GPU VRAM (2K BC7 hero characters sourced from 4K Texture Pack!)
+    # hero preset: <= 2.75 GiB active GPU VRAM (2K BC7 hero characters & foreground renderCam story props!)
     ("hero", "character"): {
         "surfaceColor": 2048, "ntu": 2048,
         "roughness": 512, "metallic": 512, "opacity": 1024, "ao": 512, "ior": 128,
+    },
+    ("hero", "hero_foreground"): {
+        "surfaceColor": 2048, "ntu": 1024,
+        "roughness": 512, "metallic": 512, "opacity": 512, "ao": 512, "ior": 128,
     },
     ("hero", "hero_set"): {
         "surfaceColor": 1024, "ntu": 1024,
@@ -221,6 +249,13 @@ RESOLUTION_POLICY: Dict[Tuple[str, str], Dict[str, int]] = {
         "surfaceColor": 256, "ntu": 256,
         "roughness": 256, "metallic": 256, "opacity": 512, "ao": 256, "ior": 128,
     },
+}
+
+DXGI_FORMAT_BY_NAME: Dict[str, int] = {
+    "BC4_UNORM": 80,
+    "BC6H_UF16": 95,
+    "BC7_UNORM": 98,
+    "BC7_UNORM_SRGB": 99,
 }
 
 ACTIVE_GPU_SLOTS = {"surfaceColor", "ntu", "roughness", "metallic", "opacity", "emissive", "DomeLight"}
@@ -240,6 +275,15 @@ def classify_texture_slot(filename: str) -> Optional[str]:
     return None
 
 
+def compute_mip_count(width: int, height: int) -> int:
+    m = max(1, width, height)
+    levels = 1
+    while m > 1:
+        m >>= 1
+        levels += 1
+    return levels
+
+
 def compute_compressed_vram_bytes(width: int, height: int, block_bytes: int) -> int:
     """Exact mipmapped Vulkan block-compressed VRAM bytes (matches TextureManager)."""
     total = 0
@@ -253,6 +297,63 @@ def compute_compressed_vram_bytes(width: int, height: int, block_bytes: int) -> 
         w = max(1, w >> 1)
         h = max(1, h >> 1)
     return total
+
+
+def validate_dds_file(
+    path: Path,
+    expected_dxgi: Optional[int] = None,
+    expected_block_bytes: Optional[int] = None,
+    max_w: Optional[int] = None,
+    max_h: Optional[int] = None,
+) -> Optional[Tuple[int, int, int]]:
+    """
+    Validate a DDS DX10 file's 148-byte header AND exact mipchain payload byte size.
+    Rejects truncated, corrupted, or mismatched-format cached files.
+    Returns (width, height, dxgi_format) on success, else None.
+    """
+    if not path.is_file():
+        return None
+    try:
+        file_size = path.stat().st_size
+        if file_size < 148:
+            return None
+        with path.open("rb") as f:
+            hdr = f.read(148)
+        if len(hdr) != 148:
+            return None
+        magic, dw_size = struct.unpack_from("<II", hdr, 0)
+        if magic != 0x20534444 or dw_size != 124:
+            return None
+        height, width = struct.unpack_from("<II", hdr, 12)
+        mip_levels = struct.unpack_from("<I", hdr, 28)[0]
+        pf_size, pf_flags, pf_fourcc = struct.unpack_from("<III", hdr, 76)
+        if pf_size != 32 or (pf_flags & 0x4) == 0 or pf_fourcc != 0x30315844:
+            return None
+        dxgi_fmt, res_dim, _misc, array_size = struct.unpack_from("<IIII", hdr, 128)
+        if width == 0 or height == 0 or res_dim != 3 or array_size != 1:
+            return None
+        if expected_dxgi is not None and dxgi_fmt != expected_dxgi:
+            return None
+        if max_w is not None and width > max_w:
+            return None
+        if max_h is not None and height > max_h:
+            return None
+        if mip_levels != compute_mip_count(width, height):
+            return None
+        blk = expected_block_bytes
+        if blk is None:
+            if dxgi_fmt == 80:
+                blk = 8
+            elif dxgi_fmt in (95, 98, 99):
+                blk = 16
+            else:
+                return None
+        expected_size = 148 + compute_compressed_vram_bytes(width, height, blk)
+        if file_size != expected_size:
+            return None
+        return (width, height, dxgi_fmt)
+    except OSError:
+        return None
 
 
 def is_excluded_splat_path(rel_path: str) -> bool:
@@ -360,10 +461,21 @@ def read_exr_smart_mip(exr_path: Path, target_w: int, target_h: int) -> Tuple[np
         inp.close()
 
 
-def write_clean_ior_exr(dst_path: Path, scalar: np.ndarray, dst_w: int, dst_h: int) -> None:
-    """Write a compact 128x128 scanline FP16 single-channel IOR EXR clamped >= 1.0."""
-    # Area-downsample via simple reshape or block average when power-of-two, else OIIO resize
-    clean = np.where(np.isfinite(scalar), scalar, 1.45).astype(np.float32)
+def write_clean_ior_exr(dst_path: Path, scalar: np.ndarray, dst_w: int, dst_h: int) -> float:
+    """
+    Write a compact 128x128 scanline FP16 single-channel IOR EXR with ZERO NaN/Inf
+    and UV gutter padding cleanly filled with the tile's representative surface IOR
+    (dielectric fallback 1.5), returning the representative IOR scalar.
+    """
+    valid_mask = np.isfinite(scalar) & (scalar > 1.001) & (scalar <= 8.0)
+    if np.any(valid_mask):
+        rep_ior = float(np.clip(np.median(scalar[valid_mask]), 1.01, 8.0))
+    else:
+        rep_ior = 1.5
+
+    # Replace UV gutter zeros / non-finite padding with representative surface IOR
+    # BEFORE downsampling so seams/gutters never bleed 0.0 or 1.0 into UV islands.
+    clean = np.where(valid_mask, scalar, rep_ior).astype(np.float32)
     clean = np.clip(clean, 1.0, 8.0)
 
     src_h, src_w = clean.shape[:2]
@@ -373,14 +485,21 @@ def write_clean_ior_exr(dst_path: Path, scalar: np.ndarray, dst_w: int, dst_h: i
             clean = clean.reshape(dst_h, fy, dst_w, fx).mean(axis=(1, 3)).astype(np.float32)
         else:
             buf_in = oiio.ImageBuf(oiio.ImageSpec(src_w, src_h, 1, oiio.FLOAT))
-            buf_in.set_pixels(oiio.ROI(0, src_w, 0, src_h, 0, 1, 0, 1), clean)
+            buf_in.set_pixels(
+                oiio.ROI(0, src_w, 0, src_h, 0, 1, 0, 1),
+                np.ascontiguousarray(clean[:, :, np.newaxis], dtype=np.float32),
+            )
             buf_out = oiio.ImageBufAlgo.resize(buf_in, roi=oiio.ROI(0, dst_w, 0, dst_h, 0, 1, 0, 1))
             clean = buf_out.get_pixels(oiio.FLOAT)[:, :, 0].astype(np.float32)
+
+    clean = np.where(np.isfinite(clean), np.clip(clean, 1.0, 8.0), rep_ior).astype(np.float32)
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     if dst_path.exists() or dst_path.is_symlink():
         dst_path.unlink()
 
+    # OIIO Python ImageOutput.write_image requires a 3D (H, W, C) float32 buffer;
+    # OIIO converts float32 -> HALF cleanly (passing 2D or float16 writes corrupt NaN/Inf).
     spec = oiio.ImageSpec(dst_w, dst_h, 1, oiio.HALF)
     spec.channelnames = ("R",)
     spec.attribute("compression", "zips")
@@ -390,9 +509,11 @@ def write_clean_ior_exr(dst_path: Path, scalar: np.ndarray, dst_w: int, dst_h: i
     try:
         if not out.open(str(dst_path), spec):
             raise RuntimeError(f"OIIO open failed for {dst_path}: {out.geterror()}")
-        out.write_image(clean.astype(np.float16))
+        if not out.write_image(np.ascontiguousarray(clean[:, :, np.newaxis], dtype=np.float32)):
+            raise RuntimeError(f"OIIO write_image failed for {dst_path}: {out.geterror()}")
     finally:
         out.close()
+    return rep_ior
 
 
 # ============================================================================
@@ -424,6 +545,20 @@ class TextureJob:
         self.block_bytes = block_bytes
 
 
+def _slot_output_spec(slot: str, rel_src: str) -> Tuple[str, str, int]:
+    """Return (rel_dst, fmt_name, block_bytes) for a semantic ALab texture slot."""
+    if slot == "ior":
+        return rel_src, "R16F_EXR", 0
+    if slot in ("surfaceColor", "emissive"):
+        return rel_src[:-4] + ".dds", "BC7_UNORM_SRGB", 16
+    if slot == "ntu":
+        return rel_src[:-4] + ".dds", "BC7_UNORM", 16
+    if slot == "DomeLight":
+        return rel_src[:-4] + ".dds", "BC6H_UF16", 16
+    # roughness, metallic, opacity, ao -> BC4_UNORM
+    return rel_src[:-4] + ".dds", "BC4_UNORM", 8
+
+
 def discover_texture_jobs(src_alab: Path, dst_alab: Path, tier: str) -> Tuple[List[TextureJob], Set[str]]:
     """
     Scan source ALab EXR textures and construct tailoring jobs.
@@ -448,29 +583,14 @@ def discover_texture_jobs(src_alab: Path, dst_alab: Path, tier: str) -> Tuple[Li
                 entity = parts[3] if len(parts) >= 4 else "unknown"
                 eclass = classify_entity_class(entity)
                 target_dim = RESOLUTION_POLICY[(tier, eclass)].get(slot, 512)
+                # Keep structure_roof opacity & workbench roughness at 1024px in hero tier
+                if tier == "hero" and entity.lower().startswith("structure_roof") and slot == "opacity":
+                    target_dim = 1024
+                elif tier == "hero" and entity.lower().startswith("furniture_workbench01") and slot == "roughness":
+                    target_dim = 1024
 
                 replaced_exrs.add(rel_src)
-                if slot == "ior":
-                    rel_dst = rel_src  # stays .exr (compact 128px FP16)
-                    fmt_name = "R16F_EXR"
-                    block_bytes = 0
-                elif slot == "surfaceColor":
-                    rel_dst = rel_src[:-4] + ".dds"
-                    fmt_name = "BC7_UNORM_SRGB"
-                    block_bytes = 16
-                elif slot == "ntu":
-                    rel_dst = rel_src[:-4] + ".dds"
-                    fmt_name = "BC7_UNORM"
-                    block_bytes = 16
-                elif slot == "emissive":
-                    rel_dst = rel_src[:-4] + ".dds"
-                    fmt_name = "BC7_UNORM_SRGB"
-                    block_bytes = 16
-                else:
-                    # roughness, metallic, opacity, ao -> BC4_UNORM
-                    rel_dst = rel_src[:-4] + ".dds"
-                    fmt_name = "BC4_UNORM"
-                    block_bytes = 8
+                rel_dst, fmt_name, block_bytes = _slot_output_spec(slot, rel_src)
 
                 jobs.append(TextureJob(
                     src_path=src_fp,
@@ -526,8 +646,8 @@ def discover_texture_jobs(src_alab: Path, dst_alab: Path, tier: str) -> Tuple[Li
                 src_fp = Path(dirpath) / fname
                 rel_src = src_fp.relative_to(src_alab).as_posix()
                 replaced_exrs.add(rel_src)
-                target_dim = 2048 if tier == "hero" else 1024
-                rel_dst = rel_src[:-4] + ".dds"
+                target_dim = RESOLUTION_POLICY[(tier, "character")].get(slot, 1024)
+                rel_dst, fmt_name, block_bytes = _slot_output_spec(slot, rel_src)
                 jobs.append(TextureJob(
                     src_path=src_fp,
                     dst_path=dst_alab / rel_dst,
@@ -535,11 +655,11 @@ def discover_texture_jobs(src_alab: Path, dst_alab: Path, tier: str) -> Tuple[Li
                     rel_dst=rel_dst,
                     entity="baked_procedurals_char",
                     entity_class="character",
-                    slot="surfaceColor",
+                    slot=slot,
                     target_w=target_dim,
                     target_h=target_dim,
-                    fmt_name="BC7_UNORM_SRGB",
-                    block_bytes=16,
+                    fmt_name=fmt_name,
+                    block_bytes=block_bytes,
                 ))
 
     return jobs, replaced_exrs
@@ -547,20 +667,49 @@ def discover_texture_jobs(src_alab: Path, dst_alab: Path, tier: str) -> Tuple[Li
 
 def process_single_texture(job: TextureJob, bc_lib: ctypes.CDLL, skip_existing: bool = False) -> Dict[str, Any]:
     """Read EXR, convert color space & clamp ringing, compress to DDS DX10 (or compact IOR EXR)."""
-    if skip_existing and job.dst_path.is_file() and job.dst_path.stat().st_size > 148:
-        inp = oiio.ImageInput.open(str(job.dst_path))
-        if inp:
-            spec = inp.spec()
-            dst_w, dst_h = spec.width, spec.height
-            inp.close()
-            out_bytes = job.dst_path.stat().st_size
-            vram_bytes = 0 if job.slot == "ior" else compute_compressed_vram_bytes(dst_w, dst_h, job.block_bytes)
-            return {
-                "rel_dst": job.rel_dst, "slot": job.slot, "entity_class": job.entity_class,
-                "fmt": job.fmt_name, "orig_w": dst_w, "orig_h": dst_h, "dst_w": dst_w, "dst_h": dst_h,
-                "disk_bytes": out_bytes, "vram_bytes": vram_bytes,
-                "active_gpu": job.slot in ACTIVE_GPU_SLOTS,
-            }
+    if skip_existing and job.dst_path.is_file():
+        if job.slot == "ior":
+            inp = oiio.ImageInput.open(str(job.dst_path))
+            if inp:
+                spec = inp.spec()
+                arr_cached = inp.read_image("float")
+                inp.close()
+                if (
+                    arr_cached is not None
+                    and spec.width == job.target_w
+                    and spec.height == job.target_h
+                    and np.all(np.isfinite(arr_cached))
+                    and float(arr_cached.min()) >= 1.0
+                ):
+                    rep_ior = float(np.median(arr_cached))
+                    return {
+                        "rel_dst": job.rel_dst, "entity": job.entity, "slot": job.slot,
+                        "entity_class": job.entity_class, "fmt": job.fmt_name,
+                        "orig_w": spec.width, "orig_h": spec.height,
+                        "dst_w": spec.width, "dst_h": spec.height,
+                        "disk_bytes": job.dst_path.stat().st_size, "vram_bytes": 0,
+                        "active_gpu": False, "rep_ior": round(rep_ior, 4),
+                    }
+        else:
+            expected_dxgi = DXGI_FORMAT_BY_NAME.get(job.fmt_name)
+            valid_dds = validate_dds_file(
+                job.dst_path,
+                expected_dxgi=expected_dxgi,
+                expected_block_bytes=job.block_bytes,
+                max_w=job.target_w,
+                max_h=job.target_h,
+            )
+            if valid_dds is not None:
+                dst_w, dst_h, _ = valid_dds
+                out_bytes = job.dst_path.stat().st_size
+                vram_bytes = compute_compressed_vram_bytes(dst_w, dst_h, job.block_bytes)
+                return {
+                    "rel_dst": job.rel_dst, "entity": job.entity, "slot": job.slot,
+                    "entity_class": job.entity_class, "fmt": job.fmt_name,
+                    "orig_w": dst_w, "orig_h": dst_h, "dst_w": dst_w, "dst_h": dst_h,
+                    "disk_bytes": out_bytes, "vram_bytes": vram_bytes,
+                    "active_gpu": job.slot in ACTIVE_GPU_SLOTS,
+                }
     arr, ch_names, orig_w, orig_h = read_exr_smart_mip(job.src_path, job.target_w, job.target_h)
 
     # Never upscale above original source resolution!
@@ -577,12 +726,14 @@ def process_single_texture(job: TextureJob, bc_lib: ctypes.CDLL, skip_existing: 
 
     if job.slot == "ior":
         scalar = extract_channels_for_slot(arr, ch_names, want_rgb=False)
-        write_clean_ior_exr(job.dst_path, scalar, dst_w, dst_h)
+        rep_ior = write_clean_ior_exr(job.dst_path, scalar, dst_w, dst_h)
         out_bytes = job.dst_path.stat().st_size
         return {
-            "rel_dst": job.rel_dst, "slot": job.slot, "entity_class": job.entity_class,
-            "fmt": job.fmt_name, "orig_w": orig_w, "orig_h": orig_h, "dst_w": dst_w, "dst_h": dst_h,
+            "rel_dst": job.rel_dst, "entity": job.entity, "slot": job.slot,
+            "entity_class": job.entity_class, "fmt": job.fmt_name,
+            "orig_w": orig_w, "orig_h": orig_h, "dst_w": dst_w, "dst_h": dst_h,
             "disk_bytes": out_bytes, "vram_bytes": 0, "active_gpu": False,
+            "rep_ior": round(rep_ior, 4),
         }
 
     out_cstr = str(job.dst_path).encode("utf-8")
@@ -634,8 +785,9 @@ def process_single_texture(job: TextureJob, bc_lib: ctypes.CDLL, skip_existing: 
     out_bytes = job.dst_path.stat().st_size
     vram_bytes = compute_compressed_vram_bytes(dst_w, dst_h, job.block_bytes)
     return {
-        "rel_dst": job.rel_dst, "slot": job.slot, "entity_class": job.entity_class,
-        "fmt": job.fmt_name, "orig_w": orig_w, "orig_h": orig_h, "dst_w": dst_w, "dst_h": dst_h,
+        "rel_dst": job.rel_dst, "entity": job.entity, "slot": job.slot,
+        "entity_class": job.entity_class, "fmt": job.fmt_name,
+        "orig_w": orig_w, "orig_h": orig_h, "dst_w": dst_w, "dst_h": dst_h,
         "disk_bytes": out_bytes, "vram_bytes": vram_bytes,
         "active_gpu": job.slot in ACTIVE_GPU_SLOTS,
     }
@@ -732,7 +884,14 @@ def rewrite_usd_texture_layers(
     if light_placement.is_file():
         layer_files.append(light_placement)
 
-    stats = {"layers_rewritten": 0, "layers_unchanged": 0, "paths_rewritten": 0, "udim_paths_rewritten": 0}
+    stats = {
+        "layers_rewritten": 0,
+        "layers_unchanged": 0,
+        "paths_rewritten": 0,
+        "udim_paths_rewritten": 0,
+        "variant_paths_rewritten": 0,
+        "timesample_paths_rewritten": 0,
+    }
 
     def has_matching_tailored_dds(abs_dir_rel: str, raw_asset_path: str) -> bool:
         norm = os.path.normpath(os.path.join(abs_dir_rel, raw_asset_path)).replace("\\", "/")
@@ -740,9 +899,6 @@ def rewrite_usd_texture_layers(
             return False
         cand_dds = norm[:-4] + ".dds"
         if "<udim>" in cand_dds.lower():
-            # Check if at least one tile exists in tailored_rel_set
-            pat = re.compile("^" + re.escape(cand_dds).replace(re.escape("<UDIM>"), r"\d{4}").replace(re.escape("<udim>"), r"\d{4}") + "$", re.IGNORECASE)
-            # Fast prefix check on directory
             parent_dir = dst_alab / os.path.dirname(cand_dds)
             if not parent_dir.is_dir():
                 return False
@@ -753,41 +909,80 @@ def rewrite_usd_texture_layers(
             return any(fname_pat.match(f) for f in os.listdir(parent_dir))
         return cand_dds in tailored_rel_set
 
-    def walk_prim_specs(prim_spec: Sdf.PrimSpec, layer_rel_dir: str, modified: List[bool]) -> None:
+    def rewrite_asset_path_value(val: Any, layer_rel_dir: str) -> Optional[Tuple[Sdf.AssetPath, str]]:
+        if not isinstance(val, Sdf.AssetPath) or not val.path:
+            return None
+        raw_path = val.path
+        if not raw_path.lower().endswith(".exr"):
+            return None
+        # Keep IOR as clean compact EXR
+        slot = classify_texture_slot(os.path.basename(raw_path))
+        if slot == "ior":
+            return None
+        if not has_matching_tailored_dds(layer_rel_dir, raw_path):
+            return None
+        return Sdf.AssetPath(raw_path[:-4] + ".dds"), (slot or "surfaceColor")
+
+    def walk_prim_specs(
+        layer: Sdf.Layer,
+        prim_spec: Sdf.PrimSpec,
+        layer_rel_dir: str,
+        modified: List[bool],
+        in_variant: bool = False,
+    ) -> None:
         # Check inputs:file (UsdUVTexture) and inputs:texture:file (DomeLight)
         for attr_name in ("inputs:file", "inputs:texture:file"):
             attr_spec = prim_spec.attributes.get(attr_name)
-            if attr_spec is None or not attr_spec.HasDefaultValue():
-                continue
-            val = attr_spec.default
-            if not isinstance(val, Sdf.AssetPath) or not val.path:
-                continue
-            raw_path = val.path
-            if not raw_path.lower().endswith(".exr"):
-                continue
-            # Keep IOR as clean compact EXR
-            slot = classify_texture_slot(os.path.basename(raw_path))
-            if slot == "ior":
+            if attr_spec is None:
                 continue
 
-            if has_matching_tailored_dds(layer_rel_dir, raw_path):
-                new_path = raw_path[:-4] + ".dds"
-                attr_spec.default = Sdf.AssetPath(new_path)
-                modified[0] = True
-                stats["paths_rewritten"] += 1
-                if "<udim>" in new_path.lower():
-                    stats["udim_paths_rewritten"] += 1
+            rewritten_slot: Optional[str] = None
 
-                # Author explicit inputs:sourceColorSpace on UsdUVTexture shaders
-                if attr_name == "inputs:file":
-                    cs_token = "sRGB" if slot in ("surfaceColor", "emissive") else "raw"
-                    cs_spec = prim_spec.attributes.get("inputs:sourceColorSpace")
-                    if cs_spec is None:
-                        cs_spec = Sdf.AttributeSpec(prim_spec, "inputs:sourceColorSpace", Sdf.ValueTypeNames.Token)
-                    cs_spec.default = cs_token
+            # 1. Default value
+            if attr_spec.HasDefaultValue():
+                res = rewrite_asset_path_value(attr_spec.default, layer_rel_dir)
+                if res is not None:
+                    new_ap, slot = res
+                    attr_spec.default = new_ap
+                    modified[0] = True
+                    rewritten_slot = slot
+                    stats["paths_rewritten"] += 1
+                    if in_variant:
+                        stats["variant_paths_rewritten"] += 1
+                    if "<udim>" in new_ap.path.lower():
+                        stats["udim_paths_rewritten"] += 1
+
+            # 2. Time-sampled asset paths (animated texture sequences)
+            for t in list(layer.ListTimeSamplesForPath(attr_spec.path)):
+                ts_val = layer.QueryTimeSample(attr_spec.path, t)
+                res = rewrite_asset_path_value(ts_val, layer_rel_dir)
+                if res is not None:
+                    new_ap, slot = res
+                    layer.SetTimeSample(attr_spec.path, t, new_ap)
+                    modified[0] = True
+                    rewritten_slot = slot
+                    stats["paths_rewritten"] += 1
+                    stats["timesample_paths_rewritten"] += 1
+                    if in_variant:
+                        stats["variant_paths_rewritten"] += 1
+                    if "<udim>" in new_ap.path.lower():
+                        stats["udim_paths_rewritten"] += 1
+
+            # Author explicit inputs:sourceColorSpace on UsdUVTexture shaders
+            if rewritten_slot is not None and attr_name == "inputs:file":
+                cs_token = "sRGB" if rewritten_slot in ("surfaceColor", "emissive") else "raw"
+                cs_spec = prim_spec.attributes.get("inputs:sourceColorSpace")
+                if cs_spec is None:
+                    cs_spec = Sdf.AttributeSpec(prim_spec, "inputs:sourceColorSpace", Sdf.ValueTypeNames.Token)
+                cs_spec.default = cs_token
+
+        # Recurse into variantSets so variant switches also resolve tailored DDS cleanly!
+        for vs in prim_spec.variantSets.values():
+            for variant in vs.variants.values():
+                walk_prim_specs(layer, variant.primSpec, layer_rel_dir, modified, in_variant=True)
 
         for child in prim_spec.nameChildren:
-            walk_prim_specs(child, layer_rel_dir, modified)
+            walk_prim_specs(layer, child, layer_rel_dir, modified, in_variant=in_variant)
 
     for src_layer_path in layer_files:
         rel_layer = src_layer_path.relative_to(src_alab).as_posix()
@@ -806,7 +1001,7 @@ def rewrite_usd_texture_layers(
 
         modified = [False]
         for root_prim in anon.rootPrims:
-            walk_prim_specs(root_prim, rel_dir, modified)
+            walk_prim_specs(anon, root_prim, rel_dir, modified, in_variant=False)
 
         dst_layer_path = dst_alab / rel_layer
         dst_layer_path.parent.mkdir(parents=True, exist_ok=True)
@@ -831,15 +1026,30 @@ def rewrite_usd_texture_layers(
 RENDER_CURVE_PRIMVARS = {"st", "displayOpacity", "normal", "normals"}
 
 
-def _get_curve_max_width_cap(prim_path_str: str) -> Optional[float]:
-    """Return physical max ribbon width cap (in ALab cm units) to keep decimated fibers organic."""
+def _get_curve_max_width_cap(prim_path_str: str, stride: int) -> Optional[float]:
+    """Return physical max ribbon width cap (in ALab cm units) for decimated fibers."""
+    if stride <= 1:
+        return None
     low = prim_path_str.lower()
     if "weave_sweater" in low and "fuzz" in low:
-        return 0.035
+        return 0.032
     if "weave_sweater" in low and "weaveorknit" in low:
-        return 0.075
+        return 0.095
     if "alfro_body_main" in low:
         return 0.055
+    if "alfro_body_short" in low:
+        return 0.035
+    return None
+
+
+def _get_curve_min_width_floor(prim_path_str: str) -> Optional[float]:
+    """
+    Return physical minimum ribbon width floor (in ALab cm units) for sub-pixel hero fluff
+    so delicate fibers like Stoat's tail don't alias into 1/22-pixel static dots.
+    """
+    low = prim_path_str.lower()
+    if "alfro_tail_main" in low:
+        return 0.025
     return None
 
 
@@ -924,11 +1134,12 @@ def _compute_kept_indices(counts_np: np.ndarray, stride: int) -> Tuple[np.ndarra
 def _allocate_adaptive_strides(prim_infos: List[Dict[str, Any]], total_budget: int) -> Dict[str, int]:
     """
     Allocate density-calibrated per-prim decimation strides so total segments/frame
-    <= total_budget while protecting hero silhouette prims (face fur, tail, knitted
-    sweater yarns, Remi's hair, flag) from being starved by multi-million-strand caches.
+    <= total_budget while keeping Stoat's knit sweater (`weave_Sweater/WeaveOrKnit`)
+    and feathery tail (`alfro_tail_main`) 100% intact (stride=1, zero knit gaps!)
+    and devoting generous density (~350K-450K segs at 850K budget) to plush fur.
     """
     strides: Dict[str, int] = {}
-    small_thresh = 25_000
+    small_thresh = 40_000
     med_thresh = 200_000
 
     used_segs = 0
@@ -937,13 +1148,25 @@ def _allocate_adaptive_strides(prim_infos: List[Dict[str, Any]], total_budget: i
     for info in prim_infos:
         segs = info["n_segs"]
         p = info["path"]
-        if segs <= small_thresh:
+        low = p.lower()
+
+        # Hero silhouette protection: keep knit sweater yarn (zero vertical knit gaps!),
+        # Stoat tail puff, and small hero prims at stride=1 whenever budget allows.
+        is_protected_knit = ("weave_sweater" in low and "weaveorknit" in low and total_budget >= 550_000)
+        is_protected_tail = ("alfro_tail_main" in low)
+        if is_protected_knit or is_protected_tail or segs <= small_thresh:
             strides[p] = 1
             used_segs += segs
         elif segs <= med_thresh:
-            # Gentle stride (2..4) preserves crisp knit/hair/face silhouette
-            target = max(18_000, min(segs, int(total_budget * 0.14)))
-            st = min(4, max(1, int(math.ceil(segs / max(1, target)))))
+            # Gentle stride on Remi's small wing hair (3) & Stoat head_A (2) so the bulk
+            # of the hero curve budget enriches Stoat's plush white body coat & sweater fuzz.
+            if "alfro_wing_" in low:
+                st = 3 if total_budget <= 950_000 else 2
+            elif "alfro_head_a" in low:
+                st = 2 if total_budget <= 950_000 else 1
+            else:
+                target = max(20_000, min(segs, int(total_budget * 0.12)))
+                st = min(4, max(1, int(math.ceil(segs / max(1, target)))))
             strides[p] = st
             used_segs += int(math.ceil(segs / st))
         else:
@@ -951,20 +1174,28 @@ def _allocate_adaptive_strides(prim_infos: List[Dict[str, Any]], total_budget: i
 
     if large_prims:
         rem_budget = max(50_000, total_budget - used_segs)
-        # Weight by sqrt(segs) so 14.9M body fur gets the lion's share without starving body_short/Fuzz
-        weights = [math.sqrt(float(max(1, info["n_segs"]))) for info in large_prims]
+        # Weight by segs^0.72 so 14.9M alfro_body_main gets ~76% (~350K-450K segs at 850K budget)
+        # while alfro_body_short & weave_Sweater/Fuzz also receive 2x-3x richer plush density.
+        weights = [float(max(1, info["n_segs"])) ** 0.72 for info in large_prims]
         w_sum = sum(weights) or 1.0
         for info, w in zip(large_prims, weights):
-            share = max(12_000, int(rem_budget * (w / w_sum)))
+            share = max(18_000, int(rem_budget * (w / w_sum)))
             st = max(1, int(math.ceil(info["n_segs"] / share)))
             strides[info["path"]] = st
 
-    # Final safety pass: if sum still slightly exceeds budget, bump largest prim's stride
+    # Final safety pass: if sum still slightly exceeds budget, bump largest non-protected prim's stride
     def est_total() -> int:
         return sum(int(math.ceil(info["n_segs"] / strides[info["path"]])) for info in prim_infos)
 
     while est_total() > total_budget and prim_infos:
-        biggest = max(prim_infos, key=lambda inf: inf["n_segs"] / strides[inf["path"]])
+        candidates = [
+            inf for inf in prim_infos
+            if not (
+                ("weave_sweater" in inf["path"].lower() and "weaveorknit" in inf["path"].lower() and total_budget >= 550_000)
+                or "alfro_tail_main" in inf["path"].lower()
+            )
+        ] or prim_infos
+        biggest = max(candidates, key=lambda inf: inf["n_segs"] / strides[inf["path"]])
         strides[biggest["path"]] += 1
 
     return strides
@@ -994,35 +1225,60 @@ def _rewrite_procedural_materials_usda(src_mat: Path, dst_mat: Path, dst_alab: P
     anon.ImportFromString(raw_txt)
     rewritten = [0]
 
+    def resolve_proc_dds(raw_path: str) -> Optional[Tuple[str, str]]:
+        if not raw_path or not raw_path.lower().endswith(".exr"):
+            return None
+        slot = classify_texture_slot(os.path.basename(raw_path)) or "surfaceColor"
+        if slot == "ior":
+            return None
+        new_path = raw_path[:-4] + ".dds"
+        cand_abs = dst_alab / "baked_procedurals" / new_path
+        ok = False
+        if "<udim>" in new_path.lower():
+            pdir = cand_abs.parent
+            if pdir.is_dir():
+                pat = re.compile(
+                    "^" + re.sub(r"<udim>", r"\\d{4}", re.escape(cand_abs.name), flags=re.IGNORECASE) + "$",
+                    re.IGNORECASE,
+                )
+                ok = any(pat.match(f) for f in os.listdir(pdir))
+        else:
+            ok = cand_abs.is_file()
+        if not ok:
+            return None
+        authored_rel = new_path
+        if not authored_rel.startswith(("./", "../", "/")):
+            authored_rel = "./" + authored_rel
+        return authored_rel, slot
+
     def walk(spec: Sdf.PrimSpec) -> None:
         attr_spec = spec.attributes.get("inputs:file")
-        if attr_spec is not None and attr_spec.HasDefaultValue():
-            val = attr_spec.default
-            if isinstance(val, Sdf.AssetPath) and val.path and val.path.lower().endswith(".exr"):
-                new_path = val.path[:-4] + ".dds"
-                # Verify at least one matching tailored DDS exists under dst_alab/baked_procedurals/
-                cand_abs = dst_alab / "baked_procedurals" / new_path
-                ok = False
-                if "<udim>" in new_path.lower():
-                    pdir = cand_abs.parent
-                    if pdir.is_dir():
-                        pat = re.compile(
-                            "^" + re.sub(r"<udim>", r"\\d{4}", re.escape(cand_abs.name), flags=re.IGNORECASE) + "$",
-                            re.IGNORECASE,
-                        )
-                        ok = any(pat.match(f) for f in os.listdir(pdir))
-                else:
-                    ok = cand_abs.is_file()
-                if ok:
-                    authored_rel = new_path
-                    if not authored_rel.startswith(("./", "../", "/")):
-                        authored_rel = "./" + authored_rel
-                    attr_spec.default = Sdf.AssetPath(authored_rel)
-                    cs_spec = spec.attributes.get("inputs:sourceColorSpace")
-                    if cs_spec is None:
-                        cs_spec = Sdf.AttributeSpec(spec, "inputs:sourceColorSpace", Sdf.ValueTypeNames.Token)
-                    cs_spec.default = "sRGB"
-                    rewritten[0] += 1
+        if attr_spec is not None:
+            rewritten_slot: Optional[str] = None
+            if attr_spec.HasDefaultValue():
+                val = attr_spec.default
+                if isinstance(val, Sdf.AssetPath):
+                    res = resolve_proc_dds(val.path)
+                    if res is not None:
+                        authored_rel, slot = res
+                        attr_spec.default = Sdf.AssetPath(authored_rel)
+                        rewritten_slot = slot
+                        rewritten[0] += 1
+            for t in list(anon.ListTimeSamplesForPath(attr_spec.path)):
+                ts_val = anon.QueryTimeSample(attr_spec.path, t)
+                if isinstance(ts_val, Sdf.AssetPath):
+                    res = resolve_proc_dds(ts_val.path)
+                    if res is not None:
+                        authored_rel, slot = res
+                        anon.SetTimeSample(attr_spec.path, t, Sdf.AssetPath(authored_rel))
+                        rewritten_slot = slot
+                        rewritten[0] += 1
+            if rewritten_slot is not None:
+                cs_token = "sRGB" if rewritten_slot in ("surfaceColor", "emissive") else "raw"
+                cs_spec = spec.attributes.get("inputs:sourceColorSpace")
+                if cs_spec is None:
+                    cs_spec = Sdf.AttributeSpec(spec, "inputs:sourceColorSpace", Sdf.ValueTypeNames.Token)
+                cs_spec.default = cs_token
 
         for vs in spec.variantSets.values():
             for v in vs.variants.values():
@@ -1263,7 +1519,8 @@ def tailor_baked_procedurals(
                     su_ts = len(su_pv.GetAttr().GetTimeSamples()) > 0 or len(sv_pv.GetAttr().GetTimeSamples()) > 0
                     synth_st_info = (su_pv, sv_pv, dst_st_pv, su_pv.GetInterpolation(), su_ts)
 
-            max_width_cap = _get_curve_max_width_cap(info["path"])
+            max_width_cap = _get_curve_max_width_cap(info["path"], stride)
+            min_width_floor = _get_curve_min_width_floor(info["path"])
 
             vc_has_ts = len(vc_attr.GetTimeSamples()) > 0
             w_has_ts = len(w_attr.GetTimeSamples()) > 0
@@ -1312,13 +1569,15 @@ def tailor_baked_procedurals(
                         else:
                             dst_pts.Set(Vt.Vec3fArray.FromNumpy(sliced_pts), tc)
 
-                # Widths with width * sqrt(stride) visual volume compensation + organic fiber cap
+                # Widths with width * sqrt(stride) visual volume compensation + organic fiber bounds
                 if f_idx == 0 or w_has_ts:
                     raw_w = w_attr.Get(tc)
                     if raw_w is not None and len(raw_w) > 0:
                         sw = _slice_primvar_value(raw_w, w_interp, kept_c, kept_v, num_curves_src, num_verts_src)
                         if sw is not None:
                             w_np = np.asarray(sw, dtype=np.float32) * float(width_scale)
+                            if min_width_floor is not None:
+                                w_np = np.maximum(w_np, float(min_width_floor))
                             if max_width_cap is not None:
                                 w_np = np.minimum(w_np, float(max_width_cap))
                             if w_has_ts and fval is not None:
@@ -1445,16 +1704,660 @@ def tailor_baked_procedurals(
 
 
 # ============================================================================
+# Non-Destructive Look-Dev Screen Fidelity Overrides (--lookdev-screens)
+# ============================================================================
+
+def _srgb_u8_to_linear_f32(img_u8: np.ndarray) -> np.ndarray:
+    """Convert sRGB uint8 (H, W, 3) image to exact Linear Rec.709 float32."""
+    s = img_u8.astype(np.float32) * (1.0 / 255.0)
+    return np.where(s <= 0.04045, s / 12.92, np.power((s + 0.055) / 1.055, 2.4)).astype(np.float32)
+
+
+def _find_bold_sans_font(size: int) -> Any:
+    """Locate a crisp sans-serif TrueType font for the TV test-card caption."""
+    from PIL import ImageFont
+
+    candidates = (
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/gnu-free/FreeSansBold.ttf",
+    )
+    for fp in candidates:
+        if os.path.isfile(fp):
+            return ImageFont.truetype(fp, size)
+    return ImageFont.load_default()
+
+
+def _gaussian_blur_f32(arr: np.ndarray, radius: float) -> np.ndarray:
+    """Fast smooth Gaussian blur for single-channel float32 [0,1] phosphor masks."""
+    from PIL import Image, ImageFilter
+
+    u8 = np.clip(arr * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    im = Image.fromarray(u8, mode="L").filter(ImageFilter.GaussianBlur(radius=radius))
+    return np.asarray(im, dtype=np.float32) * (1.0 / 255.0)
+
+
+def _generate_oscilloscope_screen_textures(
+    src_alab: Path,
+    dst_alab: Path,
+    bc_lib: ctypes.CDLL,
+    res: int = 1024,
+) -> Dict[str, Any]:
+    """
+    Derive glowing green phosphor CRT diffuse + emissive DDS textures directly from
+    ALab's own `electronics_oscilloscope01_surfaceColor.1001.exr` wireframe hypercube mask.
+    """
+    rel_tex_dir = (
+        "fragment/look/surfacing/electronics_oscilloscope01/render_high/texture/"
+        "look_surfacing_electronics_oscilloscope01_render_high_texture"
+    )
+    src_exr = src_alab / rel_tex_dir / "electronics_oscilloscope01_surfaceColor.1001.exr"
+    if not src_exr.is_file():
+        raise FileNotFoundError(f"Missing source oscilloscope screen EXR: {src_exr}")
+
+    arr, ch_names, _, _ = read_exr_smart_mip(src_exr, res, res)
+    rgb_src = extract_channels_for_slot(arr, ch_names, want_rgb=True)
+    # Resize to exact `res x res` if needed
+    sh, sw = rgb_src.shape[:2]
+    if sw != res or sh != res:
+        buf_in = oiio.ImageBuf(oiio.ImageSpec(sw, sh, 3, oiio.FLOAT))
+        buf_in.set_pixels(oiio.ROI(0, sw, 0, sh, 0, 1, 0, 3), np.ascontiguousarray(rgb_src, dtype=np.float32))
+        buf_out = oiio.ImageBufAlgo.resize(buf_in, roi=oiio.ROI(0, res, 0, res, 0, 1, 0, 3))
+        rgb_src = np.ascontiguousarray(buf_out.get_pixels(oiio.FLOAT)[:, :, :3], dtype=np.float32)
+
+    luma = 0.2126 * rgb_src[:, :, 0] + 0.7152 * rgb_src[:, :, 1] + 0.0722 * rgb_src[:, :, 2]
+
+    # Isolate the circular CRT interior (measured center=(0.5029, 0.4014), outer ring r=0.3660)
+    # Exclude the black bezel ring (r > 0.340) so ONLY ALab's wireframe hypercube emits phosphor!
+    yy, xx = np.mgrid[0:res, 0:res].astype(np.float32)
+    nx = (xx + 0.5) / float(res) - 0.5029
+    ny = (yy + 0.5) / float(res) - 0.4014
+    rr = np.sqrt(nx * nx + ny * ny)
+
+    inner_cube_mask = np.clip((0.342 - rr) / 0.014, 0.0, 1.0)
+    screen_circle_mask = np.clip((0.368 - rr) / 0.012, 0.0, 1.0)
+    crt_vignette = np.clip(1.0 - 0.48 * ((rr / 0.365) ** 2), 0.35, 1.0)
+
+    # Extract ALab's dark wireframe cube lines on bright white (~1.36) background
+    line_raw = np.clip((1.28 - luma) / 1.02, 0.0, 1.0) * inner_cube_mask
+    line_core = np.clip(np.power(line_raw, 0.72) * 1.20, 0.0, 1.0)
+
+    # Soft phosphor bloom halo around wireframe lines
+    halo_tight = _gaussian_blur_f32(line_core, radius=max(1.5, res / 300.0)) * screen_circle_mask
+    halo_wide = _gaussian_blur_f32(line_core, radius=max(4.0, res / 95.0)) * screen_circle_mask
+
+    # Subtle CRT phosphor dot/scanline micro-texture
+    scan = 0.965 + 0.035 * np.sin(yy * (math.pi * 0.5))
+
+    # 1. Dark olive-sage CRT screen diffuse face (linear Rec.709)
+    crt_face = np.zeros((res, res, 3), dtype=np.float32)
+    crt_face[:, :, 0] = (0.036 * crt_vignette + 0.14 * line_core) * screen_circle_mask
+    crt_face[:, :, 1] = (0.056 * crt_vignette + 0.30 * line_core) * screen_circle_mask
+    crt_face[:, :, 2] = (0.040 * crt_vignette + 0.13 * line_core) * screen_circle_mask
+
+    # 2. Glowing green phosphor emissive map (color=(0.45, 1.0, 0.42), linear Rec.709)
+    phosphor_strength = np.clip(
+        (line_core * 0.92 + halo_tight * 0.34 + halo_wide * 0.12) * scan,
+        0.0,
+        1.0,
+    )
+    crt_emit = np.zeros((res, res, 3), dtype=np.float32)
+    base_glow = 0.032 * crt_vignette * screen_circle_mask
+    crt_emit[:, :, 0] = np.clip(base_glow * 0.65 + 0.45 * phosphor_strength, 0.0, 1.0)
+    crt_emit[:, :, 1] = np.clip(base_glow * 1.15 + 1.00 * phosphor_strength, 0.0, 1.0)
+    crt_emit[:, :, 2] = np.clip(base_glow * 0.72 + 0.42 * phosphor_strength, 0.0, 1.0)
+
+    dst_tex_dir = dst_alab / rel_tex_dir
+    dst_tex_dir.mkdir(parents=True, exist_ok=True)
+    color_dds = dst_tex_dir / "electronics_oscilloscope01_lookdev_screen_color.dds"
+    emit_dds = dst_tex_dir / "electronics_oscilloscope01_lookdev_screen_emissive.dds"
+
+    for out_dds, img_f32 in ((color_dds, crt_face), (emit_dds, crt_emit)):
+        buf = np.ascontiguousarray(img_f32, dtype=np.float32)
+        rc = bc_lib.bc_encode_dds_bc7(
+            str(out_dds).encode("utf-8"),
+            buf.ctypes.data,
+            res, res, 3, res, res,
+            0,  # already Linear Rec.709
+            1,  # encode sRGB (DXGI_FORMAT_BC7_UNORM_SRGB = 99)
+            0,  # not normal map
+            1,  # flip vertically for OpenUSD bottom-left UV origin
+        )
+        if rc != 0 or validate_dds_file(out_dds, expected_dxgi=99, expected_block_bytes=16) is None:
+            raise RuntimeError(f"Failed to encode/validate oscilloscope lookdev DDS: {out_dds}")
+
+    # Patch tailored oscilloscope render_high.usda (strictly inside dst_alab!)
+    layer_rel = (
+        "fragment/look/surfacing/electronics_oscilloscope01/render_high/binding/"
+        "look_surfacing_electronics_oscilloscope01_render_high_binding/render_high.usda"
+    )
+    dst_layer_path = dst_alab / layer_rel
+    stage = Usd.Stage.Open(str(dst_layer_path))
+    if not stage:
+        raise RuntimeError(f"Failed to open tailored oscilloscope layer: {dst_layer_path}")
+
+    tex_prefix = "../../texture/look_surfacing_electronics_oscilloscope01_render_high_texture"
+
+    # Dedicated phosphor CRT screen material for /root/GEO/screen_M_geo
+    mat_scr = UsdShade.Material.Define(stage, "/root/MATERIAL/usd_full_oscilloscope_screen")
+    sh_scr = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_oscilloscope_screen/screen_surface")
+    sh_scr.CreateIdAttr("UsdPreviewSurface")
+    sh_scr.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+    sh_scr.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.32)
+    sh_scr.CreateInput("ior", Sdf.ValueTypeNames.Float).Set(1.45)
+    sh_scr.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(1.0)
+    sh_scr.CreateOutput("surface", Sdf.ValueTypeNames.Token)
+    mat_scr.CreateSurfaceOutput().ConnectToSource(sh_scr.ConnectableAPI(), "surface")
+
+    pv_scr = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_oscilloscope_screen/st_reader")
+    pv_scr.CreateIdAttr("UsdPrimvarReader_float2")
+    pv_scr.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
+    pv_scr.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+
+    tx_col = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_oscilloscope_screen/screen_color_tex")
+    tx_col.CreateIdAttr("UsdUVTexture")
+    tx_col.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(f"{tex_prefix}/{color_dds.name}")
+    tx_col.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB")
+    tx_col.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+    tx_col.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("clamp")
+    tx_col.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(pv_scr.ConnectableAPI(), "result")
+    tx_col.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    sh_scr.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(tx_col.ConnectableAPI(), "rgb")
+
+    tx_emit = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_oscilloscope_screen/screen_emissive_tex")
+    tx_emit.CreateIdAttr("UsdUVTexture")
+    tx_emit.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(f"{tex_prefix}/{emit_dds.name}")
+    tx_emit.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB")
+    tx_emit.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+    tx_emit.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("clamp")
+    tx_emit.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(pv_scr.ConnectableAPI(), "result")
+    tx_emit.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    sh_scr.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(tx_emit.ConnectableAPI(), "rgb")
+
+    # Dedicated clear reflective CRT glass material for /root/GEO/screenGlass_M_geo
+    mat_gl = UsdShade.Material.Define(stage, "/root/MATERIAL/usd_full_oscilloscope_glass")
+    sh_gl = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_oscilloscope_glass/glass_surface")
+    sh_gl.CreateIdAttr("UsdPreviewSurface")
+    sh_gl.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.88, 0.96, 0.90))
+    sh_gl.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+    sh_gl.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.04)
+    sh_gl.CreateInput("ior", Sdf.ValueTypeNames.Float).Set(1.5)
+    sh_gl.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(0.06)
+    sh_gl.CreateOutput("surface", Sdf.ValueTypeNames.Token)
+    mat_gl.CreateSurfaceOutput().ConnectToSource(sh_gl.ConnectableAPI(), "surface")
+
+    scr_prim = stage.OverridePrim("/root/GEO/screen_M_geo")
+    UsdShade.MaterialBindingAPI.Apply(scr_prim).Bind(mat_scr, materialPurpose=UsdShade.Tokens.full)
+    gl_prim = stage.OverridePrim("/root/GEO/screenGlass_M_geo")
+    UsdShade.MaterialBindingAPI.Apply(gl_prim).Bind(mat_gl, materialPurpose=UsdShade.Tokens.full)
+    stage.GetRootLayer().Save()
+
+    return {
+        "asset": "electronics_oscilloscope01",
+        "layer": layer_rel,
+        "dds_files": [
+            f"{rel_tex_dir}/{color_dds.name}",
+            f"{rel_tex_dir}/{emit_dds.name}",
+        ],
+        "disk_bytes": color_dds.stat().st_size + emit_dds.stat().st_size,
+        "vram_bytes": 2 * compute_compressed_vram_bytes(res, res, 16),
+    }
+
+
+def _render_tv_testcard_srgb_u8(res: int = 1024) -> np.ndarray:
+    """
+    Generate a crisp SMPTE / BBC Test Card F style 'ANIMAL LOGIC COLOUR' test card
+    aligned to `electronics_portable_tv01/GEO/screen01_M_geo` visible UVs
+    (u in [0.015, 0.985], v in [0.015, 0.910] -> top-down y in [0.090, 0.985]).
+    """
+    from PIL import Image, ImageDraw, ImageFilter
+
+    ss = res * 2  # 2x supersampled for razor-sharp anti-aliased lines, circles, and text
+    img = Image.new("RGB", (ss, ss), (16, 18, 20))
+    draw = ImageDraw.Draw(img)
+
+    # Active CRT screen rectangle matching screen01_M_geo UV bounds (u: 0.007..0.993, v: 0.007..0.916)
+    x0 = int(round(ss * 0.020))
+    x1 = int(round(ss * 0.980))
+    y0 = int(round(ss * 0.095))
+    y1 = int(round(ss * 0.975))
+    w = x1 - x0
+    h = y1 - y0
+
+    # Base medium-gray Test Card F field
+    draw.rectangle([x0, y0, x1, y1], fill=(116, 118, 120))
+
+    # 12x10 grid cells
+    cols, rows = 12, 10
+    cw = w / float(cols)
+    ch = h / float(rows)
+
+    # Top blue castellation border (row 0) & bottom dark-green castellation border (row 9)
+    top_h = int(round(ch * 0.72))
+    bot_h = int(round(ch * 0.70))
+    for c in range(cols):
+        bx0 = int(round(x0 + c * cw))
+        bx1 = int(round(x0 + (c + 1) * cw))
+        top_col = (28, 86, 214) if (c % 2 == 0) else (16, 28, 62)
+        draw.rectangle([bx0, y0, bx1, y0 + top_h], fill=top_col)
+        bot_col = (26, 98, 48) if (c % 2 == 0) else (14, 34, 24)
+        draw.rectangle([bx0, y1 - bot_h, bx1, y1], fill=bot_col)
+
+    # Centered white-and-black calibration pointer triangle at top border
+    tcx = x0 + w // 2
+    tri_r = int(round(cw * 0.34))
+    draw.polygon([(tcx - tri_r, y0), (tcx + tri_r, y0), (tcx, y0 + top_h)], fill=(238, 238, 236))
+    draw.polygon([(tcx - tri_r // 2, y0), (tcx + tri_r // 2, y0), (tcx, y0 + int(top_h * 0.55))], fill=(26, 28, 30))
+
+    # Inner grid area (between top and bottom castellation strips)
+    gy0 = y0 + top_h
+    gy1 = y1 - bot_h
+    gh = gy1 - gy0
+
+    # Left vertical grayscale wedge (column 1) + subtle vertical reference strip (column 2)
+    gx_l0 = int(round(x0 + 1.0 * cw))
+    gx_l1 = int(round(x0 + 2.0 * cw))
+    gray_steps = [232, 198, 160, 118, 76, 36]
+    step_h = gh / float(len(gray_steps))
+    for i, gv in enumerate(gray_steps):
+        sy0 = int(round(gy0 + i * step_h))
+        sy1 = int(round(gy0 + (i + 1) * step_h))
+        draw.rectangle([gx_l0, sy0, gx_l1, sy1], fill=(gv, gv, gv))
+
+    # Thin vertical dark contrast strip immediately right of grayscale wedge
+    gx_l2a = int(round(x0 + 2.18 * cw))
+    gx_l2b = int(round(x0 + 2.48 * cw))
+    draw.rectangle([gx_l2a, gy0 + int(gh * 0.08), gx_l2b, gy1 - int(gh * 0.14)], fill=(54, 56, 58))
+
+    # Right inner alignment column (column 9: red/maroon top -> neutral grays)
+    gx_r0 = int(round(x0 + 9.0 * cw))
+    gx_r1 = int(round(x0 + 9.95 * cw))
+    r_bands = [
+        (0.00, 0.30, (198, 42, 46)),
+        (0.30, 0.55, (118, 48, 52)),
+        (0.55, 0.78, (88, 86, 88)),
+        (0.78, 1.00, (156, 158, 160)),
+    ]
+    for f0, f1, col in r_bands:
+        draw.rectangle([gx_r0, int(round(gy0 + f0 * gh)), gx_r1, int(round(gy0 + f1 * gh))], fill=col)
+
+    # Rightmost PAL/Test Card F chromatic color blocks (column 10: Blue, Red, Magenta, Green, Cyan, Yellow)
+    gx_c0 = int(round(x0 + 10.0 * cw))
+    gx_c1 = int(round(x0 + 11.0 * cw))
+    pal_colors = [
+        (36, 78, 220),   # Blue
+        (216, 44, 46),   # Red
+        (206, 48, 198),  # Magenta
+        (42, 196, 62),   # Green
+        (36, 196, 214),  # Cyan
+        (232, 198, 42),  # Yellow
+    ]
+    p_step_h = (gh * 0.86) / float(len(pal_colors))
+    for i, col in enumerate(pal_colors):
+        sy0 = int(round(gy0 + i * p_step_h))
+        sy1 = int(round(gy0 + (i + 1) * p_step_h))
+        draw.rectangle([gx_c0, sy0, gx_c1, sy1], fill=col)
+    draw.rectangle([gx_c0, int(round(gy0 + gh * 0.86)), gx_c1, gy1], fill=(168, 170, 172))
+
+    # Crisp white square Test Card F grid lines
+    grid_lw = max(3, ss // 340)
+    for c in range(1, cols):
+        gx = int(round(x0 + c * cw))
+        draw.line([(gx, gy0), (gx, gy1)], fill=(228, 230, 228), width=grid_lw)
+    for r in range(1, rows - 1):
+        gy = int(round(y0 + r * ch))
+        draw.line([(x0, gy), (x1, gy)], fill=(228, 230, 228), width=grid_lw)
+
+    # Diagonal corner calibration triangles (classic Test Card F corners)
+    cdx = int(round(cw * 1.05))
+    cdy = int(round(ch * 1.15))
+    draw.polygon([(x0, gy0), (x0 + cdx, gy0), (x0, gy0 + cdy)], fill=(214, 216, 214))
+    draw.polygon([(x1, gy0), (x1 - cdx, gy0), (x1, gy0 + cdy)], fill=(214, 216, 214))
+    draw.polygon([(x0, gy1), (x0 + cdx, gy1), (x0, gy1 - cdy)], fill=(214, 216, 214))
+    draw.polygon([(x1, gy1), (x1 - cdx, gy1), (x1, gy1 - cdy)], fill=(214, 216, 214))
+
+    # Upper horizontal white pulse box (above center target circle)
+    pb_x0 = int(round(x0 + 3.05 * cw))
+    pb_x1 = int(round(x0 + 8.95 * cw))
+    pb_y0 = int(round(gy0 + 0.35 * ch))
+    pb_y1 = int(round(gy0 + 1.25 * ch))
+    draw.rectangle([pb_x0, pb_y0, pb_x1, pb_y1], fill=(236, 238, 234))
+    pad_x = int(round((pb_x1 - pb_x0) * 0.14))
+    pad_y = int(round((pb_y1 - pb_y0) * 0.32))
+    draw.rectangle([pb_x0 + pad_x, pb_y0 + pad_y, pb_x1 - pad_x, pb_y1 - pad_y], fill=(24, 26, 28))
+
+    # Center Target Medallion Circle (Stoat & Lab badge matching GT reference!)
+    mcx = int(round(x0 + 5.95 * cw))
+    mcy = int(round(gy0 + 4.05 * ch))
+    mr = int(round(min(w, h) * 0.255))
+
+    # Render medallion scene on its own RGBA layer and composite cleanly inside circular mask
+    med = Image.new("RGB", (ss, ss), (108, 134, 124))
+    md = ImageDraw.Draw(med)
+    # Studio wall gradient + warm wooden workbench strip at bottom of circle
+    md.rectangle([mcx - mr, mcy - mr, mcx + mr, mcy + mr], fill=(116, 142, 132))
+    md.rectangle([mcx - mr, mcy + int(mr * 0.56), mcx + mr, mcy + mr], fill=(178, 132, 74))
+    md.rectangle([mcx - mr, mcy + int(mr * 0.48), mcx + mr, mcy + int(mr * 0.58)], fill=(154, 62, 42))
+
+    # Right-side mini workbench oscilloscope/Remi silhouette inside medallion
+    md.rectangle(
+        [mcx + int(mr * 0.08), mcy - int(mr * 0.24), mcx + int(mr * 0.86), mcy + int(mr * 0.50)],
+        fill=(56, 62, 64),
+    )
+    md.rectangle(
+        [mcx + int(mr * 0.16), mcy - int(mr * 0.12), mcx + int(mr * 0.54), mcy + int(mr * 0.26)],
+        fill=(40, 74, 52),
+    )
+    # Mini glowing green cube hint inside medallion oscilloscope
+    md.rectangle(
+        [mcx + int(mr * 0.24), mcy - int(mr * 0.04), mcx + int(mr * 0.46), mcy + int(mr * 0.18)],
+        outline=(128, 224, 128),
+        width=max(2, ss // 512),
+    )
+    # Mini golden-cream Remi faceplate silhouette on upper right
+    md.rounded_rectangle(
+        [mcx + int(mr * 0.26), mcy - int(mr * 0.54), mcx + int(mr * 0.68), mcy - int(mr * 0.24)],
+        radius=int(mr * 0.08),
+        fill=(210, 198, 174),
+    )
+    md.ellipse(
+        [mcx + int(mr * 0.34), mcy - int(mr * 0.44), mcx + int(mr * 0.46), mcy - int(mr * 0.32)],
+        fill=(38, 42, 44),
+    )
+    md.ellipse(
+        [mcx + int(mr * 0.50), mcy - int(mr * 0.44), mcx + int(mr * 0.62), mcy - int(mr * 0.32)],
+        fill=(38, 42, 44),
+    )
+
+    # Stylized Stoat mascot on left half of medallion (crimson sweater, cream fur, goggles, raised paw)
+    scx = mcx - int(mr * 0.30)
+    scy = mcy + int(mr * 0.08)
+    # Crimson knitted sweater torso
+    md.rounded_rectangle(
+        [scx - int(mr * 0.30), scy - int(mr * 0.18), scx + int(mr * 0.26), scy + int(mr * 0.58)],
+        radius=int(mr * 0.14),
+        fill=(182, 34, 42),
+    )
+    # Sweater collar & gold belt trim
+    md.rounded_rectangle(
+        [scx - int(mr * 0.20), scy - int(mr * 0.28), scx + int(mr * 0.16), scy - int(mr * 0.12)],
+        radius=int(mr * 0.06),
+        fill=(146, 22, 28),
+    )
+    md.rectangle(
+        [scx - int(mr * 0.28), scy + int(mr * 0.36), scx + int(mr * 0.24), scy + int(mr * 0.48)],
+        fill=(186, 134, 64),
+    )
+    # Waving Stoat left/right arms
+    md.polygon(
+        [
+            (scx - int(mr * 0.26), scy - int(mr * 0.10)),
+            (scx - int(mr * 0.58), scy - int(mr * 0.38)),
+            (scx - int(mr * 0.46), scy - int(mr * 0.50)),
+            (scx - int(mr * 0.16), scy - int(mr * 0.20)),
+        ],
+        fill=(182, 34, 42),
+    )
+    md.ellipse(
+        [scx - int(mr * 0.64), scy - int(mr * 0.56), scx - int(mr * 0.44), scy - int(mr * 0.36)],
+        fill=(238, 228, 212),
+    )
+    md.polygon(
+        [
+            (scx + int(mr * 0.20), scy - int(mr * 0.08)),
+            (scx + int(mr * 0.46), scy - int(mr * 0.02)),
+            (scx + int(mr * 0.44), scy + int(mr * 0.14)),
+            (scx + int(mr * 0.18), scy + int(mr * 0.10)),
+        ],
+        fill=(182, 34, 42),
+    )
+    # Stoat head & ears
+    md.ellipse(
+        [scx - int(mr * 0.28), scy - int(mr * 0.72), scx - int(mr * 0.10), scy - int(mr * 0.50)],
+        fill=(226, 214, 198),
+    )
+    md.ellipse(
+        [scx + int(mr * 0.10), scy - int(mr * 0.72), scx + int(mr * 0.28), scy - int(mr * 0.50)],
+        fill=(226, 214, 198),
+    )
+    md.ellipse(
+        [scx - int(mr * 0.28), scy - int(mr * 0.66), scx + int(mr * 0.26), scy - int(mr * 0.20)],
+        fill=(242, 236, 226),
+    )
+    # Brown aviator cap + goggles
+    md.pieslice(
+        [scx - int(mr * 0.28), scy - int(mr * 0.72), scx + int(mr * 0.26), scy - int(mr * 0.36)],
+        180, 360,
+        fill=(94, 68, 52),
+    )
+    md.ellipse(
+        [scx - int(mr * 0.20), scy - int(mr * 0.66), scx - int(mr * 0.02), scy - int(mr * 0.48)],
+        fill=(146, 152, 156), outline=(56, 42, 34), width=max(2, ss // 420),
+    )
+    md.ellipse(
+        [scx + int(mr * 0.02), scy - int(mr * 0.66), scx + int(mr * 0.20), scy - int(mr * 0.48)],
+        fill=(146, 152, 156), outline=(56, 42, 34), width=max(2, ss // 420),
+    )
+    # Nose & smiling open mouth
+    md.ellipse(
+        [scx - int(mr * 0.06), scy - int(mr * 0.46), scx + int(mr * 0.06), scy - int(mr * 0.38)],
+        fill=(176, 98, 94),
+    )
+    md.pieslice(
+        [scx - int(mr * 0.14), scy - int(mr * 0.40), scx + int(mr * 0.14), scy - int(mr * 0.22)],
+        0, 180,
+        fill=(142, 32, 42),
+    )
+
+    # Slight vintage broadcast softness on medallion photo
+    med = med.filter(ImageFilter.GaussianBlur(radius=max(1.0, ss / 650.0)))
+    cmask = Image.new("L", (ss, ss), 0)
+    cd = ImageDraw.Draw(cmask)
+    cd.ellipse([mcx - mr, mcy - mr, mcx + mr, mcy + mr], fill=255)
+    img.paste(med, (0, 0), cmask)
+
+    # Crisp white Test Card F medallion border ring
+    draw.ellipse(
+        [mcx - mr, mcy - mr, mcx + mr, mcy + mr],
+        outline=(236, 238, 236),
+        width=max(4, ss // 240),
+    )
+
+    # Bottom Caption Banner: "ANIMAL LOGIC" (dark text on light bar) | "COLOUR" (white text on dark bar)
+    cap_x0 = int(round(x0 + 1.05 * cw))
+    cap_x1 = int(round(x0 + 10.95 * cw))
+    cap_y0 = int(round(gy1 - 1.15 * ch))
+    cap_y1 = int(round(gy1 - 0.10 * ch))
+    cap_split = int(round(cap_x0 + (cap_x1 - cap_x0) * 0.635))
+    draw.rectangle([cap_x0, cap_y0, cap_split, cap_y1], fill=(226, 228, 224))
+    draw.rectangle([cap_split, cap_y0, cap_x1, cap_y1], fill=(82, 84, 86))
+    draw.rectangle([cap_x0, cap_y0, cap_x1, cap_y1], outline=(238, 240, 238), width=max(2, ss // 480))
+
+    font_size = max(18, int(round((cap_y1 - cap_y0) * 0.54)))
+    font = _find_bold_sans_font(font_size)
+
+    def draw_centered_text(text: str, bx0: int, by0: int, bx1: int, by1: int, fill: Tuple[int, int, int]) -> None:
+        bbox = draw.textbbox((0, 0), text, font=font)
+        tw = bbox[2] - bbox[0]
+        th = bbox[3] - bbox[1]
+        tx = bx0 + (bx1 - bx0 - tw) // 2 - bbox[0]
+        ty = by0 + (by1 - by0 - th) // 2 - bbox[1]
+        draw.text((tx, ty), text, font=font, fill=fill)
+
+    draw_centered_text("ANIMAL LOGIC", cap_x0, cap_y0, cap_split, cap_y1, (32, 34, 36))
+    draw_centered_text("COLOUR", cap_split, cap_y0, cap_x1, cap_y1, (240, 242, 240))
+
+    # Downsample 2x -> target resolution with Lanczos
+    img_out = img.resize((res, res), Image.Resampling.LANCZOS)
+    arr = np.asarray(img_out, dtype=np.float32)
+
+    # Apply subtle CRT scanlines & curved corner vignette
+    yy, xx = np.mgrid[0:res, 0:res].astype(np.float32)
+    scan = 0.96 + 0.04 * np.sin(yy * (math.pi * 0.5))
+    ux = ((xx + 0.5) / float(res) - 0.50) / 0.48
+    uy = ((yy + 0.5) / float(res) - 0.535) / 0.44
+    vig = np.clip(1.0 - 0.16 * (ux * ux + uy * uy) ** 2, 0.72, 1.0)
+    arr = np.clip(arr * (scan * vig)[:, :, np.newaxis], 0.0, 255.0).astype(np.uint8)
+    return arr
+
+
+def _generate_portable_tv_screen_textures(
+    dst_alab: Path,
+    bc_lib: ctypes.CDLL,
+    res: int = 1024,
+) -> Dict[str, Any]:
+    """
+    Generate the 'ANIMAL LOGIC COLOUR' Test Card F diffuse + emissive DDS textures
+    for `electronics_portable_tv01/GEO/screen01_M_geo` and set `screenGlass01_M_geo`
+    to glossy transparent glass (`opacity=0.06, roughness=0.04`) strictly inside dst_alab.
+    """
+    rel_tex_dir = (
+        "fragment/look/surfacing/electronics_portable_tv01/render_high/texture/"
+        "look_surfacing_electronics_portable_tv01_render_high_texture"
+    )
+    srgb_u8 = _render_tv_testcard_srgb_u8(res=res)
+    lin_rgb = _srgb_u8_to_linear_f32(srgb_u8)
+
+    # Diffuse albedo + calibrated CRT self-emission (keeps color bars saturated under ACES)
+    tv_color = np.ascontiguousarray(np.clip(lin_rgb, 0.0, 1.0), dtype=np.float32)
+    tv_emit = np.ascontiguousarray(np.clip(lin_rgb * 0.82, 0.0, 1.0), dtype=np.float32)
+
+    dst_tex_dir = dst_alab / rel_tex_dir
+    dst_tex_dir.mkdir(parents=True, exist_ok=True)
+    color_dds = dst_tex_dir / "electronics_portable_tv01_lookdev_testcard_color.dds"
+    emit_dds = dst_tex_dir / "electronics_portable_tv01_lookdev_testcard_emissive.dds"
+
+    for out_dds, img_f32 in ((color_dds, tv_color), (emit_dds, tv_emit)):
+        rc = bc_lib.bc_encode_dds_bc7(
+            str(out_dds).encode("utf-8"),
+            img_f32.ctypes.data,
+            res, res, 3, res, res,
+            0,  # already Linear Rec.709
+            1,  # encode sRGB (DXGI_FORMAT_BC7_UNORM_SRGB = 99)
+            0,  # not normal map
+            1,  # flip vertically for OpenUSD bottom-left UV origin
+        )
+        if rc != 0 or validate_dds_file(out_dds, expected_dxgi=99, expected_block_bytes=16) is None:
+            raise RuntimeError(f"Failed to encode/validate TV test-card lookdev DDS: {out_dds}")
+
+    # Patch tailored portable TV render_high.usda (strictly inside dst_alab!)
+    layer_rel = (
+        "fragment/look/surfacing/electronics_portable_tv01/render_high/binding/"
+        "look_surfacing_electronics_portable_tv01_render_high_binding/render_high.usda"
+    )
+    dst_layer_path = dst_alab / layer_rel
+    stage = Usd.Stage.Open(str(dst_layer_path))
+    if not stage:
+        raise RuntimeError(f"Failed to open tailored portable TV layer: {dst_layer_path}")
+
+    tex_prefix = "../../texture/look_surfacing_electronics_portable_tv01_render_high_texture"
+
+    mat_tv = UsdShade.Material.Define(stage, "/root/MATERIAL/usd_full_tv_screen")
+    sh_tv = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_tv_screen/tv_screen_surface")
+    sh_tv.CreateIdAttr("UsdPreviewSurface")
+    sh_tv.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+    sh_tv.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.25)
+    sh_tv.CreateInput("ior", Sdf.ValueTypeNames.Float).Set(1.45)
+    sh_tv.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(1.0)
+    sh_tv.CreateOutput("surface", Sdf.ValueTypeNames.Token)
+    mat_tv.CreateSurfaceOutput().ConnectToSource(sh_tv.ConnectableAPI(), "surface")
+
+    pv_tv = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_tv_screen/st_reader")
+    pv_tv.CreateIdAttr("UsdPrimvarReader_float2")
+    pv_tv.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
+    pv_tv.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+
+    tx_col = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_tv_screen/testcard_color_tex")
+    tx_col.CreateIdAttr("UsdUVTexture")
+    tx_col.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(f"{tex_prefix}/{color_dds.name}")
+    tx_col.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB")
+    tx_col.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+    tx_col.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("clamp")
+    tx_col.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(pv_tv.ConnectableAPI(), "result")
+    tx_col.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    sh_tv.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(tx_col.ConnectableAPI(), "rgb")
+
+    tx_emit = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_tv_screen/testcard_emissive_tex")
+    tx_emit.CreateIdAttr("UsdUVTexture")
+    tx_emit.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(f"{tex_prefix}/{emit_dds.name}")
+    tx_emit.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB")
+    tx_emit.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+    tx_emit.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("clamp")
+    tx_emit.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(pv_tv.ConnectableAPI(), "result")
+    tx_emit.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    sh_tv.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(tx_emit.ConnectableAPI(), "rgb")
+
+    # Clear reflective CRT cover glass for /root/GEO/screenGlass01_M_geo (was opacity=0.94 in public ALab!)
+    mat_gl = UsdShade.Material.Define(stage, "/root/MATERIAL/usd_full_tv_glass")
+    sh_gl = UsdShade.Shader.Define(stage, "/root/MATERIAL/usd_full_tv_glass/tv_glass_surface")
+    sh_gl.CreateIdAttr("UsdPreviewSurface")
+    sh_gl.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.94, 0.97, 0.96))
+    sh_gl.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+    sh_gl.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.04)
+    sh_gl.CreateInput("ior", Sdf.ValueTypeNames.Float).Set(1.5)
+    sh_gl.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(0.06)
+    sh_gl.CreateOutput("surface", Sdf.ValueTypeNames.Token)
+    mat_gl.CreateSurfaceOutput().ConnectToSource(sh_gl.ConnectableAPI(), "surface")
+
+    scr_prim = stage.OverridePrim("/root/GEO/screen01_M_geo")
+    UsdShade.MaterialBindingAPI.Apply(scr_prim).Bind(mat_tv, materialPurpose=UsdShade.Tokens.full)
+    gl_prim = stage.OverridePrim("/root/GEO/screenGlass01_M_geo")
+    UsdShade.MaterialBindingAPI.Apply(gl_prim).Bind(mat_gl, materialPurpose=UsdShade.Tokens.full)
+    stage.GetRootLayer().Save()
+
+    return {
+        "asset": "electronics_portable_tv01",
+        "layer": layer_rel,
+        "dds_files": [
+            f"{rel_tex_dir}/{color_dds.name}",
+            f"{rel_tex_dir}/{emit_dds.name}",
+        ],
+        "disk_bytes": color_dds.stat().st_size + emit_dds.stat().st_size,
+        "vram_bytes": 2 * compute_compressed_vram_bytes(res, res, 16),
+    }
+
+
+def apply_lookdev_screen_overrides(
+    src_alab: Path,
+    dst_alab: Path,
+    bc_lib: ctypes.CDLL,
+) -> Dict[str, Any]:
+    """
+    Apply optional non-destructive look-dev screen overrides strictly inside dst_alab:
+      - electronics_oscilloscope01: glowing green phosphor wireframe cube + clear CRT glass
+      - electronics_portable_tv01:  'ANIMAL LOGIC COLOUR' Test Card F + clear CRT glass
+    """
+    osc_info = _generate_oscilloscope_screen_textures(src_alab, dst_alab, bc_lib, res=1024)
+    tv_info = _generate_portable_tv_screen_textures(dst_alab, bc_lib, res=1024)
+    all_dds = osc_info["dds_files"] + tv_info["dds_files"]
+    return {
+        "enabled": True,
+        "assets": [osc_info, tv_info],
+        "dds_files": all_dds,
+        "disk_bytes": osc_info["disk_bytes"] + tv_info["disk_bytes"],
+        "vram_bytes": osc_info["vram_bytes"] + tv_info["vram_bytes"],
+    }
+
+
+# ============================================================================
 # Entry Layer Generation & Verification
 # ============================================================================
 
-def write_entry_layers(dst_alab: Path, tier: str, has_procedurals: bool) -> None:
+def write_entry_layers(
+    dst_alab: Path,
+    tier: str,
+    has_procedurals: bool,
+    lookdev_screens: bool = True,
+) -> None:
     """Emit entry_tailored_realtime.usda, entry_tailored_no_fur.usda, and entry.usda."""
     realtime_usda = (
         '#usda 1.0\n'
         '(\n'
         f'    doc = "Tailored ASWF ALab entry ({tier} tier, hardware BC7/BC4/BC6H DDS, '
-        f'baked_procedurals={str(has_procedurals).lower()})"\n'
+        f'baked_procedurals={str(has_procedurals).lower()}, '
+        f'lookdev_screens={str(lookdev_screens).lower()})"\n'
         '    endTimeCode = 1057\n'
         '    startTimeCode = 1004\n'
         '    framesPerSecond = 24\n'
@@ -1472,7 +2375,7 @@ def write_entry_layers(dst_alab: Path, tier: str, has_procedurals: bool) -> None
         '#usda 1.0\n'
         '(\n'
         f'    doc = "Tailored ASWF ALab baseline entry WITHOUT baked_procedurals ({tier} tier, '
-        'hardware BC7/BC4/BC6H DDS)"\n'
+        f'hardware BC7/BC4/BC6H DDS, lookdev_screens={str(lookdev_screens).lower()})"\n'
         '    endTimeCode = 1057\n'
         '    startTimeCode = 1004\n'
         '    framesPerSecond = 24\n'
@@ -1498,14 +2401,19 @@ def write_entry_layers(dst_alab: Path, tier: str, has_procedurals: bool) -> None
 
 
 def verify_tailored_output(
+    src_alab: Path,
     dst_alab: Path,
     jobs: List[TextureJob],
     verify_dds_count: int,
     run_usdchecker: bool,
+    lookdev_dds_relpaths: Optional[List[str]] = None,
+    threads: int = 16,
 ) -> Dict[str, Any]:
     """
     Validate both tailored entry stages via OpenUSD, verify 0 3DGS splats,
-    spot-check DDS files via OpenImageIO independent decoder, and run usdchecker.
+    validate 100% of DDS headers + exact mipchain sizes, validate 100% of IOR EXRs
+    have 0 NaN/Inf texels, spot-check DDS decode via OIIO, and fail non-zero if
+    any required tailored texture is missing.
     """
     ver: Dict[str, Any] = {}
 
@@ -1520,7 +2428,69 @@ def verify_tailored_output(
     if splat_hits:
         raise RuntimeError(f"3DGS splat files leaked into tailored output: {splat_hits[:5]}")
 
-    # 2. Verify both entry stages load cleanly via OpenUSD
+    # 2. Validate 100% of tailored DDS headers + exact mipchain byte sizes
+    dds_invalid: List[str] = []
+    dds_validated = 0
+    for j in jobs:
+        if j.slot == "ior":
+            continue
+        expected_dxgi = DXGI_FORMAT_BY_NAME.get(j.fmt_name)
+        if validate_dds_file(j.dst_path, expected_dxgi=expected_dxgi, expected_block_bytes=j.block_bytes) is None:
+            dds_invalid.append(j.rel_dst)
+        else:
+            dds_validated += 1
+    for rel_ld in (lookdev_dds_relpaths or []):
+        if validate_dds_file(dst_alab / rel_ld, expected_dxgi=99, expected_block_bytes=16) is None:
+            dds_invalid.append(rel_ld)
+        else:
+            dds_validated += 1
+
+    ver["dds_header_validated_count"] = dds_validated
+    ver["truncated_or_invalid_dds_count"] = len(dds_invalid)
+    if dds_invalid:
+        raise RuntimeError(f"Found {len(dds_invalid)} missing/truncated/invalid DDS files: {dds_invalid[:5]}")
+
+    # 3. Validate 100% of tailored IOR EXR files have ZERO NaN/Inf and valid [1.0, 8.0] values
+    ior_jobs = [j for j in jobs if j.slot == "ior"]
+    ior_bad: List[str] = []
+
+    def check_ior(job: TextureJob) -> Optional[str]:
+        if not job.dst_path.is_file():
+            return f"{job.rel_dst} (missing)"
+        inp = oiio.ImageInput.open(str(job.dst_path))
+        if not inp:
+            return f"{job.rel_dst} (open failed)"
+        arr = inp.read_image("float")
+        inp.close()
+        if arr is None or not np.all(np.isfinite(arr)):
+            return f"{job.rel_dst} (NaN/Inf)"
+        mn, mx = float(arr.min()), float(arr.max())
+        if mn < 0.999 or mx > 8.001:
+            return f"{job.rel_dst} (out-of-range [{mn:.3f}, {mx:.3f}])"
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, threads)) as ex:
+        for res in ex.map(check_ior, ior_jobs):
+            if res is not None:
+                ior_bad.append(res)
+
+    ver["ior_files_validated_count"] = len(ior_jobs)
+    ver["ior_nan_or_invalid_files"] = len(ior_bad)
+    if ior_bad:
+        raise RuntimeError(f"Found {len(ior_bad)} invalid/NaN IOR EXR files: {ior_bad[:5]}")
+
+    # 4. Verify both entry stages load cleanly via OpenUSD & require ZERO missing tailored textures
+    def source_has_pattern(abs_dst_path: str) -> bool:
+        try:
+            rel_p = Path(abs_dst_path).resolve(strict=False).relative_to(dst_alab.resolve()).as_posix()
+        except ValueError:
+            return False
+        cand_src = str(src_alab / rel_p)
+        if "<udim>" in cand_src.lower():
+            g = re.sub(r"<udim>", "????", cand_src, flags=re.IGNORECASE)
+            return bool(glob.glob(g))
+        return os.path.isfile(cand_src)
+
     for entry_name in ("entry_tailored_realtime.usda", "entry_tailored_no_fur.usda"):
         entry_path = dst_alab / entry_name
         stage = Usd.Stage.Open(str(entry_path))
@@ -1543,7 +2513,8 @@ def verify_tailored_output(
         dome_path = ""
         dds_refs = 0
         exr_active_refs = 0
-        missing_patterns: List[str] = []
+        required_missing: List[str] = []
+        upstream_missing_source: List[str] = []
 
         for prim in iter_all(stage):
             if prim.IsA(UsdGeom.Camera):
@@ -1574,7 +2545,7 @@ def verify_tailored_output(
                         abs_dome = os.path.normpath(os.path.join(ldir, val.path))
                         dome_path = abs_dome
                         if not os.path.isfile(abs_dome):
-                            missing_patterns.append(abs_dome)
+                            required_missing.append(abs_dome)
             elif prim.IsA(UsdShade.Shader):
                 sh = UsdShade.Shader(prim)
                 if sh.GetIdAttr().Get() == "UsdUVTexture":
@@ -1591,12 +2562,32 @@ def verify_tailored_output(
                         elif low.endswith(".exr") and "_ior." not in low:
                             exr_active_refs += 1
                         # Check pattern resolves on disk
+                        exists = False
                         if "<udim>" in low:
                             g = re.sub(r"<udim>", "????", abs_p, flags=re.IGNORECASE)
-                            if not glob.glob(g):
-                                missing_patterns.append(os.path.basename(abs_p))
-                        elif not os.path.isfile(abs_p):
-                            missing_patterns.append(os.path.basename(abs_p))
+                            exists = bool(glob.glob(g))
+                        else:
+                            exists = os.path.isfile(abs_p)
+                        if not exists:
+                            # Missing .dds or missing file that exists in src_alab is ALWAYS a hard failure!
+                            if low.endswith(".dds") or source_has_pattern(abs_p):
+                                required_missing.append(os.path.basename(abs_p))
+                            else:
+                                upstream_missing_source.append(os.path.basename(abs_p))
+
+        # Verify look-dev screen bindings resolve when enabled
+        screen_bindings: Dict[str, str] = {}
+        if lookdev_dds_relpaths:
+            for check_path in (
+                "/root/alab_set01/lab_workbench01_0001/workbench01/benchtop03/electronics_oscilloscope01_0001/GEO/screen_M_geo",
+                "/root/alab_set01/lab_workbench01_0001/workbench01/benchtop03/electronics_oscilloscope01_0001/GEO/screenGlass_M_geo",
+                "/root/alab_set01/lab_workbench01_0001/workbench01/benchtop03/electronics_portable_tv01_0001/GEO/screen01_M_geo",
+                "/root/alab_set01/lab_workbench01_0001/workbench01/benchtop03/electronics_portable_tv01_0001/GEO/screenGlass01_M_geo",
+            ):
+                sp = stage.GetPrimAtPath(check_path)
+                if sp and sp.IsValid():
+                    bmat, _ = UsdShade.MaterialBindingAPI(sp).ComputeBoundMaterial(UsdShade.Tokens.full)
+                    screen_bindings[check_path.split("/")[-1]] = str(bmat.GetPath()) if bmat else "<none>"
 
         ver[entry_name] = {
             "startTimeCode": stage.GetStartTimeCode(),
@@ -1614,38 +2605,47 @@ def verify_tailored_output(
             "dome_exists": bool(dome_path and os.path.isfile(dome_path)),
             "dds_shader_refs": dds_refs,
             "non_ior_exr_refs": exr_active_refs,
-            "missing_patterns_unique": sorted(set(missing_patterns)),
+            "required_missing_patterns": sorted(set(required_missing)),
+            "upstream_missing_source_patterns": sorted(set(upstream_missing_source)),
+            "lookdev_screen_bindings": screen_bindings,
         }
         if dds_refs == 0:
             raise RuntimeError(f"Verification failed: {entry_name} resolved 0 .dds UsdUVTexture shaders!")
         if not (dome_path and os.path.isfile(dome_path)):
             raise RuntimeError(f"Verification failed: {entry_name} DomeLight texture missing: {dome_path}")
+        if required_missing:
+            raise RuntimeError(
+                f"Verification failed: {entry_name} has {len(set(required_missing))} missing required tailored "
+                f"texture(s): {sorted(set(required_missing))[:10]}"
+            )
 
-    # 3. Independent OpenImageIO DDS decode spot-check (color, normal, scalar, DomeLight HDRI)
+    # 5. Independent OpenImageIO DDS decode spot-check (color, normal, scalar, DomeLight HDRI, lookdev)
     dds_jobs = [j for j in jobs if j.slot != "ior" and j.dst_path.is_file()]
-    samples: List[TextureJob] = []
-    # Always include DomeLight + characters + normals + scalars
+    samples: List[Tuple[Path, str, str, str]] = []
     for slot_pick in ("DomeLight", "surfaceColor", "ntu", "roughness", "metallic", "opacity", "ao"):
         cands = [j for j in dds_jobs if j.slot == slot_pick]
         if cands:
             step = max(1, len(cands) // max(1, verify_dds_count // 6))
-            samples.extend(cands[::step][: max(1, verify_dds_count // 6)])
+            for cand in cands[::step][: max(1, verify_dds_count // 6)]:
+                samples.append((cand.dst_path, cand.rel_dst, cand.slot, cand.fmt_name))
     samples = samples[: max(verify_dds_count, 7)]
+    for rel_ld in (lookdev_dds_relpaths or []):
+        samples.append((dst_alab / rel_ld, rel_ld, "lookdev_screen", "BC7_UNORM_SRGB"))
 
     dds_checks = []
-    for j in samples:
-        inp = oiio.ImageInput.open(str(j.dst_path))
+    for fp, rel_dst, slot, fmt_name in samples:
+        inp = oiio.ImageInput.open(str(fp))
         if not inp:
-            raise RuntimeError(f"OIIO DDS verify failed to open {j.dst_path}: {oiio.geterror()}")
+            raise RuntimeError(f"OIIO DDS verify failed to open {fp}: {oiio.geterror()}")
         spec = inp.spec()
         arr = inp.read_image("float")
         inp.close()
         if arr is None or not np.all(np.isfinite(arr)):
-            raise RuntimeError(f"OIIO DDS verify found NaN/Inf in {j.dst_path}")
+            raise RuntimeError(f"OIIO DDS verify found NaN/Inf in {fp}")
         dds_checks.append({
-            "file": j.rel_dst,
-            "slot": j.slot,
-            "fmt": j.fmt_name,
+            "file": rel_dst,
+            "slot": slot,
+            "fmt": fmt_name,
             "res": f"{spec.width}x{spec.height}",
             "min": round(float(arr.min()), 4),
             "max": round(float(arr.max()), 4),
@@ -1653,7 +2653,7 @@ def verify_tailored_output(
         })
     ver["oiio_dds_spot_checks"] = dds_checks
 
-    # 4. Optional usdchecker on entry stages (with --skipVariants so combinatorial variants don't explode)
+    # 6. Optional usdchecker on entry stages (with --skipVariants so combinatorial variants don't explode)
     if run_usdchecker and os.path.isfile(USDCHECKER_DEFAULT):
         uc_results = {}
         for entry_name in ("entry_tailored_realtime.usda", "entry_tailored_no_fur.usda"):
@@ -1698,12 +2698,14 @@ def main() -> int:
     parser.add_argument("--source", required=True, help="Pristine source ALab dir (alab_techvars or alab_full)")
     parser.add_argument("--output", required=True, help="Output tailored directory (writes <output>/ALab/)")
     parser.add_argument("--tier", choices=("realtime", "hero"), default="realtime",
-                        help="Resolution tier preset (realtime: <=1.9 GiB VRAM, hero: 2K chars <=2.4 GiB VRAM)")
+                        help="Resolution tier preset (realtime: <=2.0 GiB VRAM, hero: 2K chars & foreground props <=2.75 GiB VRAM)")
     parser.add_argument("--threads", type=int, default=os.cpu_count() or 16, help="Worker thread count (default: CPU count)")
     parser.add_argument("--curve-budget", type=int, default=None,
-                        help="Max UsdGeomBasisCurves segments/frame (default: 400000 realtime, 500000 hero)")
+                        help="Max UsdGeomBasisCurves segments/frame (default: 450000 realtime, 850000 hero)")
+    parser.add_argument("--lookdev-screens", action=argparse.BooleanOptionalAction, default=True,
+                        help="Author non-destructive oscilloscope green phosphor + portable TV test-card overrides inside --output (default: ON)")
     parser.add_argument("--verify-dds", type=int, default=18, help="Number of encoded DDS files to spot-check via OIIO")
-    parser.add_argument("--skip-existing", action="store_true", help="Reuse already-encoded textures in output dir")
+    parser.add_argument("--skip-existing", action="store_true", help="Reuse validated already-encoded textures in output dir")
     parser.add_argument("--skip-usdchecker", action="store_true", help="Skip usdchecker CLI step")
     parser.add_argument("--dry-run", action="store_true", help="Print planned tiering & VRAM budget without writing")
     args = parser.parse_args()
@@ -1717,14 +2719,15 @@ def main() -> int:
     if dst_alab == src_alab or src_alab in dst_alab.parents:
         raise ValueError(f"Refusing to write inside pristine source directory: {src_alab}")
 
-    curve_budget = args.curve_budget if args.curve_budget is not None else (400_000 if args.tier == "realtime" else 500_000)
+    curve_budget = args.curve_budget if args.curve_budget is not None else (450_000 if args.tier == "realtime" else 850_000)
 
     print(f"=== ASWF ALab Tailoring Pipeline ===")
-    print(f"  Source       : {src_alab}")
-    print(f"  Output       : {dst_alab}")
-    print(f"  Tier         : {args.tier}")
-    print(f"  Threads      : {args.threads}")
-    print(f"  Curve budget : {curve_budget:,} segments/frame")
+    print(f"  Source          : {src_alab}")
+    print(f"  Output          : {dst_alab}")
+    print(f"  Tier            : {args.tier}")
+    print(f"  Threads         : {args.threads}")
+    print(f"  Curve budget    : {curve_budget:,} segments/frame")
+    print(f"  Look-dev screens: {args.lookdev_screens}")
 
     # 1. Discover all texture jobs
     jobs, replaced_exrs = discover_texture_jobs(src_alab, dst_alab, args.tier)
@@ -1739,6 +2742,11 @@ def main() -> int:
         compute_compressed_vram_bytes(j.target_w, j.target_h, j.block_bytes)
         for j in jobs if j.block_bytes > 0
     )
+    if args.lookdev_screens:
+        lookdev_vram_est = 4 * compute_compressed_vram_bytes(1024, 1024, 16)
+        est_active_vram += lookdev_vram_est
+        est_all_dds_vram += lookdev_vram_est
+
     print(f"\n[discover] Found {len(jobs):,} EXR textures to tailor ({len(replaced_exrs):,} raw EXRs replaced/excluded)")
     print(f"  Slots           : {dict(slot_counts)}")
     print(f"  UDIM tiles/class: {dict(class_counts)}")
@@ -1755,7 +2763,6 @@ def main() -> int:
     # 3. Mirror untouched source tree (hardlinks -> 0 extra disk bytes, real paths inside dst_alab!)
     print("\n[mirror] Mirroring pristine USD/geometry/preview/camera tree (excluding 3DGS & replaced EXRs)...")
     t_mir = time.perf_counter()
-    # Collect look/lightrig .usda paths to skip during mirror so rewrite writes fresh inodes
     skip_files = set(replaced_exrs)
     skip_files.update({"entry.usda", "entry_tailored_realtime.usda", "entry_tailored_no_fur.usda"})
     surf_root = src_alab / "fragment" / "look" / "surfacing"
@@ -1775,7 +2782,7 @@ def main() -> int:
     )
     print(f"  Mirror done in {time.perf_counter() - t_mir:.1f}s: {mirror_stats}")
 
-    # 4. Tailor all textures in parallel across 16 threads!
+    # 4. Tailor all textures in parallel!
     print(f"\n[textures] Encoding {len(jobs):,} textures across {args.threads} threads (BC7/BC4/BC6H DDS DX10 + compact IOR)...")
     t_tex = time.perf_counter()
     results: List[Dict[str, Any]] = []
@@ -1806,23 +2813,20 @@ def main() -> int:
     actual_tex_disk = sum(r["disk_bytes"] for r in results)
     vram_by_slot: Dict[str, float] = defaultdict(float)
     vram_by_class: Dict[str, float] = defaultdict(float)
+    ior_by_entity_samples: Dict[str, List[float]] = defaultdict(list)
     res_hist = Counter((r["slot"], f"{r['dst_w']}x{r['dst_h']}", r["fmt"]) for r in results)
     for r in results:
         vram_by_slot[r["slot"]] += r["vram_bytes"] / (1024 ** 2)
         if r["active_gpu"]:
             vram_by_class[r["entity_class"]] += r["vram_bytes"] / (1024 ** 2)
+        if r["slot"] == "ior" and "rep_ior" in r:
+            ior_by_entity_samples[r["entity"]].append(float(r["rep_ior"]))
 
-    print(
-        f"  Encoded {len(results):,} textures in {tex_elapsed:.1f}s ({len(results)/max(tex_elapsed,1e-3):.1f} tex/s):\n"
-        f"    Tailored texture disk size : {actual_tex_disk / (1024**3):.2f} GiB\n"
-        f"    Active GPU texture VRAM    : {actual_active_vram / (1024**3):.2f} GiB "
-        f"(incl. AO: {actual_all_dds_vram / (1024**3):.2f} GiB)\n"
-        f"    VRAM by slot (MiB)         : { {k: round(v, 1) for k, v in sorted(vram_by_slot.items())} }\n"
-        f"    Active VRAM by class (MiB) : { {k: round(v, 1) for k, v in sorted(vram_by_class.items())} }"
-    )
-
-    if actual_active_vram > 2.5 * (1024 ** 3):
-        print(f"WARNING: Active GPU VRAM {actual_active_vram / (1024**3):.2f} GiB exceeds 2.50 GiB target!", file=sys.stderr)
+    representative_ior_by_entity = {
+        ent: round(float(np.median(vals)), 4)
+        for ent, vals in sorted(ior_by_entity_samples.items())
+        if vals
+    }
 
     # 5. Rewrite look & lightrig USD layers to point cleanly to tailored .dds files
     print("\n[usd] Rewriting look & lightrig USD layers cleanly via pxr.Sdf...")
@@ -1830,6 +2834,40 @@ def main() -> int:
     tailored_rel_set = {r["rel_dst"] for r in results}
     usd_stats = rewrite_usd_texture_layers(src_alab, dst_alab, tailored_rel_set)
     print(f"  USD rewrite done in {time.perf_counter() - t_usd:.1f}s: {usd_stats}")
+
+    # 5b. Apply optional non-destructive look-dev screen overrides strictly inside dst_alab
+    lookdev_report: Dict[str, Any] = {"enabled": False, "assets": [], "dds_files": [], "disk_bytes": 0, "vram_bytes": 0}
+    if args.lookdev_screens:
+        print("\n[lookdev] Applying non-destructive oscilloscope + portable TV screen fidelity overrides...")
+        t_ld = time.perf_counter()
+        lookdev_report = apply_lookdev_screen_overrides(src_alab, dst_alab, bc_lib)
+        actual_active_vram += lookdev_report["vram_bytes"]
+        actual_all_dds_vram += lookdev_report["vram_bytes"]
+        actual_tex_disk += lookdev_report["disk_bytes"]
+        vram_by_slot["lookdev_screen"] += lookdev_report["vram_bytes"] / (1024 ** 2)
+        vram_by_class["hero_foreground"] += lookdev_report["vram_bytes"] / (1024 ** 2)
+        print(
+            f"  Look-dev screen overrides done in {time.perf_counter() - t_ld:.1f}s: "
+            f"{len(lookdev_report['dds_files'])} BC7 DDS files "
+            f"({lookdev_report['vram_bytes'] / (1024**2):.2f} MiB VRAM)"
+        )
+
+    print(
+        f"\n[textures-summary] Encoded {len(results):,} (+{len(lookdev_report['dds_files'])} lookdev) textures "
+        f"in {tex_elapsed:.1f}s ({len(results)/max(tex_elapsed,1e-3):.1f} tex/s):\n"
+        f"    Tailored texture disk size : {actual_tex_disk / (1024**3):.2f} GiB\n"
+        f"    Active GPU texture VRAM    : {actual_active_vram / (1024**3):.2f} GiB "
+        f"(incl. AO: {actual_all_dds_vram / (1024**3):.2f} GiB)\n"
+        f"    VRAM by slot (MiB)         : { {k: round(v, 1) for k, v in sorted(vram_by_slot.items())} }\n"
+        f"    Active VRAM by class (MiB) : { {k: round(v, 1) for k, v in sorted(vram_by_class.items())} }"
+    )
+
+    vram_target_gib = 2.75 if args.tier == "hero" else 2.10
+    if actual_active_vram > vram_target_gib * (1024 ** 3):
+        print(
+            f"WARNING: Active GPU VRAM {actual_active_vram / (1024**3):.2f} GiB exceeds {vram_target_gib:.2f} GiB target!",
+            file=sys.stderr,
+        )
 
     # 6. Tailor baked_procedurals (Stage B fur & cloth) if present
     print("\n[procedurals] Inspecting & tailoring baked_procedurals/...")
@@ -1842,23 +2880,36 @@ def main() -> int:
           f"cache={proc_report['disk_bytes'] / (1024**2):.1f} MiB")
 
     # 7. Write dual clean entry layers
-    write_entry_layers(dst_alab, args.tier, proc_report["has_procedurals"])
+    write_entry_layers(dst_alab, args.tier, proc_report["has_procedurals"], lookdev_screens=args.lookdev_screens)
 
-    # 8. End-to-end verification (OpenUSD stage load + OIIO DDS decode + usdchecker)
-    print("\n[verify] Verifying tailored USD stages & encoded DDS textures...")
+    # 8. End-to-end verification (OpenUSD stage load + 100% DDS header/size + 100% finite IOR + OIIO decode + usdchecker)
+    print("\n[verify] Verifying tailored USD stages, DDS headers/sizes, finite IOR EXRs & OIIO decode...")
     t_ver = time.perf_counter()
-    verify_report = verify_tailored_output(
-        dst_alab, jobs,
-        verify_dds_count=args.verify_dds,
-        run_usdchecker=not args.skip_usdchecker,
+    try:
+        verify_report = verify_tailored_output(
+            src_alab, dst_alab, jobs,
+            verify_dds_count=args.verify_dds,
+            run_usdchecker=not args.skip_usdchecker,
+            lookdev_dds_relpaths=lookdev_report["dds_files"],
+            threads=args.threads,
+        )
+    except Exception as exc:
+        print(f"ERROR: Tailoring verification FAILED: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"  Verification PASSED in {time.perf_counter() - t_ver:.1f}s: "
+        f"ddsValidated={verify_report['dds_header_validated_count']:,} (0 truncated), "
+        f"iorValidated={verify_report['ior_files_validated_count']:,} (0 NaN/Inf), "
+        f"splats={verify_report['splat_files_found']}"
     )
-    print(f"  Verification done in {time.perf_counter() - t_ver:.1f}s")
     for ename in ("entry_tailored_realtime.usda", "entry_tailored_no_fur.usda"):
         ev = verify_report[ename]
         print(f"    {ename}: cams={ev['cameras']}, visLights={ev['visible_lights']}, "
-              f"curves={ev['basis_curves_prims']}, ddsRefs={ev['dds_shader_refs']}, "
-              f"nonIorExrRefs={ev['non_ior_exr_refs']}, domeOK={ev['dome_exists']}, "
-              f"missing={ev['missing_patterns_unique']}")
+              f"curves={ev['basis_curves_prims']}, segs={ev['render_curves_segs_1004']:,}, "
+              f"ddsRefs={ev['dds_shader_refs']}, nonIorExrRefs={ev['non_ior_exr_refs']}, "
+              f"domeOK={ev['dome_exists']}, requiredMissing={ev['required_missing_patterns']}, "
+              f"upstreamMissingSrc={ev['upstream_missing_source_patterns']}")
 
     # 9. Write manifest JSON
     total_elapsed = time.perf_counter() - t_start
@@ -1866,10 +2917,14 @@ def main() -> int:
         "source": str(src_alab),
         "output": str(dst_alab),
         "tier": args.tier,
+        "curve_budget": curve_budget,
+        "lookdev_screen_overrides": bool(args.lookdev_screens),
+        "lookdev_screens_detail": lookdev_report,
         "elapsed_seconds": round(total_elapsed, 2),
         "mirror": mirror_stats,
         "textures": {
             "count": len(results),
+            "lookdev_count": len(lookdev_report["dds_files"]),
             "elapsed_seconds": round(tex_elapsed, 2),
             "tailored_disk_bytes": actual_tex_disk,
             "tailored_disk_gib": round(actual_tex_disk / (1024 ** 3), 3),
@@ -1880,6 +2935,7 @@ def main() -> int:
             "vram_by_slot_mib": {k: round(v, 2) for k, v in sorted(vram_by_slot.items())},
             "active_vram_by_class_mib": {k: round(v, 2) for k, v in sorted(vram_by_class.items())},
             "resolution_histogram": {f"{s}|{r}|{f}": c for (s, r, f), c in sorted(res_hist.items())},
+            "representative_ior_by_entity": representative_ior_by_entity,
         },
         "usd_rewrite": usd_stats,
         "baked_procedurals": proc_report,

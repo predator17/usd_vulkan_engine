@@ -80,7 +80,7 @@ Pack Selection:
                                      openpbr-playground, moore-lane, intel-sponza,
                                      alab, pixar-samples, caldera, gltf-pbr-samples
   --with-sponza-addons             Include Sponza Curtains, Ivy, Trees, Candles (~6.9 GB)
-  --with-alab-textures             Include ALab high-res Textures + Procedurals (~18 GB)
+  --with-alab-textures             Include ALab Stage B 4K Texture Pack + Procedurals (~99 GiB alab_full/)
 
 License & EULA Gates (required for restricted datasets):
   --accept-aswf-license            Acknowledge ASWF Digital Assets License v1.1
@@ -169,7 +169,7 @@ dataset_size_mb() {
         openpbr-playground)  echo 1986 ;;
         moore-lane)          echo 7885 ;;
         intel-sponza)        if [ "$WITH_SPONZA_ADDONS" -eq 1 ]; then echo 10865; else echo 3800; fi ;;
-        alab)                if [ "$WITH_ALAB_TEXTURES" -eq 1 ]; then echo 29490; else echo 11060; fi ;;
+        alab)                if [ "$WITH_ALAB_TEXTURES" -eq 1 ]; then echo 101376; else echo 11060; fi ;;
         pixar-samples)       echo 170 ;;
         caldera)             echo 4096 ;;
         gltf-pbr-samples)    echo 150 ;;
@@ -298,8 +298,8 @@ preflight_disk_space() {
     local probe_dir="$DEST_DIR"
     [ -d "$probe_dir" ] || probe_dir="$REPO_ROOT"
     local avail_gb
-    avail_gb="$(df -BG --output=avail "$probe_dir" | tail -n 1 | tr -dc '0-9')"
-    log_info "Disk preflight: estimated download ~${total_mb} MB (recommended headroom: ${required_gb} GB; available on target filesystem: ${avail_gb} GB)."
+    avail_gb="$(df -Pk "$probe_dir" | awk 'NR==2 && $4 ~ /^[0-9]+$/ { printf "%d", int($4 / 1048576) }')"
+    log_info "Disk preflight: estimated download ~${total_mb} MB (recommended headroom: ${required_gb} GB; available on target filesystem: ${avail_gb:-unknown} GB)."
     if [ -n "$avail_gb" ] && [ "$avail_gb" -lt "$required_gb" ]; then
         log_err "Insufficient disk space in ${probe_dir}: need at least ${required_gb} GB, only ${avail_gb} GB available."
         return 1
@@ -308,8 +308,21 @@ preflight_disk_space() {
 }
 
 #------------------------------------------------------------------------------
-# Integrity helpers (SHA256 + magic bytes / HTML error rejection)
+# Integrity helpers (portable SHA256 + magic bytes / HTML error rejection)
 #------------------------------------------------------------------------------
+compute_sha256() {
+    local file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$file" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$file" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$file" | awk '{print $NF}'
+    else
+        log_err "No SHA-256 tool found (expected sha256sum, shasum, or openssl)."
+        return 1
+    fi
+}
 lookup_manifest_sha256() {
     local filename="$1"
     [ -f "$MANIFEST_FILE" ] || return 1
@@ -347,7 +360,7 @@ verify_archive_file() {
     fi
 
     local expected actual
-    actual="$(sha256sum "$archive_path" | awk '{print $1}')"
+    actual="$(compute_sha256 "$archive_path")"
     expected="$(lookup_manifest_sha256 "$base_name" || true)"
     if [ -n "$expected" ]; then
         if [ "$actual" != "$expected" ]; then
@@ -519,17 +532,17 @@ install_archive_or_dropin() {
     if [ ! -f "$archive_path" ]; then
         if [ -n "$direct_url" ]; then
             if ! curl_resumable_download "$direct_url" "$archive_path"; then
-                log_warn "Portal fallback for '${ds}': download ${archive_name} manually from:"
-                log_warn "  ${portal_url}"
-                log_warn "and drop it into ${archive_path}, then re-run this script."
-                return 0
+                log_err "Direct download failed for '${ds}'. Portal fallback: download ${archive_name} manually from:"
+                log_err "  ${portal_url}"
+                log_err "and drop it into ${archive_path}, then re-run this script."
+                return 1
             fi
         else
-            log_warn "Dataset '${ds}' requires manual browser download (EULA / web portal):"
-            log_warn "  URL:          ${portal_url}"
-            log_warn "  Drop-in path: ${archive_path}"
-            log_warn "Place the archive there and re-run with --dataset ${ds}."
-            return 0
+            log_err "Dataset '${ds}' requires manual browser download (EULA / web portal):"
+            log_err "  URL:          ${portal_url}"
+            log_err "  Drop-in path: ${archive_path}"
+            log_err "Place the archive there and re-run with --dataset ${ds}."
+            return 1
         fi
     else
         log_info "Using cached drop-in archive: ${archive_path}"
@@ -557,7 +570,7 @@ install_archive_or_dropin() {
     esac
 
     local digest
-    digest="$(sha256sum "$archive_path" | awk '{print $1}')"
+    digest="$(compute_sha256 "$archive_path")"
     write_install_stamp "$ds" "sha256:${digest:0:16}" "${direct_url:-$portal_url}"
     log_ok "Installed '${ds}' -> ${target}."
 
@@ -576,12 +589,14 @@ install_dataset() {
 
     case "$ds" in
         usd-wg-assets)
+            # Note: git sparse-checkout --cone automatically includes top-level root files (e.g., LICENSE).
             install_git_dataset "$ds" "$URL_USD_WG_ASSETS" "$USD_WG_ASSETS_COMMIT" \
-                "full_assets/StandardShaderBall full_assets/Teapot full_assets/OpenChessSet test_assets/schemaTests LICENSE"
+                "full_assets/StandardShaderBall full_assets/Teapot full_assets/OpenChessSet test_assets/schemaTests"
             ;;
         materialx-resources)
+            # Note: git sparse-checkout --cone automatically includes top-level root files (e.g., LICENSE).
             install_git_dataset "$ds" "$URL_MATERIALX" "$MATERIALX_TAG" \
-                "libraries resources/Materials/Examples resources/Geometry resources/Lights LICENSE"
+                "libraries resources/Materials/Examples resources/Geometry resources/Lights"
             ;;
         openpbr-spec)
             install_git_dataset "$ds" "$URL_OPENPBR" "$OPENPBR_TAG" ""
@@ -741,11 +756,18 @@ fi
 configure_proxy
 preflight_disk_space
 
+FAILED_DATASETS=()
 for ds in "${DATASETS[@]}"; do
-    install_dataset "$ds"
+    if ! install_dataset "$ds"; then
+        FAILED_DATASETS+=("$ds")
+    fi
 done
 
 regenerate_licenses_summary
+if [ "${#FAILED_DATASETS[@]}" -gt 0 ]; then
+    log_err "Failed to install ${#FAILED_DATASETS[@]} dataset(s): ${FAILED_DATASETS[*]}"
+    exit 1
+fi
 if [ "$DRY_RUN" -eq 1 ]; then
     log_ok "Dry-run completed for ${#DATASETS[@]} dataset(s)."
 else

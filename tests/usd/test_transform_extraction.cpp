@@ -217,8 +217,89 @@ TEST_CASE("Scene: UsdLux lights and UsdGeomCamera extraction", "[usd][lights][ca
         REQUIRE(cam->forward.z == Approx(-1.0f).margin(1e-5f));
         REQUIRE(cam->focalLength == Approx(35.0f));
         REQUIRE(cam->horizontalAperture == Approx(24.0f));
+        REQUIRE(cam->verticalAperture > 0.0f);
+        const float expectedMainFovY =
+            glm::degrees(2.0f * std::atan(cam->verticalAperture / (2.0f * cam->focalLength)));
+        const float expectedMainFovX =
+            glm::degrees(2.0f * std::atan(cam->horizontalAperture / (2.0f * cam->focalLength)));
+        REQUIRE(cam->fovYDegrees == Approx(expectedMainFovY).margin(0.05f));
+        REQUIRE(cam->fovXDegrees == Approx(expectedMainFovX).margin(0.05f));
         REQUIRE(cam->nearClip == Approx(0.05f));
         REQUIRE(cam->farClip == Approx(100.0f));
+    }
+
+    SECTION("Exact UsdGeomCamera fovY, fovX, verticalAperture & roll for landscape and portrait filmbacks") {
+        TempUsda camUsda(
+            "usd_vk_test_camera_fovy.usda",
+            "#usda 1.0\n"
+            "(\n"
+            "    defaultPrim = \"World\"\n"
+            "    metersPerUnit = 1.0\n"
+            "    upAxis = \"Y\"\n"
+            ")\n"
+            "def Xform \"World\" {\n"
+            "    def Camera \"Landscape3x2\" {\n"
+            "        float focalLength = 24.14\n"
+            "        float horizontalAperture = 36.0\n"
+            "        float verticalAperture = 24.0\n"
+            "        float2 clippingRange = (0.1, 500.0)\n"
+            "        double3 xformOp:translate = (0, 1.5, 4.0)\n"
+            "        float3 xformOp:rotateXYZ = (0, 0, 0.8)\n"
+            "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+            "    }\n"
+            "    def Camera \"Landscape16x9\" {\n"
+            "        float focalLength = 24.14\n"
+            "        float horizontalAperture = 36.0\n"
+            "        float verticalAperture = 20.25\n"
+            "        float2 clippingRange = (0.05, 1000.0)\n"
+            "    }\n"
+            "    def Camera \"PortraitCam\" {\n"
+            "        float focalLength = 35.0\n"
+            "        float horizontalAperture = 20.0\n"
+            "        float verticalAperture = 36.0\n"
+            "        float2 clippingRange = (0.1, 200.0)\n"
+            "    }\n"
+            "}\n"
+        );
+
+        Scene scene;
+        REQUIRE(scene.load(camUsda.path));
+        REQUIRE(scene.getCameraCount() == 3);
+
+        // 1. Landscape 3:2 (36x24mm, f=24.14mm -> fovY = 52.87 deg, fovX = 73.40 deg) + 0.8 deg roll
+        const SceneCamera* land32 = scene.findCameraByPath("/World/Landscape3x2");
+        REQUIRE(land32 != nullptr);
+        REQUIRE(land32->horizontalAperture == Approx(36.0f).margin(1e-4f));
+        REQUIRE(land32->verticalAperture == Approx(24.0f).margin(1e-4f));
+        const float exp32FovY = glm::degrees(2.0f * std::atan(24.0f / (2.0f * 24.14f)));
+        const float exp32FovX = glm::degrees(2.0f * std::atan(36.0f / (2.0f * 24.14f)));
+        REQUIRE(exp32FovY == Approx(52.87f).margin(0.05f));
+        REQUIRE(land32->fovYDegrees == Approx(exp32FovY).margin(0.02f));
+        REQUIRE(land32->fovXDegrees == Approx(exp32FovX).margin(0.02f));
+        REQUIRE(land32->fovYDegrees < land32->fovXDegrees);
+        // Roll of +0.8 deg around +Z rotates local +Y to (-sin(0.8 deg), cos(0.8 deg), 0)
+        const float rollRad = glm::radians(0.8f);
+        REQUIRE(land32->up.x == Approx(-std::sin(rollRad)).margin(1e-4f));
+        REQUIRE(land32->up.y == Approx(std::cos(rollRad)).margin(1e-4f));
+
+        // 2. Landscape 16:9 (36x20.25mm, f=24.14mm -> fovY = 45.51 deg)
+        const SceneCamera* land169 = scene.findCameraByPath("/World/Landscape16x9");
+        REQUIRE(land169 != nullptr);
+        REQUIRE(land169->verticalAperture == Approx(20.25f).margin(1e-4f));
+        const float exp169FovY = glm::degrees(2.0f * std::atan(20.25f / (2.0f * 24.14f)));
+        REQUIRE(land169->fovYDegrees == Approx(exp169FovY).margin(0.02f));
+        REQUIRE(land169->fovXDegrees == Approx(exp32FovX).margin(0.02f));
+
+        // 3. Portrait (20x36mm, f=35mm -> fovY = 54.43 deg > fovX = 31.89 deg)
+        const SceneCamera* portrait = scene.findCameraByPath("/World/PortraitCam");
+        REQUIRE(portrait != nullptr);
+        REQUIRE(portrait->horizontalAperture == Approx(20.0f).margin(1e-4f));
+        REQUIRE(portrait->verticalAperture == Approx(36.0f).margin(1e-4f));
+        const float expPortFovY = glm::degrees(2.0f * std::atan(36.0f / (2.0f * 35.0f)));
+        const float expPortFovX = glm::degrees(2.0f * std::atan(20.0f / (2.0f * 35.0f)));
+        REQUIRE(portrait->fovYDegrees == Approx(expPortFovY).margin(0.02f));
+        REQUIRE(portrait->fovXDegrees == Approx(expPortFovX).margin(0.02f));
+        REQUIRE(portrait->fovYDegrees > portrait->fovXDegrees);
     }
 
     SECTION("Scene 05 Alcove Corridor lights & 3 cameras") {

@@ -3,6 +3,7 @@
 #include <core/color.hpp>
 
 #include <cmath>
+#include <limits>
 
 using Catch::Approx;
 using namespace usd_vk;
@@ -185,6 +186,11 @@ TEST_CASE("Color: To hex", "[core][color]") {
 
     // HDR values clamp cleanly when serialized to 8-bit hex
     REQUIRE(Color(5.0f, -1.0f, 0.0f, 2.0f).toHex() == 0xFF0000FF);
+
+    // Non-finite channels (NaN / +-Inf) must never invoke float->uint UB
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    const float infVal = std::numeric_limits<float>::infinity();
+    REQUIRE(Color(nanVal, infVal, -infVal, nanVal).toHex() == 0x00FF0000);
 }
 
 TEST_CASE("Color: Luminance (Rec. 709)", "[core][color]") {
@@ -213,6 +219,47 @@ TEST_CASE("Color: Linear to sRGB and sRGB to linear conversion", "[core][color]"
         Color back = srgb.toLinear();
         REQUIRE(back.getR() == Approx(0.5f).margin(0.01f));
         REQUIRE(back.getA() == Approx(0.75f));
+    }
+
+    SECTION("Linear toe segment (<= 0.0031308) and sRGB toe (<= 0.04045)") {
+        const float linToe = 0.002f;
+        const Color srgbToe = Color(linToe, linToe, linToe, 0.5f).toSRGB();
+        REQUIRE(srgbToe.getR() == Approx(linToe * 12.92f).margin(1e-4f));
+        REQUIRE(srgbToe.getA() == Approx(0.5f));
+
+        const Color roundTrip = srgbToe.toLinear();
+        REQUIRE(roundTrip.getR() == Approx(linToe).margin(1e-5f));
+
+        const Color darkLinear = Color(0.02f, 0.02f, 0.02f).toLinear();
+        REQUIRE(darkLinear.getR() == Approx(0.02f / 12.92f).margin(1e-5f));
+    }
+
+    SECTION("Non-finite and negative inputs sanitize cleanly") {
+        const float nanVal = std::numeric_limits<float>::quiet_NaN();
+        const float infVal = std::numeric_limits<float>::infinity();
+        const Color bad(nanVal, -0.5f, infVal, nanVal);
+
+        const Color srgb = bad.toSRGB();
+        REQUIRE(std::isfinite(srgb.getR()));
+        REQUIRE(std::isfinite(srgb.getG()));
+        REQUIRE(std::isfinite(srgb.getB()));
+        REQUIRE(std::isfinite(srgb.getA()));
+        REQUIRE(srgb.getR() == 0.0f);
+        REQUIRE(srgb.getG() == 0.0f);
+        REQUIRE(srgb.getB() == 0.0f);
+        REQUIRE(srgb.getA() == 0.0f);
+
+        const Color lin = bad.toLinear();
+        REQUIRE(lin.getR() == 0.0f);
+        REQUIRE(lin.getG() == 0.0f);
+        REQUIRE(lin.getB() == 0.0f);
+        REQUIRE(lin.getA() == 0.0f);
+
+        const Color clamped = bad.clamped();
+        REQUIRE(clamped.getR() == 0.0f);
+        REQUIRE(clamped.getG() == 0.0f);
+        REQUIRE(clamped.getB() == 1.0f);
+        REQUIRE(clamped.getA() == 0.0f);
     }
 }
 

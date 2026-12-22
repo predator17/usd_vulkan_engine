@@ -37,58 +37,66 @@ Run an individual suite or filter by Catch2 tag/name directly from the repositor
 
 ---
 
-## 2. Test Suite Inventory & Verified Coverage (6/6 CTest Suites — 164/164 Test Cases)
+## 2. Test Suite Inventory & Verified Coverage (6/6 CTest Suites — 169 Default + 2 Hidden = 171 Test Cases)
 
 | CTest Target | Test Files (`tests/`) | Verified Counts (RTX 3080, Vulkan SDK `1.4.370.0`, Validation ON) | What It Validates |
 | --- | --- | --- | --- |
-| **`usd_vk_core_tests`** | `tests/core/test_{assert,bounds,camera,color,logger,timer,transform}.cpp` | **51/51 cases** (`1.25 s`, PASS) | `Logger::init`/`info`/`shutdown` (C++23 `fmt::v12`), HDR unclamped `Color`, `Bounds`, `Transform` hierarchies, `Timer`, `USD_TRUE`/`USD_FALSE`, and **7 `usd_vk::Camera` Maya math cases** (tumble sign conventions & `±89.5°` pole clamp, 1:1 track across distance/FOV, exponential dolly bounds, `frameBounds()` from `1 mm` to `1 km`, Vulkan `[0,1]` depth + Y-flip projection, `setFromPose()`, `setViewportSize()`). |
-| **`usd_vk_usd_tests`** | `tests/usd/test_{stage_load,mesh_extraction,transform_extraction,material_extraction,curves_points_volumes,alab_compat}.cpp` | **38/38 cases / 383,317 assertions** (`0.59 s`, PASS; +2 hidden `[.alab_live*]` benchmarks) | Real OpenUSD `v26.11.1` stage loading, payloads, `lodVariant` (`512` vs `48` tris), 3-level `OrbitRig` (`<= 1e-5`), `PointInstancer` (`98/100`), scenegraph instancing, `UsdGeomSubset`, Z-up/cm conversion, all `UsdLux` lights (incl. legacy pre-21.02, blackbody, and two-sided `CylinderLight`), `UsdGeomCamera`, `UsdSkel` 19-joint zero-drift scrubbing, 8×6 OpenPBR matrix, Scene 03 MaterialX, `UsdPreviewSurface`, Scene 06 `UsdGeomBasisCurves`, `UsdGeomPoints`, `UsdVolVolume` + OpenVDB validation, `SceneHierarchyNode` + `SkeletonInspectorData` + `GpuSkinnedMeshData`, `AnimationPlayer`, plus **8 `test_alab_compat.cpp` suites**: `RenderPurposeMode` filtering, `MaterialPurposeMode` + `MaterialBindingCaches` + `perfuv`/`st`/`surfaceU+surfaceV` UV matching, sublayer & bare-relative `<UDIM>` anchoring, `Ribbon` curve tessellation + `width*sqrt(stride)` + budget cap, non-zero `1004..1057` constant-topology geocache + `findCameraByPathOrName` + paused `timeCode` no-op guard, dielectric glass vs. alpha-cutout classification, and `useVertexColor` guard. |
-| **`usd_vk_material_tests`** | `tests/material/test_materialx_openpbr.cpp` | **11/11 cases** (`27.18 s`, PASS, 0 validation errors) | Official MaterialX `v1.39.6` `VkShaderGenerator` → `shaderc` SPIR-V 1.6 on all 4 `procedural_showcase.mtlx` & 8 ASWF `Examples/OpenPbr/*.mtlx`, 8-lobe OpenPBR, `UsdPreviewSurface`, `openpbr_bsdf.glsl`, memory+disk SPIR-V cache, PNG/HDR/EXR `TextureManager`, **direct hardware BC7 / BC4 / BC6H DDS DX10 + KTX2 streaming with GPU compute sampling readback**, **UDIM `<UDIM>`/`1001..1120` + VRAM budget & virtual mip cap**, **MaterialX live G-Buffer MRT specialization into `vkCreateGraphicsPipelines` + `bakeProceduralMaps`**, and **`TemporalUpscaler` Halton jitter + live `640×360→1280×720` & `960×540→1920×1080` TAAU+RCAS dispatches**. |
-| **`usd_vk_render_tests`** | `tests/render/test_{shader,vulkan_buffer,vulkan_context,vulkan_descriptor,vulkan_pipeline,vulkan_swapchain,scalable_tex_geo}.cpp` + `glfw_test_fixture.hpp` | **40/40 cases** (`23.28 s`, PASS, 0 validation errors) | Shared `GLFWTestFixture`, Vulkan 1.3/1.4 context (`shaderDemoteToHelperInvocation`, 8192 bindless limits) & validation messenger, RT/BDA/dynamic-rendering/async-compute probing, swapchain & resize recreation, VMA buffers, descriptors, pipelines, `ShaderCompiler`, 6 GPU scalability suites (`AsyncComputeSync`, `GpuProfiler`, `GpuFrustumCuller`, `GpuSkinner` + `refitPrototypeBLAS`, `VolumetricPass`, `ThreadedCommandRecorder`), plus **2 `test_scalable_tex_geo.cpp` suites**: `>256` (320+) bindless slots + `VkSampler` deduplication, low-level tiled/layered OpenEXR (`rgb.R` `R16_SFLOAT`, `rgb.R,G,B`), Academy ACEScg matrix, UDIM `1001..1111`, pre-upload downsampling, fair batch VRAM cap, normal `(0,0,0)` UV-gutter remapping, and DDS DX10 `BC4_UNORM` `{R,R,R,1}` swizzle. |
-| **`usd_vk_lumen_gi_tests`** | `tests/render/test_lumen_gi.cpp` | **14/14 cases** (`119.23 s`, PASS, 0 validation errors) | Headless 1280×720 RTX 3080 radiometric, visual regression & scalability suite covering Scenes `01`–`06`, `--no-rt` fallback, normals/`BrainStem.usdz`/`CesiumMan.usdz`, Maya controls visual pixel verification, multi-res + `0×0` dynamic resize with ImGui, Wave 2 feature matrix (TAAU/GPU skinning/async compute/MT recording/RGBA8+EXR), **Case 13** (4-tile multi-UDIM GPU lookup `1001/1002/1011/1111` + 266-material `>256` bindless render + unified single-VB BDA BLAS), and **Case 14** (Part A: transparent glass RT shadows; Part B: 16-light weighted RIS + 2-sided `CylinderLight` + 4-pass denoised direct; Part C: dynamic geocache in-place VB + BLAS refit; Part D: `useVertexColor=false` guard against neon-cyan `displayColor`). |
-| **`usd_vk_gui_tests`** | `tests/gui/test_gui_interactions.cpp` | **10/10 cases** (`70.79 s`, PASS, 0 validation errors) | **Human-mimicking end-to-end interactive GUI suite** driving real `usd_vk::Application` instances across all 10 interactive viewport, ImGui, resize, file-dialog, render-mode, animation, outliner, hot-reload, and CLI scenarios (0 stray `imgui.ini`). |
+| **`usd_vk_core_tests`** (`TIMEOUT 60`, `core;unit;cpu`) | `tests/core/test_{animation_player,assert,bounds,camera,color,logger,timer,transform}.cpp` | **52/52 cases \| 759 assertions** (`0.20 s`, PASS) | `Logger::init`/`info`/`shutdown` (C++23 `fmt::v12` + mutex), HDR unclamped `Color` (incl. `toHex(NaN)` safety), `Bounds` (NaN/overflow), `Transform` hierarchies (thread-safe cache + finite guards), hardened `Timer` (double-`stop()` + non-copyable `ScopedTimer`), `USD_TRUE`/`USD_FALSE`, **`test_animation_player.cpp`** (playback/seeking/looping/reverse/NaN-Inf resilience), and **7 `usd_vk::Camera` Maya math cases** (tumble sign conventions & `±89.5°` pole clamp, 1:1 track, exponential dolly, `frameBounds()` `1 mm`–`1 km`, Vulkan `[0,1]` depth + Y-flip, `setFromPose()` roll preservation). |
+| **`usd_vk_usd_tests`** (`TIMEOUT 180`, `usd;unit;cpu`) | `tests/usd/test_{stage_load,mesh_extraction,transform_extraction,material_extraction,curves_points_volumes,alab_compat}.cpp` | **38/38 default (+ 2 hidden `[.alab_live*]`) cases \| 383,356 assertions** (`0.59 s`, PASS) | Real OpenUSD `v26.11.1` stage loading, payloads, `lodVariant` (`512` vs `48` tris), 3-level `OrbitRig` (`<= 1e-5`), `PointInstancer` (`98/100`), scenegraph instancing, `UsdGeomSubset`, Z-up/cm conversion, all 6 `UsdLux` schemas (incl. `shadowLink:excludes`, `normalize=true` `mpu²`, continuous `DistantLight`, `DomeLight` rotation, radial two-sided `CylinderLight`), exact `UsdGeomCamera` `fovY` & roll (`36×24 mm f=24.14 mm → 52.87°`, portrait `20×36 mm f=35 mm → 54.43°`), `UsdSkel` 19-joint zero-drift scrubbing, 8×6 OpenPBR matrix, unified nits emission (`400` / `2000` nits), Scene 03 MaterialX, `UsdPreviewSurface` (`useSpecularWorkflow`), Scene 06 `UsdGeomBasisCurves`/`Points`/`UsdVolVolume`, `SceneHierarchyNode` + `SkeletonInspectorData` + `GpuSkinnedMeshData`, plus **8 default (+2 hidden) `test_alab_compat.cpp` suites**: `RenderPurposeMode`, `MaterialPurposeMode` + `MaterialBindingCaches`, `<UDIM>` anchoring, `Ribbon` curve tessellation, non-zero `1004..1057` geocache + `findCameraByPathOrName` + paused `timeCode` no-op guard, solid refractive glass (`geometryThinWalled == false`) vs `Mat_BacklitSkylight` (`isBacklitTranslucent == true, geometryThinWalled == true`), and `useVertexColor` guard. |
+| **`usd_vk_material_tests`** (`TIMEOUT 240`, `material;gpu;vulkan`) | `tests/material/test_materialx_openpbr.cpp` | **11/11 cases \| 5,546,972 assertions** (`20.14 s`, PASS, 0 validation errors) | Official MaterialX `v1.39.6` `VkShaderGenerator` → `shaderc` SPIR-V 1.6 on all 4 `procedural_showcase.mtlx` & 8 ASWF `Examples/OpenPbr/*.mtlx`, 8-lobe OpenPBR, `UsdPreviewSurface` (`* 100` nits), `openpbr_bsdf.glsl`, memory+disk SPIR-V cache, PNG/HDR/EXR `TextureManager`, **direct hardware BC7 / BC4 / BC6H DDS DX10 + KTX2 streaming with GPU compute sampling readback**, **UDIM `<UDIM>`/`1001..1120` + VRAM budget & virtual mip cap**, **aligned Set 0 MaterialX live G-Buffer MRT specialization (`bindings 3..6`) + baked procedural texel variance**, and **`TemporalUpscaler` Halton jitter + identical-phase FidelityFX RCAS verification + live `640×360→1280×720` & `960×540→1920×1080` TAAU+RCAS dispatches**. |
+| **`usd_vk_render_tests`** (`TIMEOUT 240`, `render;gpu;vulkan`) | `tests/render/test_{shader,vulkan_buffer,vulkan_context,vulkan_descriptor,vulkan_pipeline,vulkan_swapchain,scalable_tex_geo}.cpp` + `glfw_test_fixture.hpp` | **41/41 cases \| 26,724 assertions** (`22.79 s`, PASS, 0 validation errors) | Shared `GLFWTestFixture`, Vulkan 1.3/1.4 context (`shaderDemoteToHelperInvocation`, 8192 bindless limits, zero tautological checks) & validation messenger, RT/BDA/dynamic-rendering/async-compute probing, **15-cycle `VulkanSwapchain` resize + `0×0` minimize/restore + WSI Acquire/Render/Present VMA leak test (`1→1` alloc, `0` leaked)**, VMA buffers, descriptors, pipelines, `ShaderCompiler`, 6 GPU scalability suites (`AsyncComputeSync`, `GpuProfiler > 0.0 ms`, `GpuFrustumCuller`, `GpuSkinner` + `refitPrototypeBLAS`, `VolumetricPass`, `ThreadedCommandRecorder` pixel readback), plus **3 `test_scalable_tex_geo.cpp` suites**: `>256` (320+) bindless slots + `VkSampler` deduplication, low-level tiled/layered OpenEXR (`rgb.R` `R16_SFLOAT`, `rgb.R,G,B`), Academy ACEScg matrix, UDIM `1001..1111`, fair batch VRAM cap, normal `(0,0,0)` UV-gutter remapping, DDS DX10 `BC4_UNORM` `{R,R,R,1}` swizzle, and portable `USD_VK_ALAB_DIR` / `TEST_DATA_DIR/external/alab` lookup (`SKIP` when absent). |
+| **`usd_vk_lumen_gi_tests`** (`TIMEOUT 600`, `lumen_gi;integration;gpu;vulkan`) | `tests/render/test_lumen_gi.cpp` | **17/17 cases \| 1,149 assertions** (`97.05 s`, PASS, 0 validation errors) | Headless 1280×720 RTX 3080 radiometric, visual regression, temporal-stability, glass/skylight, and VMA-leak suite covering Scenes `01`–`06`, `--no-rt` fallback, normals + separate external `BrainStem.usdz`/`CesiumMan.usdz`, Maya controls visual pixel verification, **15-cycle multi-res resize + `0×0` minimize + live variant switch zero VMA leak (`69→69` allocs / `+0.00 MiB`)**, live MaterialX G-Buffer pipeline count (`4/7`), GPU `tonemap.frag` (ACES vs AgX vs None) + TAAU/GPU skinning/async compute/MT recording/RGBA8+EXR, Multi-UDIM (`1001..1111`) + `>256` bindless + single-VB BDA, Wave 2 Parts A–D, **P0 Zero-Flicker Temporal Stability (18 lights, Native & TAAU `0.67×`)**, and **P0 2-Wall Refractive Glass + Emissive-Behind-Glass & Backlit Translucent Skylight**. |
+| **`usd_vk_gui_tests`** (`TIMEOUT 300`, `gui;integration;gpu;vulkan`) | `tests/gui/test_gui_interactions.cpp` | **10/10 cases \| 1,794 assertions** (`32.69 s`, PASS, 0 validation errors) | **Human-mimicking end-to-end interactive GUI suite** driving real `usd_vk::Application` instances across all 10 interactive viewport, ImGui, **15-cycle resize VMA leak (`68→68` allocs)**, **real ID-verified ImGui widget interactions (Scenarios 5–9)**, deferred UAF-free `USD Variants` & `Scene Outliner` `##vis` callbacks, exact `UsdGeomCamera` `fovY` & `0.8°` roll preservation, hot-reload, and CLI scenarios (0 stray `imgui.ini`). |
 
-**Verified Full-Suite Aggregate (6/6 CTest suites):** **164/164 test cases PASS (`242.31 s`), 0 compiler warnings, 0 Vulkan `1.4.370.0` validation errors, 0 stray `imgui.ini`** on NVIDIA GeForce RTX 3080 (Vulkan SDK `1.4.370.0`, Driver `595.99.02`, `USD_VULKAN_ENGINE_VALIDATION=ON`).
+**Verified Full-Suite Aggregate (6/6 CTest suites):** **`169` default (+ `2` hidden = `171`) `TEST_CASE`s | `5,960,754` assertions | `173.48 s` | `0` failures | `0` compiler warnings | `0` Vulkan `1.4.370.0` validation errors | `0` stray `imgui.ini`** on NVIDIA GeForce RTX 3080 (Vulkan SDK `1.4.370.0`, Driver `595.99.02`, `USD_VULKAN_ENGINE_VALIDATION=ON`).
+
+**Test Hygiene & Portability Guarantees (`tests/CMakeLists.txt`):**
+- **Zero empty, fake, tautological, or silent-pass tests:** All external-asset checks use explicit Catch2 `SKIP` (or dedicated test cases like `test_lumen_gi.cpp` Case 7), and all former tautological assertions have been replaced with real behavioral checks.
+- **Zero hardcoded developer paths:** External ALab discovery uses `USD_VK_ALAB_DIR` with fallback to `TEST_DATA_DIR/external/alab` (and clean `SKIP` when unlinked); temporary files use `std::filesystem::temp_directory_path()`.
+- **Explicit CTest `TIMEOUT` & `LABELS`:** Every suite declares deterministic `TIMEOUT` (`60s`–`600s`) and `LABELS` (`core;unit;cpu`, `usd;unit;cpu`, `material;gpu;vulkan`, `render;gpu;vulkan`, `lumen_gi;integration;gpu;vulkan`, `gui;integration;gpu;vulkan`) for filtered CI/local runs (e.g., `ctest --preset gcc15-release -L cpu`). All obsolete unused test helper headers have been removed (only `tests/render/glfw_test_fixture.hpp` remains).
 
 ---
 
 ## 3. Human-Mimicking Interactive GUI Test Scenarios (`usd_vk_gui_tests`)
 
-[`tests/gui/test_gui_interactions.cpp`](../tests/gui/test_gui_interactions.cpp) exercises the live `usd_vk::Application` + GLFW + Dear ImGui + Vulkan + Lumen GI stack with deterministic simulated human mouse, keyboard, menu, and window-resize interactions (with `setIniPersistenceEnabled(false)` so zero stray `imgui.ini` files are created):
+[`tests/gui/test_gui_interactions.cpp`](../tests/gui/test_gui_interactions.cpp) exercises the live `usd_vk::Application` + GLFW + Dear ImGui + Vulkan + Lumen GI stack with deterministic simulated human mouse, keyboard, real ID-verified ImGui widget interactions, and window-resize events (with `setIniPersistenceEnabled(false)` so zero stray `imgui.ini` files are created):
 
 | Scenario | Test Case | What It Verifies End-to-End |
 | :-: | --- | --- |
 | **1** | **Maya Tumble** | `Alt+LMB` & plain `LMB` drags, 360° azimuth wrap, `±89.5°` pole clamping, and live rendered pixel centroid delta. |
 | **2** | **Maya Track, Dolly & Framing** | `Alt+MMB`/`MMB` 1:1 screen-space tracking, `Alt+RMB`/`RMB` & scroll wheel exponential dolly, `F`/`A` Frame All, and `Home` reset to USD camera. |
-| **3** | **Live Dynamic Viewport Resize** | Multi-resolution sequence `1280×720 → 800×600 → 1600×500 → 500×800 → 0×0 (minimize) → 1280×720` in both Native and `BuiltinTAAU 0.67×` modes (0 non-finite pixels, 0 validation errors). |
+| **3** | **Live Dynamic Viewport Resize & Zero VMA Leak** | Multi-resolution sequence `1280×720 → 800×600 → 1600×500 → 500×800 → 0×0 (minimize) → 1280×720` in both Native and `BuiltinTAAU 0.67×` modes (**`68→68` VMA allocs / `188.94 MiB` / `+0.00 MiB` leak**, 0 non-finite pixels, 0 validation errors). |
 | **4** | **ImGui Mouse Capture Isolation** | Clicks/drags starting inside ImGui panels never rotate the camera; viewport drags crossing over ImGui panels continue uninterrupted and terminate cleanly on button release. |
-| **5** | **File Dialog, Hot-Loading & Exit** | `Ctrl+O` opens `ImGuiFileDialog`, clicking Browse works, hot-loading Scenes `01 → 04 → 06` cleanly resets GPU state, and clicking `File -> Exit` exits cleanly. |
-| **6** | **Render/Debug/Tonemap & RT Toggle** | Live transitions across all 4 `RenderMode`s, all 9 `DebugView`s, all 3 `TonemapMode`s (`ACES`/`AgX`/`None`), and live Hardware RT `ON → OFF → ON`. |
-| **7** | **Animation Playback & GPU Skinning** | `Space` play/pause, playback speed, timeline scrubbing on Scene 04, and `--gpu-skinning` + in-place BLAS refit on `walk_cycle.usda`. |
-| **8** | **Live USD Variants & Cameras** | Switching `lodVariant` (`high ↔ low`) updates live triangle counts (`512 ↔ 48`), and switching across all 3 authored USD cameras on Scene 05 updates rendered viewports. |
-| **9** | **Outliner, Skeleton, Profiler & Hot-Reload** | Scene Outliner `setPrimVisible` produces verified live pixel delta, Skeleton Joint Inspector populates live joint data, `GpuProfiler` reports `getTotalGpuMs() > 0`, and live Shader Hot-Reload handles both valid shader updates and invalid-GLSL error recovery in an isolated temp directory. |
-| **10** | **CLI Parser & Clean Headless Teardown** | Exhaustive `parseCommandLineArgs(...)` validation across all supported CLI flags + invalid/NaN rejection + headless teardown with zero stray files. |
+| **5** | **File Dialog, Hot-Loading & Real `File -> Exit` Menu** | `Ctrl+O` opens `ImGuiFileDialog`, real ImGui widget click triggers Browse, hot-loading Scenes `01 → 04 → 06` cleanly resets GPU state, and clicking the real `File -> Exit` menu item exits cleanly. |
+| **6** | **Real ImGui Menus for Modes, DebugViews, Tonemaps & RT Toggle** | Real ID-verified ImGui menu clicks across all 4 `RenderMode`s, all 9 `DebugView`s, all 3 `TonemapMode`s (`ACES`/`AgX`/`None`), and the `Lumen GI Controls` Hardware RT checkbox (`ON → OFF → ON`). |
+| **7** | **Real `PlaybackControls` Widgets & Skeleton GPU Skinning Checkbox** | Real ImGui clicks on `PlaybackControls` Play/Pause buttons, `##FrameSlider` scrubbing, `Space`/arrow hotkeys on Scene 04, and clicking the Skeleton Inspector GPU skinning checkbox + in-place BLAS refit on `walk_cycle.usda`. |
+| **8** | **Deferred UAF-Free `USD Variants`, `Scene Cameras` & Exact `fovY`/Roll** | Real ImGui `USD Variants` menu clicks switching `lodVariant` (`high ↔ low`, `512 ↔ 48` tris) via deferred UAF-free callbacks, real `Scene Cameras` menu clicks across Scene 05 cameras, and **P0 exact `UsdGeomCamera` `fovY` (`52.87°`, never `fovX=73.40°`) & `0.8°` roll** preserved until Maya `Tumble` orbit and restored on `Home`. |
+| **9** | **Real Outliner `##vis` Checkbox, View Checkboxes, Profiler & Hot-Reload** | Clicking the real `Scene Outliner` `##vis` checkbox toggles visibility with verified live pixel delta, clicking `View` menu panel checkboxes toggles panels, `GpuProfiler` reports `getTotalGpuMs() > 0`, and live Shader Hot-Reload handles both valid shader updates and invalid-GLSL error recovery in an isolated temp directory. |
+| **10** | **CLI Parser & Clean Headless Teardown** | Exhaustive `parseCommandLineArgs(...)` validation across all supported CLI flags + invalid/overflow/flag-swallow/NaN rejection + headless teardown with zero stray files. |
 
 ---
 
-## 4. Verified Radiometric & Visual Regression Benchmarks (`usd_vk_lumen_gi_tests`)
+## 4. Verified Radiometric, Stability & VMA-Leak Benchmarks (`usd_vk_lumen_gi_tests`)
 
 | Test Case / Scene | Verified Radiometric & Quantitative Ground Truth (1280×720, Validation ON) |
 | --- | --- |
-| **Case 1 — Scene 01 (`01_cornell_box_gi.usda`)** | Red floor bleed `RGB=(0.2253, 0.1598, 0.1654)` (`R > 1.36×B`); green floor bleed `RGB=(0.2900, 0.4820, 0.5112)` (`G > 1.66×R`); emissive blue bounce `RGB=(1.0284, 2.2726, 3.6188)`; chrome reflection contrast `Flank=(0.2310, 0.0200, 0.0223)` vs diffuse `Lum=0.2269`; 2nd-bounce ceiling `GI Lum=0.3758` vs `DirectOnly=0.0000`. |
-| **Case 2 — Scene 02 (`02_openpbr_calibration_matrix.usda`)** | All 8 OpenPBR `v1.1.2` lobes finite & non-black (`0` NaN/Inf); Row 7 linear HDR emission rises monotonically `C0=0.090 → C2=0.898 → C5=80.34` (`max=100.25`). |
-| **Case 3 — Scene 03 (`03_materialx_nodegraph_showcase.usda`)** | All 4 procedural MaterialX graphs baked & rendered with verified spatial luminance stddev: checker `0.60–0.63`, marble `0.32–0.38`, brushed normal `0.24–0.57`, patina copper `0.19–0.45`. |
-| **Case 4 — Scene 05 (`05_lumen_gi_alcove_corridor.usda`)** | Indirect alcove `t=0` `fullLum=0.0460`, `sphereRGB=(0.0691, 0.0763, 0.0817)` (zero magenta wash); sealed `0.10 m` thin-wall chamber against 8000-nit magenta panel `meanLum=0.000044` (`< 0.01`, zero thin-wall leak); dynamic cyan beacon at `t=60f` raises alcove **25.5×** (`0.0460 → 1.1719`). |
-| **Case 5 — Non-RT Fallback (`--no-rt`)** | `rtActive=false`, `meanLum=0.1682`, `0` NaN/Inf, `0` Vulkan validation errors. |
-| **Case 6 — Normals, Mirrored Scale, `UsdSkel` & USDZ** | Mirrored negative-scale cube front normal alignment `> 0.95`; `BrainStem.usdz` `UsdSkel` `primvars:normals` alignment `> 97%`; `CesiumMan.usdz` embedded `ArAsset` texture chromatic pixels `> 1500`. |
-| **Case 7 — Maya Controls Visual Verification** | Live GPU pixel centroids confirm `TumbleRight` (`639.5 → 700.5`), `TumbleDown` (`359.5 → 420.5`), `TumbleUp` (`359.5 → 298.5`), `Track(+100,+75)` (`(639.5,359.5) → (749.6,442.9)`), `DollyIn` (`37,636 → 112,896 px`), `DollyOut` (`37,636 → 12,996 px`). |
-| **Case 8 — Multi-Res & `0×0` Dynamic Resize** | Live swapchain + GI + ImGui renders across `1280×720 → 640×360 → 1600×500 → 500×800 → 0×0 → 1280×720` (`nonFinite=0`, `meanLum=0.1379..0.4729`, `0` validation errors). |
-| **Case 9 — Scene 06 (`06_curves_points_volumes.usda`)** | Renders `UsdGeomBasisCurves` fur bundle, `UsdGeomPoints` luminous particles, and verifies measurable 3D volumetric cloud plume scattering delta (`VolumetricPass` ON vs OFF). |
-| **Case 10 — Scene 04 GPU Culling (`04_usd_composition_instancing.usda`)** | Verifies all 113 instanced meshes render with GPU frustum culling (`vkCmdDrawIndexedIndirectCount`) ON vs OFF parity. |
-| **Case 11 — Scene 03 Live MaterialX G-Buffer Shaders** | Verifies `setMaterialXLiveShadersEnabled(true)` compiles and renders all 4 live procedural MaterialX G-Buffer shaders with crisp spatial luminance variance. |
-| **Case 12 — Wave 2 Feature Matrix & Capture Round-Trip** | Verifies `BuiltinTAAU 0.67×` + RCAS, GPU skinning + BLAS refit on `walk_cycle.usda` (`t=6` vs `t=18`), `AsyncComputeSync` + `ThreadedCommandRecorder`, `captureTonemappedRGBA8` (ACES vs AgX), and `saveScreenshotEXR` round-trip via `tinyexr` in `std::filesystem::temp_directory_path()`. |
-| **Case 13 — Multi-UDIM (`1001..1111`), `>256` Bindless & Single-VB BDA** | Renders a 4-tile UDIM set (`1001`, `1002`, `1011`, `1111`) on unified single-VB BDA BLAS geometry plus a 266-material (`>256` bindless slot) scene verifying exact per-tile color lookup and zero validation errors. |
-| **Case 14 — Transparent Glass RT, Multi-Light RIS, Geocache Refit & `displayColor` Guard** | **Part A:** Sunlight through dielectric glass (`underGlass=1.184` vs `underOpaque=0.000`). **Part B:** 16-light weighted RIS + 2-sided `CylinderLight` + 4-pass denoised direct (`stdDev=0.0344`). **Part C:** Constant-topology dynamic geocache in-place VB + `UPDATE_KHR` BLAS refit. **Part D:** Textured material ignores neon-cyan `primvars:displayColor` (`useVertexColor=false`). |
+| **Case 1 — Scene 01 (`01_cornell_box_gi.usda`)** | Red floor bleed (`R > 1.36×B`); green floor bleed (`G > 1.66×R`); emissive blue bounce; chrome reflection contrast vs diffuse; 2nd-bounce ceiling `GI Lum > 0` vs `DirectOnly = 0`. |
+| **Case 2 — Scene 02 (`02_openpbr_calibration_matrix.usda`)** | All 8 OpenPBR `v1.1.2` lobes finite & non-black (`0` NaN/Inf); Row 7 linear HDR emission rises monotonically `C0 → C2 → C5`. |
+| **Case 3 — Scene 03 (`03_materialx_nodegraph_showcase.usda`)** | All 4 procedural MaterialX graphs baked & rendered with verified spatial luminance stddev (checker, marble, brushed normal, patina copper). |
+| **Case 4 — Scene 05 (`05_lumen_gi_alcove_corridor.usda`)** | Indirect alcove `t=0` warm bounce (zero magenta wash); sealed `0.10 m` thin-wall chamber against 8000-nit magenta panel `< 0.01` (zero thin-wall leak); dynamic cyan beacon at `t=60f` raises alcove **>20×**. |
+| **Case 5 — Non-RT Fallback (`--no-rt`)** | `rtActive=false`, finite non-black render, `0` NaN/Inf, `0` Vulkan validation errors. |
+| **Case 6 — Outward Front Normals, Mirrored Scale & `UsdSkel`** | Mirrored negative-scale cube front normal alignment `> 0.95`; `walk_cycle.usda` `UsdSkel` normals alignment verified cleanly. |
+| **Case 7 — External USDZ (`BrainStem.usdz` & `CesiumMan.usdz`)** | Dedicated test case (explicit `SKIP` if `usd-wg-assets` absent): `BrainStem.usdz` `UsdSkel` `primvars:normals` alignment `> 97%`; `CesiumMan.usdz` embedded `ArAsset` texture chromatic pixels `> 1500`. |
+| **Case 8 — Maya Controls Visual Verification** | Live GPU pixel centroids confirm `TumbleRight`, `TumbleDown`, `TumbleUp`, `Track(+100,+75)`, `DollyIn`, and `DollyOut` pixel deltas. |
+| **Case 9 — 15-Cycle Dynamic Resize, `0×0` Minimize & Live Variant VMA Leak (P0)** | Live swapchain + GI + ImGui renders across 15 resize cycles + `0×0` minimize/restore + live USD variant switching: exact **`69→69` VMA allocs / `189.16 MiB` (`0` leaked allocs, `+0.00 MiB`)**, `nonFinite=0`, `0` validation errors. |
+| **Case 10 — Scene 06 (`06_curves_points_volumes.usda`)** | Renders `UsdGeomBasisCurves` fur bundle, `UsdGeomPoints` luminous particles, and verifies measurable 3D volumetric cloud plume scattering delta (`VolumetricPass` ON vs OFF). |
+| **Case 11 — Scene 04 GPU Culling (`04_usd_composition_instancing.usda`)** | Verifies all 113 instanced meshes render with GPU frustum culling (`vkCmdDrawIndexedIndirectCount`) ON vs OFF parity. |
+| **Case 12 — Scene 03 Live MaterialX G-Buffer Shaders** | Verifies `setMaterialXLiveShadersEnabled(true)` compiles all `4/7` procedural Scene 03 live MaterialX G-Buffer pipelines and renders crisp spatial luminance variance. |
+| **Case 13 — Feature Matrix, GPU `tonemap.frag` & Capture Round-Trip** | Verifies `BuiltinTAAU 0.67×` + RCAS, **GPU `tonemap.frag` (`ACES` vs `AgX` vs `None`)**, GPU skinning + BLAS refit on `walk_cycle.usda` (`t=6` vs `t=18`), `AsyncComputeSync` + `ThreadedCommandRecorder`, `captureTonemappedRGBA8`, and `saveScreenshotEXR` round-trip via `tinyexr` in `std::filesystem::temp_directory_path()`. |
+| **Case 14 — Multi-UDIM (`1001..1111`), `>256` Bindless & Single-VB BDA** | Renders a 4-tile UDIM set (`1001`, `1002`, `1011`, `1111`) on unified single-VB BDA BLAS geometry plus a 266-material (`>256` bindless slot) scene verifying exact per-tile color lookup and zero validation errors. |
+| **Case 15 — Wave 2/3 Regression (Parts A–D): Glass RT, RIS, Geocache & `displayColor`** | **Part A:** Sunlight through dielectric glass (`underGlass > 0` vs `underOpaque = 0`). **Part B:** 16-light RIS + 2-sided `CylinderLight` + 4-pass denoised direct. **Part C:** Constant-topology dynamic geocache in-place VB + `UPDATE_KHR` BLAS refit. **Part D:** Textured material ignores neon-cyan `primvars:displayColor` (`useVertexColor=false`). |
+| **Case 16 — Zero-Flicker Temporal Stability (18-Light Scene, P0)** | Evaluates consecutive frames `f24..f28` on an 18-light scene in both Native (`worstMAD=0.00004, p99=0.0039, lumaPump=0.002%`) and `TAAU 0.67×` (`worstMAD=0.00013, p99=0.0039, lumaPump=0.004%`) with `0` NaNs and `0` validation errors. |
+| **Case 17 — 2-Wall Refractive Glass, Emissive-Behind-Glass & Backlit Skylight (P0)** | Verifies 8-bounce Snell refraction through 2-wall closed solid glass onto green emissive (`emissiveGlass=(0.29, 2.99, 0.31)`) and warm backdrop (`backdropGlass=(1.04, 0.46, 0.20)`), Fresnel rim (`grazingLum=0.698`), and `kOpenPBRFlagBacklitTranslucent` skylight ceiling (`3.015 vs 0.0942`) & floor (`2.574 vs 0.2751`). |
 
 ---
 
@@ -102,7 +110,7 @@ for f in data/spinning_cube.usda data/walk_cycle.usda data/scenes/*.usda data/sc
 done
 ```
 
-All **10 committed `.usda` files** (including Scene 06 and all variant combinations in Scenes 02, 03, 04, and `prop_unit.usda`) are verified `usdchecker --strict` clean.
+All **10 committed `.usda` files** (`461.58 KiB` incl. `procedural_showcase.mtlx`, `< 500 KiB` budget; all `DistantLight`s author `bool inputs:normalize = true` and all Scene `01..06` cameras author `float verticalAperture = 24`) are verified `usdchecker --strict` clean.
 
 ---
 
@@ -129,29 +137,30 @@ All 6 Tier-1 scenes exit with status `0`, **0 Vulkan validation errors**, and **
 
 ### Headless Production ASWF ALab Verification CLI & Hidden Benchmarks
 
-When the external gitignored ASWF ALab dataset is linked at `data/external/alab`, you can run both the hidden Catch2 OpenUSD live benchmarks and full headless Vulkan RTX 3080 renders with `[Diagnostics]` telemetry:
+When the external gitignored ASWF ALab dataset is linked at `data/external/alab` (or pointed to via `USD_VK_ALAB_DIR`), you can run both the hidden Catch2 OpenUSD live benchmarks and full headless Vulkan RTX 3080 renders with `[Diagnostics]` telemetry:
 
 ```bash
 # Hidden OpenUSD live ALab benchmarks (Stage A entry.usda & Stage B entry_tailored_realtime.usda + fur)
-./build/gcc15-release/tests/usd_vk_usd_tests "[.alab_live]"      # 128/128 assertions (Stage A: 338 dynProtos, 59.84 ms parallel step)
-./build/gcc15-release/tests/usd_vk_usd_tests "[.alab_live_fur]"  # 10/10 assertions (Stage B: 331.9K fur segs, 347 dynProtos, ~89.7 ms step)
+./build/gcc15-release/tests/usd_vk_usd_tests "[.alab_live]"
+./build/gcc15-release/tests/usd_vk_usd_tests "[.alab_live_fur]"
 
-# Headless 720p TAAU 0.67x (~64.0 FPS) & 1080p TAAU 0.67x (~31.1 FPS) on tailored Stage-B ALab
-./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 30 \
-  --width 1280 --height 720 --upscaler taau --upscale-scale 0.67 \
+# Headless 1080p TAAU 0.67x (~19.04 FPS, post-RCAS, zero-flicker) ACES e0.85 hero render
+./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 32 \
+  --width 1920 --height 1080 --upscaler taau --upscale-scale 0.67 \
+  --tonemap aces --exposure 0.85 \
   --scene data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda \
-  --camera renderCam --frame 1004 --max-tex-dim 2048 --exposure 1.0 --pause \
-  --no-validation --screenshot /tmp/alab_720p_taau.png
+  --camera renderCam --frame 1004 --max-tex-dim 2048 --pause \
+  --no-validation --screenshot /tmp/alab_1080p_taau_aces.png
 
-# Headless live unpaused animation playback (fur + 338 dynamic geocaches) WITH Vulkan 1.4.370 validation ON
-./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 16 \
-  --width 1280 --height 720 \
+# Headless 720p AgX e1.0 render WITH Vulkan 1.4.370.0 validation ON (0 validation errors)
+./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 24 \
+  --width 1280 --height 720 --tonemap agx --exposure 1.0 \
   --scene data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda \
-  --camera renderCam --frame 1004 --max-tex-dim 2048 --exposure 1.0 \
-  --screenshot /tmp/alab_live_fur.png
+  --camera renderCam --frame 1004 --max-tex-dim 2048 --pause \
+  --screenshot /tmp/alab_720p_agx.png
 ```
 
-See [`doc/USD_TEST_DATASETS.md`](USD_TEST_DATASETS.md#6-production-stress-test-aswf-alab-v230--v220-non-3dgs--rtx-3080-tailoring-pipeline) for the complete verified Round-3 RTX 3080 benchmark table.
+See [`doc/USD_TEST_DATASETS.md`](USD_TEST_DATASETS.md#6-production-stress-test-aswf-alab-v230--v220-non-3dgs--rtx-3080-tailoring-pipeline) for the complete verified Final Round-4 RTX 3080 telemetry & ground-truth comparison table.
 
 ---
 
@@ -159,7 +168,7 @@ See [`doc/USD_TEST_DATASETS.md`](USD_TEST_DATASETS.md#6-production-stress-test-a
 
 | Tier | Location | Tracked in Git? | How to Obtain / Verify |
 | --- | --- | :---: | --- |
-| **Tier-1 Synthetic Verification Suite** | `data/spinning_cube.usda`, `data/walk_cycle.usda`, `data/scenes/01..06`, `data/scenes/lib/*`, `data/materials/procedural_showcase.mtlx` (`461.0 KiB`) | **Yes** | Ready immediately on clone; verified via `usdchecker --strict`, CTest, and CI Job 4. |
+| **Tier-1 Synthetic Verification Suite** | `data/spinning_cube.usda`, `data/walk_cycle.usda`, `data/scenes/01..06`, `data/scenes/lib/*`, `data/materials/procedural_showcase.mtlx` (`461.58 KiB`) | **Yes** | Ready immediately on clone; verified via `usdchecker --strict`, CTest, and CI Job 4. |
 | **Tier-2 Industry Benchmarks** | `data/external/` (`minimal` ~200 MB, `standard` ~13.5 GB, `full` 30–50+ GB) | **No** (gitignored) | Managed via `./scripts/download_usd_test_assets.sh`. |
 
 ### Tier-2 Dataset Commands

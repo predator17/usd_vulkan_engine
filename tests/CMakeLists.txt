@@ -19,6 +19,7 @@ function(add_usd_vk_core_test test_name)
         PRIVATE
             usd_vk_core
             usd_vk_camera
+            usd_vk_animation
             Catch2::Catch2WithMain
             Vulkan::Vulkan
             glm::glm
@@ -39,6 +40,10 @@ function(add_usd_vk_core_test test_name)
     )
     add_test(NAME ${test_name} COMMAND ${test_name}
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_tests_properties(${test_name} PROPERTIES
+        TIMEOUT 60
+        LABELS "core;unit;cpu"
+    )
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -66,6 +71,10 @@ function(add_usd_vk_usd_test test_name)
     )
     add_test(NAME ${test_name} COMMAND ${test_name}
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_tests_properties(${test_name} PROPERTIES
+        TIMEOUT 180
+        LABELS "usd;unit;cpu"
+    )
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -97,6 +106,10 @@ function(add_usd_vk_material_test test_name)
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_tests_properties(${test_name} PROPERTIES
+        TIMEOUT 240
+        LABELS "material;gpu;vulkan"
+    )
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -129,6 +142,10 @@ function(add_usd_vk_render_test test_name)
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_tests_properties(${test_name} PROPERTIES
+        TIMEOUT 240
+        LABELS "render;gpu;vulkan"
+    )
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -169,6 +186,10 @@ function(add_usd_vk_lumen_gi_test test_name)
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_tests_properties(${test_name} PROPERTIES
+        TIMEOUT 600
+        LABELS "lumen_gi;integration;gpu;vulkan"
+    )
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -212,6 +233,10 @@ function(add_usd_vk_gui_test test_name)
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_tests_properties(${test_name} PROPERTIES
+        TIMEOUT 300
+        LABELS "gui;integration;gpu;vulkan"
+    )
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 

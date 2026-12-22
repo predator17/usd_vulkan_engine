@@ -1,5 +1,4 @@
 #include <catch2/catch_all.hpp>
-#include <test_common.hpp>
 #include <render/vulkan_context.hpp>
 #include <render/vulkan_pipeline.hpp>
 #include <render/vulkan_swapchain.hpp>

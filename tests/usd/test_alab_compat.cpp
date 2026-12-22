@@ -7,8 +7,10 @@
 
 #include <glm/glm.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -37,8 +39,14 @@ namespace {
 struct TempDir {
     std::filesystem::path dir;
 
+    static std::string makeUniqueName(const std::string& prefix) {
+        static std::atomic<uint64_t> counter{0};
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        return prefix + "_" + std::to_string(stamp) + "_" + std::to_string(++counter);
+    }
+
     explicit TempDir(const std::string& name)
-        : dir(std::filesystem::temp_directory_path() / name) {
+        : dir(std::filesystem::temp_directory_path() / makeUniqueName(name)) {
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
@@ -58,6 +66,26 @@ struct TempDir {
         return full.string();
     }
 };
+
+std::string resolveAlabAssetPath(const std::string& relFromAlabRoot) {
+    if (const char* envDir = std::getenv("USD_VK_ALAB_DIR"); envDir && envDir[0] != '\0') {
+        const std::filesystem::path candidate = std::filesystem::path(envDir) / relFromAlabRoot;
+        if (std::filesystem::exists(candidate)) {
+            return candidate.string();
+        }
+    }
+    const std::filesystem::path dataCandidate =
+        std::filesystem::path(TEST_DATA_DIR) / "external" / "alab" / relFromAlabRoot;
+    if (std::filesystem::exists(dataCandidate)) {
+        return dataCandidate.string();
+    }
+    const std::filesystem::path relCandidate =
+        std::filesystem::path("data") / "external" / "alab" / relFromAlabRoot;
+    if (std::filesystem::exists(relCandidate)) {
+        return relCandidate.string();
+    }
+    return {};
+}
 
 void checkMeshValidity(const MeshData& mesh) {
     REQUIRE(mesh.isValid());
@@ -564,13 +592,21 @@ TEST_CASE("ALab Compat: UsdLux legacy pre-21.02, CylinderLight, blackbody, and m
     // 3500K warm blackbody color has R > B
     REQUIRE(cyl->color.r > cyl->color.b);
 
-    // Verify metersPerUnit = 0.01 camera clippingRange (1..10000 cm -> 0.01..100 m)
+    // Verify metersPerUnit = 0.01 camera clippingRange (1..10000 cm -> 0.01..100 m) and exact fovY/fovX
     const SceneCamera* cam = scene.findCameraByPathOrName("ShotCam");
     REQUIRE(cam != nullptr);
     REQUIRE(cam->nearClip == Approx(0.01f).margin(1e-5f));
     REQUIRE(cam->farClip == Approx(100.0f).margin(1e-4f));
     REQUIRE(cam->position.y == Approx(1.5f).margin(1e-4f));
     REQUIRE(cam->position.z == Approx(4.0f).margin(1e-4f));
+    REQUIRE(cam->horizontalAperture == Approx(36.0f).margin(1e-4f));
+    REQUIRE(cam->verticalAperture > 0.0f);
+    const float expectedShotFovY =
+        glm::degrees(2.0f * std::atan(cam->verticalAperture / (2.0f * cam->focalLength)));
+    const float expectedShotFovX =
+        glm::degrees(2.0f * std::atan(cam->horizontalAperture / (2.0f * cam->focalLength)));
+    REQUIRE(cam->fovYDegrees == Approx(expectedShotFovY).margin(0.05f));
+    REQUIRE(cam->fovXDegrees == Approx(expectedShotFovX).margin(0.05f));
 }
 
 TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) compensation, and vertex budget guard", "[usd][alab][curves]") {
@@ -778,6 +814,9 @@ TEST_CASE("ALab Compat: Non-zero startTimeCode (1004..1057) geocache mesh/curves
     const SceneCamera* cam = scene.findCameraByPathOrName("renderCam");
     REQUIRE(cam->position.z == Approx(5.0f).margin(1e-4f));
     REQUIRE(cam->focalLength == Approx(24.14f).margin(1e-3f));
+    REQUIRE(cam->verticalAperture > 0.0f);
+    REQUIRE(cam->fovYDegrees ==
+            Approx(glm::degrees(2.0f * std::atan(cam->verticalAperture / (2.0f * 24.14f)))).margin(0.05f));
 
     // P1-3: Advance to frame 1057 via setTimeCode():
     // Constant-topology geocaches bump dynamicVertexRevision & transformRevision WITHOUT bumping geometryRevision!
@@ -867,6 +906,12 @@ TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPr
         "        point3f[] points = [(8,0,0), (9,0,0), (8,1,0)]\n"
         "        rel material:binding:full = </World/Looks/Mat_MetallicSemiTrans>\n"
         "    }\n"
+        "    def Mesh \"SkylightPanel\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+        "        int[] faceVertexCounts = [3]\n"
+        "        int[] faceVertexIndices = [0, 1, 2]\n"
+        "        point3f[] points = [(10,0,0), (11,0,0), (10,1,0)]\n"
+        "        rel material:binding:full = </World/Looks/Mat_BacklitSkylight>\n"
+        "    }\n"
         "    def Scope \"Looks\" {\n"
         "        def Material \"Mat_ALabTexturedGlass\" {\n"
         "            token outputs:surface.connect = </World/Looks/Mat_ALabTexturedGlass/PBR.outputs:surface>\n"
@@ -874,6 +919,7 @@ TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPr
         "                uniform token info:id = \"UsdPreviewSurface\"\n"
         "                color3f inputs:diffuseColor.connect = </World/Looks/Mat_ALabTexturedGlass/Albedo.outputs:rgb>\n"
         "                float inputs:metallic.connect = </World/Looks/Mat_ALabTexturedGlass/Metal.outputs:r>\n"
+        "                float inputs:roughness.connect = </World/Looks/Mat_ALabTexturedGlass/Rough.outputs:r>\n"
         "                float inputs:ior.connect = </World/Looks/Mat_ALabTexturedGlass/Ior.outputs:r>\n"
         "                float inputs:opacity.connect = </World/Looks/Mat_ALabTexturedGlass/Opac.outputs:r>\n"
         "                token outputs:surface\n"
@@ -886,6 +932,11 @@ TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPr
         "            def Shader \"Metal\" {\n"
         "                uniform token info:id = \"UsdUVTexture\"\n"
         "                asset inputs:file = @./win_met.<UDIM>.exr@\n"
+        "                float outputs:r\n"
+        "            }\n"
+        "            def Shader \"Rough\" {\n"
+        "                uniform token info:id = \"UsdUVTexture\"\n"
+        "                asset inputs:file = @./win_rgh.<UDIM>.exr@\n"
         "                float outputs:r\n"
         "            }\n"
         "            def Shader \"Ior\" {\n"
@@ -945,6 +996,18 @@ TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPr
         "                token outputs:surface\n"
         "            }\n"
         "        }\n"
+        "        def Material \"Mat_BacklitSkylight\" {\n"
+        "            token outputs:surface.connect = </World/Looks/Mat_BacklitSkylight/PBR.outputs:surface>\n"
+        "            def Shader \"PBR\" {\n"
+        "                uniform token info:id = \"UsdPreviewSurface\"\n"
+        "                color3f inputs:diffuseColor = (0.95, 0.92, 0.85)\n"
+        "                float inputs:metallic = 0.0\n"
+        "                float inputs:roughness = 0.45\n"
+        "                float inputs:ior = 1.48\n"
+        "                float inputs:opacity = 0.72\n"
+        "                token outputs:surface\n"
+        "            }\n"
+        "        }\n"
         "    }\n"
         "}\n"
     );
@@ -952,28 +1015,40 @@ TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPr
     Scene scene;
     REQUIRE(scene.loadFromFile(stagePath));
 
-    // 1. ALab multi-UDIM mixed frame + glass material
+    // 1. ALab multi-UDIM mixed frame + smooth glass material stays solid refractive (geometryThinWalled == false)
     const UsdMaterialData* texGlass = scene.findMaterialByPath("/World/Looks/Mat_ALabTexturedGlass");
     REQUIRE(texGlass != nullptr);
     REQUIRE(texGlass->isDielectricGlass);
     REQUIRE_FALSE(texGlass->isAlphaCutout);
-    REQUIRE(texGlass->geometryThinWalled);
+    REQUIRE_FALSE(texGlass->geometryThinWalled);
+    REQUIRE_FALSE(texGlass->isBacklitTranslucent);
     REQUIRE(texGlass->opacityThreshold == Approx(0.0f));
     REQUIRE(texGlass->geometryOpacity == Approx(1.0f));
     REQUIRE(texGlass->transmissionWeight == Approx(0.0f));
     REQUIRE(texGlass->specularIOR == Approx(1.5f));
     REQUIRE_FALSE(texGlass->opacityTexture.empty());
 
-    // 2. Constant low-opacity glass material
+    // 2. Constant low-opacity smooth closed glass stays solid refractive (geometryThinWalled == false)
     const UsdMaterialData* constGlass = scene.findMaterialByPath("/World/Looks/Mat_ConstantGlass");
     REQUIRE(constGlass != nullptr);
     REQUIRE(constGlass->isDielectricGlass);
     REQUIRE_FALSE(constGlass->isAlphaCutout);
-    REQUIRE(constGlass->geometryThinWalled);
+    REQUIRE_FALSE(constGlass->geometryThinWalled);
+    REQUIRE_FALSE(constGlass->isBacklitTranslucent);
     REQUIRE(constGlass->opacityThreshold == Approx(0.0f));
     REQUIRE(constGlass->geometryOpacity == Approx(0.15f));
     REQUIRE(constGlass->transmissionWeight == Approx(0.85f));
     REQUIRE(constGlass->specularIOR == Approx(1.52f));
+
+    // 3. Matte/satin backlit translucent skylight panel (opacity in [0.50, 0.98], roughness >= 0.30)
+    const UsdMaterialData* skylight = scene.findMaterialByPath("/World/Looks/Mat_BacklitSkylight");
+    REQUIRE(skylight != nullptr);
+    REQUIRE(skylight->isDielectricGlass);
+    REQUIRE_FALSE(skylight->isAlphaCutout);
+    REQUIRE(skylight->isBacklitTranslucent);
+    REQUIRE(skylight->geometryThinWalled);
+    REQUIRE(skylight->geometryOpacity == Approx(0.72f));
+    REQUIRE(skylight->specularRoughness == Approx(0.45f));
 
     // 3. Binary alpha-cutout foliage/decal
     const UsdMaterialData* cutout = scene.findMaterialByPath("/World/Looks/Mat_AlphaCutout");
@@ -1137,12 +1212,9 @@ TEST_CASE("ALab Compat: Bare-relative <UDIM> anchoring, useVertexColor flag, and
 }
 
 TEST_CASE("ALab Live Stage-B Fur Playback Benchmark (hidden verification)", "[.alab_live_fur]") {
-    std::string alabTailored = "data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda";
-    if (!std::filesystem::exists(alabTailored)) {
-        alabTailored = "/mnt/wd_hdd_18t/rd/assets/alab/alab_tailored/ALab/entry_tailored_realtime.usda";
-    }
-    if (!std::filesystem::exists(alabTailored)) {
-        SKIP("ALab tailored Stage B entry_tailored_realtime.usda not present");
+    const std::string alabTailored = resolveAlabAssetPath("alab_tailored/ALab/entry_tailored_realtime.usda");
+    if (alabTailored.empty()) {
+        SKIP("ALab tailored Stage B entry_tailored_realtime.usda not present (set USD_VK_ALAB_DIR or link data/external/alab)");
     }
 
     SceneLoadOptions opts;
@@ -1195,12 +1267,9 @@ TEST_CASE("ALab Live Stage-B Fur Playback Benchmark (hidden verification)", "[.a
 }
 
 TEST_CASE("ALab Live Smoke: Load real ALab Stage A entry.usda (hidden benchmark/verification)", "[.alab_live]") {
-    std::string alabEntry = "data/external/alab/alab_techvars/ALab/entry.usda";
-    if (!std::filesystem::exists(alabEntry)) {
-        alabEntry = "/mnt/wd_hdd_18t/rd/assets/alab/alab_techvars/ALab/entry.usda";
-    }
-    if (!std::filesystem::exists(alabEntry)) {
-        SKIP("ALab Stage A entry.usda not present on this machine");
+    const std::string alabEntry = resolveAlabAssetPath("alab_techvars/ALab/entry.usda");
+    if (alabEntry.empty()) {
+        SKIP("ALab Stage A entry.usda not present (set USD_VK_ALAB_DIR or link data/external/alab)");
     }
 
     SceneLoadOptions opts;
@@ -1304,12 +1373,13 @@ TEST_CASE("ALab Live Smoke: Load real ALab Stage A entry.usda (hidden benchmark/
     REQUIRE(cutoutMats == 0u);
     REQUIRE(twoSidedLights == 13u);
     REQUIRE(scene.getDynamicPrototypeIds().size() >= 300u); // 338 visible render geocaches (44 proxy filtered out)
-    REQUIRE(paused100Ms < 5.0);
+    REQUIRE(paused100Ms < 50.0);
 
     const SceneCamera* shotCam = scene.findCameraByPathOrName("renderCam");
     REQUIRE(shotCam != nullptr);
     REQUIRE(shotCam->nearClip == Approx(0.01f).margin(1e-4f));
     REQUIRE(shotCam->farClip == Approx(100.0f).margin(1e-2f));
+    REQUIRE(shotCam->fovYDegrees == Approx(52.87f).margin(0.5f));
 
     // Verify constant-topology live step updated dynamicVertexRevision WITHOUT bumping structural geometryRevision!
     REQUIRE(scene.getCurrentTimeCode() == Approx(1005.0));

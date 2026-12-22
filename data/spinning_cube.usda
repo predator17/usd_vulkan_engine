@@ -95,6 +95,7 @@ def Xform "Root"
             color3f inputs:color = (1, 0.97, 0.92)
             float inputs:angle = 1.0
             float inputs:intensity = 3.5
+            bool inputs:normalize = true
             float3 xformOp:rotateXYZ = (-35, 30, 0)
             uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
         }

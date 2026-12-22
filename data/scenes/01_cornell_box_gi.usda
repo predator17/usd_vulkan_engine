@@ -385,6 +385,7 @@ def Xform "World"
         float2 clippingRange = (0.05, 100)
         float focalLength = 35
         float horizontalAperture = 24
+        float verticalAperture = 24
         float3 xformOp:translate = (0, 1, 3.6)
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }

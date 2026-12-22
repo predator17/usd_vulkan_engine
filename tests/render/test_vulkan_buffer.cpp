@@ -228,15 +228,16 @@ TEST_CASE("VulkanBuffer: Usages, large allocation, and buffer device address",
     }
 
     SECTION("Shader device address when BDA is supported") {
-        if (fx.context.supportsBufferDeviceAddress()) {
-            VulkanBuffer bdaBuf;
-            REQUIRE(bdaBuf.create(fx.context, 4096,
-                                  vk::BufferUsageFlagBits::eStorageBuffer |
-                                      vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                                  vk::MemoryPropertyFlagBits::eDeviceLocal));
-            REQUIRE(bdaBuf.getDeviceAddress(fx.context) != 0);
-            bdaBuf.cleanup(fx.context);
+        if (!fx.context.supportsBufferDeviceAddress()) {
+            SKIP("GPU does not support VK_KHR_buffer_device_address");
         }
+        VulkanBuffer bdaBuf;
+        REQUIRE(bdaBuf.create(fx.context, 4096,
+                              vk::BufferUsageFlagBits::eStorageBuffer |
+                                  vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                              vk::MemoryPropertyFlagBits::eDeviceLocal));
+        REQUIRE(bdaBuf.getDeviceAddress(fx.context) != 0);
+        bdaBuf.cleanup(fx.context);
     }
 
     REQUIRE(fx.context.getValidationErrorCount() == 0);

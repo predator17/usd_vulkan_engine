@@ -46,7 +46,7 @@ USD_VERSION="${USD_VERSION:-v26.11.1}"
 
 NO_PROXY_FLAG=0
 CLEAN_BUILD=0
-NPROC="$(nproc)"
+NPROC="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 # Toolchain defaults (explicitly avoid stale ~/.local/bin/cmake 3.27.6)
 CMAKE_BIN="${CMAKE_BIN:-/usr/bin/cmake}"
@@ -219,9 +219,25 @@ verify_toolchain() {
         exit 1
     fi
 
-    if [[ ! -x "$CC" || ! -x "$CXX" ]]; then
-        log_error "GCC 15 toolchain not found at CC=${CC}, CXX=${CXX}."
-        log_error "Install gcc-toolset-15 or override CC/CXX environment variables."
+    if [[ ! -x "$CC" ]]; then
+        local fallback_cc
+        fallback_cc="$(command -v gcc || command -v cc || true)"
+        if [[ -n "$fallback_cc" ]]; then
+            log_warning "Default C compiler not found at ${CC}; falling back to ${fallback_cc}."
+            CC="$fallback_cc"
+        fi
+    fi
+    if [[ ! -x "$CXX" ]]; then
+        local fallback_cxx
+        fallback_cxx="$(command -v g++ || command -v c++ || true)"
+        if [[ -n "$fallback_cxx" ]]; then
+            log_warning "Default C++ compiler not found at ${CXX}; falling back to ${fallback_cxx}."
+            CXX="$fallback_cxx"
+        fi
+    fi
+    if [[ -z "$CC" || ! -x "$CC" || -z "$CXX" || ! -x "$CXX" ]]; then
+        log_error "C/C++ compiler not found (CC=${CC}, CXX=${CXX})."
+        log_error "Install gcc-toolset-15 (or GCC/Clang in PATH) or override CC/CXX environment variables."
         exit 1
     fi
 
@@ -256,7 +272,7 @@ download_file() {
     log_info "Downloading ${description}..."
     local attempt=1
     while [[ $attempt -le $MAX_RETRIES ]]; do
-        if curl "${CURL_PROXY_ARGS[@]}" \
+        if curl ${CURL_PROXY_ARGS[@]+"${CURL_PROXY_ARGS[@]}"} \
                 --fail \
                 --location \
                 --retry 2 \

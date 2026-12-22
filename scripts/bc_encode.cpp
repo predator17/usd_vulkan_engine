@@ -110,7 +110,7 @@ inline uint16_t floatToUnsignedHalf(float f) {
     if (exp >= 31) {
         return 0x7BFFu;
     }
-    uint32_t h = (static_cast<uint32_t>(exp) << 10) | ((mant + 0x1000u) >> 13);
+    uint32_t h = (static_cast<uint32_t>(exp) << 10) + ((mant + 0x1000u) >> 13);
     return static_cast<uint16_t>(std::min<uint32_t>(h, 0x7BFFu));
 }
 
@@ -449,30 +449,74 @@ void fitSubsetEndpoints(const uint8_t px[16][4], const uint8_t* indices, int cou
     const float invN = 1.0f / static_cast<float>(count);
     for (int c = 0; c < 4; ++c) mean[c] *= invN;
 
-    // 4x4 covariance (only 3x3 if !useAlpha)
+    // 4x4 covariance (only 3x3 if !useAlpha) and per-channel bounding box
     const int dims = useAlpha ? 4 : 3;
     float cov[4][4] = {};
+    float minC[4] = {255.0f, 255.0f, 255.0f, 255.0f};
+    float maxC[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     for (int k = 0; k < count; ++k) {
         const uint8_t* p = px[indices[k]];
         float d[4] = {p[0] - mean[0], p[1] - mean[1], p[2] - mean[2], useAlpha ? (p[3] - mean[3]) : 0.0f};
-        for (int i = 0; i < dims; ++i)
+        for (int i = 0; i < dims; ++i) {
+            const float pc = static_cast<float>(p[i]);
+            if (pc < minC[i]) minC[i] = pc;
+            if (pc > maxC[i]) maxC[i] = pc;
             for (int j = i; j < dims; ++j)
                 cov[i][j] += d[i] * d[j];
+        }
     }
     for (int i = 0; i < dims; ++i)
         for (int j = 0; j < i; ++j)
             cov[i][j] = cov[j][i];
 
-    // Power iteration for principal axis (4 steps)
-    float axis[4] = {1.0f, 1.0f, 1.0f, useAlpha ? 0.5f : 0.0f};
-    for (int it = 0; it < 5; ++it) {
+    // Robust PCA seed: pick best non-degenerate candidate from bbox diagonal (maxC - minC)
+    // and covariance columns (guaranteed non-orthogonal to principal eigenvector, preventing
+    // collapse on red-green / opposing-normal dR+dG+dB==0 blocks).
+    float axis[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float bestScore = -1.0f;
+    float cands[5][4] = {};
+    for (int i = 0; i < dims; ++i) cands[0][i] = maxC[i] - minC[i];
+    for (int k = 0; k < dims; ++k)
+        for (int i = 0; i < dims; ++i) cands[1 + k][i] = cov[i][k];
+
+    for (int c = 0; c <= dims; ++c) {
+        float cNorm2 = 0.0f;
+        for (int i = 0; i < dims; ++i) cNorm2 += cands[c][i] * cands[c][i];
+        if (cNorm2 < 1e-8f) continue;
+        float nxt[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        for (int i = 0; i < dims; ++i)
+            for (int j = 0; j < dims; ++j)
+                nxt[i] += cov[i][j] * cands[c][j];
+        float nNorm2 = 0.0f;
+        for (int i = 0; i < dims; ++i) nNorm2 += nxt[i] * nxt[i];
+        const float score = nNorm2 / cNorm2;
+        if (score > bestScore && nNorm2 > 1e-12f) {
+            bestScore = score;
+            const float invN = 1.0f / std::sqrt(nNorm2);
+            for (int i = 0; i < dims; ++i) axis[i] = nxt[i] * invN;
+        }
+    }
+    if (bestScore <= 0.0f) {
+        // Fallback to bbox diagonal (or unit X if constant)
+        float dNorm2 = 0.0f;
+        for (int i = 0; i < dims; ++i) dNorm2 += cands[0][i] * cands[0][i];
+        if (dNorm2 > 1e-8f) {
+            const float invN = 1.0f / std::sqrt(dNorm2);
+            for (int i = 0; i < dims; ++i) axis[i] = cands[0][i] * invN;
+        } else {
+            axis[0] = 1.0f;
+        }
+    }
+
+    // Power iteration for principal axis (6 steps from robust seed)
+    for (int it = 0; it < 6; ++it) {
         float nxt[4] = {0, 0, 0, 0};
         for (int i = 0; i < dims; ++i)
             for (int j = 0; j < dims; ++j)
                 nxt[i] += cov[i][j] * axis[j];
         float norm = 0.0f;
         for (int i = 0; i < dims; ++i) norm += nxt[i] * nxt[i];
-        if (norm < 1e-6f) break;
+        if (norm < 1e-8f) break;
         float invNorm = 1.0f / std::sqrt(norm);
         for (int i = 0; i < dims; ++i) axis[i] = nxt[i] * invNorm;
     }
@@ -898,20 +942,59 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
     for (int c = 0; c < 3; ++c) mean[c] *= (1.0f / 16.0f);
 
     float cov[3][3] = {};
+    float minC[3] = {31743.0f, 31743.0f, 31743.0f};
+    float maxC[3] = {0.0f, 0.0f, 0.0f};
     for (int i = 0; i < 16; ++i) {
         float d[3] = {hp[i][0] - mean[0], hp[i][1] - mean[1], hp[i][2] - mean[2]};
-        for (int a = 0; a < 3; ++a)
+        for (int a = 0; a < 3; ++a) {
+            const float vc = static_cast<float>(hp[i][a]);
+            if (vc < minC[a]) minC[a] = vc;
+            if (vc > maxC[a]) maxC[a] = vc;
             for (int b = a; b < 3; ++b) cov[a][b] += d[a] * d[b];
+        }
     }
     cov[1][0] = cov[0][1]; cov[2][0] = cov[0][2]; cov[2][1] = cov[1][2];
 
-    float axis[3] = {1.0f, 1.0f, 1.0f};
-    for (int it = 0; it < 5; ++it) {
+    // Robust PCA seed: choose best non-degenerate vector from bbox diagonal (maxC - minC)
+    // and covariance columns so dR+dG+dB==0 blocks never collapse to a solid color.
+    float axis[3] = {0.0f, 0.0f, 0.0f};
+    float bestScore = -1.0f;
+    float cands[4][3] = {
+        {maxC[0] - minC[0], maxC[1] - minC[1], maxC[2] - minC[2]},
+        {cov[0][0], cov[1][0], cov[2][0]},
+        {cov[0][1], cov[1][1], cov[2][1]},
+        {cov[0][2], cov[1][2], cov[2][2]},
+    };
+    for (int c = 0; c < 4; ++c) {
+        const float cNorm2 = cands[c][0]*cands[c][0] + cands[c][1]*cands[c][1] + cands[c][2]*cands[c][2];
+        if (cNorm2 < 1e-8f) continue;
+        float nxt[3] = {0, 0, 0};
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) nxt[a] += cov[a][b] * cands[c][b];
+        const float nNorm2 = nxt[0]*nxt[0] + nxt[1]*nxt[1] + nxt[2]*nxt[2];
+        const float score = nNorm2 / cNorm2;
+        if (score > bestScore && nNorm2 > 1e-12f) {
+            bestScore = score;
+            const float invN = 1.0f / std::sqrt(nNorm2);
+            axis[0] = nxt[0]*invN; axis[1] = nxt[1]*invN; axis[2] = nxt[2]*invN;
+        }
+    }
+    if (bestScore <= 0.0f) {
+        const float dNorm2 = cands[0][0]*cands[0][0] + cands[0][1]*cands[0][1] + cands[0][2]*cands[0][2];
+        if (dNorm2 > 1e-8f) {
+            const float invN = 1.0f / std::sqrt(dNorm2);
+            axis[0] = cands[0][0]*invN; axis[1] = cands[0][1]*invN; axis[2] = cands[0][2]*invN;
+        } else {
+            axis[0] = 1.0f;
+        }
+    }
+
+    for (int it = 0; it < 6; ++it) {
         float nxt[3] = {0, 0, 0};
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) nxt[a] += cov[a][b] * axis[b];
         float norm = nxt[0]*nxt[0] + nxt[1]*nxt[1] + nxt[2]*nxt[2];
-        if (norm < 1e-6f) break;
+        if (norm < 1e-8f) break;
         float invN = 1.0f / std::sqrt(norm);
         axis[0] = nxt[0]*invN; axis[1] = nxt[1]*invN; axis[2] = nxt[2]*invN;
     }

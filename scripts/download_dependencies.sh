@@ -149,7 +149,7 @@ download_cpm() {
     local tmp_file="${CPM_FILE}.part"
     local attempt=1
     while [[ $attempt -le $MAX_RETRIES ]]; do
-        if curl "${CURL_PROXY_ARGS[@]}" \
+        if curl ${CURL_PROXY_ARGS[@]+"${CURL_PROXY_ARGS[@]}"} \
                 --fail \
                 --location \
                 --retry 2 \
@@ -195,7 +195,36 @@ main() {
         CMAKE_BIN="$(command -v cmake || true)"
     fi
     if [[ -z "$CMAKE_BIN" || ! -x "$CMAKE_BIN" ]]; then
-        log_error "CMake not found (expected /usr/bin/cmake >= 3.27)."
+        log_error "CMake not found (expected /usr/bin/cmake >= 3.27 or cmake in PATH)."
+        exit 1
+    fi
+
+    if [[ ! -x "$NINJA_BIN" ]]; then
+        NINJA_BIN="$(command -v ninja || command -v ninja-build || true)"
+    fi
+    if [[ -z "$NINJA_BIN" || ! -x "$NINJA_BIN" ]]; then
+        log_error "Ninja not found (expected /usr/bin/ninja or ninja/ninja-build in PATH)."
+        exit 1
+    fi
+
+    if [[ ! -x "$CC" ]]; then
+        local fallback_cc
+        fallback_cc="$(command -v gcc || command -v cc || true)"
+        if [[ -n "$fallback_cc" ]]; then
+            log_warning "Default C compiler not found at ${CC}; falling back to ${fallback_cc}."
+            CC="$fallback_cc"
+        fi
+    fi
+    if [[ ! -x "$CXX" ]]; then
+        local fallback_cxx
+        fallback_cxx="$(command -v g++ || command -v c++ || true)"
+        if [[ -n "$fallback_cxx" ]]; then
+            log_warning "Default C++ compiler not found at ${CXX}; falling back to ${fallback_cxx}."
+            CXX="$fallback_cxx"
+        fi
+    fi
+    if [[ -z "$CC" || ! -x "$CC" || -z "$CXX" || ! -x "$CXX" ]]; then
+        log_error "C/C++ compiler not found (CC=${CC}, CXX=${CXX}). Install gcc-toolset-15 or set CC/CXX."
         exit 1
     fi
 

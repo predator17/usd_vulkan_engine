@@ -304,7 +304,8 @@ TEST_CASE("MaterialExtractor: UsdPreviewSurface fallback, shadingVariant switch,
         REQUIRE(mat->specularIOR == Approx(1.45f));
         REQUIRE(mat->geometryOpacity == Approx(0.85f));
         REQUIRE(mat->isEmissive());
-        REQUIRE(mat->emissionLuminance == Approx(4.0f));
+        // UsdPreviewSurface linear emissiveColor is normalized into OpenPBR nits (* 100.0f)
+        REQUIRE(mat->emissionLuminance == Approx(400.0f));
         REQUIRE(mat->emissionColor.r == Approx(0.5f));
         REQUIRE(mat->emissionColor.g == Approx(1.0f));
         REQUIRE(mat->emissionColor.b == Approx(0.25f));

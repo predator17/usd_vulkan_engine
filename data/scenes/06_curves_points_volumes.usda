@@ -209,6 +209,7 @@ def Xform "World"
             float inputs:angle = 0.65
             color3f inputs:color = (1, 0.96, 0.88)
             float inputs:intensity = 4.5
+            bool inputs:normalize = true
             float3 xformOp:rotateXYZ = (-38, 32, 0)
             uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
         }
@@ -231,6 +232,7 @@ def Xform "World"
         float2 clippingRange = (0.05, 100)
         float focalLength = 35
         float horizontalAperture = 24
+        float verticalAperture = 24
         float3 xformOp:rotateXYZ = (-10, 0, 0)
         float3 xformOp:translate = (0, 1.45, 4.6)
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]

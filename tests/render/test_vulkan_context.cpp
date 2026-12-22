@@ -41,13 +41,36 @@ TEST_CASE("VulkanContext: Default construction", "[render][vulkan][context]") {
     REQUIRE(context.getPresentQueueFamilyIndex() == UINT32_MAX);
 }
 
-TEST_CASE("VulkanContext: Process-lifetime GLFW availability", "[render][vulkan][context]") {
-    auto& guard = usd_vk::test::GlfwProcessGuard::instance();
-    if (!guard.isAvailable()) {
-        SKIP("No display/GLFW Vulkan support available");
+TEST_CASE("VulkanContext: Surface extension discovery and physical device capability coherence",
+          "[render][vulkan][context][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(640, 480, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
+
+    // Verify GLFW exposes required WSI extensions including VK_KHR_surface
+    uint32_t extCount = 0;
+    const char** exts = glfwGetRequiredInstanceExtensions(&extCount);
+    REQUIRE(exts != nullptr);
+    REQUIRE(extCount >= 2u);
+    bool hasKhrSurface = false;
+    for (uint32_t i = 0; i < extCount; ++i) {
+        if (std::string(exts[i]) == VK_KHR_SURFACE_EXTENSION_NAME) {
+            hasKhrSurface = true;
+        }
     }
-    REQUIRE(guard.isGlfwInitialized());
-    REQUIRE(guard.isAvailable());
+    REQUIRE(hasKhrSurface);
+
+    // Verify physical device limits & engine feature coherence
+    const vk::PhysicalDeviceProperties props = fx.context.getPhysicalDevice().getProperties();
+    REQUIRE(props.apiVersion >= VK_API_VERSION_1_3);
+    REQUIRE(props.limits.maxImageDimension2D >= 4096u);
+    REQUIRE(props.limits.maxComputeWorkGroupInvocations >= 128u);
+    REQUIRE(fx.context.getMaxBindlessTextures() >= 256u);
+    REQUIRE(fx.context.supportsDynamicRendering());
+    REQUIRE(fx.context.getVmaAllocatedBytes() > 0u);
+
+    fx.context.waitIdle();
+    REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
 TEST_CASE("VulkanContext: Initialize with validation and Vulkan 1.3+ features",
@@ -322,7 +345,7 @@ TEST_CASE("GpuProfiler: Ring-buffered Vulkan timestamp query capture",
         SKIP("GPU does not report timestampValidBits > 0 on graphics queue");
     }
 
-    constexpr vk::DeviceSize kWorkBytes = 1024u * 1024u;
+    constexpr vk::DeviceSize kWorkBytes = 16u * 1024u * 1024u;
     usd_vk::VulkanBuffer bufA;
     usd_vk::VulkanBuffer bufB;
     REQUIRE(bufA.createVma(
@@ -341,7 +364,9 @@ TEST_CASE("GpuProfiler: Ring-buffered Vulkan timestamp query capture",
         profiler.beginFrame(cmd, frame);
 
         profiler.beginScope(cmd, frame, "BufferFill");
-        cmd.fillBuffer(bufA.getBuffer(), 0u, kWorkBytes, 0x12345678u + frame);
+        for (uint32_t rep = 0u; rep < 4u; ++rep) {
+            cmd.fillBuffer(bufA.getBuffer(), 0u, kWorkBytes, 0x12345678u + frame + rep);
+        }
         profiler.endScope(cmd, frame, "BufferFill");
 
         vk::MemoryBarrier mb{};
@@ -355,7 +380,9 @@ TEST_CASE("GpuProfiler: Ring-buffered Vulkan timestamp query capture",
         {
             usd_vk::ScopedGpuProfile scoped(profiler, cmd, frame, "BufferCopy");
             vk::BufferCopy copy{0u, 0u, kWorkBytes};
-            cmd.copyBuffer(bufA.getBuffer(), bufB.getBuffer(), 1u, &copy);
+            for (uint32_t rep = 0u; rep < 4u; ++rep) {
+                cmd.copyBuffer(bufA.getBuffer(), bufB.getBuffer(), 1u, &copy);
+            }
         }
 
         REQUIRE(fx.context.endSingleTimeCommands(cmd));
@@ -367,10 +394,10 @@ TEST_CASE("GpuProfiler: Ring-buffered Vulkan timestamp query capture",
         REQUIRE(timings[1].name == "BufferCopy");
         REQUIRE(std::isfinite(timings[0].durationMs));
         REQUIRE(std::isfinite(timings[1].durationMs));
-        REQUIRE(timings[0].durationMs >= 0.0);
-        REQUIRE(timings[1].durationMs >= 0.0);
+        REQUIRE(timings[0].durationMs > 0.0);
+        REQUIRE(timings[1].durationMs > 0.0);
         REQUIRE(std::isfinite(totalGpuMs));
-        REQUIRE(totalGpuMs >= 0.0);
+        REQUIRE(totalGpuMs > 0.0);
         REQUIRE(profiler.getTotalGpuMs() == Catch::Approx(totalGpuMs));
     }
 
@@ -622,6 +649,7 @@ TEST_CASE("GpuSkinner and AccelStructureManager: Compute skinning accuracy and i
     };
 
     // Pose 1 + Pose 2 verifying repeatable in-place GPU BLAS refit without re-allocation
+    REQUIRE(accel.isRayTracingActive() == fx.context.supportsRayTracing());
     runPoseAndVerify(35.0f, 1.35f);
     runPoseAndVerify(-50.0f, 0.8f);
 
@@ -880,7 +908,7 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
     ii.arrayLayers   = 1u;
     ii.samples       = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage         = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ii.usage         = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -942,6 +970,7 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
         std::mutex threadSetMutex;
         std::set<std::thread::id> workerThreadIds;
         std::atomic<uint32_t> executedBatches{0u};
+        std::array<uint32_t, kBatchCount> batchWorkerIdx{};
 
         const auto secondaries = recorder.recordParallel(
             frame, inherit, kBatchCount,
@@ -949,6 +978,7 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
                 {
                     std::lock_guard<std::mutex> lk(threadSetMutex);
                     workerThreadIds.insert(std::this_thread::get_id());
+                    batchWorkerIdx[batchIdx] = workerIdx;
                 }
                 executedBatches.fetch_add(1u, std::memory_order_relaxed);
 
@@ -971,6 +1001,14 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
         REQUIRE(workerThreadIds.size() >= 2u);
         REQUIRE(secondaries.size() == kWorkerCount);
 
+        const vk::DeviceSize readbackBytes = static_cast<vk::DeviceSize>(kImgSize) * kImgSize * 4u;
+        usd_vk::VulkanBuffer staging;
+        REQUIRE(staging.createVma(
+            fx.context, readbackBytes,
+            vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+            VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT));
+
         vk::CommandBuffer primary = fx.context.beginSingleTimeCommands();
         REQUIRE(primary != vk::CommandBuffer());
 
@@ -986,7 +1024,42 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
         primary.executeCommands(secondaries);
         primary.endRenderPass();
 
+        // Transition rendered image to TransferSrcOptimal and copy to host readback buffer
+        vk::ImageMemoryBarrier barrier{};
+        barrier.setOldLayout(vk::ImageLayout::eColorAttachmentOptimal)
+            .setNewLayout(vk::ImageLayout::eTransferSrcOptimal)
+            .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite)
+            .setDstAccessMask(vk::AccessFlagBits::eTransferRead)
+            .setImage(colorImg)
+            .setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
+        primary.pipelineBarrier(
+            vk::PipelineStageFlagBits::eColorAttachmentOutput,
+            vk::PipelineStageFlagBits::eTransfer,
+            {}, 0u, nullptr, 0u, nullptr, 1u, &barrier);
+
+        vk::BufferImageCopy copyRegion{};
+        copyRegion.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u})
+            .setImageExtent({kImgSize, kImgSize, 1u});
+        primary.copyImageToBuffer(colorImg, vk::ImageLayout::eTransferSrcOptimal, staging.getBuffer(), 1u, &copyRegion);
+
         REQUIRE(fx.context.endSingleTimeCommands(primary));
+
+        // Verify every tile strip was actually rendered with its exact worker/batch clear color
+        std::vector<uint8_t> pixels(static_cast<size_t>(readbackBytes));
+        REQUIRE(staging.readback(fx.context, pixels.data(), readbackBytes, 0u));
+        const uint32_t tileH = kImgSize / kBatchCount;
+        for (uint32_t b = 0u; b < kBatchCount; ++b) {
+            const uint32_t yMid = b * tileH + tileH / 2u;
+            const uint32_t xMid = kImgSize / 2u;
+            const size_t pxIdx = (static_cast<size_t>(yMid) * kImgSize + xMid) * 4u;
+            const float expectedR = 0.1f * static_cast<float>(b + 1u);
+            const float expectedG = 0.2f * static_cast<float>(batchWorkerIdx[b] + 1u);
+            REQUIRE(std::abs(static_cast<float>(pixels[pxIdx + 0u]) / 255.0f - expectedR) <= 0.02f);
+            REQUIRE(std::abs(static_cast<float>(pixels[pxIdx + 1u]) / 255.0f - expectedG) <= 0.02f);
+            REQUIRE(std::abs(static_cast<float>(pixels[pxIdx + 2u]) / 255.0f - 0.5f) <= 0.02f);
+            REQUIRE(pixels[pxIdx + 3u] == 255u);
+        }
+        staging.cleanup(fx.context);
     }
 
     dev.destroyFramebuffer(framebuffer);

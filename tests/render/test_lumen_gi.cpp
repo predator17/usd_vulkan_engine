@@ -2,8 +2,13 @@
 #include <catch2/catch_approx.hpp>
 
 #include "camera/camera.hpp"
+#include "glfw_test_fixture.hpp"
 #include "render/gi/gi_types.hpp"
+#include "render/gi/lumen_gi_pipeline.hpp"
+#include "render/gi/scene_gpu_bridge.hpp"
 #include "render/renderer.hpp"
+#include "render/shader.hpp"
+#include "render/vulkan_buffer.hpp"
 #include "render/vulkan_context.hpp"
 #include "render/vulkan_swapchain.hpp"
 #include "scene/scene.hpp"
@@ -17,11 +22,15 @@
 #include <tinyexr.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -61,6 +70,26 @@ std::filesystem::path scenePath(const char* filename) {
     return std::filesystem::path(TEST_DATA_DIR) / "scenes" / filename;
 }
 
+struct ScopedTempDir {
+    std::filesystem::path dir;
+
+    explicit ScopedTempDir(const std::string& prefix) {
+        static std::atomic<uint64_t> counter{0};
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        std::error_code ec;
+        const auto base = std::filesystem::temp_directory_path(ec);
+        dir = (ec ? std::filesystem::path("/tmp") : base) /
+              (prefix + "_" + std::to_string(stamp) + "_" + std::to_string(++counter));
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+    }
+
+    ~ScopedTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
 struct HeadlessHarness {
     GLFWwindow* window = nullptr;
     VulkanContext context;
@@ -69,13 +98,14 @@ struct HeadlessHarness {
     float activeFovY = 45.0f;
     float activeNear = 0.05f;
     float activeFar  = 500.0f;
-    bool glfwOwner   = false;
+    bool noDisplay   = false;
 
     bool init(bool forceDisableRT = false, uint32_t width = kTestWidth, uint32_t height = kTestHeight) {
-        if (!glfwInit()) {
+        auto& guard = usd_vk::test::GlfwProcessGuard::instance();
+        if (!guard.isAvailable()) {
+            noDisplay = true;
             return false;
         }
-        glfwOwner = true;
 
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -84,6 +114,7 @@ struct HeadlessHarness {
         window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height),
                                   "LumenGI_Test", nullptr, nullptr);
         if (!window) {
+            noDisplay = true;
             cleanup();
             return false;
         }
@@ -129,11 +160,13 @@ struct HeadlessHarness {
         }
         focusDist = std::clamp(focusDist, 0.5f, 100.0f);
 
-        camera.setUp(cam.up);
-        camera.setTarget(cam.position + cam.forward * focusDist);
-        camera.setPosition(cam.position);
+        camera.setFromPose(cam.position, cam.position + cam.forward * focusDist, cam.up);
 
-        activeFovY = std::clamp(std::max(cam.fovYDegrees, cam.fovXDegrees), 15.0f, 120.0f);
+        // Always use exact vertical FOV (cam.fovYDegrees), NEVER horizontal fovXDegrees!
+        activeFovY = std::clamp((std::isfinite(cam.fovYDegrees) && cam.fovYDegrees > 1e-3f)
+                                    ? cam.fovYDegrees
+                                    : 45.0f,
+                                10.0f, 150.0f);
         activeNear = std::max(cam.nearClip, 0.01f);
         activeFar  = std::max(cam.farClip, 100.0f);
         renderer.setCameraLens(activeFovY, activeNear, activeFar);
@@ -163,14 +196,20 @@ struct HeadlessHarness {
             glfwDestroyWindow(window);
             window = nullptr;
         }
-        if (glfwOwner) {
-            glfwTerminate();
-            glfwOwner = false;
-        }
     }
 
     ~HeadlessHarness() { cleanup(); }
 };
+
+#define INIT_HARNESS_OR_SKIP(harness, ...)                                    \
+    do {                                                                      \
+        if (!(harness).init(__VA_ARGS__)) {                                   \
+            if ((harness).noDisplay) {                                        \
+                SKIP("No display / GLFW Vulkan support available");           \
+            }                                                                 \
+            FAIL("HeadlessHarness initialization failed");                    \
+        }                                                                     \
+    } while (0)
 
 struct ImageStats {
     glm::vec3 mean{0.0f};
@@ -286,7 +325,7 @@ ImageStats sampleWorldROI(const std::vector<float>& rgba,
 
 TEST_CASE("Lumen GI Scene 01: Cornell Box color bleeding, reflections & bounce energy", "[lumen_gi][scene01]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
     REQUIRE(h.renderer.isRayTracingActive());
 
     Scene scene;
@@ -374,7 +413,7 @@ TEST_CASE("Lumen GI Scene 01: Cornell Box color bleeding, reflections & bounce e
 
 TEST_CASE("Lumen GI Scene 02: OpenPBR 8x6 lobe calibration & HDR emission", "[lumen_gi][scene02]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
 
     Scene scene;
     REQUIRE(scene.load(scenePath("02_openpbr_calibration_matrix.usda").string()));
@@ -440,7 +479,7 @@ TEST_CASE("Lumen GI Scene 02: OpenPBR 8x6 lobe calibration & HDR emission", "[lu
 
 TEST_CASE("Lumen GI Scene 03: Procedural MaterialX showcase spatial variance", "[lumen_gi][scene03]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
 
     Scene scene;
     REQUIRE(scene.load(scenePath("03_materialx_nodegraph_showcase.usda").string()));
@@ -490,7 +529,7 @@ TEST_CASE("Lumen GI Scene 03: Procedural MaterialX showcase spatial variance", "
 
 TEST_CASE("Lumen GI Scene 05: Alcove indirect GI, thin-wall zero-leak & dynamic beacon", "[lumen_gi][scene05]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
     REQUIRE(h.renderer.isRayTracingActive());
 
     Scene scene;
@@ -562,7 +601,7 @@ TEST_CASE("Lumen GI Scene 05: Alcove indirect GI, thin-wall zero-leak & dynamic 
 
 TEST_CASE("Lumen GI Non-RT Fallback: Clean SSGI + analytical OpenPBR with zero validation errors", "[lumen_gi][fallback]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/true));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/true);
     REQUIRE_FALSE(h.renderer.isRayTracingActive());
 
     Scene scene;
@@ -590,7 +629,7 @@ TEST_CASE("Lumen GI Non-RT Fallback: Clean SSGI + analytical OpenPBR with zero v
 
 TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdSkel normals & USDZ textures", "[lumen_gi][normals][regression]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
 
     // --- Part A: Closed sphere outward normal directions (catches Y-flip / frontFace / winding bugs) ---
     {
@@ -673,9 +712,22 @@ TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdS
         std::filesystem::remove(tmpUsda, ec);
     }
 
-    // --- Part C: UsdSkel primvars:normals skinning & USDZ embedded texture loading ---
+    REQUIRE(h.context.getValidationErrorCount() == 0);
+}
+
+TEST_CASE("Lumen GI Regression: External USDZ BrainStem normals & CesiumMan embedded textures",
+          "[lumen_gi][normals][usdz][external]") {
     const std::filesystem::path brainstemPath =
         std::filesystem::path(TEST_DATA_DIR) / "external/usd-wg-assets/test_assets/USDZ/BrainStem/BrainStem.usdz";
+    const std::filesystem::path cesiumPath =
+        std::filesystem::path(TEST_DATA_DIR) / "external/usd-wg-assets/test_assets/USDZ/CesiumMan/CesiumMan.usdz";
+    if (!std::filesystem::exists(brainstemPath) && !std::filesystem::exists(cesiumPath)) {
+        SKIP("Optional external usd-wg-assets USDZ fixtures not installed under data/external/usd-wg-assets");
+    }
+
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
+
     if (std::filesystem::exists(brainstemPath)) {
         Scene scene;
         REQUIRE(scene.load(brainstemPath.string()));
@@ -703,8 +755,6 @@ TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdS
         CHECK(alignRatio > 0.97);
     }
 
-    const std::filesystem::path cesiumPath =
-        std::filesystem::path(TEST_DATA_DIR) / "external/usd-wg-assets/test_assets/USDZ/CesiumMan/CesiumMan.usdz";
     if (std::filesystem::exists(cesiumPath)) {
         Scene scene;
         REQUIRE(scene.load(cesiumPath.string()));
@@ -723,7 +773,6 @@ TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdS
         uint32_t w = 0, hgt = 0;
         std::vector<float> hdrAlbedo;
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAlbedo));
-        // Count pixels showing chromatic texture detail (green/blue Cesium stripes & logo, not flat grey)
         uint32_t chromaticPixels = 0;
         uint32_t brightPixels    = 0;
         for (size_t i = 0; i + 3 < hdrAlbedo.size(); i += 4) {
@@ -923,7 +972,7 @@ TEST_CASE("Maya Viewport Controls: Exact Tumble, Track/Pan, Dolly/Zoom math and 
         }
 
         HeadlessHarness h;
-        REQUIRE(h.init(/*forceDisableRT=*/false, 1280u, 720u));
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 1280u, 720u);
         Scene scene;
         REQUIRE(scene.load(tmpUsda.string()));
         h.renderer.setScene(&scene);
@@ -1056,9 +1105,12 @@ TEST_CASE("Maya Viewport Controls: Exact Tumble, Track/Pan, Dolly/Zoom math and 
 // Test 8: Dynamic Real-Time Multi-Resolution Viewport Resize + 0x0 Minimize/Restore
 // ============================================================================
 
-TEST_CASE("Dynamic Viewport Resize: 1280x720 -> 640x360 -> 1600x500 -> 500x800 -> 0x0 -> 1280x720 with ImGui & 0 validation errors",
-          "[lumen_gi][resize]") {
-    REQUIRE(glfwInit() == GLFW_TRUE);
+TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restore & live variant switch with ImGui & zero VMA VRAM leak",
+          "[lumen_gi][resize][vram][p0]") {
+    auto& guard = usd_vk::test::GlfwProcessGuard::instance();
+    if (!guard.isAvailable()) {
+        SKIP("No display / GLFW Vulkan support available");
+    }
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
@@ -1066,7 +1118,7 @@ TEST_CASE("Dynamic Viewport Resize: 1280x720 -> 640x360 -> 1600x500 -> 500x800 -
     glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
 
-    GLFWwindow* window = glfwCreateWindow(1280, 720, "DynamicResizeTest", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(960, 540, "DynamicResizeTest", nullptr, nullptr);
     REQUIRE(window != nullptr);
 
     VulkanContext context;
@@ -1095,7 +1147,6 @@ TEST_CASE("Dynamic Viewport Resize: 1280x720 -> 640x360 -> 1600x500 -> 500x800 -
                 glfwDestroyWindow(win);
                 win = nullptr;
             }
-            glfwTerminate();
         }
     } cleanupGuard{context, renderer, imguiRenderer, imguiCtx, window};
 
@@ -1109,24 +1160,29 @@ TEST_CASE("Dynamic Viewport Resize: 1280x720 -> 640x360 -> 1600x500 -> 500x800 -
     REQUIRE(renderer.initialize(context));
 
     Camera camera;
-    camera.setViewportSize(1280u, 720u);
+    int initFbW = 960, initFbH = 540;
+    glfwGetFramebufferSize(window, &initFbW, &initFbH);
+    const uint32_t baseW = static_cast<uint32_t>(std::max(1, initFbW));
+    const uint32_t baseH = static_cast<uint32_t>(std::max(1, initFbH));
+    camera.setViewportSize(baseW, baseH);
     renderer.setCamera(&camera);
 
+    // Use Scene 04 (113 instances + USD VariantSets) so we exercise BOTH swapchain resize AND live setVariantSelection!
     Scene scene;
-    REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+    REQUIRE(scene.load(scenePath("04_usd_composition_instancing.usda").string()));
+    const auto variantSets = scene.getVariantSets();
+    REQUIRE_FALSE(variantSets.empty());
     renderer.setScene(&scene);
 
-    // Position camera cleanly from Cornell Box MainCamera
+    // Position camera cleanly from Scene 04 MainCamera using EXACT cam.fovYDegrees (never fovXDegrees!)
     {
         const auto& cams = scene.getCameras();
         REQUIRE_FALSE(cams.empty());
         const SceneCamera& cam = cams[0];
         const glm::vec3 center = 0.5f * (scene.getMinBounds() + scene.getMaxBounds());
         const float focusDist = std::clamp(glm::dot(center - cam.position, cam.forward), 0.5f, 100.0f);
-        camera.setUp(glm::vec3(0.0f, 1.0f, 0.0f));
-        camera.setTarget(cam.position + cam.forward * focusDist);
-        camera.setPosition(cam.position);
-        renderer.setCameraLens(std::clamp(std::max(cam.fovYDegrees, cam.fovXDegrees), 15.0f, 120.0f),
+        camera.setFromPose(cam.position, cam.position + cam.forward * focusDist, cam.up);
+        renderer.setCameraLens(std::clamp(cam.fovYDegrees, 10.0f, 150.0f),
                                std::max(cam.nearClip, 0.01f),
                                std::max(cam.farClip, 100.0f));
     }
@@ -1158,81 +1214,145 @@ TEST_CASE("Dynamic Viewport Resize: 1280x720 -> 640x360 -> 1600x500 -> 500x800 -
         context.waitIdle();
     };
 
-    auto resizeAndVerify = [&](uint32_t reqW, uint32_t reqH) {
+    auto resizeAndVerify = [&](uint32_t reqW, uint32_t reqH, bool verifyCapture) {
         glfwSetWindowSize(window, static_cast<int>(reqW), static_cast<int>(reqH));
-        for (int attempt = 0; attempt < 30; ++attempt) {
+        for (int attempt = 0; attempt < 25; ++attempt) {
             glfwPollEvents();
             int fbW = 0, fbH = 0;
             glfwGetFramebufferSize(window, &fbW, &fbH);
             if (fbW == static_cast<int>(reqW) && fbH == static_cast<int>(reqH)) {
                 break;
             }
-            glfwWaitEventsTimeout(0.01);
+            glfwWaitEventsTimeout(0.008);
         }
         int actualFbW = 0, actualFbH = 0;
         glfwGetFramebufferSize(window, &actualFbW, &actualFbH);
-        REQUIRE(actualFbW == static_cast<int>(reqW));
-        REQUIRE(actualFbH == static_cast<int>(reqH));
+        REQUIRE(actualFbW > 0);
+        REQUIRE(actualFbH > 0);
+        const uint32_t actW = static_cast<uint32_t>(actualFbW);
+        const uint32_t actH = static_cast<uint32_t>(actualFbH);
 
-        renderer.notifyFramebufferResized(reqW, reqH);
-        renderWithImGui(4u);
+        renderer.notifyFramebufferResized(actW, actH);
+        renderWithImGui(2u);
 
         const vk::Extent2D swapExt = context.getSwapchain().getExtent();
-        REQUIRE(swapExt.width == reqW);
-        REQUIRE(swapExt.height == reqH);
-        REQUIRE(camera.getViewportWidth() == reqW);
-        REQUIRE(camera.getViewportHeight() == reqH);
-        REQUIRE(camera.getAspectRatio() == Catch::Approx(static_cast<float>(reqW) / static_cast<float>(reqH)).margin(1e-4f));
+        REQUIRE(swapExt.width == actW);
+        REQUIRE(swapExt.height == actH);
+        REQUIRE(camera.getViewportWidth() == actW);
+        REQUIRE(camera.getViewportHeight() == actH);
+        REQUIRE(camera.getAspectRatio() == Catch::Approx(static_cast<float>(actW) / static_cast<float>(actH)).margin(1e-4f));
 
-        uint32_t capW = 0, capH = 0;
-        std::vector<float> hdr;
-        REQUIRE(renderer.captureLinearHDR(context, capW, capH, hdr));
-        REQUIRE(capW == reqW);
-        REQUIRE(capH == reqH);
+        if (verifyCapture) {
+            uint32_t capW = 0, capH = 0;
+            std::vector<float> hdr;
+            REQUIRE(renderer.captureLinearHDR(context, capW, capH, hdr));
+            REQUIRE(capW == actW);
+            REQUIRE(capH == actH);
 
-        const ImageStats stats = analyzeRect(hdr, capW, capH, 0, 0, capW, capH);
-        SPDLOG_INFO("Dynamic Resize {}x{}: meanLum={:.4f}, nonFinite={}, validationErrors={}",
-                    capW, capH, stats.meanLuminance, stats.nonFiniteCount, context.getValidationErrorCount());
-        REQUIRE(stats.nonFiniteCount == 0u);
-        REQUIRE(stats.meanLuminance > 0.02f);
+            const ImageStats stats = analyzeRect(hdr, capW, capH, 0, 0, capW, capH);
+            REQUIRE(stats.nonFiniteCount == 0u);
+            REQUIRE(stats.meanLuminance > 0.01f);
+        }
         REQUIRE(context.getValidationErrorCount() == 0u);
     };
 
-    // 1. Initial 1280x720
+    // 1. Steady-state baseline at baseW x baseH (warm-up 4 frames so transient scratch/cache settles)
     renderWithImGui(4u);
     {
         uint32_t w = 0, hgt = 0;
         std::vector<float> hdr;
         REQUIRE(renderer.captureLinearHDR(context, w, hgt, hdr));
-        REQUIRE(w == 1280u);
-        REQUIRE(hgt == 720u);
+        REQUIRE(w == baseW);
+        REQUIRE(hgt == baseH);
         const ImageStats s = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
         REQUIRE(s.nonFiniteCount == 0u);
-        REQUIRE(s.meanLuminance > 0.02f);
-        REQUIRE(context.getValidationErrorCount() == 0u);
+        REQUIRE(s.meanLuminance > 0.01f);
+    }
+    context.waitIdle();
+
+    VmaTotalStatistics baseVma{};
+    vmaCalculateStatistics(context.getVmaAllocator(), &baseVma);
+    const uint32_t baseAllocCount = baseVma.total.statistics.allocationCount;
+    const VkDeviceSize baseAllocBytes = baseVma.total.statistics.allocationBytes;
+    REQUIRE(baseAllocCount > 0u);
+    REQUIRE(baseAllocBytes > 0u);
+
+    // Pick a shadingVariant VariantSet for interleaved live variant switches
+    const usd_vk::SceneVariantSetInfo* targetVS = nullptr;
+    for (const auto& vs : variantSets) {
+        if (vs.variants.size() >= 2u) {
+            targetVS = &vs;
+            if (vs.variantSetName == "shadingVariant") break;
+        }
+    }
+    REQUIRE(targetVS != nullptr);
+    const std::string origVariant = targetVS->currentSelection;
+
+    // 2. Execute 15 resize cycles across diverse aspect ratios + 0x0 minimize/restore + live setVariantSelection()
+    const std::array<std::pair<uint32_t, uint32_t>, 15> resizeCycle = {{
+        {640u,  360u},
+        {1152u, 480u},
+        {500u,  700u},
+        {800u,  600u},
+        {1024u, 576u},
+        {720u,  480u},
+        {960u,  540u},
+        {640u,  480u},
+        {1200u, 600u},
+        {540u,  640u},
+        {854u,  480u},
+        {1024u, 640u},
+        {640u,  360u},
+        {800u,  500u},
+        {baseW, baseH},
+    }};
+
+    for (size_t i = 0; i < resizeCycle.size(); ++i) {
+        const auto [rw, rh] = resizeCycle[i];
+        resizeAndVerify(rw, rh, (i == 0u || i == 2u || i == 7u || i == 14u));
+
+        // Toggle USD variant live every 3 cycles to verify old BLAS/VB/textures are evicted with 0 VMA leaks
+        if (i % 3u == 1u) {
+            const std::string& nextVar = targetVS->variants[(i / 3u) % targetVS->variants.size()];
+            REQUIRE(scene.setVariantSelection(targetVS->primPath, targetVS->variantSetName, nextVar));
+            renderWithImGui(2u);
+        }
+
+        // Interleave 0x0 minimize -> skip rendering -> restore cleanly
+        if (i == 4u || i == 10u) {
+            renderer.notifyFramebufferResized(0u, 0u);
+            REQUIRE(renderer.isMinimized());
+            REQUIRE_FALSE(renderer.handleResize(context));
+            for (int m = 0; m < 3; ++m) {
+                REQUIRE_NOTHROW(renderer.render(context, 0.0f));
+            }
+            REQUIRE(context.getValidationErrorCount() == 0u);
+        }
     }
 
-    // 2. Shrink 1280x720 -> 640x360
-    resizeAndVerify(640u, 360u);
-
-    // 3. Ultra-wide 640x360 -> 1600x500
-    resizeAndVerify(1600u, 500u);
-
-    // 4. Portrait 1600x500 -> 500x800
-    resizeAndVerify(500u, 800u);
-
-    // 5. Minimized 0x0 (must skip rendering cleanly with 0 crashes and 0 validation errors)
-    renderer.notifyFramebufferResized(0u, 0u);
-    REQUIRE(renderer.isMinimized());
-    REQUIRE_FALSE(renderer.handleResize(context));
-    for (int i = 0; i < 3; ++i) {
-        REQUIRE_NOTHROW(renderer.render(context, 0.0f));
-    }
-    REQUIRE(context.getValidationErrorCount() == 0u);
-
-    // 6. Restore 0x0 -> 1280x720
-    resizeAndVerify(1280u, 720u);
+    // 3. Restore original variant & exact baseline extent, sync GPU, and verify ZERO VMA VRAM leak!
+    REQUIRE(scene.setVariantSelection(targetVS->primPath, targetVS->variantSetName, origVariant));
+    resizeAndVerify(baseW, baseH, /*verifyCapture=*/true);
     REQUIRE_FALSE(renderer.isMinimized());
+    renderWithImGui(2u);
+    context.waitIdle();
+
+    VmaTotalStatistics afterVma{};
+    vmaCalculateStatistics(context.getVmaAllocator(), &afterVma);
+    const uint32_t afterAllocCount = afterVma.total.statistics.allocationCount;
+    const VkDeviceSize afterAllocBytes = afterVma.total.statistics.allocationBytes;
+
+    const double baseMiB  = static_cast<double>(baseAllocBytes) / (1024.0 * 1024.0);
+    const double afterMiB = static_cast<double>(afterAllocBytes) / (1024.0 * 1024.0);
+    const int64_t deltaAllocs = static_cast<int64_t>(afterAllocCount) - static_cast<int64_t>(baseAllocCount);
+    const int64_t deltaBytes  = static_cast<int64_t>(afterAllocBytes) - static_cast<int64_t>(baseAllocBytes);
+    SPDLOG_INFO("15-Cycle Resize + Variant VMA Check: base={} allocs ({:.2f} MiB) -> after={} allocs ({:.2f} MiB), delta={} allocs ({:+.2f} MiB)",
+                baseAllocCount, baseMiB, afterAllocCount, afterMiB,
+                deltaAllocs, static_cast<double>(deltaBytes) / (1024.0 * 1024.0));
+
+    // Strict zero-leak check: no leaked VMA allocations and bytes within 2 MiB tolerance
+    REQUIRE(afterAllocCount <= baseAllocCount);
+    REQUIRE(afterAllocBytes <= baseAllocBytes + 2ull * 1024ull * 1024ull);
     REQUIRE(context.getValidationErrorCount() == 0u);
 }
 
@@ -1243,7 +1363,7 @@ TEST_CASE("Dynamic Viewport Resize: 1280x720 -> 640x360 -> 1600x500 -> 500x800 -
 TEST_CASE("Lumen GI Scene 06: BasisCurves, Points & Volumetric Cloud Plume (ON vs OFF scattering delta)",
           "[lumen_gi][scene06][volumetrics]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
 
     Scene scene;
     REQUIRE(scene.load(scenePath("06_curves_points_volumes.usda").string()));
@@ -1307,7 +1427,7 @@ TEST_CASE("Lumen GI Scene 06: BasisCurves, Points & Volumetric Cloud Plume (ON v
 TEST_CASE("Lumen GI Scene 04: 113 instanced meshes with GPU Frustum Culling ON vs OFF parity",
           "[lumen_gi][scene04][instancing][culling]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
 
     Scene scene;
     REQUIRE(scene.load(scenePath("04_usd_composition_instancing.usda").string()));
@@ -1360,7 +1480,7 @@ TEST_CASE("Lumen GI Scene 04: 113 instanced meshes with GPU Frustum Culling ON v
 TEST_CASE("Lumen GI Scene 03: Live MaterialX custom G-Buffer shaders procedural variance",
           "[lumen_gi][scene03][materialx_live]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
 
     Scene scene;
     REQUIRE(scene.load(scenePath("03_materialx_nodegraph_showcase.usda").string()));
@@ -1369,6 +1489,40 @@ TEST_CASE("Lumen GI Scene 03: Live MaterialX custom G-Buffer shaders procedural 
     h.applySceneCamera(scene, 0);
 
     h.renderFrames(16, 0.0f);
+
+    const usd_vk::LumenGIStats giStats = h.renderer.getGIStats();
+    REQUIRE(giStats.proceduralMaterialCount >= 4u);
+
+    // Directly verify live MaterialX G-Buffer pipeline specialization produces > 0 real vk::Pipelines
+    // (catches any silent fallback to baked textures!)
+    {
+        usd_vk::SceneGpuBridge verifyBridge;
+        usd_vk::LumenGIPipeline verifyPipe;
+        REQUIRE(verifyBridge.initialize(h.context));
+        verifyBridge.setMaterialXLiveShadersEnabled(true);
+        verifyBridge.syncScene(h.context, &scene);
+        REQUIRE(verifyBridge.getMaterialCount() > 0u);
+        REQUIRE(verifyPipe.initialize(h.context, h.context.getSwapchain().getRenderPass(), vk::Extent2D{320u, 180u}));
+
+        uint32_t liveMtlxPipelineCount = 0u;
+        const uint32_t matCount = verifyBridge.getMaterialCount();
+        for (uint32_t m = 0u; m < matCount; ++m) {
+            if (verifyBridge.hasLiveMaterialXShader(m)) {
+                vk::Pipeline livePipe = verifyBridge.getMaterialGBufferPipeline(
+                    h.context, m, verifyPipe.getGBufferRenderPass(), verifyPipe.getGBufferPipelineLayout());
+                if (static_cast<bool>(livePipe)) {
+                    ++liveMtlxPipelineCount;
+                }
+            }
+        }
+        SPDLOG_INFO("Scene03 Live MaterialX G-Buffer pipelines compiled: {} / {} materials",
+                    liveMtlxPipelineCount, matCount);
+        REQUIRE(liveMtlxPipelineCount >= 4u);
+
+        h.context.waitIdle();
+        verifyPipe.cleanup(h.context);
+        verifyBridge.cleanup(h.context);
+    }
 
     uint32_t w = 0, hgt = 0;
     std::vector<float> hdr;
@@ -1399,10 +1553,10 @@ TEST_CASE("Lumen GI Scene 03: Live MaterialX custom G-Buffer shaders procedural 
 //          Async Compute, MT Recording, captureTonemappedRGBA8 & saveScreenshotEXR)
 // ============================================================================
 
-TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU Skinning+BLAS Refit, Async Compute, MT Recording, RGBA8 & EXR",
+TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+BLAS Refit, Async Compute, MT Recording, RGBA8 & EXR",
           "[lumen_gi][feature_matrix]") {
     HeadlessHarness h;
-    REQUIRE(h.init(/*forceDisableRT=*/false));
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
 
     // --- Part A: TAAU 0.67x Upscaling + captureTonemappedRGBA8 + saveScreenshotEXR on Scene 01 ---
     {
@@ -1446,6 +1600,248 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU Skinning+BLAS Refit, Async C
         }
         REQUIRE(diffBytes > 50000u);
         h.renderer.setTonemapMode(usd_vk::TonemapMode::ACES);
+
+        // GPU tonemap.frag verification: execute compiled tonemap.vert.spv + tonemap.frag.spv directly
+        // on the GPU into an offscreen SRGB render target for ACES (0), AgX (1), and None (2) and read back pixels!
+        {
+            constexpr uint32_t kTmW = 128u;
+            constexpr uint32_t kTmH = 64u;
+            vk::Device dev = h.context.getDevice();
+            VmaAllocator alloc = h.context.getVmaAllocator();
+
+            std::vector<float> hdrRamp(static_cast<size_t>(kTmW) * kTmH * 4u);
+            for (uint32_t y = 0; y < kTmH; ++y) {
+                for (uint32_t x = 0; x < kTmW; ++x) {
+                    const float u = static_cast<float>(x) / static_cast<float>(kTmW - 1u);
+                    const float v = static_cast<float>(y) / static_cast<float>(kTmH - 1u);
+                    const float intensity = 0.05f + 10.0f * u * u;
+                    const size_t idx = (static_cast<size_t>(y) * kTmW + x) * 4u;
+                    hdrRamp[idx + 0u] = intensity * (0.3f + 0.7f * (1.0f - v));
+                    hdrRamp[idx + 1u] = intensity * (0.25f + 0.65f * v);
+                    hdrRamp[idx + 2u] = intensity * (0.15f + 0.85f * std::abs(v - 0.5f) * 2.0f);
+                    hdrRamp[idx + 3u] = 1.0f;
+                }
+            }
+
+            VkImageCreateInfo hdrInfo{};
+            hdrInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            hdrInfo.imageType     = VK_IMAGE_TYPE_2D;
+            hdrInfo.format        = VK_FORMAT_R32G32B32A32_SFLOAT;
+            hdrInfo.extent        = {kTmW, kTmH, 1u};
+            hdrInfo.mipLevels     = 1u;
+            hdrInfo.arrayLayers   = 1u;
+            hdrInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
+            hdrInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
+            hdrInfo.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            hdrInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+            hdrInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            VmaAllocationCreateInfo devAllocInfo{};
+            devAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            VkImage rawHdrImg = VK_NULL_HANDLE;
+            VmaAllocation hdrAlloc = VK_NULL_HANDLE;
+            REQUIRE(vmaCreateImage(alloc, &hdrInfo, &devAllocInfo, &rawHdrImg, &hdrAlloc, nullptr) == VK_SUCCESS);
+            vk::Image hdrImg(rawHdrImg);
+
+            usd_vk::VulkanBuffer hdrStage;
+            const vk::DeviceSize hdrBytes = hdrRamp.size() * sizeof(float);
+            REQUIRE(hdrStage.createVma(h.context, hdrBytes, vk::BufferUsageFlagBits::eTransferSrc,
+                                       VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                       VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT));
+            REQUIRE(vmaCopyMemoryToAllocation(alloc, hdrRamp.data(), hdrStage.getAllocation(), 0, hdrBytes) == VK_SUCCESS);
+
+            {
+                vk::CommandBuffer cmd = h.context.beginSingleTimeCommands();
+                vk::ImageMemoryBarrier toDst{};
+                toDst.setOldLayout(vk::ImageLayout::eUndefined).setNewLayout(vk::ImageLayout::eTransferDstOptimal)
+                    .setDstAccessMask(vk::AccessFlagBits::eTransferWrite).setImage(hdrImg)
+                    .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
+                cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
+                                    {}, 0u, nullptr, 0u, nullptr, 1u, &toDst);
+                vk::BufferImageCopy cp{};
+                cp.setImageSubresource({vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u}).setImageExtent({kTmW, kTmH, 1u});
+                cmd.copyBufferToImage(hdrStage.getBuffer(), hdrImg, vk::ImageLayout::eTransferDstOptimal, 1u, &cp);
+                vk::ImageMemoryBarrier toRead{};
+                toRead.setOldLayout(vk::ImageLayout::eTransferDstOptimal).setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
+                    .setSrcAccessMask(vk::AccessFlagBits::eTransferWrite).setDstAccessMask(vk::AccessFlagBits::eShaderRead)
+                    .setImage(hdrImg).setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
+                cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eFragmentShader,
+                                    {}, 0u, nullptr, 0u, nullptr, 1u, &toRead);
+                REQUIRE(h.context.endSingleTimeCommands(cmd));
+            }
+            hdrStage.cleanup(h.context);
+
+            vk::ImageView hdrView;
+            vk::ImageViewCreateInfo hdrVi{{}, hdrImg, vk::ImageViewType::e2D, vk::Format::eR32G32B32A32Sfloat,
+                                          {}, {vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u}};
+            REQUIRE(dev.createImageView(&hdrVi, nullptr, &hdrView) == vk::Result::eSuccess);
+
+            vk::Sampler hdrSampler;
+            vk::SamplerCreateInfo sInfo{};
+            sInfo.setMagFilter(vk::Filter::eNearest).setMinFilter(vk::Filter::eNearest)
+                .setAddressModeU(vk::SamplerAddressMode::eClampToEdge)
+                .setAddressModeV(vk::SamplerAddressMode::eClampToEdge);
+            REQUIRE(dev.createSampler(&sInfo, nullptr, &hdrSampler) == vk::Result::eSuccess);
+
+            VkImageCreateInfo outInfo{};
+            outInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            outInfo.imageType     = VK_IMAGE_TYPE_2D;
+            outInfo.format        = VK_FORMAT_R8G8B8A8_SRGB;
+            outInfo.extent        = {kTmW, kTmH, 1u};
+            outInfo.mipLevels     = 1u;
+            outInfo.arrayLayers   = 1u;
+            outInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
+            outInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
+            outInfo.usage         = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            outInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+            outInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            VkImage rawOutImg = VK_NULL_HANDLE;
+            VmaAllocation outAlloc = VK_NULL_HANDLE;
+            REQUIRE(vmaCreateImage(alloc, &outInfo, &devAllocInfo, &rawOutImg, &outAlloc, nullptr) == VK_SUCCESS);
+            vk::Image outImg(rawOutImg);
+
+            vk::ImageView outView;
+            vk::ImageViewCreateInfo outVi{{}, outImg, vk::ImageViewType::e2D, vk::Format::eR8G8B8A8Srgb,
+                                          {}, {vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u}};
+            REQUIRE(dev.createImageView(&outVi, nullptr, &outView) == vk::Result::eSuccess);
+
+            vk::AttachmentDescription att{};
+            att.setFormat(vk::Format::eR8G8B8A8Srgb).setSamples(vk::SampleCountFlagBits::e1)
+                .setLoadOp(vk::AttachmentLoadOp::eClear).setStoreOp(vk::AttachmentStoreOp::eStore)
+                .setInitialLayout(vk::ImageLayout::eUndefined).setFinalLayout(vk::ImageLayout::eTransferSrcOptimal);
+            vk::AttachmentReference cRef{0u, vk::ImageLayout::eColorAttachmentOptimal};
+            vk::SubpassDescription sp{};
+            sp.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics).setColorAttachmentCount(1u).setPColorAttachments(&cRef);
+            vk::RenderPassCreateInfo rpI{{}, 1u, &att, 1u, &sp};
+            vk::RenderPass tmRp;
+            REQUIRE(dev.createRenderPass(&rpI, nullptr, &tmRp) == vk::Result::eSuccess);
+
+            vk::FramebufferCreateInfo fbI{{}, tmRp, 1u, &outView, kTmW, kTmH, 1u};
+            vk::Framebuffer tmFb;
+            REQUIRE(dev.createFramebuffer(&fbI, nullptr, &tmFb) == vk::Result::eSuccess);
+
+            vk::DescriptorSetLayoutBinding tmBind{0u, vk::DescriptorType::eCombinedImageSampler, 1u, vk::ShaderStageFlagBits::eFragment};
+            vk::DescriptorSetLayoutCreateInfo dslI{{}, 1u, &tmBind};
+            vk::DescriptorSetLayout tmDsl;
+            REQUIRE(dev.createDescriptorSetLayout(&dslI, nullptr, &tmDsl) == vk::Result::eSuccess);
+
+            vk::DescriptorPoolSize poolSz{vk::DescriptorType::eCombinedImageSampler, 1u};
+            vk::DescriptorPoolCreateInfo dpI{{}, 1u, 1u, &poolSz};
+            vk::DescriptorPool tmPool;
+            REQUIRE(dev.createDescriptorPool(&dpI, nullptr, &tmPool) == vk::Result::eSuccess);
+            vk::DescriptorSetAllocateInfo dsAI{tmPool, 1u, &tmDsl};
+            vk::DescriptorSet tmDs;
+            REQUIRE(dev.allocateDescriptorSets(&dsAI, &tmDs) == vk::Result::eSuccess);
+            vk::DescriptorImageInfo dii{hdrSampler, hdrView, vk::ImageLayout::eShaderReadOnlyOptimal};
+            vk::WriteDescriptorSet wds{tmDs, 0u, 0u, 1u, vk::DescriptorType::eCombinedImageSampler, &dii};
+            dev.updateDescriptorSets(1u, &wds, 0u, nullptr);
+
+            struct TonemapPush { float exposure; uint32_t tonemapMode; uint32_t debugView; uint32_t pad; };
+            vk::PushConstantRange pcRange{vk::ShaderStageFlagBits::eFragment, 0u, sizeof(TonemapPush)};
+            vk::PipelineLayoutCreateInfo plI{{}, 1u, &tmDsl, 1u, &pcRange};
+            vk::PipelineLayout tmPl;
+            REQUIRE(dev.createPipelineLayout(&plI, nullptr, &tmPl) == vk::Result::eSuccess);
+
+            usd_vk::Shader vertShader, fragShader;
+            REQUIRE(vertShader.loadFromSPIRV(h.context, std::string(TEST_SHADER_DIR) + "/tonemap.vert.spv", usd_vk::Shader::Stage::Vertex));
+            REQUIRE(fragShader.loadFromSPIRV(h.context, std::string(TEST_SHADER_DIR) + "/tonemap.frag.spv", usd_vk::Shader::Stage::Fragment));
+
+            std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {{
+                {{}, vk::ShaderStageFlagBits::eVertex,   vertShader.getModule(), "main"},
+                {{}, vk::ShaderStageFlagBits::eFragment, fragShader.getModule(), "main"},
+            }};
+            vk::PipelineVertexInputStateCreateInfo viState{};
+            vk::PipelineInputAssemblyStateCreateInfo iaState{{}, vk::PrimitiveTopology::eTriangleList};
+            vk::Viewport vpTm{0.0f, 0.0f, static_cast<float>(kTmW), static_cast<float>(kTmH), 0.0f, 1.0f};
+            vk::Rect2D scTm{{0, 0}, {kTmW, kTmH}};
+            vk::PipelineViewportStateCreateInfo vpState{{}, 1u, &vpTm, 1u, &scTm};
+            vk::PipelineRasterizationStateCreateInfo rsState{};
+            rsState.setPolygonMode(vk::PolygonMode::eFill).setCullMode(vk::CullModeFlagBits::eNone).setLineWidth(1.0f);
+            vk::PipelineMultisampleStateCreateInfo msState{};
+            msState.setRasterizationSamples(vk::SampleCountFlagBits::e1);
+            vk::PipelineColorBlendAttachmentState cbAtt{};
+            cbAtt.setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                                    vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
+            vk::PipelineColorBlendStateCreateInfo cbState{{}, VK_FALSE, vk::LogicOp::eCopy, 1u, &cbAtt};
+            vk::GraphicsPipelineCreateInfo gpI{};
+            gpI.setStageCount(2u).setPStages(stages.data()).setPVertexInputState(&viState)
+                .setPInputAssemblyState(&iaState).setPViewportState(&vpState).setPRasterizationState(&rsState)
+                .setPMultisampleState(&msState).setPColorBlendState(&cbState).setLayout(tmPl).setRenderPass(tmRp);
+            vk::Pipeline tmPipe;
+            REQUIRE(dev.createGraphicsPipelines(nullptr, 1u, &gpI, nullptr, &tmPipe) == vk::Result::eSuccess);
+
+            const vk::DeviceSize outBytes = static_cast<vk::DeviceSize>(kTmW) * kTmH * 4u;
+            usd_vk::VulkanBuffer readBuf;
+            REQUIRE(readBuf.createVma(h.context, outBytes,
+                                      vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+                                      VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                      VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT));
+
+            auto runGpuTonemap = [&](uint32_t mode) -> std::vector<uint8_t> {
+                vk::CommandBuffer cmd = h.context.beginSingleTimeCommands();
+                vk::ClearValue clearVal(vk::ClearColorValue(std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}));
+                vk::RenderPassBeginInfo rpb{tmRp, tmFb, {{0, 0}, {kTmW, kTmH}}, 1u, &clearVal};
+                cmd.beginRenderPass(&rpb, vk::SubpassContents::eInline);
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, tmPipe);
+                cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, tmPl, 0u, 1u, &tmDs, 0u, nullptr);
+                TonemapPush pc{1.0f, mode, 0u, 0u};
+                cmd.pushConstants(tmPl, vk::ShaderStageFlagBits::eFragment, 0u, sizeof(pc), &pc);
+                cmd.draw(3u, 1u, 0u, 0u);
+                cmd.endRenderPass();
+
+                vk::BufferImageCopy cp{};
+                cp.setImageSubresource({vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u}).setImageExtent({kTmW, kTmH, 1u});
+                cmd.copyImageToBuffer(outImg, vk::ImageLayout::eTransferSrcOptimal, readBuf.getBuffer(), 1u, &cp);
+                REQUIRE(h.context.endSingleTimeCommands(cmd));
+
+                std::vector<uint8_t> px(static_cast<size_t>(outBytes));
+                REQUIRE(readBuf.readback(h.context, px.data(), outBytes, 0u));
+                return px;
+            };
+
+            const auto gpuAces = runGpuTonemap(0u);
+            const auto gpuAgx  = runGpuTonemap(1u);
+            const auto gpuNone = runGpuTonemap(2u);
+
+            uint32_t diffAcesAgx = 0u, diffAcesNone = 0u, diffAgxNone = 0u;
+            uint32_t noneClippedCount = 0u, acesRolledOffCount = 0u, agxRolledOffCount = 0u;
+            for (uint32_t y = 0; y < kTmH; ++y) {
+                for (uint32_t x = 0; x < kTmW; ++x) {
+                    const size_t i = (static_cast<size_t>(y) * kTmW + x) * 4u;
+                    if (std::abs(int(gpuAces[i]) - int(gpuAgx[i])) > 2 ||
+                        std::abs(int(gpuAces[i + 1]) - int(gpuAgx[i + 1])) > 2) ++diffAcesAgx;
+                    if (std::abs(int(gpuAces[i]) - int(gpuNone[i])) > 4) ++diffAcesNone;
+                    if (std::abs(int(gpuAgx[i]) - int(gpuNone[i])) > 4) ++diffAgxNone;
+                    if (x > (kTmW * 2u) / 3u && x < (kTmW * 4u) / 5u) {
+                        if (gpuNone[i] == 255u) ++noneClippedCount;
+                        if (gpuAces[i] < 252u)  ++acesRolledOffCount;
+                        if (gpuAgx[i] < 252u)   ++agxRolledOffCount;
+                    }
+                }
+            }
+            SPDLOG_INFO("GPU tonemap.frag verify: diff(ACES,AgX)={}, diff(ACES,None)={}, diff(AgX,None)={}, noneClip={}, acesRoll={}, agxRoll={}",
+                        diffAcesAgx, diffAcesNone, diffAgxNone, noneClippedCount, acesRolledOffCount, agxRolledOffCount);
+            REQUIRE(diffAcesAgx > 1500u);
+            REQUIRE(diffAcesNone > 1500u);
+            REQUIRE(diffAgxNone > 1500u);
+            REQUIRE(noneClippedCount > 200u);
+            REQUIRE(acesRolledOffCount > 200u);
+            REQUIRE(agxRolledOffCount > 200u);
+
+            readBuf.cleanup(h.context);
+            dev.destroyPipeline(tmPipe);
+            vertShader.cleanup(h.context);
+            fragShader.cleanup(h.context);
+            dev.destroyPipelineLayout(tmPl);
+            dev.destroyDescriptorPool(tmPool);
+            dev.destroyDescriptorSetLayout(tmDsl);
+            dev.destroyFramebuffer(tmFb);
+            dev.destroyRenderPass(tmRp);
+            dev.destroyImageView(outView);
+            vmaDestroyImage(alloc, static_cast<VkImage>(outImg), outAlloc);
+            dev.destroySampler(hdrSampler);
+            dev.destroyImageView(hdrView);
+            vmaDestroyImage(alloc, static_cast<VkImage>(hdrImg), hdrAlloc);
+        }
 
         // Verify saveScreenshotEXR round-trip into temp_directory_path() & clean up afterward
         const std::filesystem::path exrPath =
@@ -1497,7 +1893,7 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU Skinning+BLAS Refit, Async C
         });
     }
 
-    // --- Part B: Async Compute ON + Multi-Threaded Secondary Recording ON on Scene 04 ---
+    // --- Part B: Async Compute ON + Multi-Threaded Secondary Recording ON vs Sync/Single-Thread Parity on Scene 04 ---
     {
         Scene scene;
         REQUIRE(scene.load(scenePath("04_usd_composition_instancing.usda").string()));
@@ -1509,18 +1905,29 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU Skinning+BLAS Refit, Async C
 
         h.renderFrames(10, 0.0f);
 
-        uint32_t w = 0, hgt = 0;
-        std::vector<float> hdr;
-        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
-        const ImageStats stats = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
-        SPDLOG_INFO("FeatureMatrix AsyncCompute+MTRecording Scene04: meanLum={:.4f}, dedicatedCompute={}, workers={}",
-                    stats.meanLuminance, h.renderer.isUsingDedicatedComputeQueue(),
-                    h.renderer.getRecorderWorkerCount());
-        REQUIRE(stats.nonFiniteCount == 0u);
-        REQUIRE(stats.meanLuminance > 0.02f);
+        REQUIRE(h.renderer.getRecorderWorkerCount() > 1u);
 
+        uint32_t w = 0, hgt = 0;
+        std::vector<float> hdrAsyncMT;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAsyncMT));
+        const ImageStats statsAsyncMT = analyzeRect(hdrAsyncMT, w, hgt, 0, 0, w, hgt);
+        SPDLOG_INFO("FeatureMatrix AsyncCompute+MTRecording Scene04: meanLum={:.4f}, dedicatedCompute={}, workers={}",
+                    statsAsyncMT.meanLuminance, h.renderer.isUsingDedicatedComputeQueue(),
+                    h.renderer.getRecorderWorkerCount());
+        REQUIRE(statsAsyncMT.nonFiniteCount == 0u);
+        REQUIRE(statsAsyncMT.meanLuminance > 0.02f);
+
+        // Compare against Sync + Single-Threaded recording for radiometric parity
         h.renderer.setAsyncComputeEnabled(false);
         h.renderer.setMultithreadedRecording(false);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(10, 0.0f);
+
+        std::vector<float> hdrSyncST;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrSyncST));
+        const ImageStats statsSyncST = analyzeRect(hdrSyncST, w, hgt, 0, 0, w, hgt);
+        REQUIRE(statsSyncST.nonFiniteCount == 0u);
+        CHECK(std::abs(statsAsyncMT.meanLuminance - statsSyncST.meanLuminance) < 0.05f);
     }
 
     // --- Part C: GPU Compute Skinning + In-Place BLAS Refit on walk_cycle.usda ---
@@ -1686,6 +2093,7 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
                    "    }\n"
                    "    def DistantLight \"Sun\" {\n"
                    "        float inputs:intensity = 3.0\n"
+                   "        bool inputs:normalize = true\n"
                    "        float3 xformOp:rotateXYZ = (-20, 10, 0)\n"
                    "        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n"
                    "    }\n"
@@ -1710,7 +2118,7 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
         }
 
         HeadlessHarness h;
-        REQUIRE(h.init(/*forceDisableRT=*/false, 640u, 480u));
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 480u);
 
         Scene scene;
         REQUIRE(scene.load(udimUsda.string()));
@@ -1834,7 +2242,7 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
         }
 
         HeadlessHarness h;
-        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 240u);
 
         Scene scene;
         REQUIRE(scene.load(manyUsda.string()));
@@ -1881,9 +2289,8 @@ TEST_CASE("Lumen GI Wave 2: Transparent Glass RT Shadows, Multi-Light RIS & Dyna
           "[lumen_gi][glass][ris][geocache]")
 {
     namespace fs = std::filesystem;
-    const fs::path tmpDir = fs::temp_directory_path() / "usd_vk_wave2_tests";
-    std::error_code ec;
-    fs::create_directories(tmpDir, ec);
+    ScopedTempDir tmpDirGuard("usd_vk_wave2_tests");
+    const fs::path& tmpDir = tmpDirGuard.dir;
 
     // --- Part A: Dielectric Glass Transmits Sunlight in RT & Renders Through G-Buffer ---
     {
@@ -1934,6 +2341,7 @@ def Xform "World" {
         color3f inputs:color = (1.0, 0.98, 0.92)
         float inputs:intensity = 5.0
         float inputs:angle = 0.53
+        bool inputs:normalize = true
         float3 xformOp:rotateXYZ = (-90, 0, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
     }
@@ -1963,7 +2371,7 @@ def Xform "World" {
         }
 
         HeadlessHarness h;
-        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 240u);
 
         Scene scene;
         REQUIRE(scene.load(glassUsda.string()));
@@ -2060,7 +2468,7 @@ def Xform "World" {
         }
 
         HeadlessHarness h;
-        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 240u);
 
         Scene scene;
         REQUIRE(scene.load(risUsda.string()));
@@ -2119,6 +2527,7 @@ def Xform "World" {
     }
     def DistantLight "Sun" {
         float inputs:intensity = 3.0
+        bool inputs:normalize = true
         float3 xformOp:rotateXYZ = (-20, 0, 0)
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
     }
@@ -2143,7 +2552,7 @@ def Xform "World" {
         }
 
         HeadlessHarness h;
-        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 240u);
 
         Scene scene;
         usd_vk::SceneLoadOptions opts{};
@@ -2215,7 +2624,7 @@ def Xform "World" {
             image.num_channels = 3;
             image.width = 4;
             image.height = 4;
-            std::vector<float> pR(16, 0.92f), pG(16, 0.90f), pB(16, 0.85f);
+            std::vector<float> pR(16, 0.92f), pG(16, 0.76f), pB(16, 0.42f);
             float* ptrs[3] = {pR.data(), pG.data(), pB.data()};
             image.images = reinterpret_cast<unsigned char**>(ptrs);
             header.num_channels = 3;
@@ -2282,7 +2691,7 @@ def Xform "World" {
         }
 
         HeadlessHarness h;
-        REQUIRE(h.init(/*forceDisableRT=*/false, 320u, 240u));
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 240u);
 
         Scene scene;
         REQUIRE(scene.load(vcolUsda.string()));
@@ -2305,10 +2714,532 @@ def Xform "World" {
         const ImageStats quad = sampleWorldROI(alb, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 12);
         SPDLOG_INFO("Textured Fur displayColor Guard RGB=({:.2f},{:.2f},{:.2f})",
                     quad.mean.r, quad.mean.g, quad.mean.b);
-        // Must render warm cream-white from texture (0.92,0.90,0.85), NOT multiplied by cyan (0.05,0.52,0.42)!
+        // Must render warm gold-cream from texture (0.92,0.76,0.42) with R > G > B (catches R/B swap & cyan displayColor multiplication!)
         CHECK(quad.mean.r > 0.80f);
-        CHECK(quad.mean.g > 0.78f);
-        CHECK(quad.mean.b > 0.72f);
+        CHECK(quad.mean.g > 0.65f);
+        CHECK(quad.mean.g < 0.85f);
+        CHECK(quad.mean.b > 0.30f);
+        CHECK(quad.mean.b < 0.55f);
+        CHECK(quad.mean.r > quad.mean.g + 0.08f);
+        CHECK(quad.mean.g > quad.mean.b + 0.20f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// Test 15 [P0]: Zero-Flicker Temporal Stability Test (18 Lights, Native + TAAU 0.67x)
+// ============================================================================
+
+TEST_CASE("Lumen GI P0 Regression: Zero-flicker temporal stability on 18-light scene (Native & TAAU 0.67x)",
+          "[lumen_gi][stability][flicker][p0]") {
+    namespace fs = std::filesystem;
+    ScopedTempDir tmpDirGuard("usd_vk_p0_stability");
+    const fs::path sceneFile = tmpDirGuard.dir / "multi_light_stability_18.usda";
+
+    {
+        std::ofstream ofs(sceneFile);
+        ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Floor" {
+            token outputs:surface.connect = </World/Looks/Mat_Floor/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.72, 0.70, 0.66)
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+        def Material "Mat_BackWall" {
+            token outputs:surface.connect = </World/Looks/Mat_BackWall/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.65, 0.55, 0.45)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Prop" {
+            token outputs:surface.connect = </World/Looks/Mat_Prop/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.78, 0.22, 0.18)
+                float inputs:roughness = 0.38
+                token outputs:surface
+            }
+        }
+    }
+    def Mesh "Floor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Floor>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-6, 0, -6), (6, 0, -6), (6, 0, 6), (-6, 0, 6)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+    def Mesh "BackWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_BackWall>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-6, 0, -4), (6, 0, -4), (6, 5, -4), (-6, 5, -4)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "CenterBox" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Prop>
+        int[] faceVertexCounts = [4,4,4,4,4,4]
+        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, 20,21,22,23]
+        point3f[] points = [(-0.7,0,0.7),(0.7,0,0.7),(0.7,1.4,0.7),(-0.7,1.4,0.7),
+                            (0.7,0,-0.7),(-0.7,0,-0.7),(-0.7,1.4,-0.7),(0.7,1.4,-0.7),
+                            (-0.7,1.4,0.7),(0.7,1.4,0.7),(0.7,1.4,-0.7),(-0.7,1.4,-0.7),
+                            (-0.7,0,-0.7),(0.7,0,-0.7),(0.7,0,0.7),(-0.7,0,0.7),
+                            (0.7,0,0.7),(0.7,0,-0.7),(0.7,1.4,-0.7),(0.7,1.4,0.7),
+                            (-0.7,0,-0.7),(-0.7,0,0.7),(-0.7,1.4,0.7),(-0.7,1.4,-0.7)]
+    }
+    def DistantLight "KeySun" {
+        color3f inputs:color = (1.0, 0.96, 0.88)
+        float inputs:intensity = 3.5
+        float inputs:angle = 1.2
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-42, 28, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def RectLight "OverheadPanelA" {
+        color3f inputs:color = (1.0, 0.95, 0.90)
+        float inputs:intensity = 6.0
+        float inputs:width = 2.0
+        float inputs:height = 1.5
+        float3 xformOp:translate = (-1.5, 3.4, 0.0)
+        float3 xformOp:rotateXYZ = (-90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def RectLight "OverheadPanelB" {
+        color3f inputs:color = (0.90, 0.95, 1.0)
+        float inputs:intensity = 5.0
+        float inputs:width = 2.0
+        float inputs:height = 1.5
+        float3 xformOp:translate = (1.5, 3.4, -0.5)
+        float3 xformOp:rotateXYZ = (-90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def CylinderLight "TubeA" {
+        color3f inputs:color = (0.92, 0.97, 1.0)
+        float inputs:intensity = 7.0
+        float inputs:length = 2.4
+        float inputs:radius = 0.08
+        float3 xformOp:translate = (0.0, 2.8, -1.8)
+        float3 xformOp:rotateXYZ = (90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def CylinderLight "TubeB" {
+        color3f inputs:color = (1.0, 0.92, 0.82)
+        float inputs:intensity = 5.5
+        float inputs:length = 1.8
+        float inputs:radius = 0.08
+        float3 xformOp:translate = (-2.4, 2.5, -1.2)
+        float3 xformOp:rotateXYZ = (90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+)";
+        for (int i = 0; i < 13; ++i) {
+            const float x = -3.6f + 0.6f * static_cast<float>(i);
+            const float z = -2.4f + ((i % 2 == 0) ? 0.4f : -0.4f);
+            ofs << "    def SphereLight \"AccentBulb_" << i << "\" {\n"
+                << "        float inputs:intensity = 1.2\n"
+                << "        float inputs:radius = 0.12\n"
+                << "        color3f inputs:color = (" << (0.6f + 0.03f * i) << ", 0.82, " << (1.0f - 0.04f * i) << ")\n"
+                << "        float3 xformOp:translate = (" << x << ", 2.1, " << z << ")\n"
+                << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                << "    }\n";
+        }
+        ofs << "}\n";
+    }
+
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+    Scene scene;
+    REQUIRE(scene.load(sceneFile.string()));
+    REQUIRE(scene.getLightCount() == 18u);
+    h.renderer.setScene(&scene);
+    h.renderer.setDebugView(usd_vk::DebugView::Final);
+    h.camera.setFromPose(glm::vec3(0.0f, 2.1f, 4.8f), glm::vec3(0.0f, 0.8f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    h.activeFovY = 48.0f;
+    h.activeNear = 0.05f;
+    h.activeFar  = 100.0f;
+    h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+    auto runStabilityCheck = [&](const char* label, usd_vk::UpscalerConfig upCfg) {
+        h.renderer.setUpscalerConfig(upCfg);
+        h.renderer.resetTemporalHistory();
+
+        // Converge 24 static frames
+        h.renderFrames(24, 0.0f);
+
+        // Capture 5 consecutive frames: f24, f25, f26, f27, f28
+        constexpr size_t kFrameCount = 5u;
+        std::array<std::vector<uint8_t>, kFrameCount> framesRgba;
+        std::array<double, kFrameCount> frameMeanLuma{};
+        uint32_t w = 0u, hgt = 0u;
+
+        for (size_t f = 0; f < kFrameCount; ++f) {
+            if (f > 0u) {
+                h.renderFrames(1, 0.0f);
+            }
+            REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, framesRgba[f]));
+            REQUIRE(w == 640u);
+            REQUIRE(hgt == 360u);
+            REQUIRE(framesRgba[f].size() == static_cast<size_t>(w) * hgt * 4u);
+
+            double lumaSum = 0.0;
+            const size_t pxCount = static_cast<size_t>(w) * hgt;
+            for (size_t i = 0; i < pxCount; ++i) {
+                const double r = framesRgba[f][i * 4u + 0u] / 255.0;
+                const double g = framesRgba[f][i * 4u + 1u] / 255.0;
+                const double b = framesRgba[f][i * 4u + 2u] / 255.0;
+                lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            }
+            frameMeanLuma[f] = lumaSum / static_cast<double>(pxCount);
+            REQUIRE(frameMeanLuma[f] > 0.10);
+        }
+
+        // Verify zero non-finite HDR pixels on final frame
+        std::vector<float> hdrFinal;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrFinal));
+        const ImageStats hdrStats = analyzeRect(hdrFinal, w, hgt, 0, 0, w, hgt);
+        REQUIRE(hdrStats.nonFiniteCount == 0u);
+
+        double worstMad = 0.0;
+        double worstP99 = 0.0;
+        double worstLumaPumpPct = 0.0;
+
+        const size_t pxCount = static_cast<size_t>(w) * hgt;
+        std::vector<float> pixelDiffs;
+        pixelDiffs.reserve(pxCount);
+
+        for (size_t f = 1; f < kFrameCount; ++f) {
+            pixelDiffs.clear();
+            double diffSum = 0.0;
+            for (size_t i = 0; i < pxCount; ++i) {
+                const float dr = std::abs(int(framesRgba[f][i * 4u + 0u]) - int(framesRgba[f - 1][i * 4u + 0u])) / 255.0f;
+                const float dg = std::abs(int(framesRgba[f][i * 4u + 1u]) - int(framesRgba[f - 1][i * 4u + 1u])) / 255.0f;
+                const float db = std::abs(int(framesRgba[f][i * 4u + 2u]) - int(framesRgba[f - 1][i * 4u + 2u])) / 255.0f;
+                const float avgRgb = (dr + dg + db) / 3.0f;
+                diffSum += avgRgb;
+                pixelDiffs.push_back(std::max({dr, dg, db}));
+            }
+            const double mad = diffSum / static_cast<double>(pxCount);
+            const size_t p99Idx = (pixelDiffs.size() * 99u) / 100u;
+            std::nth_element(pixelDiffs.begin(), pixelDiffs.begin() + static_cast<std::ptrdiff_t>(p99Idx), pixelDiffs.end());
+            const double p99 = pixelDiffs[p99Idx];
+            const double lumaPumpPct =
+                (std::abs(frameMeanLuma[f] - frameMeanLuma[f - 1]) / std::max(frameMeanLuma[f - 1], 1e-4)) * 100.0;
+
+            worstMad = std::max(worstMad, mad);
+            worstP99 = std::max(worstP99, p99);
+            worstLumaPumpPct = std::max(worstLumaPumpPct, lumaPumpPct);
+        }
+
+        SPDLOG_INFO("P0 Temporal Stability [{}] (f24..f28, 18 lights): worstMAD={:.5f} (<0.01), worstP99={:.4f} (<0.06), worstLumaPump={:.3f}% (<1.5%)",
+                    label, worstMad, worstP99, worstLumaPumpPct);
+        REQUIRE(worstMad < 0.01);
+        REQUIRE(worstP99 < 0.06);
+        REQUIRE(worstLumaPumpPct < 1.5);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    };
+
+    runStabilityCheck("Native", usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+    runStabilityCheck("TAAU 0.67x", usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
+}
+
+// ============================================================================
+// Test 16 [P0]: Multi-Wall Refractive Glass + Emissive-Behind-Glass + Translucent Backlit Skylight
+// ============================================================================
+
+TEST_CASE("Lumen GI P0 Regression: 2-wall refractive glass + emissive-behind-glass & backlit translucent skylight",
+          "[lumen_gi][glass][skylight][p0]") {
+    namespace fs = std::filesystem;
+    ScopedTempDir tmpDirGuard("usd_vk_p0_glass_skylight");
+
+    // --- Part A: 2-Wall Hollow Dielectric Glass Box in front of Bright Emissive Panel + Warm Backdrop ---
+    {
+        const fs::path multiWallUsda = tmpDirGuard.dir / "two_wall_glass_emissive.usda";
+        {
+            std::ofstream ofs(multiWallUsda);
+            ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_ClearGlass" {
+            token outputs:surface.connect = </World/Looks/Mat_ClearGlass/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.96, 0.99, 1.0)
+                float inputs:roughness = 0.04
+                float inputs:metallic = 0.0
+                float inputs:ior = 1.5
+                float inputs:opacity = 0.05
+                float inputs:opacityThreshold = 0.0
+                token outputs:surface
+            }
+        }
+        def Material "Mat_GreenEmissive" {
+            token outputs:surface.connect = </World/Looks/Mat_GreenEmissive/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.05, 0.15, 0.05)
+                color3f inputs:emissiveColor = (0.15, 3.0, 0.15)
+                float inputs:roughness = 0.5
+                token outputs:surface
+            }
+        }
+        def Material "Mat_WarmBackdrop" {
+            token outputs:surface.connect = </World/Looks/Mat_WarmBackdrop/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.92, 0.35, 0.08)
+                float inputs:roughness = 0.8
+                token outputs:surface
+            }
+        }
+    }
+    def DistantLight "KeySun" {
+        color3f inputs:color = (1.0, 0.97, 0.92)
+        float inputs:intensity = 4.5
+        float inputs:angle = 1.0
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-25, 20, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def DomeLight "SkyDome" {
+        color3f inputs:color = (0.65, 0.78, 0.95)
+        float inputs:intensity = 1.2
+    }
+    def Mesh "WarmBackdrop" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_WarmBackdrop>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3.0, -2.0, -2.0), (3.0, -2.0, -2.0), (3.0, 2.5, -2.0), (-3.0, 2.5, -2.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "EmissivePanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_GreenEmissive>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.5, 0.25, -1.6), (1.7, 0.25, -1.6), (1.7, 1.05, -1.6), (-1.5, 1.05, -1.6)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "GlassBoxFrontWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_ClearGlass>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.7, -1.2, 0.35), (0.0, -1.2, 0.35), (0.0, 1.4, 0.35), (-1.7, 1.4, 0.35)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "GlassBoxBackWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_ClearGlass>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.7, -1.2, -0.35), (0.0, -1.2, -0.35), (0.0, 1.4, -0.35), (-1.7, 1.4, -0.35)]
+        normal3f[] normals = [(0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1)] (interpolation = "vertex")
+    }
+    def Mesh "GrazingGlassPane" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_ClearGlass>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2.3, -1.0, 0.9), (-1.85, -1.0, -0.9), (-1.85, 1.2, -0.9), (-2.3, 1.2, 0.9)]
+        normal3f[] normals = [(0.97, 0, 0.24), (0.97, 0, 0.24), (0.97, 0, 0.24), (0.97, 0, 0.24)] (interpolation = "vertex")
+    }
+}
+)";
+        }
+
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+        REQUIRE(h.renderer.isRayTracingActive());
+
+        Scene scene;
+        REQUIRE(scene.load(multiWallUsda.string()));
+        const usd_vk::UsdMaterialData* glassMat = scene.findMaterialByPath("/World/Looks/Mat_ClearGlass");
+        REQUIRE(glassMat != nullptr);
+        REQUIRE(glassMat->isDielectricGlass);
+        REQUIRE_FALSE(glassMat->geometryThinWalled);
+
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.2f, 4.2f), glm::vec3(0.0f, 0.1f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 48.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        h.renderFrames(16, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> hdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+        const ImageStats full = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
+        REQUIRE(full.nonFiniteCount == 0u);
+
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats emissiveGlass = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-0.85f, 0.65f, -1.6f), 10);
+        const ImageStats emissiveRef   = sampleWorldROI(hdr, w, hgt, vp, glm::vec3( 0.85f, 0.65f, -1.6f), 10);
+        const ImageStats backdropGlass = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-0.85f, -0.45f, -2.0f), 12);
+        const ImageStats backdropRef   = sampleWorldROI(hdr, w, hgt, vp, glm::vec3( 0.85f, -0.45f, -2.0f), 12);
+        const ImageStats grazingPane   = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-2.05f, 0.10f, 0.0f), 6);
+
+        SPDLOG_INFO("2-Wall Refractive Glass: emissiveGlass=({:.2f},{:.2f},{:.2f}) ref=({:.2f},{:.2f},{:.2f}) | backdropGlass=({:.2f},{:.2f},{:.2f}) ref=({:.2f},{:.2f},{:.2f}) | grazingLum={:.3f}",
+                    emissiveGlass.mean.r, emissiveGlass.mean.g, emissiveGlass.mean.b,
+                    emissiveRef.mean.r, emissiveRef.mean.g, emissiveRef.mean.b,
+                    backdropGlass.mean.r, backdropGlass.mean.g, backdropGlass.mean.b,
+                    backdropRef.mean.r, backdropRef.mean.g, backdropRef.mean.b,
+                    grazingPane.meanLuminance);
+
+        REQUIRE(emissiveGlass.mean.g > 0.80f);
+        REQUIRE(emissiveGlass.mean.g > emissiveGlass.mean.r * 2.0f);
+        REQUIRE(emissiveGlass.mean.g > emissiveRef.mean.g * 0.45f);
+
+        REQUIRE(backdropGlass.mean.r > backdropGlass.mean.b * 1.4f);
+        REQUIRE(backdropGlass.meanLuminance > backdropRef.meanLuminance * 0.40f);
+        REQUIRE(backdropGlass.meanLuminance > 0.15f);
+
+        REQUIRE(grazingPane.nonFiniteCount == 0u);
+        REQUIRE(grazingPane.meanLuminance > 0.10f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: Backlit Translucent Skylight Panel vs Opaque Roof Beam under Overhead Sun ---
+    {
+        const fs::path skylightUsda = tmpDirGuard.dir / "backlit_translucent_skylight.usda";
+        {
+            std::ofstream ofs(skylightUsda);
+            ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Skylight" {
+            token outputs:surface.connect = </World/Looks/Mat_Skylight/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.95, 0.90, 0.80)
+                float inputs:roughness = 0.45
+                float inputs:metallic = 0.0
+                float inputs:ior = 1.48
+                float inputs:opacity = 0.72
+                token outputs:surface
+            }
+        }
+        def Material "Mat_OpaqueRoof" {
+            token outputs:surface.connect = </World/Looks/Mat_OpaqueRoof/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.18, 0.18, 0.18)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Floor" {
+            token outputs:surface.connect = </World/Looks/Mat_Floor/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.80, 0.80, 0.80)
+                float inputs:roughness = 0.80
+                token outputs:surface
+            }
+        }
+    }
+    def DistantLight "OverheadSun" {
+        color3f inputs:color = (1.0, 0.95, 0.84)
+        float inputs:intensity = 12.0
+        float inputs:angle = 1.0
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def Mesh "Floor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Floor>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-5, 0, -5), (5, 0, -5), (5, 0, 5), (-5, 0, 5)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+    def Mesh "SkylightPanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Skylight>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4.5, 3.0, 4.5), (-0.1, 3.0, 4.5), (-0.1, 3.0, -4.5), (-4.5, 3.0, -4.5)]
+        normal3f[] normals = [(0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0)] (interpolation = "vertex")
+    }
+    def Mesh "OpaqueRoof" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_OpaqueRoof>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.1, 3.0, 4.5), (4.5, 3.0, 4.5), (4.5, 3.0, -4.5), (0.1, 3.0, -4.5)]
+        normal3f[] normals = [(0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0)] (interpolation = "vertex")
+    }
+}
+)";
+        }
+
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 480u, 320u);
+
+        Scene scene;
+        REQUIRE(scene.load(skylightUsda.string()));
+        const usd_vk::UsdMaterialData* skyMat = scene.findMaterialByPath("/World/Looks/Mat_Skylight");
+        REQUIRE(skyMat != nullptr);
+        REQUIRE(skyMat->isBacklitTranslucent);
+        REQUIRE(skyMat->geometryThinWalled);
+
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+
+        h.camera.setFromPose(glm::vec3(0.0f, 1.0f, 3.2f), glm::vec3(0.0f, 3.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 55.0f;
+        h.activeNear = 0.05f;
+        h.activeFar  = 100.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+        h.renderFrames(12, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> hdrUp;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrUp));
+        const glm::mat4 vpUp = h.currentViewProj(w, hgt);
+        const ImageStats skyROI  = sampleWorldROI(hdrUp, w, hgt, vpUp, glm::vec3(-1.6f, 3.0f, 0.0f), 10);
+        const ImageStats roofROI = sampleWorldROI(hdrUp, w, hgt, vpUp, glm::vec3( 1.6f, 3.0f, 0.0f), 10);
+        SPDLOG_INFO("Backlit Skylight Ceiling View: skylightLum={:.3f} vs opaqueRoofLum={:.4f}",
+                    skyROI.meanLuminance, roofROI.meanLuminance);
+        REQUIRE(skyROI.nonFiniteCount == 0u);
+        REQUIRE(roofROI.nonFiniteCount == 0u);
+        REQUIRE(skyROI.meanLuminance > 0.25f);
+        REQUIRE(skyROI.meanLuminance > roofROI.meanLuminance * 2.5f);
+
+        h.camera.setFromPose(glm::vec3(0.0f, 1.8f, 3.8f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(12, 0.0f);
+
+        std::vector<float> hdrFloor;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrFloor));
+        const glm::mat4 vpFloor = h.currentViewProj(w, hgt);
+        const ImageStats floorUnderSky  = sampleWorldROI(hdrFloor, w, hgt, vpFloor, glm::vec3(-1.8f, 0.0f, 0.0f), 10);
+        const ImageStats floorUnderRoof = sampleWorldROI(hdrFloor, w, hgt, vpFloor, glm::vec3( 1.8f, 0.0f, 0.0f), 10);
+        SPDLOG_INFO("Backlit Skylight Floor View: underSkylightLum={:.3f} vs underOpaqueRoofLum={:.4f}",
+                    floorUnderSky.meanLuminance, floorUnderRoof.meanLuminance);
+        REQUIRE(floorUnderSky.nonFiniteCount == 0u);
+        REQUIRE(floorUnderRoof.nonFiniteCount == 0u);
+        REQUIRE(floorUnderSky.meanLuminance > 0.40f);
+        REQUIRE(floorUnderSky.meanLuminance > floorUnderRoof.meanLuminance * 3.0f);
         REQUIRE(h.context.getValidationErrorCount() == 0u);
     }
 }

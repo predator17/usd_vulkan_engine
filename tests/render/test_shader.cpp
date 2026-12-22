@@ -1,5 +1,4 @@
 #include <catch2/catch_all.hpp>
-#include <test_common.hpp>
 #include <render/vulkan_context.hpp>
 #include <render/shader.hpp>
 #include <render/shader_compiler.hpp>

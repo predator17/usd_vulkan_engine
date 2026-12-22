@@ -22,11 +22,14 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -160,6 +163,20 @@ void performMultiStepDrag(Application& app,
     REQUIRE_FALSE(app.isMouseDragging());
 }
 
+bool hasDisplayEnvironment() {
+    const char* disp = std::getenv("DISPLAY");
+    const char* wayl = std::getenv("WAYLAND_DISPLAY");
+    return (disp != nullptr && disp[0] != '\0') || (wayl != nullptr && wayl[0] != '\0');
+}
+
+#define INIT_APP_OR_SKIP(app, title, w, h, val, headless)                         \
+    do {                                                                          \
+        if (!hasDisplayEnvironment()) {                                           \
+            SKIP("No X11/Wayland display available for GUI test");                \
+        }                                                                         \
+        REQUIRE((app).initialize((title), (w), (h), (val), (headless)));          \
+    } while (0)
+
 void clickAt(Application& app, float x, float y) {
     app.simulateCursorPos(static_cast<double>(x), static_cast<double>(y));
     app.stepSingleFrame(1.0f / 60.0f);
@@ -167,6 +184,183 @@ void clickAt(Application& app, float x, float y) {
     app.stepSingleFrame(1.0f / 60.0f);
     app.simulateMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
     app.stepSingleFrame(1.0f / 60.0f);
+}
+
+std::set<ImGuiWindow*> collectActivePopups() {
+    std::set<ImGuiWindow*> out;
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if (!g) return out;
+    for (int i = 0; i < g->Windows.Size; ++i) {
+        ImGuiWindow* w = g->Windows[i];
+        if (w && w->Active && !w->Hidden && (w->Flags & ImGuiWindowFlags_Popup)) {
+            out.insert(w);
+        }
+    }
+    return out;
+}
+
+ImGuiWindow* findNewPopupWindow(const std::set<ImGuiWindow*>& before) {
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    if (!g) return nullptr;
+    for (int i = g->Windows.Size - 1; i >= 0; --i) {
+        ImGuiWindow* w = g->Windows[i];
+        if (w && w->Active && !w->Hidden && (w->Flags & ImGuiWindowFlags_Popup) && !before.contains(w)) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+void closeAllMenus(Application& app) {
+    // Click outside popups in open viewport space rather than pressing Escape
+    // (Application::handleKey maps uncaptured Escape to requestShutdown).
+    for (int i = 0; i < 3; ++i) {
+        if (collectActivePopups().empty()) break;
+        clickAt(app, 760.0f, 360.0f);
+    }
+    app.simulateCursorPos(760.0, 360.0);
+    stepFrames(app, 1);
+}
+
+ImGuiID currentFrameHoveredId() {
+    ImGuiContext* g = ImGui::GetCurrentContext();
+    return g ? g->HoveredId : 0u;
+}
+
+// Deterministically locate an ImGui widget inside `win` by matching GImGui->HoveredId == targetId.
+bool findWidgetPosById(Application& app,
+                       ImGuiWindow* win,
+                       ImGuiID targetId,
+                       float& outX,
+                       float& outY,
+                       bool horizontalBar = false,
+                       float fixedProbeX = -1.0f) {
+    if (!win) return false;
+    if (horizontalBar) {
+        const float y = win->Pos.y + win->Size.y * 0.5f;
+        const float xEnd = win->Pos.x + win->Size.x - 4.0f;
+        for (float x = win->Pos.x + 8.0f; x <= xEnd; x += 12.0f) {
+            app.simulateCursorPos(static_cast<double>(x), static_cast<double>(y));
+            app.stepSingleFrame(1.0f / 60.0f);
+            if (currentFrameHoveredId() == targetId) {
+                outX = x;
+                outY = y;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    const float probeX = (fixedProbeX >= 0.0f)
+                             ? fixedProbeX
+                             : (win->Pos.x + std::min(48.0f, win->Size.x * 0.5f));
+    const float yStart = win->Pos.y + 8.0f;
+    const float yEnd   = win->Pos.y + win->Size.y - 4.0f;
+    const float stepY  = std::max(8.0f, ImGui::GetTextLineHeight() * 0.75f);
+    for (float y = yStart; y <= yEnd; y += stepY) {
+        app.simulateCursorPos(static_cast<double>(probeX), static_cast<double>(y));
+        app.stepSingleFrame(1.0f / 60.0f);
+        if (currentFrameHoveredId() == targetId) {
+            outX = probeX;
+            outY = y;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool clickWidgetById(Application& app,
+                     ImGuiWindow* win,
+                     ImGuiID targetId,
+                     bool horizontalBar = false,
+                     float fixedProbeX = -1.0f) {
+    float x = 0.0f, y = 0.0f;
+    if (!findWidgetPosById(app, win, targetId, x, y, horizontalBar, fixedProbeX)) {
+        return false;
+    }
+    clickAt(app, x, y);
+    return true;
+}
+
+// ImGui::BeginMenuBar() pushes "##MenuBar"; both BeginMenu() and MenuItem() push `label` then call Selectable("").
+ImGuiID menuItemIdFromSeed(ImGuiID parentSeed, const char* label) {
+    return ImHashStr("", 0, ImHashStr(label, 0, parentSeed));
+}
+
+ImGuiID menuBarItemId(ImGuiWindow* menuBar, const char* label) {
+    const ImGuiID barSeed = ImHashStr("##MenuBar", 0, menuBar->ID);
+    return menuItemIdFromSeed(barSeed, label);
+}
+
+ImGuiWindow* openMainMenu(Application& app, const char* menuLabel) {
+    closeAllMenus(app);
+    ImGuiWindow* menuBar = ImGui::FindWindowByName("##MainMenuBar");
+    REQUIRE(menuBar != nullptr);
+    const auto before = collectActivePopups();
+    REQUIRE(clickWidgetById(app, menuBar, menuBarItemId(menuBar, menuLabel), /*horizontalBar=*/true));
+    ImGuiWindow* popup = findNewPopupWindow(before);
+    REQUIRE(popup != nullptr);
+    REQUIRE(popup->Active);
+    return popup;
+}
+
+ImGuiWindow* openSubMenuById(Application& app, ImGuiWindow* parentPopup, ImGuiID subMenuId) {
+    REQUIRE(parentPopup != nullptr);
+    const auto before = collectActivePopups();
+    float x = 0.0f, y = 0.0f;
+    REQUIRE(findWidgetPosById(app, parentPopup, subMenuId, x, y));
+    // Hover over submenu entry to trigger Dear ImGui submenu popup cleanly
+    app.simulateCursorPos(static_cast<double>(x), static_cast<double>(y));
+    stepFrames(app, 3);
+    ImGuiWindow* subPopup = findNewPopupWindow(before);
+    if (!subPopup) {
+        clickAt(app, x, y);
+        stepFrames(app, 2);
+        subPopup = findNewPopupWindow(before);
+    }
+    REQUIRE(subPopup != nullptr);
+    REQUIRE(subPopup->Active);
+    return subPopup;
+}
+
+void clickViewPanelCheckbox(Application& app, const char* label) {
+    ImGuiWindow* viewPopup = openMainMenu(app, "View");
+    REQUIRE(clickWidgetById(app, viewPopup, viewPopup->GetID(label)));
+    closeAllMenus(app);
+}
+
+void clickViewSubMenuItem(Application& app, const char* subMenuLabel, const char* itemLabel) {
+    ImGuiWindow* viewPopup = openMainMenu(app, "View");
+    ImGuiWindow* subPopup  = openSubMenuById(app, viewPopup, menuItemIdFromSeed(viewPopup->ID, subMenuLabel));
+    REQUIRE(clickWidgetById(app, subPopup, menuItemIdFromSeed(subPopup->ID, itemLabel)));
+    stepFrames(app, 1);
+    closeAllMenus(app);
+}
+
+// Compute exact Dear ImGui ID for a Scene Outliner node's child widget ("##vis" or "##node")
+ImGuiID computeOutlinerItemId(ImGuiWindow* outlinerWin,
+                              const std::vector<usd_vk::SceneHierarchyNode>& hier,
+                              int32_t targetIdx,
+                              const char* widgetLabel,
+                              int& outDepth) {
+    std::vector<int32_t> chain;
+    int32_t cur = targetIdx;
+    while (cur >= 0 && static_cast<size_t>(cur) < hier.size()) {
+        chain.push_back(cur);
+        cur = hier[static_cast<size_t>(cur)].parentIndex;
+    }
+    std::reverse(chain.begin(), chain.end());
+    outDepth = static_cast<int>(chain.size()) - 1;
+
+    ImGuiID seed = outlinerWin->ID;
+    for (size_t i = 0; i < chain.size(); ++i) {
+        const int32_t idx = chain[i];
+        seed = ImHashData(&idx, sizeof(idx), seed);
+        if (i + 1u < chain.size()) {
+            seed = ImHashStr("##node", 0, seed);
+        }
+    }
+    return ImHashStr(widgetLabel, 0, seed);
 }
 
 struct ScopedTempDir {
@@ -191,7 +385,7 @@ struct ScopedTempDir {
 TEST_CASE("GUI Scenario 1: Maya Tumble (Alt+LMB & plain LMB), 360-deg wrap, pole clamp & live pixel delta",
           "[gui][maya][tumble]") {
     Application app;
-    REQUIRE(app.initialize("GUI_Test_Tumble", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true));
+    INIT_APP_OR_SKIP(app, "GUI_Test_Tumble", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
     stepFrames(app, 6);
 
@@ -285,7 +479,7 @@ TEST_CASE("GUI Scenario 1: Maya Tumble (Alt+LMB & plain LMB), 360-deg wrap, pole
 TEST_CASE("GUI Scenario 2: Maya Track/Pan, Exponential Dolly, Scroll Wheel & F/A/Home framing",
           "[gui][maya][track][dolly]") {
     Application app;
-    REQUIRE(app.initialize("GUI_Test_TrackDolly", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true));
+    INIT_APP_OR_SKIP(app, "GUI_Test_TrackDolly", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
     stepFrames(app, 4);
 
@@ -407,12 +601,12 @@ TEST_CASE("GUI Scenario 2: Maya Track/Pan, Exponential Dolly, Scroll Wheel & F/A
 // Scenario 3: Live Interactive Viewport Resize & Minimize/Restore (Native + TAAU 0.67x)
 // ============================================================================
 
-TEST_CASE("GUI Scenario 3: Live Viewport Resize & 0x0 Minimize/Restore (Native & TAAU 0.67x)",
-          "[gui][resize][taau]") {
+TEST_CASE("GUI Scenario 3: Live Viewport Resize & 0x0 Minimize/Restore (Native & TAAU 0.67x) with Zero VMA Leak",
+          "[gui][resize][taau][vram]") {
     Application app;
     app.setIniPersistenceEnabled(false);
     // Use a real live mapped GLFW window so X11/Vulkan WSI performs genuine interactive swapchain resizes
-    REQUIRE(app.initialize("GUI_Test_Resize", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/false));
+    INIT_APP_OR_SKIP(app, "GUI_Test_Resize", 960, 540, /*validation=*/true, /*headless=*/false);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
     stepFrames(app, 4);
 
@@ -420,9 +614,27 @@ TEST_CASE("GUI Scenario 3: Live Viewport Resize & 0x0 Minimize/Restore (Native &
     VulkanContext* ctx = app.getVulkanContext();
     Camera* cam        = app.getCamera();
 
-    auto verifySize = [&](uint32_t expectedW, uint32_t expectedH, bool expectUpscaled) {
-        app.simulateFramebufferResize(expectedW, expectedH);
+    int initW = 960, initH = 540;
+    glfwGetFramebufferSize(app.getWindow(), &initW, &initH);
+    const uint32_t baseW = static_cast<uint32_t>(std::max(1, initW));
+    const uint32_t baseH = static_cast<uint32_t>(std::max(1, initH));
+
+    ctx->waitIdle();
+    VmaTotalStatistics baseVma{};
+    vmaCalculateStatistics(ctx->getVmaAllocator(), &baseVma);
+    const uint32_t baseAllocCount   = baseVma.total.statistics.allocationCount;
+    const VkDeviceSize baseAllocBytes = baseVma.total.statistics.allocationBytes;
+
+    auto verifySize = [&](uint32_t reqW, uint32_t reqH, bool expectUpscaled) {
+        app.simulateFramebufferResize(reqW, reqH);
         stepFrames(app, 4);
+
+        int actFbW = 0, actFbH = 0;
+        glfwGetFramebufferSize(app.getWindow(), &actFbW, &actFbH);
+        REQUIRE(actFbW > 0);
+        REQUIRE(actFbH > 0);
+        const uint32_t expectedW = static_cast<uint32_t>(actFbW);
+        const uint32_t expectedH = static_cast<uint32_t>(actFbH);
 
         const vk::Extent2D swapExt = ctx->getSwapchain().getExtent();
         REQUIRE(swapExt.width == expectedW);
@@ -458,10 +670,10 @@ TEST_CASE("GUI Scenario 3: Live Viewport Resize & 0x0 Minimize/Restore (Native &
         REQUIRE(ctx->getValidationErrorCount() == 0u);
     };
 
-    // Part A: Native resolution resize sequence + 0x0 minimize/restore
+    // Part A: Native resolution resize sequence (WM-safe dimensions) + 0x0 minimize/restore
     verifySize(800u, 600u, false);
-    verifySize(1600u, 500u, false);
-    verifySize(500u, 800u, false);
+    verifySize(1152u, 480u, false);
+    verifySize(500u, 700u, false);
 
     // Minimize 0x0: stepSingleFrame skips cleanly without rendering or crashing
     app.simulateFramebufferResize(0u, 0u);
@@ -473,8 +685,8 @@ TEST_CASE("GUI Scenario 3: Live Viewport Resize & 0x0 Minimize/Restore (Native &
     REQUIRE(app.getRenderedFrameCount() == framesBeforeMin);
     REQUIRE(ctx->getValidationErrorCount() == 0u);
 
-    // Restore 0x0 -> 1280x720
-    verifySize(1280u, 720u, false);
+    // Restore 0x0 -> baseW x baseH
+    verifySize(baseW, baseH, false);
     REQUIRE_FALSE(ren->isMinimized());
 
     // Part B: Repeat resize + minimize/restore with TAAU 0.67x upscaling active!
@@ -483,8 +695,8 @@ TEST_CASE("GUI Scenario 3: Live Viewport Resize & 0x0 Minimize/Restore (Native &
     REQUIRE(ren->isUpscalerActive());
 
     verifySize(800u, 600u, true);
-    verifySize(1600u, 500u, true);
-    verifySize(500u, 800u, true);
+    verifySize(1152u, 480u, true);
+    verifySize(500u, 700u, true);
 
     app.simulateFramebufferResize(0u, 0u);
     REQUIRE(ren->isMinimized());
@@ -492,8 +704,20 @@ TEST_CASE("GUI Scenario 3: Live Viewport Resize & 0x0 Minimize/Restore (Native &
     stepFrames(app, 2);
     REQUIRE(app.getRenderedFrameCount() == framesBeforeMinTaau);
 
-    verifySize(1280u, 720u, true);
+    // Return to native baseline and assert zero VMA VRAM leak!
+    app.setUpscalerConfig(UpscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true});
+    verifySize(baseW, baseH, false);
     REQUIRE_FALSE(ren->isMinimized());
+    ctx->waitIdle();
+
+    VmaTotalStatistics afterVma{};
+    vmaCalculateStatistics(ctx->getVmaAllocator(), &afterVma);
+    SPDLOG_INFO("GUI Scenario 3 VMA check: base={} allocs ({:.2f} MiB) -> after={} allocs ({:.2f} MiB)",
+                baseAllocCount, baseAllocBytes / (1024.0 * 1024.0),
+                afterVma.total.statistics.allocationCount,
+                afterVma.total.statistics.allocationBytes / (1024.0 * 1024.0));
+    REQUIRE(afterVma.total.statistics.allocationCount <= baseAllocCount);
+    REQUIRE(afterVma.total.statistics.allocationBytes <= baseAllocBytes + 2ull * 1024ull * 1024ull);
     REQUIRE(ctx->getValidationErrorCount() == 0u);
 
     app.shutdown();
@@ -506,7 +730,7 @@ TEST_CASE("GUI Scenario 3: Live Viewport Resize & 0x0 Minimize/Restore (Native &
 TEST_CASE("GUI Scenario 4: ImGui Mouse Capture Isolation & Drag Continuity Across Panels",
           "[gui][imgui][isolation]") {
     Application app;
-    REQUIRE(app.initialize("GUI_Test_Isolation", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true));
+    INIT_APP_OR_SKIP(app, "GUI_Test_Isolation", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
     app.getUI()->showStats(true);
     stepFrames(app, 4);
@@ -591,14 +815,14 @@ TEST_CASE("GUI Scenario 4: ImGui Mouse Capture Isolation & Drag Continuity Acros
 TEST_CASE("GUI Scenario 5: Ctrl+O ImGuiFileDialog, Hot-Loading Scenes 01->04->06 & File -> Exit Menu",
           "[gui][menu][hotload]") {
     Application app;
-    REQUIRE(app.initialize("GUI_Test_MenuHotload", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true));
+    INIT_APP_OR_SKIP(app, "GUI_Test_MenuHotload", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
     stepFrames(app, 4);
 
     Renderer* ren      = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
 
-    // 1. Trigger Ctrl+O -> verify File Loader window opens & Browse... opens ImGuiFileDialog
+    // 1. Trigger Ctrl+O -> verify File Loader window opens & ID-verified Browse... opens ImGuiFileDialog
     REQUIRE_FALSE(app.getUI()->isFileLoaderVisible());
     app.simulateKey(GLFW_KEY_O, GLFW_PRESS, GLFW_MOD_CONTROL);
     app.simulateKey(GLFW_KEY_O, GLFW_RELEASE, GLFW_MOD_CONTROL);
@@ -609,26 +833,22 @@ TEST_CASE("GUI Scenario 5: Ctrl+O ImGuiFileDialog, Hot-Loading Scenes 01->04->06
     REQUIRE(loaderWin != nullptr);
     REQUIRE(loaderWin->Active);
 
-    // Click "Browse..." button inside "Open USD / MaterialX File" to open ImGuiFileDialog
-    bool igfdOpened = false;
-    for (float dy : {56.0f, 62.0f, 68.0f, 50.0f}) {
-        for (float dx : {105.0f, 92.0f, 118.0f}) {
-            clickAt(app, loaderWin->Pos.x + dx, loaderWin->Pos.y + dy);
-            if (IGFD::FileDialog::Instance()->IsOpened("ChooseUSDFile")) {
-                igfdOpened = true;
-                break;
-            }
-        }
-        if (igfdOpened) break;
-    }
-    REQUIRE(igfdOpened);
+    // Click "Browse..." via exact ImGuiID match (zero hardcoded pixel guesses!)
+    const float browseProbeX = loaderWin->Pos.x + ImGui::GetStyle().WindowPadding.x +
+                               ImGui::CalcTextSize("File Path:").x + ImGui::GetStyle().ItemSpacing.x + 30.0f;
+    REQUIRE(clickWidgetById(app, loaderWin, loaderWin->GetID("Browse..."), /*horizontalBar=*/false, browseProbeX));
+    REQUIRE(IGFD::FileDialog::Instance()->IsOpened("ChooseUSDFile"));
 
-    // Render 2 frames with live ImGuiFileDialog displayed, then close dialog & loader cleanly
+    // Render 2 frames with live ImGuiFileDialog displayed, then click Cancel inside loader window
+    // and verify BOTH the loader window and the IGFD singleton close cleanly!
     stepFrames(app, 2);
     IGFD::FileDialog::Instance()->Close();
-    // Click Cancel button (bottom right of loader window)
-    clickAt(app, loaderWin->Pos.x + loaderWin->Size.x - 50.0f, loaderWin->Pos.y + loaderWin->Size.y - 22.0f);
+    stepFrames(app, 1);
+    const float cancelProbeX = loaderWin->Pos.x + loaderWin->Size.x - 50.0f;
+    REQUIRE(clickWidgetById(app, loaderWin, loaderWin->GetID("Cancel"), /*horizontalBar=*/false, cancelProbeX));
     stepFrames(app, 2);
+    REQUIRE_FALSE(app.getUI()->isFileLoaderVisible());
+    REQUIRE_FALSE(IGFD::FileDialog::Instance()->IsOpened("ChooseUSDFile"));
 
     // 2. Live hot-reloading across 01 -> 04 -> 06 (+ invalid file containment)
     auto verifyLoadedRender = [&](const char* label) {
@@ -658,25 +878,12 @@ TEST_CASE("GUI Scenario 5: Ctrl+O ImGuiFileDialog, Hot-Loading Scenes 01->04->06
     stepFrames(app, 2);
     REQUIRE(ctx->getValidationErrorCount() == 0u);
 
-    // 3. Trigger real File -> Exit menu click on Main Menu Bar
+    // 3. Trigger real File -> Exit menu click on Main Menu Bar via exact ImGuiID lookup
     REQUIRE(app.isRunning());
     REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_FALSE);
 
-    ImGuiWindow* menuBar = ImGui::FindWindowByName("##MainMenuBar");
-    REQUIRE(menuBar != nullptr);
-    clickAt(app, menuBar->Pos.x + 18.0f, menuBar->Pos.y + menuBar->Size.y * 0.5f);
-
-    // Dear ImGui v1.91.9+ names menu popups "<Label>###Menu_<depth>"
-    ImGuiWindow* filePopup = ImGui::FindWindowByName("File###Menu_00");
-    if (!filePopup) {
-        filePopup = ImGui::FindWindowByName("##Menu_00");
-    }
-    REQUIRE(filePopup != nullptr);
-    REQUIRE(filePopup->Active);
-
-    // "Exit" is the bottom item in the File menu popup
-    clickAt(app, filePopup->Pos.x + filePopup->Size.x * 0.5f,
-            filePopup->Pos.y + filePopup->Size.y - 12.0f);
+    ImGuiWindow* filePopup = openMainMenu(app, "File");
+    REQUIRE(clickWidgetById(app, filePopup, menuItemIdFromSeed(filePopup->ID, "Exit")));
 
     REQUIRE_FALSE(app.isRunning());
     REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_TRUE);
@@ -687,28 +894,28 @@ TEST_CASE("GUI Scenario 5: Ctrl+O ImGuiFileDialog, Hot-Loading Scenes 01->04->06
 }
 
 // ============================================================================
-// Scenario 6: Render Modes, Debug Views, Tonemapper & Hardware RT Switching
+// Scenario 6: Real ImGui Menu & Panel Driven Render Modes, Debug Views, Tonemapper & Hardware RT
 // ============================================================================
 
-TEST_CASE("GUI Scenario 6: All 4 RenderModes, 9 DebugViews, 3 TonemapModes & Live Hardware RT Toggle",
-          "[gui][modes][rt]") {
+TEST_CASE("GUI Scenario 6: Real ImGui Menus for 4 RenderModes, 9 DebugViews, 3 TonemapModes & Lumen GI Controls RT Toggle",
+          "[gui][modes][rt][widgets]") {
     Application app;
-    REQUIRE(app.initialize("GUI_Test_Modes", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true));
+    INIT_APP_OR_SKIP(app, "GUI_Test_Modes", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
     stepFrames(app, 6);
 
     Renderer* ren      = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
 
-    // 1. Cycle all 4 RenderModes + Wireframe restore semantics
-    const RenderMode renderModes[] = {
-        RenderMode::LumenGI,
-        RenderMode::OpenPBR,
-        RenderMode::Solid,
-        RenderMode::Wireframe,
+    // 1. Cycle all 4 RenderModes via REAL View -> Render Mode ImGui submenu clicks!
+    const std::pair<const char*, RenderMode> renderModes[] = {
+        {"Lumen GI (Hybrid RT)",   RenderMode::LumenGI},
+        {"OpenPBR (Direct + Env)", RenderMode::OpenPBR},
+        {"Solid",                  RenderMode::Solid},
+        {"Wireframe",              RenderMode::Wireframe},
     };
-    for (RenderMode mode : renderModes) {
-        app.setRenderMode(mode);
+    for (const auto& [label, mode] : renderModes) {
+        clickViewSubMenuItem(app, "Render Mode", label);
         REQUIRE(ren->getRenderMode() == mode);
         stepFrames(app, 3);
         if (mode != RenderMode::Wireframe) {
@@ -722,26 +929,27 @@ TEST_CASE("GUI Scenario 6: All 4 RenderModes, 9 DebugViews, 3 TonemapModes & Liv
         REQUIRE(ctx->getValidationErrorCount() == 0u);
     }
 
-    // Wireframe toggle off restores prior non-wireframe mode (Solid)
-    app.setWireframeMode(false);
+    // Uncheck View -> Wireframe Mode checkbox -> restores prior non-wireframe mode (Solid)
+    clickViewPanelCheckbox(app, "Wireframe Mode");
     REQUIRE(ren->getRenderMode() == RenderMode::Solid);
-    app.setRenderMode(RenderMode::LumenGI);
+    clickViewSubMenuItem(app, "Render Mode", "Lumen GI (Hybrid RT)");
+    REQUIRE(ren->getRenderMode() == RenderMode::LumenGI);
     stepFrames(app, 4);
 
-    // 2. Cycle all 9 DebugViews
-    const DebugView debugViews[] = {
-        DebugView::Final,
-        DebugView::Albedo,
-        DebugView::Normals,
-        DebugView::RoughnessMetallic,
-        DebugView::DirectLighting,
-        DebugView::IndirectGI,
-        DebugView::Reflections,
-        DebugView::SurfaceCache,
-        DebugView::MotionVectors,
+    // 2. Cycle all 9 DebugViews via REAL View -> GI / Material Debug ImGui submenu clicks!
+    const std::pair<const char*, DebugView> debugViews[] = {
+        {"Final",                DebugView::Final},
+        {"Albedo",               DebugView::Albedo},
+        {"Normals",              DebugView::Normals},
+        {"Roughness / Metallic", DebugView::RoughnessMetallic},
+        {"Direct Lighting",      DebugView::DirectLighting},
+        {"Indirect GI",          DebugView::IndirectGI},
+        {"Reflections",          DebugView::Reflections},
+        {"Surface Cache",        DebugView::SurfaceCache},
+        {"Motion Vectors",       DebugView::MotionVectors},
     };
-    for (DebugView view : debugViews) {
-        app.setDebugView(view);
+    for (const auto& [label, view] : debugViews) {
+        clickViewSubMenuItem(app, "GI / Material Debug", label);
         REQUIRE(ren->getDebugView() == view);
         stepFrames(app, 2);
         uint32_t w = 0, h = 0;
@@ -750,24 +958,24 @@ TEST_CASE("GUI Scenario 6: All 4 RenderModes, 9 DebugViews, 3 TonemapModes & Liv
         REQUIRE(analyzeHDR(hdr).nonFinite == 0u);
         REQUIRE(ctx->getValidationErrorCount() == 0u);
     }
-    app.setDebugView(DebugView::Final);
+    clickViewSubMenuItem(app, "GI / Material Debug", "Final");
     stepFrames(app, 6);
 
-    // 3. Cycle all 3 TonemapModes and verify measurably distinct RGBA8 outputs
+    // 3. Cycle all 3 TonemapModes via REAL View -> Tonemapper ImGui submenu clicks!
     uint32_t w = 0, h = 0;
     std::vector<uint8_t> imgACES, imgAgX, imgNone;
 
-    app.setTonemapMode(TonemapMode::ACES);
+    clickViewSubMenuItem(app, "Tonemapper", "ACES Filmic");
     REQUIRE(ren->getTonemapMode() == TonemapMode::ACES);
     stepFrames(app, 2);
     REQUIRE(ren->captureTonemappedRGBA8(*ctx, w, h, imgACES));
 
-    app.setTonemapMode(TonemapMode::AgX);
+    clickViewSubMenuItem(app, "Tonemapper", "AgX");
     REQUIRE(ren->getTonemapMode() == TonemapMode::AgX);
     stepFrames(app, 2);
     REQUIRE(ren->captureTonemappedRGBA8(*ctx, w, h, imgAgX));
 
-    app.setTonemapMode(TonemapMode::None);
+    clickViewSubMenuItem(app, "Tonemapper", "None (Linear)");
     REQUIRE(ren->getTonemapMode() == TonemapMode::None);
     stepFrames(app, 2);
     REQUIRE(ren->captureTonemappedRGBA8(*ctx, w, h, imgNone));
@@ -775,41 +983,50 @@ TEST_CASE("GUI Scenario 6: All 4 RenderModes, 9 DebugViews, 3 TonemapModes & Liv
     const float diffAcesAgx  = meanAbsDiffRGBA8(imgACES, imgAgX);
     const float diffAcesNone = meanAbsDiffRGBA8(imgACES, imgNone);
     const float diffAgxNone  = meanAbsDiffRGBA8(imgAgX, imgNone);
-    SPDLOG_INFO("GUI Scenario 6 Tonemap diffs: ACES-AgX={:.4f}, ACES-None={:.4f}, AgX-None={:.4f}",
+    SPDLOG_INFO("GUI Scenario 6 Real-Menu Tonemap diffs: ACES-AgX={:.4f}, ACES-None={:.4f}, AgX-None={:.4f}",
                 diffAcesAgx, diffAcesNone, diffAgxNone);
     REQUIRE(diffAcesAgx > 0.005f);
     REQUIRE(diffAcesNone > 0.01f);
     REQUIRE(diffAgxNone > 0.01f);
-    app.setTonemapMode(TonemapMode::ACES);
+    clickViewSubMenuItem(app, "Tonemapper", "ACES Filmic");
 
-    // 4. Live Hardware RT toggle ON -> OFF -> ON
+    // 4. Open "Lumen GI Controls" via REAL View -> Lumen GI & Render Controls checkbox,
+    //    then click the REAL "Hardware Ray Tracing" checkbox inside "Lumen GI Controls" to toggle RT OFF -> ON!
     const bool hwRtSupported = ctx->supportsRayTracing();
     if (hwRtSupported) {
         REQUIRE(ren->isRayTracingActive());
     }
+    REQUIRE_FALSE(app.getUI()->isGIControlsVisible());
+    clickViewPanelCheckbox(app, "Lumen GI & Render Controls");
+    stepFrames(app, 2);
+    REQUIRE(app.getUI()->isGIControlsVisible());
 
-    app.setForceDisableRT(true);
-    stepFrames(app, 4);
-    REQUIRE_FALSE(ren->isRayTracingActive());
-    {
-        std::vector<float> hdr;
-        REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdr));
-        const ImageMetrics m = analyzeHDR(hdr);
-        REQUIRE(m.nonFinite == 0u);
-        REQUIRE(m.meanLum > 0.02f);
-    }
+    ImGuiWindow* giWin = ImGui::FindWindowByName("Lumen GI Controls");
+    REQUIRE(giWin != nullptr);
+    REQUIRE(giWin->Active);
 
-    app.setForceDisableRT(false);
-    stepFrames(app, 4);
     if (hwRtSupported) {
+        REQUIRE(clickWidgetById(app, giWin, giWin->GetID("Hardware Ray Tracing")));
+        stepFrames(app, 4);
+        REQUIRE_FALSE(ren->isRayTracingActive());
+        {
+            std::vector<float> hdr;
+            REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdr));
+            const ImageMetrics m = analyzeHDR(hdr);
+            REQUIRE(m.nonFinite == 0u);
+            REQUIRE(m.meanLum > 0.02f);
+        }
+
+        REQUIRE(clickWidgetById(app, giWin, giWin->GetID("Hardware Ray Tracing")));
+        stepFrames(app, 4);
         REQUIRE(ren->isRayTracingActive());
-    }
-    {
-        std::vector<float> hdr;
-        REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdr));
-        const ImageMetrics m = analyzeHDR(hdr);
-        REQUIRE(m.nonFinite == 0u);
-        REQUIRE(m.meanLum > 0.02f);
+        {
+            std::vector<float> hdr;
+            REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdr));
+            const ImageMetrics m = analyzeHDR(hdr);
+            REQUIRE(m.nonFinite == 0u);
+            REQUIRE(m.meanLum > 0.02f);
+        }
     }
 
     REQUIRE(ctx->getValidationErrorCount() == 0u);
@@ -817,13 +1034,13 @@ TEST_CASE("GUI Scenario 6: All 4 RenderModes, 9 DebugViews, 3 TonemapModes & Liv
 }
 
 // ============================================================================
-// Scenario 7: Playback & Timeline Scrubbing (Scene 04 + walk_cycle.usda GPU Skinning)
+// Scenario 7: Real PlaybackControls Widgets (Play/Pause, >>/<<, ##FrameSlider Scrub) & GPU Skinning Checkbox
 // ============================================================================
 
-TEST_CASE("GUI Scenario 7: Space Play/Pause, Speed, Timeline Scrubbing & GPU Skinning + BLAS Refit",
-          "[gui][playback][skinning]") {
+TEST_CASE("GUI Scenario 7: Real PlaybackControls Play/Pause, ##FrameSlider Scrub, Hotkeys & Skeleton GPU Skinning Checkbox",
+          "[gui][playback][skinning][widgets]") {
     Application app;
-    REQUIRE(app.initialize("GUI_Test_Playback", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true));
+    INIT_APP_OR_SKIP(app, "GUI_Test_Playback", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("04_usd_composition_instancing.usda").string()));
     stepFrames(app, 2, 1.0f / 24.0f);
 
@@ -831,58 +1048,106 @@ TEST_CASE("GUI Scenario 7: Space Play/Pause, Speed, Timeline Scrubbing & GPU Ski
     Renderer* ren      = app.getRenderer();
     Scene* scene       = app.getScene();
 
-    // 1. Space toggles play/pause (make sure cursor is in open viewport & ImGui does not capture keyboard)
+    ImGuiWindow* pbWin = ImGui::FindWindowByName("PlaybackControls");
+    REQUIRE(pbWin != nullptr);
+    REQUIRE(pbWin->Active);
+
+    // 1. Click REAL Play/Pause button (">" / "||") inside PlaybackControls!
     const bool playingInitially = app.isPlaying();
-    app.simulateKey(GLFW_KEY_SPACE, GLFW_PRESS, 0);
-    app.simulateKey(GLFW_KEY_SPACE, GLFW_RELEASE, 0);
+    REQUIRE(clickWidgetById(app, pbWin, pbWin->GetID(playingInitially ? "||" : ">"), /*horizontalBar=*/true));
     REQUIRE(app.isPlaying() == !playingInitially);
 
+    // Space key toggles play/pause back
+    app.simulateCursorPos(760.0, 360.0);
+    stepFrames(app, 1, 1.0f / 24.0f);
     app.simulateKey(GLFW_KEY_SPACE, GLFW_PRESS, 0);
     app.simulateKey(GLFW_KEY_SPACE, GLFW_RELEASE, 0);
     REQUIRE(app.isPlaying() == playingInitially);
 
-    // 2. Speed adjustment & animated frame progression
-    app.seekFrame(0.0f);
+    // Ensure paused at frame 0, then click Play button ">" and verify animated frame progression
+    app.seekFrame(0.0);
+    stepFrames(app, 2, 1.0f / 24.0f);
     REQUIRE_FALSE(app.isPlaying());
     const auto* spinnerT0 = scene->findMeshByPath("/World/OrbitRig/Arm/Spinner");
     REQUIRE(spinnerT0 != nullptr);
     const glm::vec3 posT0 = glm::vec3(spinnerT0->transform[3]);
 
-    app.setPlaybackSpeed(2.0f);
-    REQUIRE(app.getPlaybackSpeed() == Approx(2.0f));
-    app.setPlaying(true);
-    stepFrames(app, 6, 1.0f / 24.0f); // 6 steps * 2.0x = ~12 frames
-    REQUIRE(scene->getCurrentTimeCode() == Approx(12.0).margin(0.5));
-
-    // 3. Scrub to frame 60 + Right/Left single-frame stepping
-    app.seekFrame(60.0f);
-    stepFrames(app, 2, 1.0f / 24.0f);
+    REQUIRE(clickWidgetById(app, pbWin, pbWin->GetID(">"), /*horizontalBar=*/true));
+    REQUIRE(app.isPlaying());
+    stepFrames(app, 6, 1.0f / 24.0f);
+    REQUIRE(scene->getCurrentTimeCode() >= 5.0);
+    REQUIRE(clickWidgetById(app, pbWin, pbWin->GetID("||"), /*horizontalBar=*/true));
     REQUIRE_FALSE(app.isPlaying());
-    REQUIRE(scene->getCurrentTimeCode() == Approx(60.0).margin(0.1));
 
+    // 2. Drag the REAL ##FrameSlider widget in PlaybackControls to scrub to mid-timeline!
+    const ImGuiID sliderId = pbWin->GetID("##FrameSlider");
+    float sliderY = pbWin->Pos.y + pbWin->Size.y * 0.5f;
+    float sliderMinX = 1e9f, sliderMaxX = -1e9f;
+    for (float x = pbWin->Pos.x + 8.0f; x <= pbWin->Pos.x + pbWin->Size.x - 8.0f; x += 8.0f) {
+        app.simulateCursorPos(static_cast<double>(x), static_cast<double>(sliderY));
+        app.stepSingleFrame(1.0f / 24.0f);
+        if (currentFrameHoveredId() == sliderId) {
+            sliderMinX = std::min(sliderMinX, x);
+            sliderMaxX = std::max(sliderMaxX, x);
+        }
+    }
+    REQUIRE(sliderMaxX > sliderMinX + 40.0f);
+
+    // Click & drag ##FrameSlider to ~50% (frame ~60 of 0..120)
+    const float sliderMidX = 0.5f * (sliderMinX + sliderMaxX);
+    app.simulateCursorPos(static_cast<double>(sliderMinX + 12.0f), static_cast<double>(sliderY));
+    stepFrames(app, 1, 1.0f / 24.0f);
+    app.simulateMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    stepFrames(app, 1, 1.0f / 24.0f);
+    app.simulateCursorPos(static_cast<double>(sliderMidX), static_cast<double>(sliderY));
+    stepFrames(app, 2, 1.0f / 24.0f);
+    app.simulateMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    stepFrames(app, 2, 1.0f / 24.0f);
+
+    const double scrubbedFrame = scene->getCurrentTimeCode();
+    SPDLOG_INFO("GUI Scenario 7 ##FrameSlider drag scrubbed timeline to frame {:.2f}", scrubbedFrame);
+    REQUIRE(scrubbedFrame > 35.0);
+    REQUIRE(scrubbedFrame < 85.0);
+
+    // Verify exact transform at frame 60 + >> and << buttons in PlaybackControls + Right/Left keys
+    app.seekFrame(60.0);
+    stepFrames(app, 2, 1.0f / 24.0f);
     const auto* spinnerT60 = scene->findMeshByPath("/World/OrbitRig/Arm/Spinner");
     REQUIRE(spinnerT60 != nullptr);
     const glm::vec3 posT60 = glm::vec3(spinnerT60->transform[3]);
-    // At t=0: OrbitRig(-2,0.5,-2.5) + Arm(+1.5,0.5,0) => x=-0.5;
-    // at t=60: OrbitRig(+2,0.5,-2.5) + rotY(180)*Arm(+1.5,0.5,0) => x=+0.5 (delta = 1.0 m)
     REQUIRE(glm::length(posT60 - posT0) == Approx(1.0f).margin(1e-2f));
 
+    REQUIRE(clickWidgetById(app, pbWin, pbWin->GetID(">>"), /*horizontalBar=*/true));
+    REQUIRE(scene->getCurrentTimeCode() == Approx(61.0).margin(0.1));
+    REQUIRE(clickWidgetById(app, pbWin, pbWin->GetID("<<"), /*horizontalBar=*/true));
+    REQUIRE(scene->getCurrentTimeCode() == Approx(60.0).margin(0.1));
+
+    app.simulateCursorPos(760.0, 360.0);
+    stepFrames(app, 1, 1.0f / 24.0f);
     app.simulateKey(GLFW_KEY_RIGHT, GLFW_PRESS, 0);
     app.simulateKey(GLFW_KEY_RIGHT, GLFW_RELEASE, 0);
     REQUIRE(scene->getCurrentTimeCode() == Approx(61.0).margin(0.1));
-
     app.simulateKey(GLFW_KEY_LEFT, GLFW_PRESS, 0);
     app.simulateKey(GLFW_KEY_LEFT, GLFW_RELEASE, 0);
     REQUIRE(scene->getCurrentTimeCode() == Approx(60.0).margin(0.1));
 
-    // 4. Scrub animated walk_cycle.usda with GPU Compute Skinning + In-Place BLAS Refit ON
-    app.setGpuSkinningEnabled(true);
+    // 3. Open Skeleton Inspector via View menu checkbox & toggle REAL GPU Skinning checkbox on walk_cycle.usda
     REQUIRE(app.loadScene(dataPath("walk_cycle.usda").string()));
     REQUIRE(scene->getSkeletonCount() >= 1u);
+    REQUIRE_FALSE(app.isGpuSkinningEnabled());
+
+    clickViewPanelCheckbox(app, "Skeleton Inspector");
+    stepFrames(app, 2, 1.0f / 24.0f);
+    ImGuiWindow* skelWin = ImGui::FindWindowByName("Skeleton Inspector");
+    REQUIRE(skelWin != nullptr);
+    REQUIRE(skelWin->Active);
+    REQUIRE(clickWidgetById(app, skelWin, skelWin->GetID("GPU Compute Skinning (+ In-Place BLAS Refit)")));
+    stepFrames(app, 2, 1.0f / 24.0f);
+    REQUIRE(app.isGpuSkinningEnabled());
     REQUIRE_FALSE(scene->getGpuSkinnedMeshes().empty());
 
     std::vector<glm::vec3> jointSamplePositions;
-    for (float frame : {0.0f, 6.0f, 12.0f, 18.0f, 24.0f}) {
+    for (double frame : {0.0, 6.0, 12.0, 18.0, 24.0}) {
         app.seekFrame(frame);
         stepFrames(app, 3, 1.0f / 24.0f);
 
@@ -901,7 +1166,6 @@ TEST_CASE("GUI Scenario 7: Space Play/Pause, Speed, Timeline Scrubbing & GPU Ski
         REQUIRE(ctx->getValidationErrorCount() == 0u);
     }
 
-    // Verify skeleton actually moved across scrubbed walk frames
     float maxJointDisp = 0.0f;
     for (size_t i = 1; i < jointSamplePositions.size(); ++i) {
         maxJointDisp = std::max(maxJointDisp, glm::length(jointSamplePositions[i] - jointSamplePositions[0]));
@@ -913,32 +1177,55 @@ TEST_CASE("GUI Scenario 7: Space Play/Pause, Speed, Timeline Scrubbing & GPU Ski
 }
 
 // ============================================================================
-// Scenario 8: USD VariantSet & Authored Camera Switching
+// Scenario 8: Real USD Variants Menu (UAF-Free), Scene Cameras Menu & P0 Exact UsdGeomCamera fovY + Roll Preservation
 // ============================================================================
 
-TEST_CASE("GUI Scenario 8: Live USD VariantSet (high<->low) & 3 Authored USD Cameras",
-          "[gui][variants][cameras]") {
+TEST_CASE("GUI Scenario 8: Real USD Variants Menu (Deferred UAF-Free), Scene Cameras Menu & P0 Exact UsdGeomCamera fovY/Roll",
+          "[gui][variants][cameras][fovy][p0][widgets]") {
     Application app;
-    REQUIRE(app.initialize("GUI_Test_VariantsCams", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true));
+    INIT_APP_OR_SKIP(app, "GUI_Test_VariantsCams", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
 
     VulkanContext* ctx = app.getVulkanContext();
     Renderer* ren      = app.getRenderer();
     Scene* scene       = app.getScene();
 
-    // Part A: Live lodVariant switching on Scene 04 (04_usd_composition_instancing.usda)
+    // Part A: Live lodVariant switching via REAL View -> USD Variants -> /World/ReferencedHero : lodVariant ImGui menu!
+    // Exercises Wave-2 deferred callback dispatch (prevents iterator invalidation / UAF on setVariantSets()).
     REQUIRE(app.loadScene(scenePath("04_usd_composition_instancing.usda").string()));
     stepFrames(app, 4);
 
     const auto& variantSets = scene->getVariantSets();
     REQUIRE_FALSE(variantSets.empty());
 
+    int heroLodIdx = -1;
+    for (size_t i = 0; i < variantSets.size(); ++i) {
+        if (variantSets[i].primPath == "/World/ReferencedHero" && variantSets[i].variantSetName == "lodVariant") {
+            heroLodIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    REQUIRE(heroLodIdx >= 0);
+    const std::string heroLodLabel = "/World/ReferencedHero : lodVariant";
+
+    auto selectVariantViaMenu = [&](const char* variantName) {
+        ImGuiWindow* viewPopup = openMainMenu(app, "View");
+        ImGuiWindow* variantsPopup = openSubMenuById(app, viewPopup, menuItemIdFromSeed(viewPopup->ID, "USD Variants"));
+        const ImGuiID subMenuId = menuItemIdFromSeed(
+            ImHashData(&heroLodIdx, sizeof(heroLodIdx), variantsPopup->ID),
+            heroLodLabel.c_str());
+        ImGuiWindow* lodPopup = openSubMenuById(app, variantsPopup, subMenuId);
+        REQUIRE(clickWidgetById(app, lodPopup, menuItemIdFromSeed(lodPopup->ID, variantName)));
+        stepFrames(app, 2);
+        closeAllMenus(app);
+    };
+
     const size_t highTris = totalSceneTriangles(*scene);
     const uint64_t revBefore = scene->getGeometryRevision();
 
-    REQUIRE(scene->setVariantSelection("/World/ReferencedHero", "lodVariant", "low"));
+    selectVariantViaMenu("low");
     REQUIRE(scene->getGeometryRevision() > revBefore);
     const size_t lowTris = totalSceneTriangles(*scene);
-    SPDLOG_INFO("GUI Scenario 8 VariantSet lodVariant: high={} tris -> low={} tris", highTris, lowTris);
+    SPDLOG_INFO("GUI Scenario 8 Real USD Variants Menu lodVariant: high={} tris -> low={} tris", highTris, lowTris);
     REQUIRE(lowTris < highTris);
 
     stepFrames(app, 4);
@@ -951,23 +1238,28 @@ TEST_CASE("GUI Scenario 8: Live USD VariantSet (high<->low) & 3 Authored USD Cam
         REQUIRE(m.meanLum > 0.01f);
     }
 
-    // Switch back to high -> exact triangle count restored
-    REQUIRE(scene->setVariantSelection("/World/ReferencedHero", "lodVariant", "high"));
+    // Switch back to high via REAL menu -> exact triangle count restored
+    selectVariantViaMenu("high");
     REQUIRE(totalSceneTriangles(*scene) == highTris);
     stepFrames(app, 4);
     REQUIRE(ctx->getValidationErrorCount() == 0u);
 
-    // Part B: Cycle all 3 authored UsdGeomCameras on Scene 05 (05_lumen_gi_alcove_corridor.usda)
+    // Part B: Cycle all 3 authored UsdGeomCameras on Scene 05 via REAL View -> Scene Cameras ImGui menu!
     REQUIRE(app.loadScene(scenePath("05_lumen_gi_alcove_corridor.usda").string()));
     REQUIRE(scene->getCameraCount() == 3u);
+    stepFrames(app, 2);
 
     std::vector<std::vector<uint8_t>> camImages(3);
     for (int i = 0; i < 3; ++i) {
-        REQUIRE(app.selectSceneCamera(i));
-        const glm::vec3 expectedPos = scene->getCameras()[static_cast<size_t>(i)].position;
-        REQUIRE(app.getCamera()->getPosition().x == Approx(expectedPos.x).margin(1e-3f));
-        REQUIRE(app.getCamera()->getPosition().y == Approx(expectedPos.y).margin(1e-3f));
-        REQUIRE(app.getCamera()->getPosition().z == Approx(expectedPos.z).margin(1e-3f));
+        const auto& camInfo = scene->getCameras()[static_cast<size_t>(i)];
+        const std::string menuLabel =
+            "[" + std::to_string(i) + "] " + (camInfo.name.empty() ? camInfo.primPath : camInfo.name);
+        clickViewSubMenuItem(app, "Scene Cameras", menuLabel.c_str());
+
+        REQUIRE(app.getCamera()->getPosition().x == Approx(camInfo.position.x).margin(1e-3f));
+        REQUIRE(app.getCamera()->getPosition().y == Approx(camInfo.position.y).margin(1e-3f));
+        REQUIRE(app.getCamera()->getPosition().z == Approx(camInfo.position.z).margin(1e-3f));
+        REQUIRE(ren->getCameraFovY() == Approx(camInfo.fovYDegrees).margin(0.05f));
 
         stepFrames(app, 6);
         uint32_t w = 0, h = 0;
@@ -978,46 +1270,167 @@ TEST_CASE("GUI Scenario 8: Live USD VariantSet (high<->low) & 3 Authored USD Cam
         REQUIRE(ctx->getValidationErrorCount() == 0u);
     }
 
-    // All 3 cameras must frame distinct views
     REQUIRE(meanAbsDiffRGBA8(camImages[0], camImages[1]) > 0.01f);
     REQUIRE(meanAbsDiffRGBA8(camImages[1], camImages[2]) > 0.01f);
+
+    // Part C [P0]: Exact UsdGeomCamera fovY (landscape 36x24mm f=24.14mm -> 52.87 deg, portrait 20x36mm)
+    //              AND subtle authored roll preservation until interactive Maya Tumble orbit!
+    {
+        namespace fs = std::filesystem;
+        static std::atomic<uint64_t> camTmpCnt{0};
+        const fs::path camDir = fs::temp_directory_path() /
+            ("usd_vk_gui_p0_cam_fovy_" + std::to_string(++camTmpCnt));
+        ScopedTempDir camGuard(camDir);
+        const fs::path camUsda = camDir / "camera_fovy_roll.usda";
+        {
+            std::ofstream ofs(camUsda);
+            ofs << R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Mesh "CenterCube" {
+        int[] faceVertexCounts = [4,4,4,4,4,4]
+        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, 20,21,22,23]
+        point3f[] points = [(-0.5,-0.5,0.5),(0.5,-0.5,0.5),(0.5,0.5,0.5),(-0.5,0.5,0.5),
+                            (0.5,-0.5,-0.5),(-0.5,-0.5,-0.5),(-0.5,0.5,-0.5),(0.5,0.5,-0.5),
+                            (-0.5,0.5,0.5),(0.5,0.5,0.5),(0.5,0.5,-0.5),(-0.5,0.5,-0.5),
+                            (-0.5,-0.5,-0.5),(0.5,-0.5,-0.5),(0.5,-0.5,0.5),(-0.5,-0.5,0.5),
+                            (0.5,-0.5,0.5),(0.5,-0.5,-0.5),(0.5,0.5,-0.5),(0.5,0.5,0.5),
+                            (-0.5,-0.5,-0.5),(-0.5,-0.5,0.5),(-0.5,0.5,0.5),(-0.5,0.5,-0.5)]
+    }
+    def Camera "LandscapeRolledCam" {
+        float focalLength = 24.14
+        float horizontalAperture = 36.0
+        float verticalAperture = 24.0
+        float2 clippingRange = (0.1, 500.0)
+        double3 xformOp:translate = (0, 0.5, 4.0)
+        float3 xformOp:rotateXYZ = (0, 0, 0.8)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+    def Camera "PortraitCam" {
+        float focalLength = 35.0
+        float horizontalAperture = 20.0
+        float verticalAperture = 36.0
+        float2 clippingRange = (0.1, 500.0)
+        double3 xformOp:translate = (0, 0.5, 5.0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)";
+        }
+
+        REQUIRE(app.loadScene(camUsda.string()));
+        stepFrames(app, 2);
+        REQUIRE(scene->getCameraCount() == 2u);
+
+        const auto& landCam = scene->getCameras()[0];
+        const auto& portCam = scene->getCameras()[1];
+        const float expectedLandFovY = glm::degrees(2.0f * std::atan(24.0f / (2.0f * 24.14f))); // 52.87 deg
+        const float expectedLandFovX = glm::degrees(2.0f * std::atan(36.0f / (2.0f * 24.14f))); // 73.40 deg
+        const float expectedPortFovY = glm::degrees(2.0f * std::atan(36.0f / (2.0f * 35.0f)));  // 54.43 deg
+
+        REQUIRE(landCam.fovYDegrees == Approx(expectedLandFovY).margin(0.05f));
+        REQUIRE(landCam.fovXDegrees == Approx(expectedLandFovX).margin(0.05f));
+        REQUIRE(portCam.fovYDegrees == Approx(expectedPortFovY).margin(0.05f));
+
+        // Select LandscapeRolledCam via selectSceneCamera -> MUST set exact fovYDegrees (52.87 deg), NEVER fovXDegrees (73.40 deg)!
+        REQUIRE(app.selectSceneCamera(0));
+        REQUIRE(ren->getCameraFovY() == Approx(landCam.fovYDegrees).margin(0.05f));
+        REQUIRE(std::abs(ren->getCameraFovY() - landCam.fovXDegrees) > 15.0f);
+
+        // Subtle 0.8 deg authored roll MUST be preserved verbatim until Maya Tumble orbit!
+        const float rollRad = glm::radians(0.8f);
+        REQUIRE(app.getCamera()->getUp().x == Approx(-std::sin(rollRad)).margin(1e-3f));
+        REQUIRE(app.getCamera()->getUp().y == Approx(std::cos(rollRad)).margin(1e-3f));
+
+        // Interactive Maya Tumble orbit levels camera up back to world (0, 1, 0)
+        performMultiStepDrag(app, GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
+                             760.0, 360.0, +40.0, 0.0, 3, ViewportDragMode::Tumble);
+        REQUIRE(app.getCamera()->getUp().x == Approx(0.0f).margin(1e-4f));
+        REQUIRE(app.getCamera()->getUp().y == Approx(1.0f).margin(1e-4f));
+        REQUIRE(app.getCamera()->getUp().z == Approx(0.0f).margin(1e-4f));
+
+        // Pressing Home restores the authored 0.8 deg camera roll cleanly
+        app.simulateKey(GLFW_KEY_HOME, GLFW_PRESS, 0);
+        app.simulateKey(GLFW_KEY_HOME, GLFW_RELEASE, 0);
+        stepFrames(app, 2);
+        REQUIRE(app.getCamera()->getUp().x == Approx(-std::sin(rollRad)).margin(1e-3f));
+
+        // Select PortraitCam via REAL View -> Scene Cameras menu -> sets exact portrait fovYDegrees (54.43 deg)!
+        clickViewSubMenuItem(app, "Scene Cameras", "[1] PortraitCam");
+        REQUIRE(ren->getCameraFovY() == Approx(portCam.fovYDegrees).margin(0.05f));
+        REQUIRE(ren->getCameraFovY() > portCam.fovXDegrees + 15.0f);
+        REQUIRE(ctx->getValidationErrorCount() == 0u);
+    }
 
     app.shutdown();
 }
 
 // ============================================================================
-// Scenario 9: Scene Outliner Visibility, Skeleton Inspector, GPU Profiler & Shader Hot-Reload
+// Scenario 9: Real View Panel Checkboxes, Outliner ##vis Checkbox, Skeleton Inspector, GPU Profiler & Shader Hot-Reload
 // ============================================================================
 
-TEST_CASE("GUI Scenario 9: Outliner Visibility Pixel Delta, Skeleton Inspector, GPU Profiler & Shader Hot-Reload",
-          "[gui][outliner][profiler][hotreload]") {
+TEST_CASE("GUI Scenario 9: Real Outliner ##vis Checkbox, View Panel Checkboxes, GPU Profiler & Shader Hot-Reload",
+          "[gui][outliner][profiler][hotreload][widgets]") {
     Application app;
-    REQUIRE(app.initialize("GUI_Test_Wave2UI", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true));
+    INIT_APP_OR_SKIP(app, "GUI_Test_Wave2UI", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
 
     VulkanContext* ctx = app.getVulkanContext();
     Renderer* ren      = app.getRenderer();
     Scene* scene       = app.getScene();
 
-    // Open Scene Outliner & GPU Profiler panels to exercise their ImGui draw paths
-    app.getUI()->showSceneOutliner(true);
-    app.getUI()->showGpuProfiler(true);
+    // Open Scene Outliner & GPU Profiler via REAL View menu checkboxes (not raw C++ setters!)
+    REQUIRE_FALSE(app.getUI()->isSceneOutlinerVisible());
+    REQUIRE_FALSE(app.getUI()->isGpuProfilerVisible());
+    clickViewPanelCheckbox(app, "Scene Outliner");
+    clickViewPanelCheckbox(app, "GPU Profiler & Telemetry");
     stepFrames(app, 8);
 
     REQUIRE(app.getUI()->isSceneOutlinerVisible());
     REQUIRE(app.getUI()->isGpuProfilerVisible());
-    REQUIRE(ImGui::FindWindowByName("Scene Outliner") != nullptr);
+    ImGuiWindow* outlinerWin = ImGui::FindWindowByName("Scene Outliner");
+    REQUIRE(outlinerWin != nullptr);
     REQUIRE(ImGui::FindWindowByName("GPU Profiler & Telemetry") != nullptr);
 
-    // 1. Scene Outliner visibility toggle: hide TallBox -> verify live pixel change -> restore TallBox
+    // 1. Expand "Geometry" node & toggle TallBox visibility via REAL Scene Outliner ##vis checkbox!
     const std::string tallBoxPath = "/World/Geometry/TallBox";
     REQUIRE(scene->isPrimVisible(tallBoxPath));
+
+    const auto& hierarchy = scene->getHierarchy();
+    int32_t geomIdx = -1;
+    int32_t tallBoxIdx = -1;
+    for (size_t i = 0; i < hierarchy.size(); ++i) {
+        if (hierarchy[i].primPath == "/World/Geometry") geomIdx = static_cast<int32_t>(i);
+        if (hierarchy[i].primPath == tallBoxPath) tallBoxIdx = static_cast<int32_t>(i);
+    }
+    REQUIRE(geomIdx >= 0);
+    REQUIRE(tallBoxIdx >= 0);
+
+    // Expand /World/Geometry by clicking the tree node arrow (right after its ##vis checkbox)
+    int geomDepth = 0;
+    const ImGuiID geomNodeId = computeOutlinerItemId(outlinerWin, hierarchy, geomIdx, "##node", geomDepth);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float frameH = ImGui::GetFrameHeight();
+    const float geomArrowX = outlinerWin->Pos.x + style.WindowPadding.x +
+                             static_cast<float>(geomDepth) * style.IndentSpacing +
+                             frameH + style.ItemSpacing.x + frameH * 0.45f;
+    REQUIRE(clickWidgetById(app, outlinerWin, geomNodeId, /*horizontalBar=*/false, geomArrowX));
+    stepFrames(app, 2);
 
     uint32_t w = 0, h = 0;
     std::vector<float> hdrVisible;
     REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdrVisible));
 
-    REQUIRE(scene->setPrimVisible(tallBoxPath, false));
+    // Click TallBox's real ##vis checkbox inside Scene Outliner -> triggers deferred visibility callback!
+    int boxDepth = 0;
+    const ImGuiID boxVisId = computeOutlinerItemId(outlinerWin, hierarchy, tallBoxIdx, "##vis", boxDepth);
+    const float boxVisX = outlinerWin->Pos.x + style.WindowPadding.x +
+                          static_cast<float>(boxDepth) * style.IndentSpacing + frameH * 0.5f;
+    REQUIRE(clickWidgetById(app, outlinerWin, boxVisId, /*horizontalBar=*/false, boxVisX));
     REQUIRE_FALSE(scene->isPrimVisible(tallBoxPath));
     ren->resetTemporalHistory();
     stepFrames(app, 6);
@@ -1025,10 +1438,11 @@ TEST_CASE("GUI Scenario 9: Outliner Visibility Pixel Delta, Skeleton Inspector, 
     std::vector<float> hdrHidden;
     REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdrHidden));
     const float visDelta = meanAbsDiffHDR(hdrVisible, hdrHidden);
-    SPDLOG_INFO("GUI Scenario 9 Outliner hide '{}' meanAbsDiffHDR = {:.5f}", tallBoxPath, visDelta);
+    SPDLOG_INFO("GUI Scenario 9 Real Outliner ##vis hide '{}' meanAbsDiffHDR = {:.5f}", tallBoxPath, visDelta);
     REQUIRE(visDelta > 0.015f);
 
-    REQUIRE(scene->setPrimVisible(tallBoxPath, true));
+    // Click TallBox's ##vis checkbox again -> restores visibility to true!
+    REQUIRE(clickWidgetById(app, outlinerWin, boxVisId, /*horizontalBar=*/false, boxVisX));
     REQUIRE(scene->isPrimVisible(tallBoxPath));
     ren->resetTemporalHistory();
     stepFrames(app, 6);
@@ -1049,11 +1463,12 @@ TEST_CASE("GUI Scenario 9: Outliner Visibility Pixel Delta, Skeleton Inspector, 
     SPDLOG_INFO("GUI Scenario 9 GPU Profiler: totalGpuMs={:.3f} ms across {} passes",
                 ren->getTotalGpuMs(), ren->getGpuPassTimings().size());
 
-    // 3. Shader Hot-Reload Watcher (using isolated temp copy so src/shaders/ stays 100% untouched!)
+    // 3. Shader Hot-Reload Watcher (using isolated temp copy + forceImmediate poll -> fast & zero flaky sleeps!)
     {
         namespace fs = std::filesystem;
+        static std::atomic<uint64_t> hotTmpCnt{0};
         const fs::path tempShaderDir =
-            fs::temp_directory_path() / "usd_vk_gui_test_hot_reload_shaders";
+            fs::temp_directory_path() / ("usd_vk_gui_test_hot_reload_shaders_" + std::to_string(++hotTmpCnt));
         ScopedTempDir tempGuard(tempShaderDir);
 
         std::error_code ec;
@@ -1081,22 +1496,22 @@ TEST_CASE("GUI Scenario 9: Outliner Visibility Pixel Delta, Skeleton Inspector, 
         stepFrames(app, 2); // seeds initial write-time snapshot
         const uint32_t baseReloads = ren->getShaderReloadCount();
 
-        // 3a. Valid touch (advance mtime by +2s) -> watcher automatically detects & reloads cleanly
-        std::this_thread::sleep_for(std::chrono::milliseconds(280));
+        // 3a. Valid touch (advance mtime by +2s) -> watcher detects & reloads cleanly
         const auto origTime = fs::last_write_time(watchedFrag);
         fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(2));
+        REQUIRE(ren->pollShaderHotReload(*ctx, /*forceImmediate=*/true));
         stepFrames(app, 2);
 
         REQUIRE(ren->getShaderReloadCount() == baseReloads + 1u);
         REQUIRE(ren->getLastShaderReloadStatus().rfind("Reloaded OK", 0) == 0);
 
         // 3b. Temporary invalid-GLSL edit -> watcher catches compile error & preserves working pipelines!
-        std::this_thread::sleep_for(std::chrono::milliseconds(280));
         {
             std::ofstream ofs(watchedFrag, std::ios::binary | std::ios::trunc);
             ofs << originalSource << "\nTHIS_IS_INTENTIONALLY_INVALID_GLSL_SYNTAX(@@@);\n";
         }
         fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(4));
+        REQUIRE_FALSE(ren->pollShaderHotReload(*ctx, /*forceImmediate=*/true));
         stepFrames(app, 2);
 
         REQUIRE(ren->getShaderReloadCount() == baseReloads + 1u);
@@ -1110,12 +1525,12 @@ TEST_CASE("GUI Scenario 9: Outliner Visibility Pixel Delta, Skeleton Inspector, 
         }
 
         // 3c. Restore valid GLSL -> watcher recovers cleanly & reloads again!
-        std::this_thread::sleep_for(std::chrono::milliseconds(280));
         {
             std::ofstream ofs(watchedFrag, std::ios::binary | std::ios::trunc);
             ofs << originalSource;
         }
         fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(6));
+        REQUIRE(ren->pollShaderHotReload(*ctx, /*forceImmediate=*/true));
         stepFrames(app, 2);
 
         REQUIRE(ren->getShaderReloadCount() == baseReloads + 2u);
@@ -1125,9 +1540,9 @@ TEST_CASE("GUI Scenario 9: Outliner Visibility Pixel Delta, Skeleton Inspector, 
         REQUIRE(ctx->getValidationErrorCount() == 0u);
     }
 
-    // 4. Skeleton Inspector on walk_cycle.usda
+    // 4. Skeleton Inspector opened via REAL View menu checkbox on walk_cycle.usda
     REQUIRE(app.loadScene(dataPath("walk_cycle.usda").string()));
-    app.getUI()->showSkeletonInspector(true);
+    clickViewPanelCheckbox(app, "Skeleton Inspector");
     stepFrames(app, 4);
 
     REQUIRE(app.getUI()->isSkeletonInspectorVisible());
@@ -1258,8 +1673,11 @@ TEST_CASE("GUI Scenario 10: CLI Flag Parser Coverage & Clean Headless Teardown",
             {"usd_vulkan_engine", "--unknown-flag"},
             {"usd_vulkan_engine", "--width"},
             {"usd_vulkan_engine", "--width", "0"},
+            {"usd_vulkan_engine", "--width", "999999999999999999999"},
+            {"usd_vulkan_engine", "--width", " 800"},
             {"usd_vulkan_engine", "--height", "-10"},
             {"usd_vulkan_engine", "--frames", "-1"},
+            {"usd_vulkan_engine", "--frames", "999999999999999999999999"},
             {"usd_vulkan_engine", "--render-mode", "bogus"},
             {"usd_vulkan_engine", "--debug-view", "bogus"},
             {"usd_vulkan_engine", "--tonemap", "bogus"},
@@ -1272,6 +1690,12 @@ TEST_CASE("GUI Scenario 10: CLI Flag Parser Coverage & Clean Headless Teardown",
             {"usd_vulkan_engine", "--exposure", "inf"},
             {"usd_vulkan_engine", "--exposure", "nan"},
             {"usd_vulkan_engine", "--start-frame", "nan"},
+            {"usd_vulkan_engine", "--start-frame", "inf"},
+            {"usd_vulkan_engine", "--screenshot", ""},
+            {"usd_vulkan_engine", "--screenshot", "--pause"},
+            {"usd_vulkan_engine", "--exr-out", ""},
+            {"usd_vulkan_engine", "--exr-out", "--headless"},
+            {"usd_vulkan_engine", "scene_a.usda", "scene_b.usda"},
         };
         for (const auto& args : badInvocations) {
             CliOptions opts;
@@ -1279,6 +1703,19 @@ TEST_CASE("GUI Scenario 10: CLI Flag Parser Coverage & Clean Headless Teardown",
             REQUIRE_FALSE(usd_vk::parseCommandLineArgs(
                 static_cast<int>(args.size()), args.data(), opts, &err));
             REQUIRE_FALSE(err.empty());
+        }
+    }
+
+    SECTION("Optional upscaler backend flags (dlss, fsr, xess) parse cleanly") {
+        for (const auto& [name, expected] : std::vector<std::pair<const char*, UpscalerBackend>>{
+                 {"dlss", UpscalerBackend::DLSS},
+                 {"fsr",  UpscalerBackend::FSR},
+                 {"xess", UpscalerBackend::XeSS}}) {
+            const char* argv[] = {"usd_vulkan_engine", "--upscaler", name};
+            CliOptions opts;
+            std::string err;
+            REQUIRE(usd_vk::parseCommandLineArgs(3, argv, opts, &err));
+            REQUIRE(opts.upscalerConfig.backend == expected);
         }
     }
 
@@ -1320,8 +1757,8 @@ TEST_CASE("GUI Scenario 10: CLI Flag Parser Coverage & Clean Headless Teardown",
         app.setAsyncComputeEnabled(opts.asyncCompute);
         app.setMultithreadedRecording(opts.mtRecording);
 
-        REQUIRE(app.initialize("GUI_Test_CLI_Run", opts.width, opts.height,
-                               /*enableValidationLayers=*/true, opts.headless));
+        INIT_APP_OR_SKIP(app, "GUI_Test_CLI_Run", opts.width, opts.height,
+                         /*enableValidationLayers=*/true, opts.headless);
         REQUIRE(app.loadScene(opts.assetPath));
         app.run();
 

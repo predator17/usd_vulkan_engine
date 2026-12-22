@@ -202,6 +202,7 @@ def SkelRoot "WalkCharacter"
             color3f inputs:color = (1, 0.96, 0.90)
             float inputs:angle = 1.0
             float inputs:intensity = 4.0
+            bool inputs:normalize = true
             float3 xformOp:rotateXYZ = (-30, 35, 0)
             uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
         }

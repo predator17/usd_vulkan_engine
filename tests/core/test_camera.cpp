@@ -396,4 +396,46 @@ TEST_CASE("Camera: setFromPose(), setViewportSize() & reset()", "[core][camera]"
         REQUIRE(cam.getAzimuth() == Approx(glm::radians(45.0f)).margin(1e-5f));
         REQUIRE(cam.getElevation() == Approx(glm::radians(30.0f)).margin(1e-5f));
     }
+
+    SECTION("setFromPose preserves subtle authored USD camera roll and rejects NaN inputs") {
+        Camera cam;
+        const float rollRad = glm::radians(0.8f); // Matches ALab renderCam ~0.8 deg Dutch roll
+        const glm::vec3 rolledUp(std::sin(rollRad), std::cos(rollRad), 0.0f);
+        const glm::vec3 pos(0.0f, 1.5f, 4.0f);
+        const glm::vec3 tgt(0.0f, 1.5f, 0.0f);
+
+        cam.setFromPose(pos, tgt, rolledUp);
+        REQUIRE(cam.getUp().x == Approx(rolledUp.x).margin(1e-5f));
+        REQUIRE(cam.getUp().y == Approx(rolledUp.y).margin(1e-5f));
+        REQUIRE(cam.getCameraUp().x == Approx(rolledUp.x).margin(1e-4f));
+        REQUIRE(cam.getCameraUp().y == Approx(rolledUp.y).margin(1e-4f));
+        REQUIRE(glm::length(cam.getForward()) == Approx(1.0f).margin(1e-5f));
+        REQUIRE(glm::length(cam.getRight()) == Approx(1.0f).margin(1e-5f));
+        REQUIRE(glm::dot(cam.getForward(), cam.getRight()) == Approx(0.0f).margin(1e-5f));
+        REQUIRE(glm::dot(cam.getCameraUp(), cam.getRight()) == Approx(0.0f).margin(1e-5f));
+
+        // Non-finite inputs must not corrupt camera state
+        const float nanVal = std::numeric_limits<float>::quiet_NaN();
+        const glm::vec3 savedPos = cam.getPosition();
+        cam.setPosition(glm::vec3(nanVal, 0.0f, 0.0f));
+        cam.setTarget(glm::vec3(0.0f, nanVal, 0.0f));
+        cam.setUp(glm::vec3(0.0f, 0.0f, nanVal));
+        cam.setRadius(nanVal);
+        cam.orbit(nanVal, nanVal);
+        REQUIRE(cam.getPosition() == savedPos);
+        REQUIRE(isFiniteMatrix(cam.getViewMatrix()));
+    }
+
+    SECTION("Projection matrix honors exact vertical fovY (not horizontal fovX) for UsdGeomCamera") {
+        Camera cam;
+        // 36x24mm filmback, focalLength = 24.14mm -> fovY = 2*atan(24 / (2*24.14)) = 52.87 deg
+        const float fovYDeg = glm::degrees(2.0f * std::atan(24.0f / (2.0f * 24.14f)));
+        const float aspect  = 36.0f / 24.0f; // 1.5
+        const glm::mat4 proj = cam.getProjectionMatrix(aspect, fovYDeg, 0.1f, 1000.0f);
+
+        const float expectedFy = 1.0f / std::tan(glm::radians(fovYDeg) * 0.5f);
+        const float expectedFx = expectedFy / aspect;
+        REQUIRE(proj[1][1] == Approx(-expectedFy).margin(1e-4f));
+        REQUIRE(proj[0][0] == Approx(expectedFx).margin(1e-4f));
+    }
 }

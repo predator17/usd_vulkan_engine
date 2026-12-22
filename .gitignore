@@ -40,6 +40,9 @@ data/external/*
 data/external/alab
 data/external/alab/
 *.zip
+*.tar.gz
+*.tgz
+*.tar.xz
 !data/external/.gitkeep
 !data/external/README.md
 !data/external/manifest.sha256
@@ -61,7 +64,9 @@ data/external/alab/
 *.ilk
 *.exp
 *.idb
+# Compiled helper shared libraries (bc_encode.cpp compiles to /tmp/usd_vk_bc_encode_<hash>.so)
 scripts/bc_encode
+scripts/bc_encode.so
 __pycache__/
 *.py[cod]
 

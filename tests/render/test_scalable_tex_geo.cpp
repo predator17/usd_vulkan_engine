@@ -11,8 +11,11 @@
 #include <tinyexr.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -25,9 +28,15 @@ namespace {
 struct TempDirGuard {
     fs::path path;
 
+    static std::string makeUniqueName(const std::string& prefix) {
+        static std::atomic<uint64_t> counter{0};
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        return prefix + "_" + std::to_string(stamp) + "_" + std::to_string(++counter);
+    }
+
     explicit TempDirGuard(const std::string& name) {
         std::error_code ec;
-        path = fs::temp_directory_path(ec) / name;
+        path = fs::temp_directory_path(ec) / makeUniqueName(name);
         fs::remove_all(path, ec);
         fs::create_directories(path, ec);
     }
@@ -37,6 +46,32 @@ struct TempDirGuard {
         fs::remove_all(path, ec);
     }
 };
+
+fs::path resolveAlabRootDir() {
+    std::error_code ec;
+    if (const char* envDir = std::getenv("USD_VK_ALAB_DIR"); envDir && envDir[0] != '\0') {
+        const fs::path candidate = fs::path(envDir) / "alab_techvars" / "ALab";
+        if (fs::is_directory(candidate, ec) && !ec) {
+            return candidate;
+        }
+        ec.clear();
+        const fs::path direct = fs::path(envDir) / "ALab";
+        if (fs::is_directory(direct, ec) && !ec) {
+            return direct;
+        }
+    }
+    ec.clear();
+    const fs::path dataCandidate = fs::path(TEST_DATA_DIR) / "external" / "alab" / "alab_techvars" / "ALab";
+    if (fs::is_directory(dataCandidate, ec) && !ec) {
+        return dataCandidate;
+    }
+    ec.clear();
+    const fs::path relCandidate = fs::path("data") / "external" / "alab" / "alab_techvars" / "ALab";
+    if (fs::is_directory(relCandidate, ec) && !ec) {
+        return relCandidate;
+    }
+    return {};
+}
 
 // Write a custom scanline OpenEXR with arbitrary channel names (e.g. "rgb.R", "rgb.G", "rgb.B")
 bool writeCustomChannelExr(const fs::path& path,
@@ -357,55 +392,70 @@ TEST_CASE("OpenEXR Decoding: Layered rgb.R 1-ch, rgb.R/G/B 3-ch, ACEScg matrix, 
         batchMgr.cleanup(fx.context);
     }
 
-    // 6. Opportunistic read-only verification on real ALab tiled/mipmapped 1-ch & 3-ch EXRs if installed on host
-    fs::path alabRoot("data/external/alab/alab_techvars/ALab");
-    std::error_code ec;
-    if (!fs::is_directory(alabRoot, ec) || ec) {
-        ec.clear();
-        alabRoot = fs::path("/mnt/wd_hdd_18t/rd/assets/alab/alab_techvars/ALab");
+    texMgr.cleanup(fx.context);
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
+}
+
+TEST_CASE("Scalable Textures: Real ALab tiled/mipmapped EXR decoding (optional external dataset)",
+          "[render][vulkan][texture][exr][alab]") {
+    const fs::path alabRoot = resolveAlabRootDir();
+    if (alabRoot.empty()) {
+        SKIP("ALab external dataset not installed (set USD_VK_ALAB_DIR or link data/external/alab)");
     }
-    if (fs::is_directory(alabRoot, ec) && !ec) {
-        fs::path sample1Ch;
-        fs::path sample3Ch;
-        for (const auto& entry : fs::recursive_directory_iterator(alabRoot, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
-            if (entry.path().extension() != ".exr") continue;
-            const std::string fname = entry.path().filename().string();
-            if (sample1Ch.empty() && fname.find("roughness") != std::string::npos) {
-                sample1Ch = entry.path();
-            } else if (sample3Ch.empty() && fname.find("surfaceColor") != std::string::npos) {
-                sample3Ch = entry.path();
-            }
-            if (!sample1Ch.empty() && !sample3Ch.empty()) {
-                break;
-            }
+
+    usd_vk::test::ScopedVulkanTestContext fx(640, 480, true);
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.context.isInitialized());
+
+    std::error_code ec;
+    fs::path sample1Ch;
+    fs::path sample3Ch;
+    for (const auto& entry : fs::recursive_directory_iterator(alabRoot, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        if (entry.path().extension() != ".exr") continue;
+        const std::string fname = entry.path().filename().string();
+        if (sample1Ch.empty() && fname.find("roughness") != std::string::npos) {
+            sample1Ch = entry.path();
+        } else if (sample3Ch.empty() && fname.find("surfaceColor") != std::string::npos) {
+            sample3Ch = entry.path();
         }
-        if (!sample1Ch.empty()) {
-            usd_vk::TextureCreateParams tp{};
-            tp.colorSpace     = usd_vk::TextureColorSpace::Linear;
-            tp.clampUnitRange = true;
-            const uint32_t slot = texMgr.loadTexture(fx.context, sample1Ch, tp);
-            REQUIRE(slot != usd_vk::TextureManager::kInvalidSlot);
-            const usd_vk::GpuTexture* tex = texMgr.getTexture(slot);
-            REQUIRE(tex != nullptr);
-            REQUIRE(tex->valid());
-            REQUIRE(tex->width <= 128u);
-            REQUIRE(tex->originalWidth >= 128u);
+        if (!sample1Ch.empty() && !sample3Ch.empty()) {
+            break;
         }
-        if (!sample3Ch.empty()) {
-            usd_vk::TextureCreateParams tp{};
-            tp.colorSpace                   = usd_vk::TextureColorSpace::SRGB;
-            tp.convertExrAcesCgToLinearSrgb = true;
-            tp.clampNonNegative             = true;
-            const uint32_t slot = texMgr.loadTexture(fx.context, sample3Ch, tp);
-            REQUIRE(slot != usd_vk::TextureManager::kInvalidSlot);
-            const usd_vk::GpuTexture* tex = texMgr.getTexture(slot);
-            REQUIRE(tex != nullptr);
-            REQUIRE(tex->valid());
-            REQUIRE(tex->width <= 128u);
-            REQUIRE(tex->originalWidth >= 128u);
-        }
+    }
+    if (sample1Ch.empty() && sample3Ch.empty()) {
+        SKIP("No ALab roughness/surfaceColor EXR files found under ALab root");
+    }
+
+    usd_vk::TextureManager texMgr;
+    REQUIRE(texMgr.initialize(fx.context));
+    texMgr.setMaxTextureDimension(128u);
+
+    if (!sample1Ch.empty()) {
+        usd_vk::TextureCreateParams tp{};
+        tp.colorSpace     = usd_vk::TextureColorSpace::Linear;
+        tp.clampUnitRange = true;
+        const uint32_t slot = texMgr.loadTexture(fx.context, sample1Ch, tp);
+        REQUIRE(slot != usd_vk::TextureManager::kInvalidSlot);
+        const usd_vk::GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        REQUIRE(tex->valid());
+        REQUIRE(tex->width <= 128u);
+        REQUIRE(tex->originalWidth >= 128u);
+    }
+    if (!sample3Ch.empty()) {
+        usd_vk::TextureCreateParams tp{};
+        tp.colorSpace                   = usd_vk::TextureColorSpace::SRGB;
+        tp.convertExrAcesCgToLinearSrgb = true;
+        tp.clampNonNegative             = true;
+        const uint32_t slot = texMgr.loadTexture(fx.context, sample3Ch, tp);
+        REQUIRE(slot != usd_vk::TextureManager::kInvalidSlot);
+        const usd_vk::GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        REQUIRE(tex->valid());
+        REQUIRE(tex->width <= 128u);
+        REQUIRE(tex->originalWidth >= 128u);
     }
 
     texMgr.cleanup(fx.context);
