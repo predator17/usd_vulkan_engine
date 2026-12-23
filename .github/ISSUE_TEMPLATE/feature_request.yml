@@ -1,0 +1,40 @@
+name: Feature Request
+description: Propose a new OpenUSD, MaterialX, Vulkan rendering, UI, or tooling capability.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Target Subsystem
+      options:
+        - OpenUSD / Hydra / Scene
+        - MaterialX / OpenPBR / Textures
+        - Vulkan Renderer / Lumen GI / Upscaling
+        - Viewport / usdview UI / Controls
+        - Build System / Platform Support / CI
+        - Tools / Asset Pipelines
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement & Motivation
+      description: What production USD/MaterialX/Vulkan workflow does this enable or improve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Describe the proposed architecture, CLI/UI surface, shader/API impact, and alignment with Pixar OpenUSD / ASWF standards.
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification Plan
+      description: How should this feature be tested (CTest suites, headless radiometric/visual checks, usdchecker)?

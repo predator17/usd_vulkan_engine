@@ -80,10 +80,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            OpenUSD/install/26.11.1
-            OpenUSD/deps/onetbb/2023.2.0
-            OpenUSD/deps/materialx/1.39.6
-          key: openusd-26.11.1-mtlx-1.39.6-tbb-2023.2.0-ubuntu2404-gcc-${{ hashFiles('scripts/setup_usd.sh') }}
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: openusd-reloc-26.11.1-mtlx-1.39.6-tbb-2023.2.0-ubuntu2404-gcc-${{ hashFiles('scripts/setup_usd.sh') }}
 
       - name: Build OpenUSD + MaterialX + oneTBB (cache miss)
         if: steps.cache-openusd.outputs.cache-hit != 'true'
@@ -93,7 +93,7 @@ jobs:
           CC="$(command -v gcc)" \
           CXX="$(command -v g++)" \
           ./scripts/setup_usd.sh --no-proxy
-          rm -rf OpenUSD/src OpenUSD/build OpenUSD/deps/src OpenUSD/deps/build
+          rm -rf third_party/openusd/src third_party/openusd/build third_party/openusd/deps/src third_party/openusd/deps/build
 
       - name: Configure (linux-gcc-release)
         run: cmake --preset linux-gcc-release
@@ -131,7 +131,7 @@ jobs:
       - name: Run core & OpenUSD unit tests (CTest)
         run: ctest --preset linux-gcc-release -R "^(usd_vk_core_tests|usd_vk_usd_tests)$" --output-on-failure
 
-      - name: Headless llvmpipe Vulkan render test check
+      - name: Headless llvmpipe Vulkan render, material, and GUI test check
         run: |
           LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n 1)"
           test -f "${LVP_ICD}"
@@ -139,8 +139,7 @@ jobs:
           export VK_DRIVER_FILES="${LVP_ICD}"
           export VK_ICD_FILENAMES="${LVP_ICD}"
           vulkaninfo --summary
-          xvfb-run -a ctest --preset linux-gcc-release -R "^usd_vk_render_tests$" --output-on-failure
-          xvfb-run -a ./build/linux-gcc-release/tests/usd_vk_gui_tests "[cli]"
+          xvfb-run -a ctest --preset linux-gcc-release -R "^(usd_vk_render_tests|usd_vk_material_tests|usd_vk_gui_tests)$" --output-on-failure
           xvfb-run -a ./build/linux-gcc-release/src/app/usd_vulkan_engine \
             --headless --frames 2 --no-rt data/scenes/01_cornell_box_gi.usda
           xvfb-run -a ./build/linux-gcc-release/src/app/usd_vulkan_engine \
@@ -271,9 +270,12 @@ jobs:
               "gcc15-release",
               "gcc15-debug",
               "linux-gcc-release",
+              "linux-gcc-debug",
+              "linux-gcc-asan",
               "msvc-release",
               "msvc-debug",
               "macos-release",
+              "macos-debug",
           }
           for section in ("configurePresets", "buildPresets", "testPresets"):
               names = {entry["name"] for entry in data.get(section, [])}
@@ -293,8 +295,11 @@ jobs:
               "README.md",
               "CONTRIBUTING.md",
               "THIRD_PARTY_LICENSES.md",
+              "SECURITY.md",
+              "CODE_OF_CONDUCT.md",
+              "CHANGELOG.md",
               "data/external/README.md",
-          ] + sorted(glob.glob("doc/**/*.md", recursive=True))
+          ] + sorted(glob.glob("docs/**/*.md", recursive=True))
 
           link_re = re.compile(r'!?\[[^\]]*\]\(([^)]+)\)')
           broken = []
@@ -336,14 +341,24 @@ jobs:
             bash -n "${script}"
           done
 
+      - name: Check C++ formatting (clang-format advisory gate)
+        # Advisory until Wave 3 repo-wide clang-format pass lands; flip continue-on-error to false once formatted.
+        continue-on-error: true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format
+          clang-format --version
+          find src tests tools/alab_tailor -type f \( -name '*.hpp' -o -name '*.cpp' \) -print0 \
+            | xargs -0 clang-format --dry-run --Werror
+
       - name: Verify Tier-1 USD & MaterialX assets exist and stay under size budget
         run: |
           python3 - <<'PY'
           import os, sys
 
           tier1_usda = [
-              "data/spinning_cube.usda",
-              "data/walk_cycle.usda",
+              "data/scenes/spinning_cube.usda",
+              "data/scenes/walk_cycle.usda",
               "data/scenes/01_cornell_box_gi.usda",
               "data/scenes/02_openpbr_calibration_matrix.usda",
               "data/scenes/03_materialx_nodegraph_showcase.usda",

@@ -20,8 +20,7 @@
         "CMAKE_CXX_COMPILER": "/opt/rh/gcc-toolset-15/root/usr/bin/g++",
         "CMAKE_MAKE_PROGRAM": "/usr/bin/ninja",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "USD_VULKAN_ENGINE_BUILD_TESTS": "ON",
-        "USD_VULKAN_ENGINE_VALIDATION": "ON"
+        "USD_VULKAN_ENGINE_BUILD_TESTS": "ON"
       }
     },
     {
@@ -31,7 +30,8 @@
       "inherits": "gcc15-base",
       "binaryDir": "${sourceDir}/build/gcc15-release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "USD_VULKAN_ENGINE_VALIDATION": "OFF"
       }
     },
     {
@@ -41,7 +41,8 @@
       "inherits": "gcc15-base",
       "binaryDir": "${sourceDir}/build/gcc15-debug",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "USD_VULKAN_ENGINE_VALIDATION": "ON"
       }
     },
     {
@@ -62,7 +63,7 @@
         "CMAKE_CXX_STANDARD": "23",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "USD_VULKAN_ENGINE_BUILD_TESTS": "ON",
-        "USD_VULKAN_ENGINE_VALIDATION": "ON",
+        "USD_VULKAN_ENGINE_VALIDATION": "OFF",
         "USD_VK_ENABLE_WAYLAND": "OFF"
       }
     },
@@ -73,7 +74,23 @@
       "inherits": "linux-gcc-release",
       "binaryDir": "${sourceDir}/build/linux-gcc-debug",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "USD_VULKAN_ENGINE_VALIDATION": "ON"
+      }
+    },
+    {
+      "name": "linux-gcc-asan",
+      "displayName": "Linux GCC Debug + ASan/UBSan (Ninja, C++23)",
+      "description": "Generic Linux Debug build with AddressSanitizer, UndefinedBehaviorSanitizer, and Vulkan validation",
+      "inherits": "linux-gcc-debug",
+      "binaryDir": "${sourceDir}/build/linux-gcc-asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "USD_VULKAN_ENGINE_VALIDATION": "ON",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined"
       }
     },
     {
@@ -98,8 +115,7 @@
         "CMAKE_CXX_COMPILER": "cl",
         "CMAKE_CXX_STANDARD": "23",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "USD_VULKAN_ENGINE_BUILD_TESTS": "ON",
-        "USD_VULKAN_ENGINE_VALIDATION": "ON"
+        "USD_VULKAN_ENGINE_BUILD_TESTS": "ON"
       }
     },
     {
@@ -109,7 +125,8 @@
       "inherits": "msvc-base",
       "binaryDir": "${sourceDir}/build/msvc-release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "USD_VULKAN_ENGINE_VALIDATION": "OFF"
       }
     },
     {
@@ -119,7 +136,8 @@
       "inherits": "msvc-base",
       "binaryDir": "${sourceDir}/build/msvc-debug",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "USD_VULKAN_ENGINE_VALIDATION": "ON"
       }
     },
     {
@@ -140,7 +158,7 @@
         "CMAKE_CXX_STANDARD": "23",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "USD_VULKAN_ENGINE_BUILD_TESTS": "ON",
-        "USD_VULKAN_ENGINE_VALIDATION": "ON"
+        "USD_VULKAN_ENGINE_VALIDATION": "OFF"
       }
     },
     {
@@ -150,7 +168,8 @@
       "inherits": "macos-release",
       "binaryDir": "${sourceDir}/build/macos-debug",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "USD_VULKAN_ENGINE_VALIDATION": "ON"
       }
     }
   ],
@@ -185,6 +204,15 @@
     {
       "name": "linux-gcc-debug",
       "configurePreset": "linux-gcc-debug",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "linux-gcc-asan",
+      "configurePreset": "linux-gcc-asan",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
@@ -268,6 +296,18 @@
     {
       "name": "linux-gcc-debug",
       "configurePreset": "linux-gcc-debug",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-gcc-asan",
+      "configurePreset": "linux-gcc-asan",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",

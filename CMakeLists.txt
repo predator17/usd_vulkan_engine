@@ -92,16 +92,35 @@ else()
     endif()
 endif()
 
-list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+include(CompilerWarnings)
+
+# Mark third-party target include directories as SYSTEM so external headers
+# never leak compiler warnings into engine translation units.
+function(_usd_vk_mark_system_target _target)
+    if(TARGET "${_target}")
+        get_target_property(_aliased "${_target}" ALIASED_TARGET)
+        if(_aliased)
+            set(_target "${_aliased}")
+        endif()
+        set_target_properties("${_target}" PROPERTIES SYSTEM TRUE)
+        get_target_property(_inc_dirs "${_target}" INTERFACE_INCLUDE_DIRECTORIES)
+        if(_inc_dirs)
+            set_target_properties("${_target}" PROPERTIES
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_inc_dirs}"
+            )
+        endif()
+    endif()
+endfunction()
 
 #==============================================================================
 # CPM.cmake Configuration (v0.43.2)
 #==============================================================================
-set(CPM_SOURCE_CACHE "${CMAKE_SOURCE_DIR}/.cpm-cache" CACHE PATH "CPM cache directory")
+set(CPM_SOURCE_CACHE "${PROJECT_SOURCE_DIR}/.cpm-cache" CACHE PATH "CPM cache directory")
 set(CPM_USE_NAMED_CACHE_DIRECTORIES TRUE)
 
-if(EXISTS "${CMAKE_SOURCE_DIR}/cmake/CPM.cmake")
-    include(${CMAKE_SOURCE_DIR}/cmake/CPM.cmake)
+if(EXISTS "${PROJECT_SOURCE_DIR}/cmake/CPM.cmake")
+    include(${PROJECT_SOURCE_DIR}/cmake/CPM.cmake)
     message(STATUS "CPM.cmake loaded from cmake/CPM.cmake")
 else()
     message(FATAL_ERROR "cmake/CPM.cmake not found. Run: ./scripts/download_dependencies.sh")
@@ -118,12 +137,16 @@ if(USD_VULKAN_ENGINE_BUILD_TESTS OR USD_VK_PREFETCH_DEPS_ONLY)
         GITHUB_REPOSITORY catchorg/Catch2
         VERSION 3.16.1
         GIT_TAG v3.16.1
+        GIT_SHALLOW TRUE
+        SYSTEM YES
         OPTIONS
             "BUILD_TESTING OFF"
             "CATCH_INSTALL_DOCS OFF"
             "CATCH_INSTALL_EXTRAS OFF"
     )
     if(Catch2_ADDED)
+        _usd_vk_mark_system_target(Catch2::Catch2)
+        _usd_vk_mark_system_target(Catch2::Catch2WithMain)
         message(STATUS "Catch2 v3.16.1 via CPM")
     endif()
 endif()
@@ -134,11 +157,15 @@ CPMAddPackage(
     GITHUB_REPOSITORY g-truc/glm
     VERSION 1.0.3
     GIT_TAG 1.0.3
+    GIT_SHALLOW TRUE
+    SYSTEM YES
     OPTIONS
         "GLM_BUILD_TESTS OFF"
         "GLM_BUILD_INSTALL OFF"
 )
 if(glm_ADDED)
+    _usd_vk_mark_system_target(glm::glm)
+    _usd_vk_mark_system_target(glm)
     message(STATUS "GLM 1.0.3 via CPM")
 endif()
 
@@ -148,6 +175,8 @@ CPMAddPackage(
     GITHUB_REPOSITORY gabime/spdlog
     VERSION 1.17.0
     GIT_TAG v1.17.0
+    GIT_SHALLOW TRUE
+    SYSTEM YES
     OPTIONS
         "SPDLOG_BUILD_SHARED OFF"
         "SPDLOG_BUILD_TESTS OFF"
@@ -155,6 +184,8 @@ CPMAddPackage(
         "SPDLOG_FMT_EXTERNAL OFF"
 )
 if(spdlog_ADDED)
+    _usd_vk_mark_system_target(spdlog::spdlog)
+    _usd_vk_mark_system_target(spdlog)
     message(STATUS "spdlog v1.17.0 via CPM")
 endif()
 
@@ -167,6 +198,8 @@ CPMAddPackage(
     GITHUB_REPOSITORY KhronosGroup/Vulkan-Headers
     VERSION 1.4.370
     GIT_TAG v1.4.370
+    GIT_SHALLOW TRUE
+    SYSTEM YES
     OPTIONS
         "VULKAN_HEADERS_ENABLE_TESTS OFF"
         "VULKAN_HEADERS_ENABLE_INSTALL OFF"
@@ -177,6 +210,7 @@ CPMAddPackage(
     GITHUB_REPOSITORY KhronosGroup/Vulkan-Hpp
     VERSION 1.4.370
     GIT_TAG v1.4.370
+    GIT_SHALLOW TRUE
     GIT_SUBMODULES ""
     DOWNLOAD_ONLY YES
 )
@@ -187,6 +221,8 @@ if(Vulkan-Headers_ADDED AND Vulkan-Hpp_ADDED)
         "${Vulkan-Headers_SOURCE_DIR}/include"
         "${Vulkan-Hpp_SOURCE_DIR}"
     )
+    _usd_vk_mark_system_target(Vulkan_Headers)
+    _usd_vk_mark_system_target(Vulkan::Headers)
     add_library(Vulkan::Vulkan ALIAS Vulkan_Headers)
     if(NOT TARGET Vulkan::Headers)
         add_library(Vulkan::Headers ALIAS Vulkan_Headers)
@@ -203,8 +239,11 @@ set(USD_VERSION "26.11.1" CACHE STRING "OpenUSD version")
 set(_USD_STACK_AVAILABLE FALSE)
 if(DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "" AND EXISTS "$ENV{USD_ROOT}/pxrConfig.cmake")
     set(_USD_STACK_AVAILABLE TRUE)
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}/pxrConfig.cmake")
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/third_party/openusd/install/${USD_VERSION}/pxrConfig.cmake")
     set(_USD_STACK_AVAILABLE TRUE)
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}/pxrConfig.cmake")
+    set(_USD_STACK_AVAILABLE TRUE)
+    message(STATUS "Detected legacy OpenUSD/ layout (DEPRECATED: run ./scripts/setup_usd.sh to migrate to third_party/openusd/)")
 endif()
 
 set(_USD_VK_BUILD_FULL FALSE)
@@ -247,9 +286,12 @@ CPMAddPackage(
     GITHUB_REPOSITORY KhronosGroup/Vulkan-Loader
     VERSION 1.4.370
     GIT_TAG v1.4.370
+    GIT_SHALLOW TRUE
+    SYSTEM YES
     OPTIONS ${_VULKAN_LOADER_OPTIONS}
 )
 if(Vulkan-Loader_ADDED)
+    _usd_vk_mark_system_target(vulkan)
     if(TARGET vulkan AND NOT TARGET Vulkan::Loader)
         add_library(Vulkan::Loader ALIAS vulkan)
     endif()
@@ -262,6 +304,7 @@ CPMAddPackage(
     GITHUB_REPOSITORY GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
     VERSION 3.5.0
     GIT_TAG v3.5.0
+    GIT_SHALLOW TRUE
     DOWNLOAD_ONLY YES
 )
 if(VulkanMemoryAllocator_ADDED)
@@ -269,6 +312,7 @@ if(VulkanMemoryAllocator_ADDED)
     target_include_directories(VulkanMemoryAllocator SYSTEM INTERFACE
         "${VulkanMemoryAllocator_SOURCE_DIR}/include"
     )
+    _usd_vk_mark_system_target(VulkanMemoryAllocator)
     target_link_libraries(VulkanMemoryAllocator INTERFACE Vulkan::Vulkan)
     add_library(GPUOpen::VulkanMemoryAllocator ALIAS VulkanMemoryAllocator)
     message(STATUS "VulkanMemoryAllocator v3.5.0 via CPM")
@@ -310,9 +354,12 @@ CPMAddPackage(
     GITHUB_REPOSITORY glfw/glfw
     VERSION 3.5.1
     GIT_TAG 3.5.1
+    GIT_SHALLOW TRUE
+    SYSTEM YES
     OPTIONS ${_GLFW_OPTIONS}
 )
 if(glfw_ADDED)
+    _usd_vk_mark_system_target(glfw)
     message(STATUS "GLFW 3.5.1 via CPM")
 endif()
 
@@ -321,6 +368,7 @@ CPMAddPackage(
     GITHUB_REPOSITORY ocornut/imgui
     VERSION 1.93.1
     GIT_TAG v1.93.1
+    GIT_SHALLOW TRUE
     DOWNLOAD_ONLY YES
 )
 if(imgui_ADDED)
@@ -338,8 +386,14 @@ if(imgui_ADDED)
             "${imgui_SOURCE_DIR}"
             "${imgui_SOURCE_DIR}/backends"
         )
+        _usd_vk_mark_system_target(imgui)
         target_link_libraries(imgui PUBLIC glfw Vulkan::Vulkan Vulkan::Loader)
         target_compile_definitions(imgui PUBLIC GLFW_INCLUDE_NONE)
+        if(USD_VULKAN_ENGINE_BUILD_TESTS)
+            target_sources(imgui PRIVATE "${PROJECT_SOURCE_DIR}/src/ui/imgui_test_hooks.cpp")
+            target_include_directories(imgui PRIVATE "${PROJECT_SOURCE_DIR}/src")
+            target_compile_definitions(imgui PUBLIC IMGUI_ENABLE_TEST_ENGINE)
+        endif()
         message(STATUS "Dear ImGui v1.93.1 via CPM")
     endif()
     set(IMGUI_ROOT_DIR "${imgui_SOURCE_DIR}" CACHE PATH "ImGui root directory" FORCE)
@@ -350,9 +404,12 @@ CPMAddPackage(
     GITHUB_REPOSITORY aiekick/ImGuiFileDialog
     VERSION 0.6.8
     GIT_TAG v0.6.8
+    GIT_SHALLOW TRUE
+    SYSTEM YES
 )
 if(ImGuiFileDialog_ADDED AND TARGET ImGuiFileDialog)
     target_include_directories(ImGuiFileDialog SYSTEM PUBLIC "${ImGuiFileDialog_SOURCE_DIR}")
+    _usd_vk_mark_system_target(ImGuiFileDialog)
     if(imgui_ADDED)
         target_include_directories(ImGuiFileDialog PRIVATE "${imgui_SOURCE_DIR}")
         target_link_libraries(ImGuiFileDialog PUBLIC imgui)
@@ -374,6 +431,7 @@ CPMAddPackage(
 if(stb_ADDED)
     add_library(stb INTERFACE)
     target_include_directories(stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+    _usd_vk_mark_system_target(stb)
     add_library(stb::stb ALIAS stb)
     message(STATUS "stb (commit 21866938dc82 / stb_image v2.34) via CPM")
 endif()
@@ -384,6 +442,7 @@ CPMAddPackage(
     GITHUB_REPOSITORY syoyo/tinyexr
     VERSION 1.0.13
     GIT_TAG v1.0.13
+    GIT_SHALLOW TRUE
     GIT_SUBMODULES ""
     DOWNLOAD_ONLY YES
 )
@@ -404,6 +463,7 @@ if(tinyexr_ADDED)
         "${tinyexr_SOURCE_DIR}"
         "${tinyexr_SOURCE_DIR}/deps/miniz"
     )
+    _usd_vk_mark_system_target(tinyexr)
     add_library(tinyexr::tinyexr ALIAS tinyexr)
     message(STATUS "tinyexr v1.0.13 (miniz.c) via CPM")
 endif()
@@ -503,6 +563,7 @@ if(USD_VK_BUILD_SHADERC_FROM_SOURCE OR NOT _SHADERC_FOUND_LOCAL)
         NAME SPIRV-Headers
         GITHUB_REPOSITORY KhronosGroup/SPIRV-Headers
         GIT_TAG vulkan-sdk-1.4.370.0
+        GIT_SHALLOW TRUE
         DOWNLOAD_ONLY YES
     )
     CPMAddPackage(
@@ -516,6 +577,7 @@ if(USD_VK_BUILD_SHADERC_FROM_SOURCE OR NOT _SHADERC_FOUND_LOCAL)
         GITHUB_REPOSITORY KhronosGroup/glslang
         VERSION 16.7.0
         GIT_TAG 16.7.0
+        GIT_SHALLOW TRUE
         DOWNLOAD_ONLY YES
     )
     CPMAddPackage(
@@ -523,6 +585,8 @@ if(USD_VK_BUILD_SHADERC_FROM_SOURCE OR NOT _SHADERC_FOUND_LOCAL)
         GITHUB_REPOSITORY google/shaderc
         VERSION 2026.5
         GIT_TAG v2026.5
+        GIT_SHALLOW TRUE
+        SYSTEM YES
         OPTIONS
             "SHADERC_SKIP_TESTS ON"
             "SHADERC_SKIP_EXAMPLES ON"
@@ -554,7 +618,7 @@ find_package(Threads REQUIRED)
 # OpenUSD + MaterialX + oneTBB (Local Native Stack)
 #==============================================================================
 if(USD_VK_REQUIRE_USD OR _USD_STACK_AVAILABLE)
-    include(${CMAKE_SOURCE_DIR}/cmake/UsdConfig.cmake)
+    include(${PROJECT_SOURCE_DIR}/cmake/UsdConfig.cmake)
 
     #==========================================================================
     # Ordered Build RPATH (CPM Loader -> Local OpenUSD/oneTBB/MaterialX -> SDK)
@@ -624,7 +688,7 @@ else()
 
     if(USD_VULKAN_ENGINE_BUILD_TESTS)
         enable_testing()
-        file(GLOB _CORE_ONLY_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/core/*.cpp")
+        file(GLOB _CORE_ONLY_TEST_SOURCES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/core/*.cpp")
         if(_CORE_ONLY_TEST_SOURCES)
             add_executable(usd_vk_core_tests ${_CORE_ONLY_TEST_SOURCES})
             target_link_libraries(usd_vk_core_tests
@@ -632,6 +696,7 @@ else()
                     usd_vk_core
                     usd_vk_camera
                     usd_vk_animation
+                    usd_vk_compiler_options
                     Catch2::Catch2WithMain
                     Vulkan::Vulkan
                     glm::glm
@@ -640,20 +705,15 @@ else()
             )
             target_include_directories(usd_vk_core_tests
                 PRIVATE
-                    "${CMAKE_SOURCE_DIR}/src"
-                    "${CMAKE_SOURCE_DIR}/tests"
+                    "${PROJECT_SOURCE_DIR}/src"
+                    "${PROJECT_SOURCE_DIR}/tests"
             )
             target_compile_definitions(usd_vk_core_tests PRIVATE
-                TEST_SHADER_DIR="${CMAKE_BINARY_DIR}/shaders"
-                TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/data"
+                TEST_SHADER_DIR="${PROJECT_BINARY_DIR}/shaders"
+                TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/data"
             )
-            if(MSVC)
-                target_compile_options(usd_vk_core_tests PRIVATE /W4)
-            else()
-                target_compile_options(usd_vk_core_tests PRIVATE -Wall -Wextra)
-            endif()
             add_test(NAME usd_vk_core_tests COMMAND usd_vk_core_tests
-                WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+                WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
             set_target_properties(usd_vk_core_tests PROPERTIES FOLDER "Tests")
             message(STATUS "Registered core-only test suite: usd_vk_core_tests")
         endif()

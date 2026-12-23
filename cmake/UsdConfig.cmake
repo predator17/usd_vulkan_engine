@@ -3,7 +3,7 @@
 #==============================================================================
 #
 # Expected local layout produced by ./scripts/setup_usd.sh:
-#   OpenUSD/
+#   third_party/openusd/
 #   ├── deps/
 #   │   ├── onetbb/2023.2.0/
 #   │   └── materialx/1.39.6/
@@ -31,26 +31,33 @@ set(MATERIALX_VERSION "1.39.6" CACHE STRING "MaterialX version")
 if(DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "")
     set(USD_ROOT "$ENV{USD_ROOT}")
     message(STATUS "USD_ROOT from environment: ${USD_ROOT}")
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}/pxrConfig.cmake")
-    set(USD_ROOT "${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}")
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/third_party/openusd/install/${USD_VERSION}/pxrConfig.cmake")
+    set(USD_ROOT "${PROJECT_SOURCE_DIR}/third_party/openusd/install/${USD_VERSION}")
     message(STATUS "USD_ROOT from project: ${USD_ROOT}")
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}/pxrConfig.cmake")
+    set(USD_ROOT "${PROJECT_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}")
+    message(STATUS "USD_ROOT from legacy OpenUSD/ layout (DEPRECATED: re-run ./scripts/setup_usd.sh to migrate to third_party/openusd/): ${USD_ROOT}")
 else()
     message(FATAL_ERROR
-        "OpenUSD ${USD_VERSION} not found at ${CMAKE_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}.\n"
+        "OpenUSD ${USD_VERSION} not found at ${PROJECT_SOURCE_DIR}/third_party/openusd/install/${USD_VERSION}.\n"
         "Run ./scripts/setup_usd.sh to build oneTBB, MaterialX, and OpenUSD ${USD_VERSION}, "
         "or set USD_ROOT in the environment.")
 endif()
 
 if(DEFINED ENV{ONETBB_ROOT} AND NOT "$ENV{ONETBB_ROOT}" STREQUAL "")
     set(ONETBB_ROOT "$ENV{ONETBB_ROOT}")
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
-    set(ONETBB_ROOT "${CMAKE_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/third_party/openusd/deps/onetbb/${ONETBB_VERSION}")
+    set(ONETBB_ROOT "${PROJECT_SOURCE_DIR}/third_party/openusd/deps/onetbb/${ONETBB_VERSION}")
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
+    set(ONETBB_ROOT "${PROJECT_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
 endif()
 
 if(DEFINED ENV{MATERIALX_ROOT} AND NOT "$ENV{MATERIALX_ROOT}" STREQUAL "")
     set(MATERIALX_ROOT "$ENV{MATERIALX_ROOT}")
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
-    set(MATERIALX_ROOT "${CMAKE_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/third_party/openusd/deps/materialx/${MATERIALX_VERSION}")
+    set(MATERIALX_ROOT "${PROJECT_SOURCE_DIR}/third_party/openusd/deps/materialx/${MATERIALX_VERSION}")
+elseif(EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
+    set(MATERIALX_ROOT "${PROJECT_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
 endif()
 
 #==============================================================================

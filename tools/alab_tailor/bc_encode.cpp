@@ -10,7 +10,7 @@
 //                                0x0B (12+8), 0x0F (16+4) in FP16 log space
 //
 // Zero external dependencies (pure C++20 STL). Compiled as a shared library
-// loaded via ctypes from scripts/tailor_alab.py.
+// loaded via ctypes from tools/alab_tailor/tailor_alab.py.
 // ============================================================================
 
 #include <algorithm>

@@ -29,6 +29,8 @@ _deps/
 # CPM.cmake & Native OpenUSD Stack
 #==============================================================================
 .cpm-cache/
+third_party/openusd/
+# Legacy pre-migration path safeguard
 OpenUSD/
 
 #==============================================================================
@@ -43,7 +45,6 @@ data/external/alab/
 *.tar.gz
 *.tgz
 *.tar.xz
-!data/external/.gitkeep
 !data/external/README.md
 !data/external/manifest.sha256
 
@@ -65,6 +66,8 @@ data/external/alab/
 *.exp
 *.idb
 # Compiled helper shared libraries (bc_encode.cpp compiles to /tmp/usd_vk_bc_encode_<hash>.so)
+tools/alab_tailor/bc_encode
+tools/alab_tailor/bc_encode.so
 scripts/bc_encode
 scripts/bc_encode.so
 __pycache__/

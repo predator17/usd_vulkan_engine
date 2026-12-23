@@ -84,7 +84,7 @@ from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade, Vt  # noqa: E402
 # ============================================================================
 
 def compile_and_load_bc_encoder() -> ctypes.CDLL:
-    """Compile scripts/bc_encode.cpp once into /tmp cache and load via ctypes."""
+    """Compile tools/alab_tailor/bc_encode.cpp once into /tmp cache and load via ctypes."""
     script_dir = Path(__file__).resolve().parent
     cpp_path = script_dir / "bc_encode.cpp"
     if not cpp_path.is_file():

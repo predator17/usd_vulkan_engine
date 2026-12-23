@@ -1,0 +1,59 @@
+---
+# Curated clang-tidy configuration for usd_vulkan_engine (C++23 / Vulkan / OpenUSD)
+#
+# Usage:
+#   clang-tidy -p build/gcc15-release src/core/*.cpp
+#
+# Note on libstdc++15 + Clang 22 with OpenUSD headers:
+#   TUs including <pxr/usd/usd/stage.h> require a Clang/libstdc++<=14 toolchain
+#   when parsed by Clang 22 due to sizeof() on forward-declared pxr::UsdPrimDefinition
+#   inside GCC 15's <bits/unique_ptr.h>.
+
+Checks: >-
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  modernize-*,
+  performance-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-narrowing-conversions,
+  -bugprone-suspicious-stringview-data-usage,
+  -clang-analyzer-optin.cplusplus.VirtualCall,
+  -modernize-avoid-c-arrays,
+  -modernize-use-nodiscard,
+  -modernize-use-trailing-return-type,
+  -performance-avoid-endl
+
+# Documented suppressions:
+#   - bugprone-easily-swappable-parameters:
+#       High false-positive rate across 3D math, extents (width/height), and Vulkan APIs.
+#   - bugprone-implicit-widening-of-multiplication-result:
+#       Common in intentional uint32_t texture/mip stride computations.
+#   - bugprone-narrowing-conversions:
+#       Staged incrementally alongside -Wconversion cleanup.
+#   - bugprone-suspicious-stringview-data-usage:
+#       False positive on std::from_chars(sv.data(), sv.data() + sv.size(), ...).
+#   - modernize-avoid-c-arrays:
+#       Vulkan C structs and fixed descriptor/vertex binding arrays use C arrays idiomatically.
+#   - modernize-use-nodiscard:
+#       Adopted selectively on public APIs rather than mechanically on every helper.
+#   - modernize-use-trailing-return-type:
+#       Codebase consistently uses standard leading return types.
+
+WarningsAsErrors: ''
+HeaderFilterRegex: '^src/.*'
+FormatStyle: file
+
+CheckOptions:
+  - key: bugprone-assert-side-effect.CheckFunctionCalls
+    value: 'false'
+  - key: modernize-loop-convert.MinConfidence
+    value: 'reasonable'
+  - key: modernize-use-override.AllowOverrideAndFinal
+    value: 'true'
+  - key: performance-for-range-copy.WarnOnAllAutoCopies
+    value: 'false'
+  - key: performance-move-const-arg.CheckTriviallyCopyableMove
+    value: 'false'
+...

@@ -6,9 +6,9 @@
 # Builds and installs the versioned native C++17 dependency stack using
 # GCC 15.2.1, /usr/bin/cmake (>= 3.27), and Ninja:
 #
-#   1. oneTBB   v2023.2.0 -> OpenUSD/deps/onetbb/2023.2.0
-#   2. MaterialX v1.39.6  -> OpenUSD/deps/materialx/1.39.6
-#   3. OpenUSD  v26.11.1  -> OpenUSD/install/26.11.1 (with usdMtlx enabled)
+#   1. oneTBB   v2023.2.0 -> third_party/openusd/deps/onetbb/2023.2.0
+#   2. MaterialX v1.39.6  -> third_party/openusd/deps/materialx/1.39.6
+#   3. OpenUSD  v26.11.1  -> third_party/openusd/install/26.11.1 (with usdMtlx enabled)
 #
 # Usage:
 #   ./scripts/setup_usd.sh [OPTIONS] [USD_VERSION]
@@ -38,7 +38,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-OPENUSD_DIR="$PROJECT_ROOT/OpenUSD"
+OPENUSD_DIR="$PROJECT_ROOT/third_party/openusd"
 
 ONETBB_VERSION="${ONETBB_VERSION:-v2023.2.0}"
 MATERIALX_VERSION="${MATERIALX_VERSION:-v1.39.6}"
@@ -347,6 +347,11 @@ build_onetbb() {
         "$ONETBB_SRC_DIR" \
         "oneTBB ${ONETBB_VERSION}"
 
+    local rpath_origin='$ORIGIN'
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        rpath_origin='@loader_path'
+    fi
+
     rm -rf "$ONETBB_BUILD_DIR"
     "$CMAKE_BIN" -G Ninja \
         -S "$ONETBB_SRC_DIR" \
@@ -359,6 +364,8 @@ build_onetbb() {
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$ONETBB_INSTALL_DIR" \
         -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_INSTALL_RPATH="$rpath_origin" \
+        -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \
         -DTBB_TEST=OFF \
         -DTBB_STRICT=OFF \
         -DTBB_ENABLE_IPO=OFF \
@@ -400,6 +407,27 @@ build_materialx() {
         "$MTLX_SRC_DIR" \
         "MaterialX ${MATERIALX_VERSION}"
 
+    # Ensure MaterialX shared libraries emit strictly $ORIGIN/@loader_path RUNPATHs
+    # without appending an absolute ${CMAKE_INSTALL_PREFIX}/lib tail.
+    local mtlx_cmake="$MTLX_SRC_DIR/CMakeLists.txt"
+    if [[ -f "$mtlx_cmake" ]] && grep -q 'set(MATERIALX_SAME_DIR_RPATH "${RPATH_RELATIVE_SYMBOL};${CMAKE_INSTALL_PREFIX}/${MATERIALX_INSTALL_LIB_PATH}")' "$mtlx_cmake"; then
+        log_info "Patching MaterialX CMakeLists.txt for relocatable \$ORIGIN RPATH"
+        python3 - "$mtlx_cmake" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+old = 'set(MATERIALX_SAME_DIR_RPATH "${RPATH_RELATIVE_SYMBOL};${CMAKE_INSTALL_PREFIX}/${MATERIALX_INSTALL_LIB_PATH}")'
+new = 'set(MATERIALX_SAME_DIR_RPATH "${RPATH_RELATIVE_SYMBOL}")'
+assert old in txt, f"Unexpected MaterialX RPATH definition in {p}"
+open(p, "w", encoding="utf-8").write(txt.replace(old, new, 1))
+PY
+    fi
+
+    local rpath_origin='$ORIGIN'
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        rpath_origin='@loader_path'
+    fi
+
     rm -rf "$MTLX_BUILD_DIR"
     "$CMAKE_BIN" -G Ninja \
         -S "$MTLX_SRC_DIR" \
@@ -412,6 +440,8 @@ build_materialx() {
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$MTLX_INSTALL_DIR" \
         -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_INSTALL_RPATH="$rpath_origin" \
+        -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \
         -DMATERIALX_BUILD_SHARED_LIBS=ON \
         -DMATERIALX_BUILD_GEN_GLSL=ON \
         -DMATERIALX_BUILD_GEN_MSL=OFF \
@@ -485,6 +515,99 @@ open(p, "w", encoding="utf-8").write(txt.replace(old, new, 1))
 PY
     fi
 
+    # Make OpenUSD's _pxr_install_rpath honor CMAKE_INSTALL_RPATH and
+    # CMAKE_INSTALL_RPATH_USE_LINK_PATH so all installed ELFs (bin/*, lib/*,
+    # plugin/usd/*) carry pure $ORIGIN-relative RUNPATHs with zero absolute paths.
+    local pxr_private_cmake="$USD_SRC_DIR/cmake/macros/Private.cmake"
+    if [[ -f "$pxr_private_cmake" ]] && grep -q 'INSTALL_RPATH_USE_LINK_PATH TRUE' "$pxr_private_cmake"; then
+        log_info "Patching OpenUSD cmake/macros/Private.cmake for relocatable \$ORIGIN RPATHs"
+        python3 - "$pxr_private_cmake" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, "r", encoding="utf-8").read()
+old = """    # Get and remove the origin.
+    list(GET ${rpathRef} 0 origin)
+    set(rpath ${${rpathRef}})
+    list(REMOVE_AT rpath 0)
+
+    # Canonicalize and uniquify paths.
+    set(final "")
+    foreach(path ${rpath})
+        # Replace $ORIGIN with @loader_path
+        if(APPLE)
+            if("${path}/" MATCHES "^[$]ORIGIN/")
+                # Replace with origin path.
+                string(REPLACE "$ORIGIN/" "@loader_path/" path "${path}/")
+            endif()
+        endif()
+
+        # Strip trailing slashes.
+        string(REGEX REPLACE "/+$" "" path "${path}")
+
+        # Ignore paths we already have.
+        if (NOT ";${final};" MATCHES ";${path};")
+            list(APPEND final "${path}")
+        endif()
+    endforeach()
+
+    set_target_properties(${NAME}
+        PROPERTIES
+            INSTALL_RPATH_USE_LINK_PATH TRUE
+            INSTALL_RPATH "${final}"
+    )"""
+new = """    # Get and remove the origin.
+    list(GET ${rpathRef} 0 origin)
+    set(rpath ${${rpathRef}})
+    list(REMOVE_AT rpath 0)
+
+    # Append any user-specified CMAKE_INSTALL_RPATH entries (e.g. $ORIGIN relative deps).
+    if (CMAKE_INSTALL_RPATH)
+        foreach(_extra_rpath ${CMAKE_INSTALL_RPATH})
+            list(APPEND rpath "${_extra_rpath}")
+        endforeach()
+    endif()
+
+    # Canonicalize and uniquify paths.
+    set(final "")
+    foreach(path ${rpath})
+        # Replace $ORIGIN with @loader_path
+        if(APPLE)
+            if("${path}/" MATCHES "^[$]ORIGIN/")
+                # Replace with origin path.
+                string(REPLACE "$ORIGIN/" "@loader_path/" path "${path}/")
+            endif()
+        endif()
+
+        # Strip trailing slashes.
+        string(REGEX REPLACE "/+$" "" path "${path}")
+
+        # Ignore paths we already have (exact string match, safe with $ORIGIN and ..).
+        list(FIND final "${path}" _rpath_existing_idx)
+        if (_rpath_existing_idx EQUAL -1)
+            list(APPEND final "${path}")
+        endif()
+    endforeach()
+
+    set(_pxr_use_link_path TRUE)
+    if (DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
+        set(_pxr_use_link_path "${CMAKE_INSTALL_RPATH_USE_LINK_PATH}")
+    endif()
+
+    set_target_properties(${NAME}
+        PROPERTIES
+            INSTALL_RPATH_USE_LINK_PATH "${_pxr_use_link_path}"
+            INSTALL_RPATH "${final}"
+    )"""
+assert old in txt, f"Unexpected _pxr_install_rpath block in {p}"
+open(p, "w", encoding="utf-8").write(txt.replace(old, new, 1))
+PY
+    fi
+
+    # Relative $ORIGIN RPATH covering install/<ver>/{bin,lib} (3 levels up to third_party/openusd)
+    # and install/<ver>/{plugin/usd,tests/lib} (4 levels up to third_party/openusd).
+    local usd_install_rpath
+    usd_install_rpath="\$ORIGIN;\$ORIGIN/../lib;\$ORIGIN/../../../deps/onetbb/${ONETBB_VER_DIR}/lib;\$ORIGIN/../../../deps/materialx/${MATERIALX_VER_DIR}/lib;\$ORIGIN/../../../../deps/onetbb/${ONETBB_VER_DIR}/lib;\$ORIGIN/../../../../deps/materialx/${MATERIALX_VER_DIR}/lib"
+
     rm -rf "$USD_BUILD_DIR"
     "$CMAKE_BIN" -G Ninja \
         -S "$USD_SRC_DIR" \
@@ -496,7 +619,8 @@ PY
         -DCMAKE_CXX_STANDARD=17 \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$USD_INSTALL_DIR" \
-        -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
+        -DCMAKE_INSTALL_RPATH="$usd_install_rpath" \
+        -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \
         -DCMAKE_PREFIX_PATH="${ONETBB_INSTALL_DIR};${MTLX_INSTALL_DIR}" \
         -DTBB_ROOT="$ONETBB_INSTALL_DIR" \
         -DTBB_DIR="$ONETBB_INSTALL_DIR/lib/cmake/TBB" \
@@ -549,13 +673,17 @@ verify_and_link() {
         exit 1
     fi
 
-    # Update convenience symlinks atomically (-sfn replaces existing symlinks cleanly)
+    # Update convenience symlinks atomically with relative targets (100% relocatable)
     mkdir -p "$OPENUSD_DIR/install"
-    ln -sfn "$USD_INSTALL_DIR/lib"     "$OPENUSD_DIR/install/lib"
-    ln -sfn "$USD_INSTALL_DIR/include" "$OPENUSD_DIR/install/include"
-    ln -sfn "$USD_INSTALL_DIR/bin"     "$OPENUSD_DIR/install/bin"
-    ln -sfn "$OPENUSD_DIR/deps"        "$OPENUSD_DIR/install/deps"
-    log_success "Updated symlinks in $OPENUSD_DIR/install/{lib,include,bin,deps}"
+    ln -sfn "${USD_VER_DIR}/lib"     "$OPENUSD_DIR/install/lib"
+    ln -sfn "${USD_VER_DIR}/include" "$OPENUSD_DIR/install/include"
+    ln -sfn "${USD_VER_DIR}/bin"     "$OPENUSD_DIR/install/bin"
+    ln -sfn "../deps"                "$OPENUSD_DIR/install/deps"
+    log_success "Updated relative symlinks in $OPENUSD_DIR/install/{lib,include,bin,deps}"
+
+    # Remove temporary build directories so third_party/openusd retains zero stale build artifacts
+    rm -rf "$DEPS_BUILD_DIR" "$OPENUSD_DIR/build"
+    log_info "Cleaned temporary build directories ($DEPS_BUILD_DIR, $OPENUSD_DIR/build)"
 }
 
 #==============================================================================

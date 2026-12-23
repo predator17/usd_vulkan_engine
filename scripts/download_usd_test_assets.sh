@@ -99,9 +99,9 @@ EOF
 }
 
 #------------------------------------------------------------------------------
-# Proxy handling (fixes [ -z "$HTTP_PROXY" ] bug in legacy scripts)
-# Honors explicit HTTP_PROXY="" / --no-proxy and inherited env vars; only
-# probes localhost proxy when HTTP_PROXY and HTTPS_PROXY are completely UNSET.
+# Proxy handling (aligned with setup_usd.sh & download_dependencies.sh)
+# Honors --no-proxy and explicit HTTP_PROXY="" / inherited env vars; when unset,
+# verifies direct connectivity first before probing localhost proxy fallback.
 #------------------------------------------------------------------------------
 configure_proxy() {
     if [ "$NO_PROXY_FLAG" -eq 1 ]; then
@@ -110,8 +110,9 @@ configure_proxy() {
         return 0
     fi
 
-    if [ -n "${HTTP_PROXY+x}" ] || [ -n "${HTTPS_PROXY+x}" ]; then
-        if [ -z "${HTTP_PROXY:-}" ] && [ -z "${HTTPS_PROXY:-}" ]; then
+    if [ -n "${HTTP_PROXY+x}" ] || [ -n "${HTTPS_PROXY+x}" ] || [ -n "${http_proxy+x}" ] || [ -n "${https_proxy+x}" ]; then
+        local inherited="${HTTPS_PROXY:-${HTTP_PROXY:-${https_proxy:-${http_proxy:-}}}}"
+        if [ -z "$inherited" ]; then
             unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy || true
             log_info "Proxy explicitly cleared via empty HTTP_PROXY/HTTPS_PROXY: using direct connection."
         else
@@ -120,18 +121,25 @@ configure_proxy() {
         return 0
     fi
 
-    # Both HTTP_PROXY and HTTPS_PROXY are strictly unset: probe local proxy port
+    # Neither HTTP_PROXY nor HTTPS_PROXY is set: test direct connectivity first!
+    if curl --noproxy '*' --silent --head --max-time 5 https://github.com >/dev/null 2>&1; then
+        log_info "Direct GitHub connectivity verified; using direct connection."
+        return 0
+    fi
+
+    # Direct probe failed; fall back to local proxy probing only if reachable.
     local local_port=8118
     if grep -qi "microsoft" /proc/version 2>/dev/null; then
         local_port=10808
     fi
-    if timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/${local_port}" 2>/dev/null; then
-        export HTTP_PROXY="http://127.0.0.1:${local_port}"
-        export HTTPS_PROXY="http://127.0.0.1:${local_port}"
-        export ALL_PROXY="$HTTPS_PROXY"
-        log_info "Detected listening local proxy at 127.0.0.1:${local_port}."
+    local candidate="http://127.0.0.1:${local_port}"
+    if curl --proxy "$candidate" --silent --head --max-time 5 https://github.com >/dev/null 2>&1; then
+        export HTTP_PROXY="$candidate"
+        export HTTPS_PROXY="$candidate"
+        export ALL_PROXY="$candidate"
+        log_info "Direct probe failed; auto-fallback to listening local proxy at ${candidate}."
     else
-        log_info "No proxy configured and no local proxy listening; using direct connection."
+        log_info "No proxy configured and no local proxy detected; using direct connection."
     fi
 }
 

@@ -1,0 +1,56 @@
+# Default text normalization with LF line endings
+* text=auto eol=lf
+
+# C / C++ / Shaders
+*.c    text eol=lf
+*.h    text eol=lf
+*.cpp  text eol=lf
+*.hpp  text eol=lf
+*.glsl text eol=lf
+*.vert text eol=lf
+*.frag text eol=lf
+*.comp text eol=lf
+
+# Build, Scripts, Config & Docs
+CMakeLists.txt text eol=lf
+*.cmake        text eol=lf
+*.sh           text eol=lf
+*.py           text eol=lf
+*.md           text eol=lf
+*.yml          text eol=lf
+*.yaml         text eol=lf
+*.json         text eol=lf
+*.txt          text eol=lf
+*.sha256       text eol=lf
+.clang-format  text eol=lf
+.clang-tidy    text eol=lf
+.editorconfig  text eol=lf
+.gitattributes text eol=lf
+.gitignore     text eol=lf
+
+# Text-based USD & MaterialX scenes
+*.usda text eol=lf
+*.mtlx text eol=lf
+
+# Windows scripts
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary graphics, USD, shader, and archive assets
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.webp binary
+*.hdr  binary
+*.exr  binary
+*.dds  binary
+*.ktx  binary
+*.ktx2 binary
+*.usdc binary
+*.usdz binary
+*.spv  binary
+*.pdf  binary
+*.zip  binary
+*.gz   binary
+*.tgz  binary
+*.xz   binary

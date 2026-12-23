@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/predator17/usd_vulkan_engine/security/advisories/new
+    about: Privately report a security vulnerability (please do not open a public issue).
+  - name: Build & Platform Documentation
+    url: https://github.com/predator17/usd_vulkan_engine/blob/main/docs/building.md
+    about: Check toolchain requirements, CMake presets, and OpenUSD setup troubleshooting first.
