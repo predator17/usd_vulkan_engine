@@ -34,6 +34,15 @@ Security-relevant areas of `usd_vulkan_engine` include:
 
 Vulnerabilities strictly within upstream dependencies (OpenUSD, MaterialX, oneTBB, Vulkan Loader, GLFW, Dear ImGui, stb, tinyexr, shaderc) should also be coordinated with their respective upstream maintainers; we track security advisories and update pinned versions promptly.
 
+### `[TO-DO]` Planned Security Surface (Not Yet Implemented)
+
+As the 3D Authoring Agent roadmap ([`docs/roadmap.md`](docs/roadmap.md)) lands in future phases, the following security boundaries are tracked as P0 design requirements:
+
+- **`[TO-DO]` BYOK Credential Isolation & Log Redaction ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)):** LLM and generative-asset API keys will be stored exclusively in OS native keychains (`libsecret`, macOS `Security.framework`, Windows Credential Manager) or ephemeral environment variables, held in zero-on-destroy buffers, redacted from `usd_vk::Logger` sinks, and never written to `imgui.ini`, config JSON, USD layers/`customData`, or session transcripts.
+- **`[TO-DO]` Prompt-Injection & Filesystem Sandboxing ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)):** Untrusted USD metadata (prim names, string attributes, layer comments, `.mtlx` notes) will be explicitly delimited as untrusted data before LLM ingestion, and all file-access tools will enforce canonicalized workspace-root allowlists preventing path traversal (`../`) or unconfirmed overwrites of source `.usd` assets.
+- **`[TO-DO]` Loopback-Only MCP Server & Transport Controls ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)):** Planned local `--mcp-server` HTTP/JSON-RPC endpoints will bind strictly to loopback (`127.0.0.1` / `::1`) with bearer-token authentication, and non-TLS HTTP will be restricted exclusively to loopback hosts.
+- **`[TO-DO]` Untrusted External Asset & Sparse Volume Parsing ([`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)):** Planned ingestion of untrusted `.glb`/`.gltf`, `.obj`, and sparse `.vdb`/`.nvdb` payloads (`AssetNormalizer`, `VdbSequenceCache`) will enforce strict geometry/memory/LRU caps, NaN/Inf sanitization, and in-process `libusd_usdValidation.so` schema checks.
+
 ## Response Timeline
 
 - **Acknowledgment:** Within 5 business days of submission.

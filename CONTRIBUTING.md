@@ -13,7 +13,7 @@ Thank you for helping improve `usd_vulkan_engine`! All development targets the c
   - **macOS 15 (`macos-15`, `macos-release`):** AppleClang + Ninja + C++23 + LunarG Vulkan SDK / MoltenVK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
   - **Docs, Presets, Scripts & Tier-1 Assets Lint:** Validates all 9 `CMakePresets.json` user presets (including `linux-gcc-asan`), checks 100% of relative Markdown links across root docs and `docs/**/*.md`, validates `bash -n scripts/*.sh`, runs an advisory `clang-format` check, and verifies all 10 Tier-1 `.usda` files + `procedural_showcase.mtlx` (`<= 500 KiB`).
 - **Secondary Target:** WSL2 Linux on Windows 11 (best-effort; preserve X11/WSLg and `--no-rt` fallback paths).
-- Open a GitHub Issue before starting major architectural changes (e.g., new render passes, vendor upscaler SDK integrations, or new USD schema extractors).
+- Review [`docs/roadmap.md`](docs/roadmap.md) and open GitHub Issues — Phase 0 stability & polish ([`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2)–[`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6)) and the **`[TO-DO]`** 3D Authoring Agent RFCs ([`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9)–[`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)) — or open a new GitHub Issue before starting major architectural changes (e.g., new render passes, vendor upscaler SDK integrations, new USD schema extractors, or roadmap phase milestones).
 
 See [`docs/building.md`](docs/building.md) for full cross-platform build setup.
 
@@ -54,6 +54,7 @@ When changing memory management, concurrency, or parser code, also consider runn
   - Keep `render` decoupled from `ui` (connect overlays via `Renderer::setOverlayRenderCallback` and `Renderer::setSwapchainRecreatedCallback`; never `#include "ui/..."` in `src/render/`).
   - Keep `<MaterialX*>` headers strictly inside `src/material/` (`MaterialXCompiler` pImpl).
   - Keep `VMA_IMPLEMENTATION` exclusively in `src/render/vma_impl.cpp` and `STB_IMAGE_*` / `TINYEXR_IMPLEMENTATION` exclusively in `src/material/image_io_impl.cpp`.
+  - **`[TO-DO]` Planned Authoring Modules & Secret Hygiene ([`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16), see [`docs/roadmap.md`](docs/roadmap.md)):** Future `src/command/` (`usd_vk_command`), `src/agent/` (`usd_vk_agent`), and `src/creation/` modules (not yet implemented) MUST live strictly inside `namespace usd_vk`, MUST NEVER include `<pxr/...>` or `<MaterialX*>` headers directly (routing USD mutations through `src/usd/` PIMPL APIs and `src/scene/`), and MUST keep `src/command/` decoupled from `src/ui/`. Any future BYOK LLM or generative-asset provider code MUST store API keys strictly in OS native keychains or ephemeral environment variables (never in repository files, `imgui.ini`, JSON config files, USD layers/`customData`, session transcripts, or logs) and MUST scrub active secrets via `usd_vk::Logger` redaction.
 - **Vulkan Safety & Resource Ownership:**
   - Allocate GPU buffers and images through **VMA** (`usd_vk::VulkanContext::getVmaAllocator()`).
   - Use `VulkanContext::acquireSingleTimeCommands()` (`SingleTimeCommandScope`) for transient one-shot command buffers, keep destructors and move operations `noexcept` and deterministic (RAII), maintain zero VMA leaks across dynamic viewport resizes and `0×0` minimize/restore, and ensure zero Vulkan validation errors.
@@ -69,7 +70,8 @@ When changing memory management, concurrency, or parser code, also consider runn
 
 ## 4. Documentation Expectations
 
-- Update [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md), and the corresponding guides under `docs/` (`cli.md`, `building.md`, `architecture.md`, `usd_and_materials.md`, `testing.md`, `usd_test_datasets.md`) plus [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) whenever CLI flags, presets, dependencies, test suites, or rendering features change.
+- Update [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md), and the corresponding guides under `docs/` (`roadmap.md`, `cli.md`, `building.md`, `architecture.md`, `usd_and_materials.md`, `testing.md`, `usd_test_datasets.md`) plus [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) whenever CLI flags, presets, dependencies, test suites, rendering features, or roadmap milestones change.
+- **Mandatory `[TO-DO]` Documentation Discipline:** Keep all "Implemented Today" sections 100% faithful to `main`. Every planned capability, module, CLI flag, hotkey, build option, security boundary, or test gate not yet implemented in code MUST carry an explicit **`[TO-DO]`** tag with its GitHub issue link and cross-link to [`docs/roadmap.md`](docs/roadmap.md). When a PR implements a planned RFC, remove its `[TO-DO]` markers and update [`docs/roadmap.md`](docs/roadmap.md) in the same PR.
 - Verify all relative Markdown links and images resolve cleanly with zero personal/machine-specific paths, and avoid hardcoding volatile assertion counts in documentation.
 
 ---

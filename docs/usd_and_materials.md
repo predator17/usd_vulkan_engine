@@ -64,6 +64,10 @@ This document details the OpenUSD `v26.11.1` scene ingestion pipeline, ASWF Mate
 - **Canonical spatial transform (`getStageRootTransform()`):** Reads `metersPerUnit` and `upAxis` (`"Y"` or `"Z"`), normalizing every stage into right-handed **Y-up meters** (applying a `-90°` X-axis rotation for Z-up stages).
 - **Timing & dynamic composition:** Exposes `startTimeCode`, `endTimeCode`, `timeCodesPerSecond`, `framesPerSecond`, live `loadPayloads()` / `unloadPayloads()`, and runtime `VariantSet` selection surfaced via `Scene::getVariantSets()` (`SceneVariantSetInfo`).
 
+> [!NOTE]
+> **`[TO-DO]` — Non-Destructive USD Edit Layers & In-Process Validation (not yet implemented in code; Phase 0 / Phase 2 / Phase 4 — [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16), see [`docs/roadmap.md`](roadmap.md)):**
+> Today `USDStage` opens stages read-only (aside from runtime payload toggles and `VariantSet` selection). Planned authoring extends `USDStage` behind its PIMPL boundary with a non-destructive `SdfLayer` edit-layer manager (defaulting to a session or sibling override `.usda` sublayer via `UsdEditContext`, with `Save Override Layer`, `Export Flattened`, and dirty-state tracking) and in-process compliance checking using OpenUSD `v26.11.1`'s **`libusd_usdValidation.so`** (+ domain validators), which is already built in `third_party/openusd/install/26.11.1/lib/` though not yet linked in [`src/usd/CMakeLists.txt`](../src/usd/CMakeLists.txt).
+
 ### 2.2 Meshes, `UsdGeomBasisCurves` & `UsdGeomPoints` (`usd_vk::MeshExtractor`)
 
 [`src/usd/mesh_extractor.hpp`](../src/usd/mesh_extractor.hpp) converts USD geometry prims into indexed GPU-ready triangle meshes ([`src/usd/mesh.hpp`](../src/usd/mesh.hpp)):
@@ -85,6 +89,10 @@ This document details the OpenUSD `v26.11.1` scene ingestion pipeline, ASWF Mate
 - **What Is Extracted from OpenUSD:** Resolves authoring-layer-anchored `filePath` (evaluated at `timeCode`), `fieldName`, `fieldClass`, `fieldDataType`, local/world bounds (with singular `glm::inverse` guard), and authored scattering, absorption, anisotropy, emission, `vol:resolution` (clamped `[16, 64]`, default `32`), and `vol:plumeStyle` attributes.
 - **OpenVDB Header Validation & Procedural Voxel Synthesis (Explicit Scope):** When a referenced `.vdb` file exists on disk, `VolumeExtractor::validateOpenVDBHeader()` validates the binary OpenVDB magic signature and reads the file format version into `VolumeFieldInfo::vdbHeaderValid`. **`usd_vulkan_engine` does NOT link `libopenvdb` and does NOT decode arbitrary sparse OpenVDB tree voxels.** Instead, `synthesizeProceduralVolume()` deterministically synthesizes dense 3D domain-warped FBM voxel grids (`densityGrid`, `emissionGrid`, `16³..64³`, default `32³`, X-major indexing) seeded from volume prim/field metadata and bounds, which `usd_vk::VolumetricPass` uploads as `R16_SFLOAT` 3D textures for real-time volumetric raymarching.
 
+> [!NOTE]
+> **`[TO-DO]` — Native OpenVDB / NanoVDB Sparse GPU Rendering & Cached Sequence Playback (not yet implemented in code; Phase 4 — [`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16), see [`docs/roadmap.md`](roadmap.md)):**
+> Planned native volumetric rendering adds opt-in OpenVDB + NanoVDB ingestion (`PNanoVDB.h` hierarchical sparse GPU DDA raymarching, Planckian blackbody emission across `density`/`temperature`/`flame`/`velocity`, and volumetric shadows into Lumen GI), decouples animated `.vdb` frames from `Scene::m_geometryRevision` via a dedicated **`Scene::m_volumeRevision`** hot-swap path in [`src/render/gi/scene_gpu_bridge.hpp`](../src/render/gi/scene_gpu_bridge.hpp) / [`src/render/gi/scene_gpu_bridge.cpp`](../src/render/gi/scene_gpu_bridge.cpp) (avoiding full BLAS/Surface Cache rebuilds), and adds an async LRU **`VdbSequenceCache`** supporting both external `.vdb` sequences (`#14`) and procedural/simulated fluid bakes (`#16`), while keeping procedural 3D FBM grids as a fallback when `.vdb` files are absent.
+
 ### 2.4 Purpose Filtering, Instancing, `UsdLux`, Geocaches, `UsdSkel` & USDZ (`usd_vk::Scene`)
 
 [`src/scene/scene.hpp`](../src/scene/scene.hpp) exposes a 100% `<pxr/...>`-free API:
@@ -96,6 +104,11 @@ This document details the OpenUSD `v26.11.1` scene ingestion pipeline, ASWF Mate
 - **Parallel Dynamic Geocache & Fur Playback:** Time-sampled constant-topology meshes and animated `Ribbon` curves (`isDynamicGeometry = true`) update in parallel via `pxr::WorkParallelForN` (with a `~19 ns` early-out when timecode is unchanged), bumping `dynamicVertexRevision` without triggering structural BLAS/material rebuilds.
 - **Skeletal Animation (`UsdSkel`):** Supports deterministic rest-pose CPU skinning (including `primvars:normals` and `Skeleton` prim transforms), ring-buffered GPU compute skinning (`GpuSkinnedMeshData`, `--gpu-skinning`), and `SkeletonInspectorData` for the UI inspector.
 - **USDZ Embedded `ArAsset` Textures:** `Scene::findEmbeddedAsset()` extracts binary image payloads directly from `.usdz` archives via Pixar's `ArResolver`/`ArAsset` API for `TextureManager::loadTextureFromMemory()`.
+
+> [!NOTE]
+> **`[TO-DO]` — Hybrid Keyframe Authoring (`timeSamples` + Scalar `TsSpline`) & `AssetNormalizer` (not yet implemented in code; Phase 2 / Phase 4 — [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16), see [`docs/roadmap.md`](roadmap.md)):**
+> - **Animation Authoring (`#13`):** OpenUSD `v26.11.1` already builds **`libusd_ts.so`** into `third_party/openusd/install/26.11.1/lib/` (not yet linked in [`src/usd/CMakeLists.txt`](../src/usd/CMakeLists.txt)), and its native **`TsSpline`** API supports **scalar floating-point types only** (`double`, `float`, `half`). Planned keyframe authoring therefore uses a hybrid model: standard USD `timeSamples` for vector TRS (`GfVec3d`/`GfVec3f`) and discrete `TfToken visibility` (preserving `UsdGeomXformCommonAPI` and universal DCC interchange), paired with native `TsSpline` curves on scalar channels (`xformOp:rotateX/Y/Z`, `focalLength`, `intensity`).
+> - **External Asset Normalization (`#16`):** Planned `AssetNormalizer` will ingest external `.glb`/`.gltf`, `.obj`, and raw `.usdz`/`.usd` assets, canonicalize them to right-handed Y-up `metersPerUnit = 1.0` with bottom-center pivot and outward CCW winding, translate glTF PBR + KHR extensions into OpenPBR `v1.1.2`, package clean `kind = "component"` USD layers with provenance metadata, and compose them non-destructively via `SdfReference` / `SdfPayload`.
 
 ---
 
@@ -222,3 +235,7 @@ Key compliance rules enforced across our Tier-1 verification scenes (see [`docs/
 - `UsdGeomSubset` partitions use `uniform token familyName = "materialBind"` with non-overlapping face indices.
 - `UsdSkel` hierarchies root under `def SkelRoot` with slash-delimited `joints`, `quatf[] rotations`, and normalized `primvars:skel:jointWeights`.
 - MaterialX `v1.39` graphs use `MaterialXConfigAPI` (`string config:mtlx:version = "1.39"`) and valid `v1.39.6` nodedefs.
+
+> [!NOTE]
+> **`[TO-DO]` — In-Process `libusd_usdValidation.so` Compliance Gate (not yet implemented in code; Phase 0 / Phase 2 / Phase 4 — [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16), see [`docs/roadmap.md`](roadmap.md)):**
+> Once [`src/usd/CMakeLists.txt`](../src/usd/CMakeLists.txt) links OpenUSD `v26.11.1`'s already-installed `libusd_usdValidation.so` and domain validators (`usdGeom`, `usdShade`, `usdLux`, `usdSkel`, `usdUtils`), interactive edits, AI agent layer writes, and `AssetNormalizer` outputs will run `usdchecker --strict`-equivalent validation in-process before saving or composing layers.

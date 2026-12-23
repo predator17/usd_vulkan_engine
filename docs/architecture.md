@@ -54,8 +54,8 @@ usd_vulkan_engine/
 │   │                             linearization + HiDPI, ImGuiRenderer, ImGuiUI, imgui_test_hooks)
 │   └── app/                      Application lifecycle, [Diagnostics] telemetry, GLFW callbacks, cli_options
 ├── data/                         Tier-1 git-committed synthetic USD/MaterialX suite (data/scenes/, data/materials/)
-├── docs/                         Authoritative documentation (architecture, building, cli, usd_and_materials,
-│   └── images/                   testing, usd_test_datasets) + curated 1920×1080 ALab showcase screenshots
+├── docs/                         Authoritative documentation (roadmap, architecture, building, cli,
+│   └── images/                   usd_and_materials, testing, usd_test_datasets) + 1920×1080 ALab screenshots
 ├── scripts/                      Pure repo/bootstrap shell scripts (setup_usd.sh, download_dependencies.sh,
 │                                 download_usd_test_assets.sh)
 ├── tools/alab_tailor/            Optional offline ASWF ALab tailoring toolchain (tailor_alab.py, bc_encode.cpp)
@@ -104,7 +104,7 @@ flowchart TD
 
 ### Verified Hydra-Clean Encapsulation Boundaries
 
-1. **Zero `<pxr/...>` leaks in public headers:** `<pxr/usd/usd/stage.h>` is isolated out of public [`src/usd/stage.hpp`](../src/usd/stage.hpp) into [`src/usd/stage_internal.hpp`](../src/usd/stage_internal.hpp) (`USDStageInternal::getRawStage`), with scoped `-Wcpp` suppression around `<pxr/...>` includes. `<pxr/...>` headers compile exclusively inside `src/usd/` and `src/scene/scene.cpp`; `src/scene/scene.hpp`, `src/usd/volume_data.hpp`, `src/render/`, `src/ui/`, and `src/app/` contain **0 `<pxr/...>` includes**.
+1. **Zero `<pxr/...>` leaks in public headers:** `<pxr/usd/usd/stage.h>` is isolated out of public [`src/usd/stage.hpp`](../src/usd/stage.hpp) into [`src/usd/stage_internal.hpp`](../src/usd/stage_internal.hpp) (`USDStageInternal::getRawStage`), with scoped `-Wcpp` suppression around `<pxr/...>` includes. `<pxr/...>` headers compile exclusively inside `src/usd/` and `src/scene/scene.cpp`; `src/scene/scene.hpp`, `src/usd/volume_data.hpp`, `src/render/`, `src/ui/`, and `src/app/` contain **0 `<pxr/...>` includes**. Today `USDStage` opens stages read-only with live payload/variant toggles and single-prim Scene Outliner selection (`m_selectedPrimPath`); although `./scripts/setup_usd.sh` already builds `libusd_ts.so` and `libusd_usdValidation.so` into `third_party/openusd/install/26.11.1/lib/`, [`src/usd/CMakeLists.txt`](../src/usd/CMakeLists.txt) does not link them yet.
 2. **Acyclic `usd` → `scene` layering:** [`src/usd/volume_data.hpp`](../src/usd/volume_data.hpp) defines the pure-STL `VolumeFieldInfo` and `SceneVolume` structs inside `usd_vk_usd` (with [`src/scene/volume.hpp`](../src/scene/volume.hpp) acting as a thin forwarding header), eliminating the inverted `usd → scene` include cycle.
 3. **Decoupled `render` ↔ `ui` callback boundary:** [`Renderer`](../src/render/renderer.hpp) has **zero** `#include "ui/..."` dependency. Instead, `Application` connects `ImGuiRenderer` to `Renderer` via `OverlayRenderCallback` (`Renderer::setOverlayRenderCallback`) and `SwapchainRecreatedCallback` (`Renderer::setSwapchainRecreatedCallback`).
 4. **Zero `<MaterialX*>` leaks & strict `PRIVATE` CMake visibility:** `<MaterialX*>` headers compile exclusively inside `src/material/materialx_compiler.cpp` (`MaterialXCompiler::Impl`). Third-party targets (`MaterialX*`, `stb`, `tinyexr`, `shaderc_shared`, `glfw`, `usd_vk_usd` in `scene`) are linked `PRIVATE` where not part of a module's public ABI, and all CPM dependencies expose `SYSTEM` include directories so third-party warnings never leak into engine translation units.
@@ -219,8 +219,42 @@ flowchart LR
 
 ---
 
-## 6. Further Documentation
+## 6. `[TO-DO]` Planned 3D Authoring Agent Architecture Evolution
 
+> [!NOTE]
+> **Not Yet Implemented:** Everything in Section 6 is **`[TO-DO]`** planned architecture tracked across GitHub Issues [`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2)–[`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6) and [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9)–[`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16). Sections 1–5 above document what runs on `main` today (`v0.2.0`). See [`docs/roadmap.md`](roadmap.md) for the complete Phase 0–5 dependency DAG, target module graph, and 7 open design questions.
+
+### 6.1 `[TO-DO]` Three Shared Architectural Rails
+
+To evolve cleanly from a read-only viewer into a USD-Native 3D Authoring Agent without weakening any boundary in Section 2, all planned milestones build on three shared rails:
+
+1. **Rail 1 `[TO-DO]` — Non-Destructive USD Edit-Layer Manager, `UsdNotice` Sync & Validation Gate ([`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)):** Extend `USDStage` (behind [`src/usd/stage_internal.hpp`](../src/usd/stage_internal.hpp)) with session/override `SdfLayer` edit targets, `UsdNotice::ObjectsChanged` incremental single-prim patching in `Scene` (adding `m_materialRevision`, `m_lightRevision`, and `m_volumeRevision`), and linking already-installed `libusd_usdValidation.so` into [`src/usd/CMakeLists.txt`](../src/usd/CMakeLists.txt) for in-process `usdchecker --strict` validation. For `#13` keyframe authoring, OpenUSD `v26.11.1`'s `TsSpline` (`libusd_ts.so`) is strictly **scalar floating-point only** (`double`/`float`/`half`), so vector TRS (`GfVec3d`/`GfVec3f`) and `TfToken visibility` will author via `timeSamples` while native `TsSpline` applies to scalar attributes (`rotateX/Y/Z`, `focalLength`, `intensity`).
+2. **Rail 2 `[TO-DO]` — Unified Transactional Command Bus (`src/command/`, [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9), [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)):** Introduce `ICommand`, `CommandRegistry` (typed JSON Schema + `RiskTier`), and `CommandHistory` (Undo/Redo, coalesced gizmo drags, `CompoundCommand` atomic AI turn rollback), progressively consolidating `ImGuiUI`'s 27 ad-hoc callbacks so human UI, AI tool calls, optional MCP clients, and CTest replay execute identical code paths.
+3. **Rail 3 `[TO-DO]` — Shared 6th G-Buffer ID MRT & Async Vision Readback ([`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9), [`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10), [`#12`](https://github.com/predator17/usd_vulkan_engine/issues/12), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)):** Add a 6th G-Buffer attachment `m_gObjectId` (`eR32G32Uint`) and dense `m_gpuToSceneInstanceIdx` mapping in [`src/render/gi/scene_gpu_bridge.{hpp,cpp}`](../src/render/gi/scene_gpu_bridge.hpp) (shared by 3D picking, Cryptomatte AOVs, and sub-object face picking), plus non-blocking `Renderer::requestAsyncVisionSnapshot()` for multimodal AI verification.
+
+### 6.2 `[TO-DO]` Hydra-Clean Module Extensions
+
+Three planned pure-C++23 modules inside `namespace usd_vk` extend Section 2's dependency graph while preserving **0 `<pxr/...>`** and **0 `<MaterialX*>`** header leaks, **0 `render` → `ui`** dependencies, and strict main-thread ownership of Vulkan/USD:
+
+| Planned Module (`[TO-DO]`) | CMake Target | Planned Dependencies | Responsibility & Issues |
+| :--- | :--- | :--- | :--- |
+| `src/command/` `[TO-DO]` | `usd_vk_command` | `scene`, `animation`, `material`, `camera`, `core` *(no `ui`)* | Typed `ICommand`, `CommandRegistry`, `CommandHistory`, `CompoundCommand` ([`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)). |
+| `src/agent/` `[TO-DO]` | `usd_vk_agent` | `command`, `core` | BYOK `ILLMProvider` adapters, OS keychain `SecretString` + logger redaction, async `std::jthread` HTTP/SSE worker, vision loop, guardrails, optional MCP ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)). |
+| `src/creation/` `[TO-DO]` | `usd_vk_creation` | `command`, `scene`, `material`, `core` | Procedural USD primitives/kits, MaterialX templates, procedural anim, `UsdGeomPoints`/OpenVDB VFX, BYOK/local Text/Image-to-3D connectors, `AssetNormalizer` ([`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)). |
+
+### 6.3 `[TO-DO]` Planned GPU Rendering, Scene Sync & Export Upgrades
+
+- **6th G-Buffer ID MRT & Post-Tonemap Selection Outline (`[TO-DO]` [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9), [`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10), [`#12`](https://github.com/predator17/usd_vulkan_engine/issues/12)):** Lockstep update of `LumenGIPipeline`, `gbuffer.{vert,frag}`, `UsdVkGBufferShaderGenerator`, and `MaterialPipelineCache` (5 → 6 MRTs) plus `m_gpuToSceneInstanceIdx` in [`src/render/gi/scene_gpu_bridge.{hpp,cpp}`](../src/render/gi/scene_gpu_bridge.hpp) and a post-tonemap Sobel/Jump-Flood selection outline pass (never contaminating `--exr-out`).
+- **Zero-Stall Transform Sync & Phase 0 GPU Stability (`[TO-DO]` [`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2), [`#3`](https://github.com/predator17/usd_vulkan_engine/issues/3), [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11)):** Resolve Phase 0 stability blockers (`#2` TLAS/BDA churn lockup, `#3` stale `prevTransform` temporal boiling) and upgrade the `xfDirty` path in [`src/render/gi/scene_gpu_bridge.{hpp,cpp}`](../src/render/gi/scene_gpu_bridge.hpp) to double-buffered `m_instanceBuffer` uploads + in-frame `AccelStructureManager::recordTLASUpdate()` without `context.waitIdle()` or unneeded light rebuilds.
+- **Rich AOVs, Multi-Pass EXR & Async Vision Readback (`[TO-DO]` [`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)):** On-demand `DirectDiffuse`/`DirectSpecular` split, Cryptomatte/AO/Shadow AOVs, `tonemap.frag` split-wipe, `ExrWriter` (`tinyexr v1.0.13` supports multi-channel/multi-part `ZIP`/`PIZ`/`ZIPS`/`PXR24`/`NONE`, while `DWAA`/`DWAB` requires `ASWF/OpenEXR v3.x`), and non-blocking `Renderer::requestAsyncVisionSnapshot()` (`768×432` / `1024×576` downscale ring).
+- **Sparse NanoVDB Rendering & Decoupled `m_volumeRevision` (`[TO-DO]` [`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)):** Refactor per-volume `VolumetricPass` into a shared `VolumetricRenderer` (`PNanoVDB.h` sparse HDDA raymarching, Planckian blackbody emission, Lumen GI volumetric shadows), decouple `Scene::m_volumeRevision` from `m_geometryRevision` in [`src/render/gi/scene_gpu_bridge.{hpp,cpp}`](../src/render/gi/scene_gpu_bridge.hpp) to avoid per-frame BLAS rebuilds, and add async LRU `VdbSequenceCache`.
+- **Two-Phase Sub-Object Mesh Editing (`[TO-DO]` [`#12`](https://github.com/predator17/usd_vulkan_engine/issues/12)):** Phase 5A (Item 4A) performs topology-preserving Vertex/Edge/Face picking + TRS + soft selection via existing `Mesh::getOriginalPointIndices()` and `m_dynamicVertexRevision` BLAS refit; Phase 5B (Item 4B, optional) adds an on-demand half-edge `EditablePolyMesh` for Extrude/Bevel/Delete/Weld with single-prototype GPU rebuild.
+
+---
+
+## 7. Further Documentation
+
+- [`docs/roadmap.md`](roadmap.md) — **`[TO-DO]`** USD-Native 3D Authoring Agent blueprint, 3 shared rails, Phase 0–5 DAG, RFC tracker (`#2`–`#16`), and 7 open design questions.
 - [`docs/cli.md`](cli.md) — Complete CLI flag reference, viewport shortcuts, and floating ImGui panels.
 - [`docs/building.md`](building.md) — Relocatable `third_party/openusd/`, all 9 `CMakePresets.json` presets, compiler warnings, and CI.
 - [`docs/usd_and_materials.md`](usd_and_materials.md) — OpenUSD extraction, MaterialX ShaderGen, 8-lobe OpenPBR BSDF, and `TextureManager`.

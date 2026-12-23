@@ -16,3 +16,4 @@
 - [ ] Any added or modified `.usda` scenes pass `usdchecker --strict` with **0 errors and 0 warnings**.
 - [ ] All engine symbols remain inside `namespace usd_vk` with strict `<pxr/...>` / `<MaterialX*>` module boundaries preserved.
 - [ ] Documentation (`README.md`, `docs/`, `CHANGELOG.md`) updated for any user-visible CLI, preset, build, or rendering changes.
+- [ ] Strict **Implemented Today vs. `[TO-DO]`** documentation hygiene maintained (unimplemented capabilities remain tagged `[TO-DO]` with GitHub issue links; `docs/roadmap.md` updated when advancing or closing RFCs).

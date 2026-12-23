@@ -174,6 +174,20 @@ All engine targets link the `usd_vk_compiler_options` `INTERFACE` library, enfor
 | `VULKAN_SDK` | Path to local LunarG Vulkan SDK (`shaderc_shared`, `glslc`, validation layers, MoltenVK on macOS). |
 | `PXR_PLUGINPATH_NAME` | OpenUSD runtime plugin discovery path. |
 
+### `[TO-DO]` Planned Optional Build Flags & Dependencies
+
+> [!NOTE]
+> **Not yet implemented in `CMakeLists.txt` or `src/usd/CMakeLists.txt`:** The opt-in flags, library linkages, and candidate dependencies below track planned 3D Authoring Agent phases in [`docs/roadmap.md`](roadmap.md) and are not active on `main` today.
+
+| Planned Flag / Dependency | Phase & Issue | Planned Scope & Integration Notes |
+| --- | --- | --- |
+| **`src/usd/CMakeLists.txt` linkage for `libusd_ts.so` & `libusd_usdValidation.so`** | Phase 0 / 2 / 4 ([`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)) | Both libraries (+ domain validators `usdGeom`/`usdShade`/`usdLux`/`usdSkel`/`usdUtils`) are **already built** into `third_party/openusd/install/26.11.1/lib/` by `scripts/setup_usd.sh` with zero rebuild required, but are not yet linked into `usd_vk_usd`. Enables scalar-only `TsSpline` curves and in-process `usdchecker --strict` validation. |
+| **`USD_VK_ENABLE_OPENVDB`** *(opt-in)* | Phase 4 ([`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)) | Native OpenVDB/NanoVDB sparse volumetric IO and GPU DDA raymarching (`PNanoVDB.h`), reusing local `oneTBB v2023.2.0` (`third_party/openusd/deps/onetbb/2023.2.0`). Packaging strategy (full `OpenVDB + Blosc` in `scripts/setup_usd.sh` vs. header-only NanoVDB `.nvdb` path) is an open RFC in [`docs/roadmap.md`](roadmap.md). |
+| **`USD_VK_ENABLE_AGENT`** *(opt-in)* | Phase 3 ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)) | Enables `src/agent/` (`usd_vk_agent`), cross-platform HTTPS + SSE streaming (`libcurl` vs. embedded HTTP+TLS library — open RFC), `nlohmann/json` (CPM `SYSTEM`), and OS native keychain bindings (`libsecret` on Linux, `Security.framework` on macOS, Windows Credential Manager). |
+| **glTF 2.0 Loader (`fastgltf` / `tinygltf` via CPM)** | Phase 4 ([`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)) | Ingests `.glb`/`.gltf` meshes and KHR PBR extensions into `AssetNormalizer` for canonical OpenPBR `v1.1.2` / OpenUSD component packaging. |
+| **Optional `ASWF/OpenEXR v3.x` (via CPM)** | Phase 1 ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)) | Open choice: current `tinyexr v1.0.13` already supports multi-channel and multi-part `ZIP`/`PIZ`/`ZIPS`/`PXR24` export, but **not** `DWAA`/`DWAB`; `ASWF/OpenEXR v3.x` is only needed if `DWAA`/`DWAB` is required in v1. |
+| **Optional Dear ImGui `v1.93.1-docking` Pin** | Phase 2–3 ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10), [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)) | Open workspace RFC evaluating migration from non-docking `v1.93.1` to `v1.93.1-docking` while preserving `IMGUI_ENABLE_TEST_ENGINE` hooks for `usd_vk_gui_tests`. |
+
 ---
 
 ## 5. Build-Time Shader Compilation

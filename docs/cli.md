@@ -162,3 +162,37 @@ Dear ImGui `v1.93.1` is configured with **floating** panels (non-docking release
 | **`Skeleton Inspector`** | `skeleton` | `UsdSkel` joint hierarchy tree, animated joint world transforms, and CPU/GPU compute skinning toggle. |
 | **`PlaybackControls`** | *(always shown when animated or paused)* | Play/Pause, step previous/next, frame slider, speed control (`-10×..10×`), and Loop toggle anchored at bottom-center. |
 | **`Open USD / MaterialX File`** | *(opened via `Ctrl+O`)* | Direct path entry, recent files list, and `ImGuiFileDialog v0.6.8` browser. |
+
+---
+
+## 6. `[TO-DO]` Planned CLI, Hotkey & Workspace Extensions
+
+> [!NOTE]
+> **Not yet implemented in code:** Every flag, hotkey, input behavior, and panel listed in this section is a **`[TO-DO]` planned RFC capability** tracked in [`docs/roadmap.md`](roadmap.md). Passing any flag below to `usd_vulkan_engine` today exits with an unknown-flag error.
+
+### `[TO-DO]` Planned CLI Flags
+
+| Planned Flag | Phase & Issue | Planned Behavior |
+| --- | --- | --- |
+| `--exr-passes <csv\|all>` | Phase 1 ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)) | Select multi-pass AOV layers (`Beauty`, `DirectDiffuse`, `DirectSpecular`, `IndirectDiffuse`, `IndirectSpecular`, `Emission`, `Albedo`, `ShadingNormal`, `GeoNormal`, `Roughness`, `Metallic`, `DepthZ`, `MotionVectors`, `ObjectID`, `MaterialID`, `Cryptomatte`, `AO`, `ShadowTransmittance`) for OpenEXR export. |
+| `--exr-compression <codec>`, `--exr-multipart`, `--exr-colorspace <linear_srgb\|acescg>` | Phase 1 ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)) | Control single-part vs. multi-part EXR layout, FP16 color / FP32 data precision, linear Rec.709 vs. ACEScg chromaticities, and compression (`tinyexr v1.0.13` supports multi-channel/multi-part `ZIP`/`PIZ`/`ZIPS`/`PXR24`/`NONE` today; `DWAA`/`DWAB` is an open choice against adding `ASWF/OpenEXR v3.x`). |
+| `--mcp-server <stdio\|http-local>` | Phase 3 ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)) | Expose the unified `CommandRegistry` over Model Context Protocol (JSON-RPC 2.0, loopback-only bearer auth for local HTTP) so external coding/3D agents can inspect and author live stages with identical undo and guardrail protection. |
+| `--agent-replay <session.jsonl>` | Phase 3 ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)) | Deterministically replay recorded agent command sessions offline for regression testing and CI verification without live API keys. |
+| `--vdb-cache-mb <MB>` | Phase 4 ([`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14)) | Configure the CPU/GPU LRU frame-cache budget for `VdbSequenceCache` during sparse OpenVDB/NanoVDB sequence playback. |
+
+### `[TO-DO]` Planned Viewport Hotkeys & Input-Contract RFCs
+
+- **Viewport 3D Selection & `Esc` Deselect RFC (Phase 1 — [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9)):**
+  - `LMB` click (`<= 4 px` drag) to pick prims and `PointInstancer` sub-instances via the shared 6th G-Buffer ID MRT (`m_gObjectId` + `m_gpuToSceneInstanceIdx` in `src/render/gi/scene_gpu_bridge.{hpp,cpp}`), `Shift+LMB` / `Ctrl+LMB` multi-select, marquee box-select (`Q` Select tool or `Shift+LMB` drag), and union-bounds `F` framing with bidirectional Outliner auto-scroll.
+  - Layered `Esc` priority (dismiss popup/dialog → cancel active gizmo/marquee → exit sub-object mode → clear active selection → exit only when empty) vs. strict Maya `Alt`-only camera navigation is tracked as an open input-contract decision in [`docs/roadmap.md`](roadmap.md).
+- **Interactive 3D Transform Gizmos & Undo/Redo (Phase 2 — [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11)):**
+  - `Q` (Select), `W` (Translate), `E` (Rotate), `R` (Scale), `Ctrl` snap hold/toggle, Local/World & Pivot toggles, and `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` transactional Undo/Redo over the unified `CommandHistory`.
+- **Keyframe Animation Authoring (Phase 2 — [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13)):**
+  - `S` / `K` (Set Keyframe for selected prim TRS + visibility), `Shift+W` / `Shift+E` / `Shift+R` (channel-specific keying), `,` / `.` (Jump Previous / Next Keyframe), and `Del` (Delete selected timeline keys).
+- **Sub-Object Mesh Editing (Phase 5 — [`#12`](https://github.com/predator17/usd_vulkan_engine/issues/12)):**
+  - `1` / `2` / `3` / `4` (Object / Vertex / Edge / Face modes) and `B` (Soft Selection falloff toggle), staged as Phase 5A (topology-preserving Vertex/Edge/Face TRS + soft selection) first, followed by optional Phase 5B (half-edge topology-mutating Extrude/Bevel/Delete/Weld).
+
+### `[TO-DO]` Planned Workspace Panels & Dear ImGui Docking Question
+
+- **Planned Panels:** **AOV Viewer / Split-Compare & OpenEXR Export Dialog** ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)), **Transform / Material / Light Inspector & USD Layer Diff Modal** ([`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)), **Expandable Timeline Keyframe Strip & Dope-Sheet / Curve Editor** ([`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13)), **Native AI Agent Workspace (`src/ui/agent_panel.{hpp,cpp}`)** ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)), and **Asset / Animation / VFX Creator Panel** ([`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)).
+- **Open Workspace RFC (`v1.93.1` Floating vs. `v1.93.1-docking`):** Adding 4–5 new authoring panels alongside the 6 existing floating windows motivates evaluating a CPM pin update from non-docking Dear ImGui `v1.93.1` to **`v1.93.1-docking`** (vs. retaining floating windows with a tabbed inspector drawer); see [`docs/roadmap.md`](roadmap.md).

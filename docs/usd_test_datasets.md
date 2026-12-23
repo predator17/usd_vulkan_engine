@@ -74,6 +74,12 @@ To keep the Git repository lightweight while supporting unit, radiometric, look-
 | **`UsdSkel` Skinning (CPU/GPU + `primvars:normals`) & USDZ `ArAsset`** | `data/scenes/walk_cycle.usda` (19 joints, CPU & `--gpu-skinning` + BLAS refit) | `usd-wg-assets` (`BrainStem.usdz`, `CesiumMan.usdz`), Pixar `UsdSkelExamples` | ASWF `ALab` characters |
 | **`UsdGeomBasisCurves`, `UsdGeomPoints` & `UsdVolVolume`** | `data/scenes/06_curves_points_volumes.usda` (28 cubic strands, 48 points, 3D cloud plume) | ASWF `ALab` hair/fur & curves | Studio OpenVDB volumes |
 
+> [!NOTE]
+> **`[TO-DO]` — Planned Authoring & Volumetric Test Fixtures (not yet added to Tier-1 or `scripts/download_usd_test_assets.sh`; see [`docs/roadmap.md`](roadmap.md)):**
+> - **Multi-Pass OpenEXR Reference Fixtures (Phase 1 — [`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)):** Golden multi-channel/multi-part EXR inspection fixtures (`Beauty`, split Direct/Indirect Diffuse & Specular, and FP32 `DepthZ`/`MotionVectors`/`Cryptomatte`).
+> - **Sparse `.vdb` Sequences (Phase 4 — [`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)):** Tier-2 sparse OpenVDB cloud/smoke/fire sequences (`density`, `temperature`, `flame`, `velocity`) validating NanoVDB HDDA raymarching, `Scene::m_volumeRevision` hot-swaps, and `VdbSequenceCache` streaming.
+> - **Unnormalized `.glb` / `.obj` Ingestion Fixtures (Phase 4 — [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)):** Deliberately uncalibrated Z-up, off-origin, non-manifold, and KHR-PBR test meshes validating `AssetNormalizer` canonicalization and in-process `libusd_usdValidation.so` gating (keeping all Tier-1 Git-committed assets strictly within the `500 KiB` budget).
+
 ---
 
 ## 5. Quick Usage: `scripts/download_usd_test_assets.sh`

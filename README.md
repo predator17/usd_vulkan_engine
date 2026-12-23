@@ -8,7 +8,7 @@
 [![CI](https://img.shields.io/badge/CI-Linux%20%7C%20Windows%20%7C%20macOS-2EA44F?logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A **C++23 / Vulkan 1.3–1.4** real-time rendering engine pairing native **Pixar OpenUSD `v26.11.1`**, **ASWF MaterialX `v1.39.6`**, and the **8-lobe OpenPBR Surface `v1.1.2`** BSDF with a **Hybrid Hardware-RT Lumen-Style Global Illumination** pipeline and a `usdview`-class Dear ImGui viewport.
+A **C++23 / Vulkan 1.3–1.4** real-time rendering engine pairing native **Pixar OpenUSD `v26.11.1`**, **ASWF MaterialX `v1.39.6`**, and the **8-lobe OpenPBR Surface `v1.1.2`** BSDF with a **Hybrid Hardware-RT Lumen-Style Global Illumination** pipeline and a `usdview`-class Dear ImGui viewport. Actively evolving from a high-fidelity real-time viewer into a **USD-Native 3D Authoring Agent** — see the **`[TO-DO]`** [Architecture Blueprint & Roadmap](docs/roadmap.md) for the planned authoring, AI agent, OpenVDB, and creation milestones.
 
 ![USD Vulkan Engine rendering ASWF ALab with Hybrid Hardware-RT Lumen GI and floating Dear ImGui viewport controls](docs/images/alab_hero_viewport.png)
 
@@ -25,7 +25,7 @@ A **C++23 / Vulkan 1.3–1.4** real-time rendering engine pairing native **Pixar
 
 ---
 
-## Core Capabilities
+## Core Capabilities (Implemented Today)
 
 ### 1. OpenUSD `v26.11.1` Scene Ingestion (`src/usd/`, `src/scene/`, `src/animation/`)
 - **Composition & Filtering:** Sublayers, references, live `LoadAll`/`LoadNone` payloads, runtime `VariantSet` switching, `RenderPurposeMode` (`render`/`proxy`/`both`), `MaterialPurposeMode` (`full`/`preview`/`all`), and canonical Y-up meter normalization (`metersPerUnit` / `upAxis`).
@@ -141,13 +141,37 @@ See [`docs/cli.md`](docs/cli.md) for all CLI flags, aliases, defaults, and float
 
 ---
 
+## Roadmap: USD-Native 3D Authoring Agent `[TO-DO]`
+
+> [!NOTE]
+> Everything in this section is a **`[TO-DO]` planned RFC capability** tracked on GitHub and is **not yet implemented in code** on `main`. See [`docs/roadmap.md`](docs/roadmap.md) for the full dependency DAG, target module graph, verified engineering constraints, and open architectural design questions.
+
+Three **`[TO-DO]`** shared architectural rails underpin all authoring milestones without breaking the engine's Hydra-clean module boundaries:
+1. **Non-Destructive USD Edit-Layer Manager & Validation Gate (`[TO-DO]`):** Session/override `SdfLayer` authoring in `USDStage`, `UsdNotice::ObjectsChanged` incremental sync, and linking OpenUSD `v26.11.1`'s already-built `libusd_usdValidation.so` (`usdchecker --strict` parity).
+2. **Unified Transactional Command Bus (`[TO-DO]` `src/command/`):** Shared `CommandRegistry` (JSON Schema + `RiskTier`) and `CommandHistory` (Undo/Redo + `CompoundCommand`) giving human UI, gizmos, AI agent tool calls, optional MCP clients, and CTest replay one deterministic path.
+3. **Shared 6th G-Buffer ID MRT & Async Vision Readback (`[TO-DO]`):** `m_gObjectId` (`eR32G32Uint`) + `m_gpuToSceneInstanceIdx` in `src/render/gi/scene_gpu_bridge.{hpp,cpp}` plus non-blocking `Renderer::requestAsyncVisionSnapshot()` for picking, Cryptomatte AOVs, and AI visual self-verification.
+
+| Phase | Status | GitHub Issues | Planned Milestone Summary (`[TO-DO]`) |
+| :--- | :---: | :--- | :--- |
+| **Phase 0** | `[TO-DO]` | [`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2), [`#3`](https://github.com/predator17/usd_vulkan_engine/issues/3), [`#4`](https://github.com/predator17/usd_vulkan_engine/issues/4), [`#5`](https://github.com/predator17/usd_vulkan_engine/issues/5), [`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6) | **Stabilization & Shared Rails:** Fix animated ALab TLAS/BDA lockup (`#2`) & pause/scrub temporal boiling (`#3`), Stoat look-dev polish (`#4`–`#6`), USD Edit-Layer Manager, `libusd_usdValidation.so` gate, and `src/command/`. |
+| **Phase 1** | `[TO-DO]` | [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9), [`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10) | **Picking, AOVs, Multi-Pass EXR & Vision Capture:** 3D object picking, post-tonemap outline, Outliner sync & `F` focus (`#9`); rich AOVs, split-compare, multi-pass EXR & async vision snapshot (`#10`). |
+| **Phase 2** | `[TO-DO]` | [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13) | **Interactive Authoring & Keyframe Animation:** `Q`/`W`/`E`/`R` TRS gizmos, zero-stall GPU transform sync & USD `xformOp` authoring (`#11`); hybrid `timeSamples` + scalar `TsSpline` (`libusd_ts.so`) keyframing & Curve Editor (`#13`). |
+| **Phase 3** | `[TO-DO]` | [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16) *(A)* | **Native 3D AI Authoring Agent & Procedural Creation:** `src/agent/` BYOK LLMs, OS keychain, SSE, vision self-verification, guardrails & optional MCP (`#15`); `src/creation/` procedural USD kits, MaterialX library, procedural anim & `UsdGeomPoints` VFX (`#16` Part A). |
+| **Phase 4** | `[TO-DO]` | [`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16) *(B)* | **Native OpenVDB/NanoVDB & Sim/Gen Creation:** Sparse GPU HDDA `VolumetricRenderer`, `Scene::m_volumeRevision` & async `VdbSequenceCache` (`#14`); OpenVDB fluid VFX, BYOK/local Text/Image-to-3D `AssetNormalizer` & `UsdSkel` retargeting (`#16` Part B). |
+| **Phase 5** | `[TO-DO]` | [`#12`](https://github.com/predator17/usd_vulkan_engine/issues/12) *(5A → 5B)* | **Sub-Object Mesh Manipulation:** Phase 5A topology-preserving Vertex/Edge/Face picking + TRS + soft selection (`BLAS` refit); Phase 5B (optional) half-edge Extrude / Bevel / Delete / Weld. |
+
+> See [`docs/roadmap.md`](docs/roadmap.md) for the complete Phase 0–5 Mermaid execution DAG, target module graph (`src/command/`, `src/agent/`, `src/creation/`), verified engineering constraints (`TsSpline` scalar-only authoring, `tinyexr v1.0.13` `DWAA`/`DWAB` gap, `AssetNormalizer`), and the **7 Open Architectural Design Questions** open for community feedback.
+
+---
+
 ## Documentation Map
 
 | Guide | Contents |
 | --- | --- |
+| [`docs/roadmap.md`](docs/roadmap.md) | **`[TO-DO]`** 3D Authoring Agent blueprint, 3 shared architectural rails, Phase 0–5 DAG, RFC tracker (`#2`–`#16`) & open design questions |
+| [`docs/architecture.md`](docs/architecture.md) | Hydra-clean module graph, Vulkan 1.3–1.4 extensions, RAII & composite capture, Hybrid Hardware-RT Lumen GI pipeline & `[TO-DO]` evolution |
 | [`docs/building.md`](docs/building.md) | Prerequisites, relocatable `third_party/openusd/`, all 9 `CMakePresets.json` presets, compiler warnings, proxy handling, CI |
 | [`docs/cli.md`](docs/cli.md) | Exhaustive CLI flag reference (`--screenshot-ui`, `--ui-panels`, `--select-prim`, GI/USD budgets), Maya controls & panels |
-| [`docs/architecture.md`](docs/architecture.md) | Hydra-clean module graph, Vulkan 1.3–1.4 extensions, RAII & composite capture, Hybrid Hardware-RT Lumen GI pipeline |
 | [`docs/usd_and_materials.md`](docs/usd_and_materials.md) | OpenUSD extraction, procedural `VolumeExtractor` scope, MaterialX ShaderGen, 8-lobe OpenPBR BSDF, bindless `TextureManager` |
 | [`docs/testing.md`](docs/testing.md) | All 6 CTest suites (incl. 4-file 100%-widget `usd_vk_gui_tests`), `usdchecker --strict`, radiometric & ALab verification |
 | [`docs/usd_test_datasets.md`](docs/usd_test_datasets.md) | Tier-1 (`data/scenes/`) & Tier-2 (`scripts/download_usd_test_assets.sh`) catalog + `tools/alab_tailor/` GPU tailoring guide |
