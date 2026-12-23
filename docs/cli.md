@@ -1,0 +1,164 @@
+# CLI & Runtime Reference
+
+Complete command-line flag, interactive viewport navigation, and Dear ImGui panel reference for `usd_vulkan_engine` (verified directly against [`src/app/cli_options.cpp`](../src/app/cli_options.cpp), [`src/app/application.cpp`](../src/app/application.cpp), and [`src/ui/imgui_ui.cpp`](../src/ui/imgui_ui.cpp)).
+
+---
+
+## 1. Synopsis
+
+```bash
+usd_vulkan_engine [options] [path/to/scene.usda]
+```
+
+- When no scene argument is supplied, `resolveAssetPath()` searches the current working directory and up to 5 ancestor directories of the executable for `data/scenes/01_cornell_box_gi.usda` (falling back to `data/scenes/spinning_cube.usda`).
+- Relative paths passed via `[path/to/scene.usda]` or `--scene <path>` also search the current working directory and executable ancestors, so launching directly from the repository root resolves both assets and compiled SPIR-V shaders cleanly without changing directory.
+- Passing `-h` or `--help` prints usage and exits with status `0`. Passing an unknown flag, out-of-range numeric value, malformed flag argument, or failing to load an explicit `--scene` / `--headless` target exits with a non-zero status code.
+
+---
+
+## 2. Command-Line Options
+
+### Window, Execution & Capture
+
+| Flag | Values / Default | Description |
+| --- | --- | --- |
+| `-h`, `--help` | flag | Print CLI usage summary and exit cleanly. |
+| `--scene <path>` | USD / MaterialX path | Path to `.usd`, `.usda`, `.usdc`, `.usdz`, or `.mtlx` asset (equivalent to the single positional argument). |
+| `--width <px>` | int in `[1, 16384]` *(default `1280`)* | Initial window / framebuffer width in pixels. |
+| `--height <px>` | int in `[1, 16384]` *(default `720`)* | Initial window / framebuffer height in pixels. |
+| `--headless` | flag | Create a hidden window for automated/batch rendering (disables `imgui.ini` persistence). |
+| `--frames <N>` | uint64 *(default `0` = unlimited; alias `--max-frames`)* | Exit cleanly after rendering `N` frames. **Headless capture default:** when `--headless` is combined with `--screenshot`, `--screenshot-ui`, or `--exr-out` and `--frames` is omitted, defaults to **`24`** frames so temporal GI and TAAU converge cleanly. |
+| `--screenshot <out.png>` | file path | Capture a **pre-ImGui** tonemapped sRGB PNG (`Renderer::saveScreenshotPNG`) after the final rendered frame. |
+| `--screenshot-ui <out.png>` | file path | Capture a **full-window composite PNG including floating Dear ImGui panels** (`Renderer::saveCompositeScreenshotPNG` via a Vulkan §8.2-compatible offscreen capture pass) after the final rendered frame. |
+| `--exr-out <out.exr>` | file path | Capture the **pre-ImGui** linear HDR `R16G16B16A16_SFLOAT` buffer as an OpenEXR file (`Renderer::saveScreenshotEXR`) after the final frame. |
+| `--no-validation` | flag | Disable `VK_LAYER_KHRONOS_validation` and `VkDebugUtilsMessengerEXT` at runtime (in builds configured with `USD_VULKAN_ENGINE_VALIDATION=ON`). |
+
+### Rendering, GI, Upscaling & Concurrency
+
+| Flag | Values / Default | Description |
+| --- | --- | --- |
+| `--render-mode <mode>` | `lumen` *(default)*, `openpbr`, `solid`, `wireframe` | Select active render path (aliases: `lumengi`, `lumen_gi`, `lumen-gi`, `hybrid`, `hybridgi`, `pbr`, `wire`). |
+| `--wireframe` | flag | Shortcut for `--render-mode wireframe`. |
+| `--debug-view <view>` | `final` *(default)*, `albedo`, `normals`, `roughness_metallic`, `direct`, `indirect`, `reflections`, `surface_cache`, `motion` | Visualize intermediate G-Buffer, direct/indirect GI, specular reflections, voxel surface cache, or screen-space motion vectors (aliases: `basecolor`, `normal`, `roughness`, `metallic`, `rm`, `direct_lighting`, `indirect_gi`, `gi`, `reflection`, `specular`, `surfacecache`, `cache`, `motion_vectors`). |
+| `--tonemap <mode>` | `aces` *(default)*, `agx`, `none` | Select HDR-to-display tonemapping curve applied prior to hardware sRGB swapchain encode (alias: `linear` for `none`). |
+| `--exposure <value>` | finite float `> 0.0` *(default `1.0`)* | Linear exposure multiplier applied prior to tonemapping. |
+| `--no-rt` | flag | Force-disable hardware ray tracing (`VK_KHR_ray_query` / `VK_KHR_acceleration_structure`) and run the screen-space + analytical OpenPBR GI fallback (`lumen_gather_fallback.comp`). |
+| `--upscaler <backend>` | `none` *(default)*, `taau`, `dlss`, `fsr`, `xess` | Select temporal super-resolution backend (`taau` / `builtin` enables `BuiltinTAAU` + FidelityFX RCAS; `dlss`/`fsr`/`xess` bind the vendor hook interface with automatic fallback when unavailable; alias: `off`). |
+| `--upscale-scale <float>` | float in `[0.5, 1.0]` *(default `1.0`)* | Internal G-Buffer / GI render resolution ratio prior to temporal upscaling (e.g., `0.67` for Quality-tier 1080p). |
+| `--gpu-skinning` | flag | Enable ring-buffered GPU compute `UsdSkel` skinning (`skel_skin.comp`) + same-frame in-place BLAS refit & TLAS update. |
+| `--no-gpu-culling` | flag | Disable GPU frustum culling (`frustum_cull.comp`) and `vkCmdDrawIndexedIndirectCount` indirect drawing. |
+| `--mtlx-live-shaders` | flag | Enable live-compiled MaterialX `v1.39.6` procedural G-Buffer MRT pipelines (`UsdVkGBufferShaderGenerator` + `MaterialPipelineCache`), with automatic baked fallback. |
+| `--async-compute` | flag | Enable dedicated async compute queue submission synchronized with graphics via Vulkan 1.2 timeline semaphores. |
+| `--mt-recording` | flag | Enable multi-threaded secondary command buffer recording (`ThreadedCommandRecorder`). |
+| `--shader-hot-reload` | flag | Enable live GLSL file watcher polling `src/shaders/` and rebuilding affected pipelines in-process via `shaderc`. |
+
+### OpenUSD Stage, Camera, Playback & Memory Budgets
+
+| Flag | Values / Default | Description |
+| --- | --- | --- |
+| `--camera <idx\|name\|path>` | integer `>= 0`, camera name, or prim path *(default `0`)* | Select an authored `UsdGeomCamera` by index (e.g., `0`, `2`), leaf name (e.g., `renderCam`), or full USD prim path (e.g., `/root/cameras/renderCam`). |
+| `--frame <timeCode>` | finite double *(alias `--start-frame`)* | Evaluate and seek the USD stage to `timeCode` on startup (e.g., `--frame 1004`). |
+| `--pause` | flag | Start with timeline playback paused (recommended with `--frame` for deterministic static-frame captures). |
+| `--purpose <mode>` | `render` *(default)*, `proxy`, `both` | Filter `UsdGeomImageable` geometry purpose across regular meshes, scenegraph instances, and `PointInstancer` prototypes (aliases: `render_and_proxy`, `renderandproxy`, `all`). |
+| `--mat-purpose <mode>` | `full` *(default)*, `preview`, `all` | Select `UsdShadeMaterialBindingAPI` material purpose (`full` falls back cleanly to `preview` then `allPurpose`; aliases: `allpurpose`, `all_purpose`). |
+| `--curves <mode>` | `auto` *(default)*, `ribbon`, `tube` | Select `UsdGeomBasisCurves` tessellation mode (`auto` uses closed Bishop tubes for small bundles and lean camera-billboarded ribbons for dense hair/fur; alias: `tubular`). |
+| `--max-curve-verts <N>` | uint64 *(default `3000000`; `0` = unlimited)* | Global `UsdGeomBasisCurves` vertex budget with adaptive strand striding and `width * sqrt(stride)` volume compensation. |
+| `--max-tex-dim <N>` | int in `[1, 16384]` *(default `0` = `TextureManager` default)* | Maximum resident texture dimension cap (e.g., `1024`, `2048`). |
+| `--vram-budget-mb <MB>` | uint64 in `[1, 65536]` *(default `0` = auto `clamp(35% VRAM, 256 MiB, 3.5 GiB)`)* | Texture VRAM residency budget in MiB driving fair batch downsampling and virtual mip clamping. |
+| `--acescg-exr` | flag | Convert color-channel OpenEXR maps from Academy ACEScg (AP1) to Linear Rec.709 / sRGB on upload (never applied to scalar/normal or explicitly `"raw"`/`"linear"` maps). |
+
+### Initial UI State & Prim Selection
+
+| Flag | Values / Default | Description |
+| --- | --- | --- |
+| `--ui-panels <csv>` | comma-separated subset of `none`, `stats`, `gi`, `outliner`, `skeleton`, `profiler`, `all` *(default: `stats`)* | Override initial visibility of floating Dear ImGui panels (aliases: `lumen`/`lumen_gi`/`lumen-gi` for `gi`, `hierarchy` for `outliner`, `skel` for `skeleton`, `telemetry` for `profiler`). Including `outliner` auto-expands the root hierarchy two levels. |
+| `--select-prim <path>` | USD prim path | Pre-select a USD prim in the **Scene Outliner** on startup and auto-expand its ancestor tree (e.g., `/root/alab_set01/lab_workbench01_0001/workbench01/benchtop03/electronics_oscilloscope01_0001`). |
+
+---
+
+## 3. Common Launch Recipes
+
+```bash
+# Default interactive viewer (loads data/scenes/01_cornell_box_gi.usda)
+./build/gcc15-release/src/app/usd_vulkan_engine
+
+# Tier-1 MaterialX live G-Buffer specialization
+./build/gcc15-release/src/app/usd_vulkan_engine \
+  --mtlx-live-shaders data/scenes/03_materialx_nodegraph_showcase.usda
+
+# GPU compute skinning + async compute + multi-threaded command recording
+./build/gcc15-release/src/app/usd_vulkan_engine \
+  --gpu-skinning --async-compute --mt-recording data/scenes/walk_cycle.usda
+
+# Headless TAAU + AgX capture (defaults to 24 convergence frames)
+./build/gcc15-release/src/app/usd_vulkan_engine --headless \
+  --upscaler taau --upscale-scale 0.67 --tonemap agx \
+  --screenshot /tmp/cornell.png --exr-out /tmp/cornell.exr \
+  data/scenes/01_cornell_box_gi.usda
+
+# Headless composite UI screenshot with explicit floating panels & prim highlight
+./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 32 \
+  --width 1920 --height 1080 --upscaler taau --upscale-scale 0.67 \
+  --ui-panels stats,gi,outliner --select-prim /World/TallBox \
+  --screenshot-ui /tmp/cornell_ui.png data/scenes/01_cornell_box_gi.usda
+
+# Non-RT screen-space + analytical OpenPBR fallback
+./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 8 --no-rt \
+  data/scenes/01_cornell_box_gi.usda
+
+# Tailored ASWF ALab Stage-B interactive 1080p TAAU session
+./build/gcc15-release/src/app/usd_vulkan_engine \
+  --scene data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda \
+  --camera renderCam --frame 1004 --pause --max-tex-dim 2048 \
+  --tonemap aces --exposure 0.85 --upscaler taau --upscale-scale 0.67 --no-validation
+```
+
+---
+
+## 4. Viewport Navigation & Keyboard Shortcuts
+
+Viewport navigation follows **Autodesk Maya** conventions with strict Dear ImGui input isolation: drags started inside floating ImGui panels never rotate the camera, drags started in the viewport continue smoothly across panels and release cleanly, and viewport hotkeys are suppressed whenever an ImGui popup, menu, combo, or text-input widget is active.
+
+| Input | Action |
+| --- | --- |
+| `Alt + LMB` drag *(or plain `LMB` drag)* | **Tumble / Orbit** around target (world `+Y` horizon, gimbal-safe `±89.5°` pole clamp) |
+| `Alt + MMB` drag *(or plain `MMB` drag)* | **Track / Pan** camera (exact 1:1 Maya screen-space pixel tracking) |
+| `Alt + RMB` drag *(or plain `RMB` drag)* | **Dolly / Zoom** exponentially (drag right/down = in, left/up = out) |
+| Mouse wheel | **Dolly / Zoom** exponentially (scroll up = in, scroll down = out) |
+| `F` | **Frame Selected Prim** (fits the currently selected Scene Outliner prim; falls back to **Frame All** if none is selected or bounds are invalid) |
+| `A` | **Frame All** (fits the entire scene bounding sphere in the viewport) |
+| `Home` | **Reset Camera** to the active authored `UsdGeomCamera` (restoring exact authored `fovY` and camera roll) or default framing |
+| `Space` | **Play / Pause** timeline animation (`usd_vk::AnimationPlayer`) |
+| `Left` / `Right` | **Step Previous / Next Frame** (supports key repeat) |
+| `Ctrl + O` | **Open File Loader** (`.usd`, `.usda`, `.usdc`, `.usdz`, `.mtlx`) |
+| `Esc` | **Dismiss Active Popup / Menu / Dialog** (File Loader, `ImGuiFileDialog`, or About); exits cleanly when no popup or dialog is open |
+| `Alt + F4` | **Exit** application immediately |
+
+---
+
+## 5. Floating Dear ImGui Panels & Menus
+
+Dear ImGui `v1.93.1` is configured with **floating** panels (non-docking release) whose window layout persists in the OS user configuration directory during interactive runs (never creating a stray `./imgui.ini` in the working directory):
+
+- **Linux:** `$XDG_CONFIG_HOME/usd_vulkan_engine/imgui.ini` (fallback `$HOME/.config/usd_vulkan_engine/imgui.ini`)
+- **Windows:** `%APPDATA%\usd_vulkan_engine\imgui.ini` (fallback `%LOCALAPPDATA%\usd_vulkan_engine\imgui.ini`)
+- **macOS:** `~/Library/Application Support/usd_vulkan_engine/imgui.ini`
+- **Headless / Test Runs:** Disabled (`IniFilename = nullptr`).
+
+### Main Menu Bar
+
+- **`File`:** `Open USD / MaterialX...` (`Ctrl+O`), `Exit` (`Esc`).
+- **`View`:** Panel visibility toggles (`Stats`, `Lumen GI Controls`, `Scene Outliner`, `Skeleton Inspector`, `GPU Profiler & Telemetry`), `Wireframe Mode`, `Reset / Frame Camera` (`Home`), `Render Mode` (`Lumen GI`, `OpenPBR`, `Solid`, `Wireframe`), `GI / Material Debug` (all 9 debug views), `Tonemapper` (`ACES`, `AgX`, `None`), `Scene Cameras` (when authored cameras exist), and `USD Variants` (when `VariantSet`s exist).
+- **`Help`:** `About`.
+
+### Floating Windows (Non-Overlapping 1920×1080 Defaults)
+
+| Window Title | `--ui-panels` Token | Purpose |
+| --- | --- | --- |
+| **`Stats`** | `stats` | Live FPS, frame time, swapchain/internal resolution, active render/tonemap/RT/upscaler status, scene prototype/instance/triangle counts, and VMA VRAM summary. |
+| **`Scene Outliner`** | `outliner` | Collapsible USD prim hierarchy tree with prim type tags, selection highlight, double-click / `Frame (F)` focus, and per-prim cascading `##vis` visibility toggles. |
+| **`Lumen GI Controls`** | `gi` | Interactive GI intensity, ray count, bounce/surface-cache controls, denoiser tuning, exposure, upscaler backend & render scale, RCAS sharpness, GPU culling/skinning, live MaterialX shaders, async compute, MT recording, and Shader Hot-Reload (`Reload Shaders Now`). |
+| **`GPU Profiler & Telemetry`** | `profiler` | Per-pass Vulkan hardware timestamp bars across all 11 GPU passes, GPU culling draw counts, and `TextureManager` VRAM residency stats. |
+| **`Skeleton Inspector`** | `skeleton` | `UsdSkel` joint hierarchy tree, animated joint world transforms, and CPU/GPU compute skinning toggle. |
+| **`PlaybackControls`** | *(always shown when animated or paused)* | Play/Pause, step previous/next, frame slider, speed control (`-10×..10×`), and Loop toggle anchored at bottom-center. |
+| **`Open USD / MaterialX File`** | *(opened via `Ctrl+O`)* | Direct path entry, recent files list, and `ImGuiFileDialog v0.6.8` browser. |
