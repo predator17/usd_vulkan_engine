@@ -6,6 +6,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace usd_vk;
 
@@ -22,13 +23,30 @@ struct ScopedLoggerReset {
     }
 };
 
-std::shared_ptr<spdlog::sinks::ostream_sink_mt> attachCaptureSink(std::ostringstream& oss) {
-    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(oss);
-    sink->set_pattern("[%l] %v");
-    REQUIRE(Logger::get() != nullptr);
-    Logger::get()->sinks().push_back(sink);
-    return sink;
-}
+struct ScopedLogCapture {
+    std::ostringstream stream;
+    std::shared_ptr<spdlog::sinks::ostream_sink_mt> sink;
+
+    ScopedLogCapture() {
+        sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(stream);
+        sink->set_pattern("[%l] %v");
+        REQUIRE(Logger::get() != nullptr);
+        Logger::get()->sinks().push_back(sink);
+    }
+
+    ~ScopedLogCapture() {
+        if (auto logger = Logger::get()) {
+            std::erase(logger->sinks(), sink);
+        }
+    }
+
+    ScopedLogCapture(const ScopedLogCapture&) = delete;
+    ScopedLogCapture& operator=(const ScopedLogCapture&) = delete;
+
+    [[nodiscard]] std::string str() const {
+        return stream.str();
+    }
+};
 
 } // namespace
 
@@ -84,8 +102,7 @@ TEST_CASE("Logger: Level filtering works end-to-end", "[core][logger]") {
     ScopedLoggerReset guard;
 
     Logger::init();
-    std::ostringstream captured;
-    attachCaptureSink(captured);
+    ScopedLogCapture captured;
 
     SECTION("Warn level suppresses trace/debug/info and emits warn/error/critical") {
         Logger::setLevel(spdlog::level::warn);
@@ -133,8 +150,7 @@ TEST_CASE("Logger: Variadic fmt::format_string logging under C++23", "[core][log
 
     Logger::init();
     Logger::setLevel(spdlog::level::trace);
-    std::ostringstream captured;
-    attachCaptureSink(captured);
+    ScopedLogCapture captured;
 
     SECTION("All formatted overloads compile and emit expected values") {
         Logger::trace("trace={} hex={:#x}", 1, 255);

@@ -111,9 +111,9 @@ TEST_CASE("Transform extraction: Analytical 3-level OrbitRig world transforms (<
 }
 
 TEST_CASE("Transform extraction: Spinning cube and Scene 05 dynamic beacon & shutter", "[usd][transform][tier1]") {
-    SECTION("data/spinning_cube.usda rotation animation") {
+    SECTION("data/scenes/spinning_cube.usda rotation animation") {
         Scene scene;
-        REQUIRE(scene.load(dataPath("spinning_cube.usda")));
+        REQUIRE(scene.load(dataPath("scenes/spinning_cube.usda")));
 
         scene.updateAnimationAtTimeCode(25.0); // 90 deg around Y
         const MeshData* cube = scene.findMeshByPath("/Root/SpinningCubeXform/SpinningCube");
@@ -389,7 +389,7 @@ TEST_CASE("Scene: UsdLux lights and UsdGeomCamera extraction", "[usd][lights][ca
 
 TEST_CASE("Scene: UsdSkel 19-joint walk_cycle.usda query and skinning deformation", "[usd][skel][transform]") {
     Scene scene;
-    REQUIRE(scene.load(dataPath("walk_cycle.usda")));
+    REQUIRE(scene.load(dataPath("scenes/walk_cycle.usda")));
 
     REQUIRE(scene.getSkeletonCount() == 1);
     const SkelInfo& skel = scene.getSkeletons()[0];

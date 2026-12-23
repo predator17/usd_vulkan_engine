@@ -1,6 +1,5 @@
 #include "timer.hpp"
-
-#include <cstdio>
+#include "logger.hpp"
 
 namespace usd_vk {
 
@@ -54,7 +53,7 @@ ScopedTimer::~ScopedTimer() {
     if (m_output) {
         *m_output = m_timer.elapsed();
     } else if (m_name) {
-        std::printf("%s: %.3f ms\n", m_name, m_timer.elapsedMs());
+        Logger::info("{}: {:.3f} ms", m_name, m_timer.elapsedMs());
     }
 }
 

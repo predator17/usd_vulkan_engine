@@ -412,6 +412,7 @@ bool AccelStructureManager::buildAllBLAS(
                     vk::BufferUsageFlagBits::eShaderDeviceAddress,
                 VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
             SPDLOG_ERROR("AccelStructureManager: Failed to allocate BLAS buffer for prototype {}", p);
+            destroyAllBLAS(context);
             return false;
         }
 
@@ -427,6 +428,7 @@ bool AccelStructureManager::buildAllBLAS(
         if (res != VK_SUCCESS) {
             SPDLOG_ERROR("AccelStructureManager: vkCreateAccelerationStructureKHR failed for BLAS {}: {}",
                          p, static_cast<int>(res));
+            destroyAllBLAS(context);
             return false;
         }
         entry.handle = vk::AccelerationStructureKHR(rawAS);
@@ -473,12 +475,13 @@ bool AccelStructureManager::buildAllBLAS(
     }
 
     // Record sequential BLAS builds reusing the single aligned scratch buffer with barriers between them
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         m_scratchBuffer.cleanup(context);
         destroyAllBLAS(context);
         return false;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     VkCommandBuffer rawCmd = static_cast<VkCommandBuffer>(cmd);
     for (size_t i = 0; i < builds.size(); ++i) {
@@ -510,7 +513,7 @@ bool AccelStructureManager::buildAllBLAS(
             {}, 1, &barrier, 0, nullptr, 0, nullptr);
     }
 
-    const bool submitted = context.endSingleTimeCommands(cmd);
+    const bool submitted = cmdScope.submitAndWait();
     // Free transient synchronous build scratch immediately so peak VRAM is never retained (P1-1)
     m_scratchBuffer.cleanup(context);
     if (!submitted) {
@@ -754,6 +757,7 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
                 vk::BufferUsageFlagBits::eShaderDeviceAddress,
             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
         SPDLOG_ERROR("AccelStructureManager: Failed to allocate TLAS buffer");
+        destroyTLAS(context);
         return false;
     }
 
@@ -769,6 +773,7 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
     if (res != VK_SUCCESS) {
         SPDLOG_ERROR("AccelStructureManager: vkCreateAccelerationStructureKHR failed for TLAS: {}",
                      static_cast<int>(res));
+        destroyTLAS(context);
         return false;
     }
     m_tlas.handle = vk::AccelerationStructureKHR(rawTLAS);
@@ -795,12 +800,13 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
     range.transformOffset = 0;
     const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         m_scratchBuffer.cleanup(context);
         destroyTLAS(context);
         return false;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     m_dispatch.cmdBuildAS(static_cast<VkCommandBuffer>(cmd), 1, &buildInfo, &pRange);
 
@@ -814,7 +820,7 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
         vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
         {}, 1, &barrier, 0, nullptr, 0, nullptr);
 
-    const bool submitted = context.endSingleTimeCommands(cmd);
+    const bool submitted = cmdScope.submitAndWait();
     // Free transient build scratch buffer immediately (P1-1)
     m_scratchBuffer.cleanup(context);
     if (!submitted) {

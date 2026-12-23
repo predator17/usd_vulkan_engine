@@ -7,10 +7,52 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
 
 namespace usd_vk {
 
 namespace {
+
+std::string resolveUserConfigIniPath() {
+    namespace fs = std::filesystem;
+    fs::path configBase;
+
+#if defined(_WIN32)
+    if (const char* appData = std::getenv("APPDATA"); appData && appData[0] != '\0') {
+        configBase = fs::path(appData);
+    } else if (const char* localAppData = std::getenv("LOCALAPPDATA");
+               localAppData && localAppData[0] != '\0') {
+        configBase = fs::path(localAppData);
+    }
+#elif defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
+        configBase = fs::path(home) / "Library" / "Application Support";
+    }
+#else
+    if (const char* xdgConfig = std::getenv("XDG_CONFIG_HOME");
+        xdgConfig && xdgConfig[0] != '\0') {
+        configBase = fs::path(xdgConfig);
+    } else if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
+        configBase = fs::path(home) / ".config";
+    }
+#endif
+
+    if (configBase.empty()) {
+        return {};
+    }
+
+    const fs::path appConfigDir = configBase / "usd_vulkan_engine";
+    std::error_code ec;
+    fs::create_directories(appConfigDir, ec);
+    if (ec && !fs::is_directory(appConfigDir, ec)) {
+        SPDLOG_WARN("ImGuiContext: Unable to create config directory '{}': {}",
+                    appConfigDir.string(), ec.message());
+        return {};
+    }
+
+    return (appConfigDir / "imgui.ini").string();
+}
 
 float srgbToLinearChannel(float c) {
     c = std::clamp(c, 0.0f, 1.0f);
@@ -21,8 +63,7 @@ float srgbToLinearChannel(float c) {
 }
 
 void linearizeStyleColors(ImGuiStyle& style) {
-    for (int i = 0; i < ImGuiCol_COUNT; ++i) {
-        ImVec4& col = style.Colors[i];
+    for (ImVec4& col : style.Colors) {
         col.x = srgbToLinearChannel(col.x);
         col.y = srgbToLinearChannel(col.y);
         col.z = srgbToLinearChannel(col.z);
@@ -64,9 +105,13 @@ bool ImGuiContext::initialize(GLFWwindow* window,
     m_linearizeForSrgb = srgbSwapchain;
     m_isDarkTheme = true;
 
-    if (!enableIniPersistence) {
+    m_io->LogFilename = nullptr;
+    if (enableIniPersistence) {
+        m_iniFilename = resolveUserConfigIniPath();
+        m_io->IniFilename = m_iniFilename.empty() ? nullptr : m_iniFilename.c_str();
+    } else {
+        m_iniFilename.clear();
         m_io->IniFilename = nullptr;
-        m_io->LogFilename = nullptr;
     }
 
     m_io->ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -117,6 +162,7 @@ void ImGuiContext::shutdown() {
     m_style = nullptr;
     m_contentScale = 1.0f;
     m_hasSimulatedMousePos = false;
+    m_iniFilename.clear();
     m_initialized = false;
 
     SPDLOG_INFO("ImGuiContext shutdown");
@@ -172,7 +218,24 @@ void ImGuiContext::clearSimulatedMousePos() {
     m_hasSimulatedMousePos = false;
 }
 
-void ImGuiContext::newFrame() {
+void ImGuiContext::simulateChar(uint32_t codepoint) {
+    if (!m_initialized || !m_context || !m_io || codepoint == 0u) {
+        return;
+    }
+    ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
+    m_io->AddInputCharacter(codepoint);
+}
+
+void ImGuiContext::simulateTextInput(std::string_view utf8) {
+    if (!m_initialized || !m_context || !m_io || utf8.empty()) {
+        return;
+    }
+    ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
+    const std::string nullTerminated(utf8);
+    m_io->AddInputCharactersUTF8(nullTerminated.c_str());
+}
+
+void ImGuiContext::newFrame(float fixedDeltaTime) {
     if (!m_initialized || !m_context) {
         SPDLOG_ERROR("ImGuiContext::newFrame called before initialization");
         return;
@@ -180,6 +243,9 @@ void ImGuiContext::newFrame() {
 
     ImGui::SetCurrentContext(static_cast<::ImGuiContext*>(m_context));
     ImGui_ImplGlfw_NewFrame();
+    if (fixedDeltaTime > 0.0f && m_io) {
+        m_io->DeltaTime = std::clamp(fixedDeltaTime, 1e-4f, 0.25f);
+    }
     if (m_hasSimulatedMousePos && m_io) {
         m_io->AddMousePosEvent(m_simulatedMouseX, m_simulatedMouseY);
     }

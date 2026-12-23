@@ -353,25 +353,25 @@ bool VulkanSwapchain::createDepthBuffer(VulkanContext& context) {
         depthUsage |= vk::ImageUsageFlagBits::eSampled;
     }
 
-    VkImageCreateInfo imageInfo{};
-    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.extent = {m_extent.width, m_extent.height, 1};
-    imageInfo.mipLevels = 1;
-    imageInfo.arrayLayers = 1;
-    imageInfo.format = static_cast<VkFormat>(m_depthFormat);
-    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    imageInfo.usage = static_cast<VkImageUsageFlags>(depthUsage);
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    vk::ImageCreateInfo imageInfo{};
+    imageInfo.setImageType(vk::ImageType::e2D);
+    imageInfo.setExtent(vk::Extent3D{m_extent.width, m_extent.height, 1u});
+    imageInfo.setMipLevels(1u);
+    imageInfo.setArrayLayers(1u);
+    imageInfo.setFormat(m_depthFormat);
+    imageInfo.setTiling(vk::ImageTiling::eOptimal);
+    imageInfo.setInitialLayout(vk::ImageLayout::eUndefined);
+    imageInfo.setUsage(depthUsage);
+    imageInfo.setSamples(vk::SampleCountFlagBits::e1);
+    imageInfo.setSharingMode(vk::SharingMode::eExclusive);
+    const VkImageCreateInfo rawImageInfo = static_cast<VkImageCreateInfo>(imageInfo);
 
     VmaAllocationCreateInfo allocCreateInfo{};
     allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     allocCreateInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
 
     VkImage rawDepthImage = VK_NULL_HANDLE;
-    VkResult vmaRes = vmaCreateImage(allocator, &imageInfo, &allocCreateInfo,
+    VkResult vmaRes = vmaCreateImage(allocator, &rawImageInfo, &allocCreateInfo,
                                      &rawDepthImage, &m_depthAllocation, nullptr);
     if (vmaRes != VK_SUCCESS) {
         SPDLOG_ERROR("VulkanSwapchain: vmaCreateImage failed for depth buffer: {}", static_cast<int>(vmaRes));

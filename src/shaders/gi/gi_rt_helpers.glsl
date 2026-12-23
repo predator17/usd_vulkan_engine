@@ -514,7 +514,7 @@ vec3 evalEnvironmentRadiance(vec3 dir) {
             dot(l.domeRotRow1.xyz, dir),
             dot(l.domeRotRow2.xyz, dir));
         float ldLen = length(localDir);
-        localDir = (ldLen > 1e-6) ? (localDir / ldLen) : normalize(dir);
+        localDir = (ldLen > 1e-6) ? (localDir / ldLen) : safeNormalize(dir, vec3(0.0, 1.0, 0.0));
 
         int envSlot = int(floor(l.extra.y + 0.5));
         if (envSlot >= 0 && envSlot < MAX_BINDLESS_TEXTURES) {
@@ -576,7 +576,7 @@ float estimateLocalLightWeight(GpuLight l, vec3 worldPos, vec3 shadeN) {
 
     float geom = 0.0;
     if (lType == LIGHT_TYPE_RECT) {
-        vec3 emitDir = normalize(l.directionIntensity.xyz);
+        vec3 emitDir = safeNormalize(l.directionIntensity.xyz, vec3(0.0, -1.0, 0.0));
         bool twoSided = (l.extra.w > 0.5);
         float cosL = twoSided ? max(abs(dot(emitDir, -L)), 0.35)
                               : clamp(dot(emitDir, -L) + sinHorizon * 0.35, 0.0, 1.0);
@@ -596,7 +596,7 @@ float estimateLocalLightWeight(GpuLight l, vec3 worldPos, vec3 shadeN) {
         geom = areaFactor / max(d2, r * r + 0.01);
     } else if (lType == LIGHT_TYPE_DISK) {
         float r = max(l.colorParam.w, 1e-3);
-        float cosL = clamp(dot(normalize(l.directionIntensity.xyz), -L) + sinHorizon * 0.35, 0.0, 1.0);
+        float cosL = clamp(dot(safeNormalize(l.directionIntensity.xyz, vec3(0.0, -1.0, 0.0)), -L) + sinHorizon * 0.35, 0.0, 1.0);
         if (cosL <= 1e-4) return 0.0;
         float area = (l.extra.x > 0.5) ? 1.0 : max(l.extra.z, 1e-4);
         geom = (cosL * area) / max(d2, 0.04);
@@ -642,7 +642,7 @@ bool sampleLocalLightUnshadowedXi(GpuLight l,
         if (NdotL <= 1e-4) {
             return false;
         }
-        vec3 lightEmitDir = normalize(l.directionIntensity.xyz);
+        vec3 lightEmitDir = safeNormalize(l.directionIntensity.xyz, vec3(0.0, -1.0, 0.0));
         bool twoSided = (l.extra.w > 0.5);
         float cosLight = twoSided ? max(abs(dot(lightEmitDir, -L)), 0.35)
                                   : dot(lightEmitDir, -L);
@@ -665,7 +665,7 @@ bool sampleLocalLightUnshadowedXi(GpuLight l,
         // True 360-degree radial UsdLuxCylinderLight sampling (axis=tangentU, length=width, radius=param, area=2*PI*r*L)
         float radius = max(l.colorParam.w, 1e-3);
         float len    = max(l.tangentUWidth.w, 1e-3);
-        vec3 axisU   = normalize(l.tangentUWidth.xyz);
+        vec3 axisU   = safeNormalize(l.tangentUWidth.xyz, vec3(1.0, 0.0, 0.0));
         uint lFlags  = floatBitsToUint(l.domeRotRow1.w);
         bool treatAsLine = (lFlags & GPU_LIGHT_FLAG_TREAT_AS_LINE) != 0u;
 
@@ -673,12 +673,12 @@ bool sampleLocalLightUnshadowedXi(GpuLight l,
         vec3 toP  = worldPos - l.positionType.xyz;
         vec3 perp = toP - axisU * dot(toP, axisU);
         float perpLen = length(perp);
-        vec3 radDir = (perpLen > 1e-5) ? (perp / perpLen) : normalize(l.tangentVHeight.xyz);
-        vec3 radTan = normalize(cross(axisU, radDir));
+        vec3 radDir = (perpLen > 1e-5) ? (perp / perpLen) : safeNormalize(l.tangentVHeight.xyz, vec3(0.0, 1.0, 0.0));
+        vec3 radTan = safeNormalize(cross(axisU, radDir), vec3(0.0, 0.0, 1.0));
 
         float axialOffset = (xi.x - 0.5) * len;
         float phi         = (xi.y - 0.5) * OPENPBR_PI; // Front half-cylinder [-PI/2, +PI/2]
-        vec3 cylN         = normalize(cos(phi) * radDir + sin(phi) * radTan);
+        vec3 cylN         = safeNormalize(cos(phi) * radDir + sin(phi) * radTan, radDir);
         vec3 lightPos     = l.positionType.xyz + axisU * axialOffset + (treatAsLine ? vec3(0.0) : (cylN * radius));
 
         vec3 toL = lightPos - worldPos;
@@ -746,7 +746,7 @@ bool sampleLocalLightUnshadowedXi(GpuLight l,
         float dist = sqrt(max(d2, 1e-6));
         vec3 L = toL / dist;
         float NdotL = dot(shadeN, L);
-        float cosLight = dot(normalize(l.directionIntensity.xyz), -L);
+        float cosLight = dot(safeNormalize(l.directionIntensity.xyz, vec3(0.0, -1.0, 0.0)), -L);
         if (NdotL <= 1e-4 || cosLight <= 1e-4) {
             return false;
         }
@@ -784,7 +784,7 @@ bool evalDistantLightSample(const GpuLight l, vec3 N, vec2 xi, bool jitterDisk,
     if (dEffInt <= 0.0) {
         return false;
     }
-    vec3 baseL = normalize(-l.directionIntensity.xyz);
+    vec3 baseL = safeNormalize(-l.directionIntensity.xyz, vec3(0.0, 1.0, 0.0));
     vec3 L = baseL;
     if (jitterDisk) {
         float halfAngle = l.colorParam.w * 0.5;
@@ -1098,7 +1098,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                 if (!sampleLocalLightUnshadowed(l, worldPos, shadeN, bias, rng, L, maxT, incIrrad)) {
                     continue;
                 }
-                vec3 H = normalize(V + L);
+                vec3 H = safeNormalize(V + L, shadeN);
                 float NdotH = max(dot(shadeN, H), 0.0);
                 float brdfProxy = diffAlbProxy + specBoost * pow(NdotH, specExp) * 0.25;
                 float pHat = openpbrLuminance(incIrrad) * max(brdfProxy, 0.02);

@@ -44,18 +44,18 @@ public:
     /**
      * @brief Load shader from pre-compiled SPIR-V file
      */
-    bool loadFromSPIRV(VulkanContext& context, const std::string& path, Stage stage);
+    [[nodiscard]] bool loadFromSPIRV(VulkanContext& context, const std::string& path, Stage stage);
 
     /**
      * @brief Load and compile shader from GLSL source file via in-process shaderc
      */
-    bool loadFromGLSL(VulkanContext& context, const std::string& path, Stage stage);
+    [[nodiscard]] bool loadFromGLSL(VulkanContext& context, const std::string& path, Stage stage);
 
     /**
      * @brief Check if shader source file has been modified and hot-reload if needed
      * @return true if shader was reloaded
      */
-    bool checkForReload(VulkanContext& context);
+    [[nodiscard]] bool checkForReload(VulkanContext& context);
 
     /**
      * @brief Cleanup shader resources
@@ -63,21 +63,21 @@ public:
     void cleanup(VulkanContext& context);
 
     // Getters
-    vk::ShaderModule getModule() const { return m_shaderModule; }
-    Stage getStage() const { return m_stage; }
-    const std::string& getPath() const { return m_path; }
-    bool isInitialized() const { return m_initialized; }
-    bool isGLSL() const { return m_isGLSL; }
+    [[nodiscard]] vk::ShaderModule getModule() const noexcept { return m_shaderModule; }
+    [[nodiscard]] Stage getStage() const noexcept { return m_stage; }
+    [[nodiscard]] const std::string& getPath() const noexcept { return m_path; }
+    [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
+    [[nodiscard]] bool isGLSL() const noexcept { return m_isGLSL; }
 
-    vk::ShaderStageFlagBits getVkStage() const;
+    [[nodiscard]] vk::ShaderStageFlagBits getVkStage() const;
 
-    static const char* getStageExtension(Stage stage);
-    static const char* getStageName(Stage stage);
+    [[nodiscard]] static const char* getStageExtension(Stage stage);
+    [[nodiscard]] static const char* getStageName(Stage stage);
 
     /**
      * @brief Resolve a shader path cleanly across executable dir, shaders/, build/shaders/, and src/shaders/
      */
-    static std::string resolveShaderPath(const std::string& path);
+    [[nodiscard]] static std::string resolveShaderPath(const std::string& path);
 
 private:
     bool createShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode,

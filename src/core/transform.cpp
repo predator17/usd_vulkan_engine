@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace usd_vk {
 
@@ -35,18 +36,15 @@ Transform::Transform(Transform&& other) noexcept
     : m_position(other.m_position),
       m_rotation(other.m_rotation),
       m_scale(other.m_scale),
-      m_parent(nullptr),
+      m_parent(std::exchange(other.m_parent, nullptr)),
+      m_children(std::move(other.m_children)),
       m_dirty(true),
       m_worldMatrix(1.0f) {
-    Transform* oldParent = other.m_parent;
-    if (oldParent) {
-        oldParent->detachChildInternal(&other);
-        other.m_parent = nullptr;
-        m_parent = oldParent;
-        m_parent->attachChildInternal(this);
+    if (m_parent) {
+        // In-place pointer update avoids heap allocation inside noexcept move
+        m_parent->replaceChildInternal(&other, this);
     }
 
-    m_children = std::move(other.m_children);
     other.m_children.clear();
     for (auto* child : m_children) {
         if (child) {
@@ -68,12 +66,10 @@ Transform& Transform::operator=(Transform&& other) noexcept {
         m_rotation = other.m_rotation;
         m_scale = other.m_scale;
 
-        Transform* oldParent = other.m_parent;
-        if (oldParent) {
-            oldParent->detachChildInternal(&other);
-            other.m_parent = nullptr;
-            m_parent = oldParent;
-            m_parent->attachChildInternal(this);
+        m_parent = std::exchange(other.m_parent, nullptr);
+        if (m_parent) {
+            // In-place pointer update avoids heap allocation inside noexcept move-assign
+            m_parent->replaceChildInternal(&other, this);
         }
 
         m_children = std::move(other.m_children);
@@ -146,20 +142,13 @@ glm::mat4 Transform::getLocalMatrix() const {
 }
 
 glm::mat4 Transform::getWorldMatrix() const {
-    {
-        std::scoped_lock lock(m_cacheMutex);
-        if (!m_dirty) {
-            return m_worldMatrix;
-        }
+    if (!m_dirty) {
+        return m_worldMatrix;
     }
 
-    // Compute parent world matrix outside child's mutex to prevent hierarchical lock inversion
-    const glm::mat4 computed = m_parent
-                                   ? (m_parent->getWorldMatrix() * getLocalMatrix())
-                                   : getLocalMatrix();
-
-    std::scoped_lock lock(m_cacheMutex);
-    m_worldMatrix = computed;
+    m_worldMatrix = m_parent
+                        ? (m_parent->getWorldMatrix() * getLocalMatrix())
+                        : getLocalMatrix();
     m_dirty = false;
     return m_worldMatrix;
 }
@@ -273,16 +262,8 @@ void Transform::removeChild(Transform* child) {
     }
 }
 
-bool Transform::isDirty() const {
-    std::scoped_lock lock(m_cacheMutex);
-    return m_dirty;
-}
-
-void Transform::markDirty() {
-    {
-        std::scoped_lock lock(m_cacheMutex);
-        m_dirty = true;
-    }
+void Transform::markDirty() noexcept {
+    m_dirty = true;
     for (auto* child : m_children) {
         if (child) {
             child->markDirty();
@@ -294,7 +275,7 @@ void Transform::update() {
     (void)getWorldMatrix();
 }
 
-bool Transform::isAncestorOf(const Transform* node) const {
+bool Transform::isAncestorOf(const Transform* node) const noexcept {
     const Transform* cur = node;
     while (cur != nullptr) {
         if (cur == this) {
@@ -305,7 +286,7 @@ bool Transform::isAncestorOf(const Transform* node) const {
     return false;
 }
 
-void Transform::detachAllChildren() {
+void Transform::detachAllChildren() noexcept {
     for (auto* child : m_children) {
         if (child) {
             child->m_parent = nullptr;
@@ -324,10 +305,17 @@ void Transform::attachChildInternal(Transform* child) {
     }
 }
 
-void Transform::detachChildInternal(Transform* child) {
+void Transform::detachChildInternal(Transform* child) noexcept {
     const auto it = std::find(m_children.begin(), m_children.end(), child);
     if (it != m_children.end()) {
         m_children.erase(it);
+    }
+}
+
+void Transform::replaceChildInternal(Transform* oldChild, Transform* newChild) noexcept {
+    const auto it = std::find(m_children.begin(), m_children.end(), oldChild);
+    if (it != m_children.end()) {
+        *it = newChild;
     }
 }
 

@@ -189,7 +189,8 @@ void main() {
     if (wpDepth.w <= 0.0) {
         vec4 ndc = vec4(uv * 2.0 - 1.0, 1.0, 1.0);
         vec4 viewDir4 = ubo.invProj * ndc;
-        vec3 worldDir = normalize((ubo.invView * vec4(normalize(viewDir4.xyz / max(viewDir4.w, 1e-5)), 0.0)).xyz);
+        vec3 viewDir = safeNormalize(viewDir4.xyz / max(viewDir4.w, 1e-5), vec3(0.0, 0.0, -1.0));
+        vec3 worldDir = safeNormalize((ubo.invView * vec4(viewDir, 0.0)).xyz, vec3(0.0, 0.0, -1.0));
         vec3 sky = evalEnvironmentRadiance(worldDir);
         imageStore(outDirectEmissive, px, vec4(sky, 1.0));
         imageStore(outIndirectDiffuse, px, vec4(0.0));
@@ -227,9 +228,9 @@ void main() {
     }
 
     vec3 P    = wpDepth.xyz;
-    vec3 N    = normalize(nRough.xyz);
     vec3 geoN = octDecodeNormal(motGeo.zw);
-    vec3 V    = normalize(ubo.cameraPosTime.xyz - P);
+    vec3 N    = safeNormalize(nRough.xyz, geoN);
+    vec3 V    = safeNormalize(ubo.cameraPosTime.xyz - P, vec3(0.0, 0.0, 1.0));
     if (dot(geoN, V) < 0.0) {
         geoN = -geoN;
     }
@@ -444,7 +445,7 @@ void main() {
                 vec3 Lspec = openpbrToWorld(Lloc, specT, specB, N);
 
                 if (dot(Lspec, N) > 1e-4) {
-                    vec3 H = normalize(V + Lspec);
+                    vec3 H = safeNormalize(V + Lspec, N);
                     float VdotH = clamp(dot(V, H), 0.0, 1.0);
 
                     vec3 Fdielectric = vec3(openpbrFresnelDielectric(VdotH, etaS));
@@ -485,7 +486,7 @@ void main() {
                 vec3 Lloc = reflect(-Vloc, Hloc);
                 vec3 Lcoat = openpbrToWorld(Lloc, T, B, N);
                 if (dot(Lcoat, N) > 1e-4) {
-                    vec3 H = normalize(V + Lcoat);
+                    vec3 H = safeNormalize(V + Lcoat, N);
                     float VdotH = clamp(dot(V, H), 0.0, 1.0);
                     float Fcoat = openpbrFresnelDielectric(VdotH, coatIor);
                     float G1L   = openpbrGgxG1(Lloc, coatAlpha);
@@ -531,13 +532,13 @@ void main() {
 
         vec3 curDir;
         if (thinWalled) {
-            curDir = normalize(-V + (H - N) * specRough * 0.5);
+            curDir = safeNormalize(-V + (H - N) * specRough * 0.5, -V);
         } else {
             curDir = refract(-V, H, 1.0 / max(etaS, 1.001));
             if (dot(curDir, curDir) < 1e-6) {
-                curDir = reflect(-V, H);
+                curDir = safeNormalize(reflect(-V, H), -V);
             } else {
-                curDir = normalize(curDir);
+                curDir = safeNormalize(curDir, -V);
             }
         }
 
@@ -584,11 +585,17 @@ void main() {
             float hitIor     = max(gHit.mat.baseRoughMetalSpecWeightIor.w, 1.001);
             float hitRough   = clamp(gHit.roughness, 0.02, 1.0);
 
-            // Subtle Beer-Lambert edge tint on solid glass slab exit (crystal-clear centers, subtle edge depth)
+            // Volumetric Beer-Lambert absorption on solid glass slab exit
             if (!entering && !hitThinWall) {
-                float slabDist = min(gHit.hitT, 0.15);
-                vec3 edgeTint = mix(vec3(1.0), clamp(gHit.mat.transmissionColorOpacity.rgb, vec3(0.55), vec3(1.0)), 0.30);
-                pathThroughput *= pow(edgeTint, vec3(slabDist * 3.5 + 0.02));
+                float hitTransDepth = max(gHit.mat.specularAnisoTransWeightDepth.w, 0.0);
+                if (hitTransDepth > 1e-4) {
+                    pathThroughput *= openpbrBeerLambertTransmittance(
+                        gHit.mat.transmissionColorOpacity.rgb, hitTransDepth, gHit.hitT);
+                } else {
+                    float slabDist = min(gHit.hitT, 0.15);
+                    vec3 edgeTint = mix(vec3(1.0), clamp(gHit.mat.transmissionColorOpacity.rgb, vec3(0.55), vec3(1.0)), 0.30);
+                    pathThroughput *= pow(edgeTint, vec3(slabDist * 3.5 + 0.02));
+                }
             }
 
             // Lightweight frosted/semi-opaque film blend without invoking nested ray queries inside the loop
@@ -609,13 +616,13 @@ void main() {
                     transRad += pathThroughput * 0.25 * evalEnvironmentRadiance(tirDir);
                     pathThroughput *= 0.75;
                 } else {
-                    curDir = normalize(nextDir);
+                    curDir = safeNormalize(nextDir, curDir);
                 }
             } else if (hitRough > 0.08) {
                 vec3 rT, rB;
                 openpbrBuildONB(ifaceN, rT, rB);
                 vec2 rXi = nextFloat2(rng) - vec2(0.5);
-                curDir = normalize(curDir + (rT * rXi.x + rB * rXi.y) * hitRough * 0.25);
+                curDir = safeNormalize(curDir + (rT * rXi.x + rB * rXi.y) * hitRough * 0.25, curDir);
             }
 
             curOrig = gHit.worldPos - ifaceGeoN * tEps;

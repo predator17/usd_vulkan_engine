@@ -52,17 +52,17 @@ public:
                               const std::vector<vk::DescriptorSetLayout>& externalSetLayouts,
                               const std::vector<vk::PushConstantRange>& pushConstantRanges);
 
-    bool createGraphicsPipeline(VulkanContext& context, const PipelineConfig& config);
-    bool rebuildGraphicsPipeline(VulkanContext& context, const PipelineConfig& config);
+    [[nodiscard]] bool createGraphicsPipeline(VulkanContext& context, const PipelineConfig& config);
+    [[nodiscard]] bool rebuildGraphicsPipeline(VulkanContext& context, const PipelineConfig& config);
 
-    vk::Pipeline getPipeline() const { return m_pipeline; }
-    vk::PipelineLayout getPipelineLayout() const { return m_pipelineLayout; }
-    vk::DescriptorSetLayout getDescriptorSetLayout() const { return m_descriptorSetLayout; }
-    vk::ShaderModule getVertexShaderModule() const;
-    vk::ShaderModule getFragmentShaderModule() const;
+    [[nodiscard]] vk::Pipeline getPipeline() const noexcept { return m_pipeline; }
+    [[nodiscard]] vk::PipelineLayout getPipelineLayout() const noexcept { return m_pipelineLayout; }
+    [[nodiscard]] vk::DescriptorSetLayout getDescriptorSetLayout() const noexcept { return m_descriptorSetLayout; }
+    [[nodiscard]] vk::ShaderModule getVertexShaderModule() const;
+    [[nodiscard]] vk::ShaderModule getFragmentShaderModule() const;
 
     // Check for hot-reload and safely rebuild pipeline after waiting idle
-    bool checkForShaderReload(VulkanContext& context, const PipelineConfig& config);
+    [[nodiscard]] bool checkForShaderReload(VulkanContext& context, const PipelineConfig& config);
 
     void cleanup(VulkanContext& context);
 

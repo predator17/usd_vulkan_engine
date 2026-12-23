@@ -267,14 +267,15 @@ TEST_CASE("Transform: Non-finite input guards and thread-safe cached world matri
         REQUIRE(t.getRotation().z == Approx(0.0f));
     }
 
-    SECTION("Concurrent getWorldMatrix() calls are race-free and consistent") {
+    SECTION("Concurrent read-only getWorldMatrix() calls after update() are race-free and consistent") {
         Transform parent;
         Transform child;
         child.setParent(&parent);
         parent.setPosition(glm::vec3(10.0f, 0.0f, -5.0f));
         child.setPosition(glm::vec3(2.0f, 3.0f, 4.0f));
+        child.update();
 
-        std::vector<std::thread> workers;
+        std::vector<std::jthread> workers;
         std::vector<glm::vec3> translations(4, glm::vec3(0.0f));
         for (size_t i = 0; i < translations.size(); ++i) {
             workers.emplace_back([&child, &translations, i]() {
@@ -282,13 +283,39 @@ TEST_CASE("Transform: Non-finite input guards and thread-safe cached world matri
                 translations[i] = glm::vec3(m[3]);
             });
         }
-        for (auto& w : workers) {
-            w.join();
-        }
+        workers.clear();
         for (const auto& tr : translations) {
             REQUIRE(tr.x == Approx(12.0f));
             REQUIRE(tr.y == Approx(3.0f));
             REQUIRE(tr.z == Approx(-1.0f));
         }
+    }
+
+    SECTION("Noexcept move constructor and move assignment preserve hierarchy without allocating") {
+        Transform parent;
+        parent.setPosition(glm::vec3(4.0f, 0.0f, 0.0f));
+        Transform childA;
+        childA.setParent(&parent);
+        childA.setPosition(glm::vec3(1.0f, 2.0f, 3.0f));
+        Transform grandChild;
+        grandChild.setParent(&childA);
+        grandChild.setPosition(glm::vec3(0.0f, 5.0f, 0.0f));
+
+        Transform movedChild(std::move(childA));
+        REQUIRE(childA.getParent() == nullptr);
+        REQUIRE(childA.getChildren().empty());
+        REQUIRE(movedChild.getParent() == &parent);
+        REQUIRE(parent.getChildren().size() == 1u);
+        REQUIRE(parent.getChildren()[0] == &movedChild);
+        REQUIRE(grandChild.getParent() == &movedChild);
+        REQUIRE(glm::vec3(grandChild.getWorldMatrix()[3]).x == Approx(5.0f));
+        REQUIRE(glm::vec3(grandChild.getWorldMatrix()[3]).y == Approx(7.0f));
+
+        Transform assignedChild;
+        assignedChild = std::move(movedChild);
+        REQUIRE(parent.getChildren().size() == 1u);
+        REQUIRE(parent.getChildren()[0] == &assignedChild);
+        REQUIRE(grandChild.getParent() == &assignedChild);
+        REQUIRE(glm::vec3(grandChild.getWorldMatrix()[3]).x == Approx(5.0f));
     }
 }

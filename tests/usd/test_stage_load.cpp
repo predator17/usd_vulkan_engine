@@ -2,6 +2,7 @@
 
 #include "scene/scene.hpp"
 #include "usd/stage.hpp"
+#include "usd/stage_internal.hpp"
 
 #include <glm/gtc/epsilon.hpp>
 #include <pxr/usd/usd/prim.h>
@@ -14,6 +15,7 @@
 
 using Catch::Approx;
 using usd_vk::USDStage;
+using usd_vk::USDStageInternal;
 
 namespace {
 
@@ -40,7 +42,7 @@ TEST_CASE("USDStage: Default construction", "[usd][stage]") {
     USDStage stage;
 
     REQUIRE_FALSE(stage.isValid());
-    REQUIRE(stage.getRawStage() == nullptr);
+    REQUIRE(USDStageInternal::getRawStage(stage) == nullptr);
     REQUIRE(stage.getFilePath().empty());
     REQUIRE(stage.getPath().empty());
     REQUIRE(stage.getRootPrimPath().empty());
@@ -56,7 +58,7 @@ TEST_CASE("USDStage: Failure on nonexistent and invalid files", "[usd][stage]") 
     SECTION("Nonexistent file returns false and leaves stage invalid") {
         REQUIRE_FALSE(stage.load("/path/that/does/not/exist.usda"));
         REQUIRE_FALSE(stage.isValid());
-        REQUIRE(stage.getRawStage() == nullptr);
+        REQUIRE(USDStageInternal::getRawStage(stage) == nullptr);
     }
 
     SECTION("Empty path returns false") {
@@ -68,7 +70,7 @@ TEST_CASE("USDStage: Failure on nonexistent and invalid files", "[usd][stage]") 
         TempFile bad("usd_vk_test_invalid.usda", "This is definitely not a valid USD file\n");
         REQUIRE_FALSE(stage.load(bad.path));
         REQUIRE_FALSE(stage.isValid());
-        REQUIRE(stage.getRawStage() == nullptr);
+        REQUIRE(USDStageInternal::getRawStage(stage) == nullptr);
     }
 
     SECTION("Failed load clears previously valid stage") {
@@ -79,7 +81,7 @@ TEST_CASE("USDStage: Failure on nonexistent and invalid files", "[usd][stage]") 
 
         REQUIRE_FALSE(stage.load("/nonexistent/should_fail.usda"));
         REQUIRE_FALSE(stage.isValid());
-        REQUIRE(stage.getRawStage() == nullptr);
+        REQUIRE(USDStageInternal::getRawStage(stage) == nullptr);
     }
 }
 
@@ -103,7 +105,7 @@ TEST_CASE("USDStage: Basic stage lifecycle, metadata, and unload", "[usd][stage]
     USDStage stage;
     REQUIRE(stage.load(stageFile.path));
     REQUIRE(stage.isValid());
-    REQUIRE(stage.getRawStage() != nullptr);
+    REQUIRE(USDStageInternal::getRawStage(stage) != nullptr);
     REQUIRE(stage.getFilePath() == stageFile.path);
     REQUIRE(stage.getRootPrimPath() == "/MyRoot");
     REQUIRE(stage.getStartTimeCode() == Approx(100.0));
@@ -123,7 +125,7 @@ TEST_CASE("USDStage: Basic stage lifecycle, metadata, and unload", "[usd][stage]
     // Unload clears all state
     stage.unload();
     REQUIRE_FALSE(stage.isValid());
-    REQUIRE(stage.getRawStage() == nullptr);
+    REQUIRE(USDStageInternal::getRawStage(stage) == nullptr);
     REQUIRE(stage.getRootPrimPath().empty());
 }
 
@@ -175,12 +177,12 @@ TEST_CASE("USDStage: Valid USDA variants and external references", "[usd][stage]
     USDStage stage;
     REQUIRE(stage.load(varFile.path));
     REQUIRE(stage.getVariantSelection("/Root", "shading") == "default");
-    REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/Root/DefaultChild")).IsValid());
-    REQUIRE_FALSE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/Root/MetalChild")).IsValid());
+    REQUIRE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/Root/DefaultChild")).IsValid());
+    REQUIRE_FALSE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/Root/MetalChild")).IsValid());
 
     REQUIRE(stage.setVariantSelection("/Root", "shading", "metal"));
     REQUIRE(stage.getVariantSelection("/Root", "shading") == "metal");
-    REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/Root/MetalChild")).IsValid());
+    REQUIRE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/Root/MetalChild")).IsValid());
     REQUIRE_FALSE(stage.setVariantSelection("/Root", "shading", "nonexistent_variant"));
 
     // Valid USDA reference syntax
@@ -195,14 +197,14 @@ TEST_CASE("USDStage: Valid USDA variants and external references", "[usd][stage]
 
     REQUIRE(stage.load(mainFile.path));
     REQUIRE(stage.isValid());
-    REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/Root/Nested")).IsValid());
+    REQUIRE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/Root/Nested")).IsValid());
 }
 
 TEST_CASE("USDStage: Load all production & Tier-1 scenes with real metadata", "[usd][stage][tier1]") {
     USDStage stage;
 
     SECTION("spinning_cube.usda") {
-        REQUIRE(stage.load(dataPath("spinning_cube.usda")));
+        REQUIRE(stage.load(dataPath("scenes/spinning_cube.usda")));
         REQUIRE(stage.getRootPrimPath() == "/Root");
         REQUIRE(stage.getStartTimeCode() == Approx(0.0));
         REQUIRE(stage.getEndTimeCode() == Approx(100.0));
@@ -212,7 +214,7 @@ TEST_CASE("USDStage: Load all production & Tier-1 scenes with real metadata", "[
     }
 
     SECTION("walk_cycle.usda") {
-        REQUIRE(stage.load(dataPath("walk_cycle.usda")));
+        REQUIRE(stage.load(dataPath("scenes/walk_cycle.usda")));
         REQUIRE(stage.getRootPrimPath() == "/WalkCharacter");
         REQUIRE(stage.getStartTimeCode() == Approx(0.0));
         REQUIRE(stage.getEndTimeCode() == Approx(24.0));
@@ -248,19 +250,19 @@ TEST_CASE("USDStage: Load all production & Tier-1 scenes with real metadata", "[
         REQUIRE(stage.getEndTimeCode() == Approx(120.0));
         REQUIRE(stage.getTimeCodesPerSecond() == Approx(24.0));
 
-        REQUIRE_FALSE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
+        REQUIRE_FALSE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
         // ReferencedHero uses a reference (not payload), so it IS always present
-        REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/ReferencedHero/Ornament")).IsValid());
+        REQUIRE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/ReferencedHero/Ornament")).IsValid());
 
         // Load payloads -> PayloadedHero children appear
         REQUIRE(stage.loadPayloads());
         REQUIRE(stage.arePayloadsLoaded());
-        REQUIRE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
+        REQUIRE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
 
         // Unload payloads -> PayloadedHero children disappear again
         REQUIRE(stage.unloadPayloads());
         REQUIRE_FALSE(stage.arePayloadsLoaded());
-        REQUIRE_FALSE(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
+        REQUIRE_FALSE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
     }
 
     SECTION("05_lumen_gi_alcove_corridor.usda") {

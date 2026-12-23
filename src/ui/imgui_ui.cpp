@@ -6,10 +6,12 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <ranges>
 #include <utility>
 
 namespace usd_vk {
@@ -84,6 +86,36 @@ void ImGuiUI::closeFileDialogIfOpen() {
     }
 }
 
+bool ImGuiUI::dismissActiveDialog() {
+    if (IGFD::FileDialog::Instance()->IsOpened(kUsdFileDialogKey)) {
+        IGFD::FileDialog::Instance()->Close();
+        return true;
+    }
+    if (m_showFileLoader) {
+        m_showFileLoader = false;
+        closeFileDialogIfOpen();
+        return true;
+    }
+    return false;
+}
+
+void ImGuiUI::setGpuTelemetry(const GpuTelemetryUIInfo& telemetry) {
+    m_telemetry.passTimings.assign(telemetry.passTimings.begin(), telemetry.passTimings.end());
+    m_telemetry.totalGpuMs            = telemetry.totalGpuMs;
+    m_telemetry.profilerSupported     = telemetry.profilerSupported;
+    m_telemetry.cullStats             = telemetry.cullStats;
+    m_telemetry.textureResidency      = telemetry.textureResidency;
+    m_telemetry.dedicatedAsyncCompute = telemetry.dedicatedAsyncCompute;
+    m_telemetry.recorderWorkerCount   = telemetry.recorderWorkerCount;
+    m_telemetry.renderWidth           = telemetry.renderWidth;
+    m_telemetry.renderHeight          = telemetry.renderHeight;
+    m_telemetry.displayWidth          = telemetry.displayWidth;
+    m_telemetry.displayHeight         = telemetry.displayHeight;
+    m_telemetry.volumeCount           = telemetry.volumeCount;
+    m_telemetry.shaderReloadCount     = telemetry.shaderReloadCount;
+    m_telemetry.shaderReloadStatus.assign(telemetry.shaderReloadStatus);
+}
+
 void ImGuiUI::setWireframeMode(bool wireframe) {
     m_wireframeMode = wireframe;
     if (wireframe) {
@@ -127,14 +159,54 @@ void ImGuiUI::setHierarchy(const std::vector<SceneHierarchyNode>& hierarchy) {
 
 void ImGuiUI::setSkeletonInspectors(const std::vector<SkeletonInspectorData>& skeletons) {
     m_skeletons = skeletons;
+
+    if (m_cachedSkeletonTrees.size() != m_skeletons.size()) {
+        m_cachedSkeletonTrees.resize(m_skeletons.size());
+    }
+
+    for (size_t s = 0; s < m_skeletons.size(); ++s) {
+        const auto& skel = m_skeletons[s];
+        auto& cache = m_cachedSkeletonTrees[s];
+        const bool topologyChanged =
+            cache.skeletonPath != skel.skeletonPath ||
+            cache.jointCount != skel.jointCount ||
+            cache.jointParents != skel.jointParents ||
+            cache.children.size() != skel.jointNames.size();
+        if (!topologyChanged) {
+            continue;
+        }
+
+        cache.skeletonPath = skel.skeletonPath;
+        cache.jointCount   = skel.jointCount;
+        cache.jointParents = skel.jointParents;
+        cache.headerLabel  = (skel.name.empty() ? skel.skeletonPath : skel.name) +
+                             " (" + std::to_string(skel.jointCount) + " joints)";
+
+        const size_t n = skel.jointNames.size();
+        cache.children.assign(n, {});
+        cache.roots.clear();
+        for (size_t j = 0; j < n; ++j) {
+            const int32_t parent = (j < skel.jointParents.size()) ? skel.jointParents[j] : -1;
+            if (parent >= 0 && std::cmp_less(parent, n) && std::cmp_not_equal(parent, j)) {
+                cache.children[static_cast<size_t>(parent)].push_back(static_cast<uint32_t>(j));
+            } else {
+                cache.roots.push_back(static_cast<uint32_t>(j));
+            }
+        }
+    }
 }
 
 void ImGuiUI::setCurrentFile(const std::string& file) {
     m_currentFile = file;
+    if (m_currentFile.length() > 36) {
+        m_shortCurrentFile = "..." + m_currentFile.substr(m_currentFile.length() - 33);
+    } else {
+        m_shortCurrentFile = m_currentFile;
+    }
     copyPathToBuffer(file);
 
     if (!file.empty()) {
-        auto it = std::find(m_recentFiles.begin(), m_recentFiles.end(), file);
+        auto it = std::ranges::find(m_recentFiles, file);
         if (it != m_recentFiles.end()) {
             m_recentFiles.erase(it);
         }
@@ -196,7 +268,7 @@ void ImGuiUI::renderMainMenuBar() {
             m_showFileLoader = true;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Exit", "Alt+F4")) {
+        if (ImGui::MenuItem("Exit", "Esc")) {
             pendingExit = true;
         }
         ImGui::EndMenu();
@@ -291,7 +363,7 @@ void ImGuiUI::renderMainMenuBar() {
         }
 
         if (!m_cameraNames.empty() && ImGui::BeginMenu("Scene Cameras")) {
-            for (int i = 0; i < static_cast<int>(m_cameraNames.size()); ++i) {
+            for (int i = 0; std::cmp_less(i, m_cameraNames.size()); ++i) {
                 const bool selected = (m_activeCameraIndex == i);
                 if (ImGui::MenuItem(m_cameraNames[static_cast<size_t>(i)].c_str(), nullptr, selected)) {
                     pendingCameraSelect = i;
@@ -301,16 +373,21 @@ void ImGuiUI::renderMainMenuBar() {
         }
 
         if (!m_variantSets.empty() && ImGui::BeginMenu("USD Variants")) {
+            std::array<char, 512> labelBuf{};
             for (size_t vsIdx = 0; vsIdx < m_variantSets.size(); ++vsIdx) {
                 const auto& vs = m_variantSets[vsIdx];
                 ImGui::PushID(static_cast<int>(vsIdx));
-                const std::string label = vs.primPath + " : " + vs.variantSetName;
-                if (ImGui::BeginMenu(label.c_str())) {
+                std::snprintf(labelBuf.data(), labelBuf.size(), "%s : %s",
+                              vs.primPath.c_str(), vs.variantSetName.c_str());
+                if (ImGui::BeginMenu(labelBuf.data())) {
                     for (const auto& variant : vs.variants) {
                         const bool selected = (vs.currentSelection == variant);
                         if (ImGui::MenuItem(variant.c_str(), nullptr, selected)) {
                             pendingVariant = PendingVariantSelection{
-                                vsIdx, vs.primPath, vs.variantSetName, variant
+                                .index = vsIdx,
+                                .primPath = vs.primPath,
+                                .variantSetName = vs.variantSetName,
+                                .variant = variant
                             };
                         }
                     }
@@ -362,10 +439,10 @@ void ImGuiUI::renderMainMenuBar() {
 void ImGuiUI::renderGIControls() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(
-        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 360.0f, viewport->WorkPos.y + 32.0f),
+        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 380.0f, viewport->WorkPos.y + 32.0f),
         ImGuiCond_FirstUseEver
     );
-    ImGui::SetNextWindowSize(ImVec2(350.0f, 540.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(370.0f, 540.0f), ImGuiCond_FirstUseEver);
 
     if (ImGui::Begin("Lumen GI Controls", &m_showGIControls)) {
         // --- Section 1: Global Illumination ---
@@ -442,35 +519,37 @@ void ImGuiUI::renderGIControls() {
         if (ImGui::CollapsingHeader("Temporal Upscaling (TAAU + RCAS)", ImGuiTreeNodeFlags_DefaultOpen)) {
             bool upChanged = false;
 
-            std::vector<UpscalerBackend> availableBackends;
-            std::vector<const char*> backendLabels;
-            availableBackends.push_back(UpscalerBackend::None);
-            backendLabels.push_back("Off (Native)");
-            availableBackends.push_back(UpscalerBackend::BuiltinTAAU);
-            backendLabels.push_back("Builtin TAAU");
-            const UpscalerBackend optionalBackends[] = {
+            std::array<UpscalerBackend, 5> availableBackends{};
+            std::array<const char*, 5> backendLabels{};
+            size_t backendCount = 0;
+            availableBackends[backendCount] = UpscalerBackend::None;
+            backendLabels[backendCount++] = "Off (Native)";
+            availableBackends[backendCount] = UpscalerBackend::BuiltinTAAU;
+            backendLabels[backendCount++] = "Builtin TAAU";
+            constexpr std::array<UpscalerBackend, 3> optionalBackends = {
                 UpscalerBackend::DLSS,
                 UpscalerBackend::FSR,
                 UpscalerBackend::XeSS,
             };
             for (UpscalerBackend candidate : optionalBackends) {
-                if (TemporalUpscaler::isBackendAvailable(candidate) ||
-                    m_upscalerConfig.backend == candidate) {
-                    availableBackends.push_back(candidate);
-                    backendLabels.push_back(TemporalUpscaler::getBackendName(candidate));
+                if ((TemporalUpscaler::isBackendAvailable(candidate) ||
+                     m_upscalerConfig.backend == candidate) &&
+                    backendCount < availableBackends.size()) {
+                    availableBackends[backendCount] = candidate;
+                    backendLabels[backendCount++] = TemporalUpscaler::getBackendName(candidate);
                 }
             }
             int backendIdx = 0;
-            for (size_t i = 0; i < availableBackends.size(); ++i) {
+            for (size_t i = 0; i < backendCount; ++i) {
                 if (availableBackends[i] == m_upscalerConfig.backend) {
                     backendIdx = static_cast<int>(i);
                     break;
                 }
             }
             if (ImGui::Combo("Upscaler", &backendIdx, backendLabels.data(),
-                             static_cast<int>(backendLabels.size()))) {
+                             static_cast<int>(backendCount))) {
                 const size_t idx = static_cast<size_t>(
-                    std::clamp(backendIdx, 0, static_cast<int>(availableBackends.size()) - 1));
+                    std::clamp(backendIdx, 0, static_cast<int>(backendCount) - 1));
                 m_upscalerConfig.backend = availableBackends[idx];
                 upChanged = true;
             }
@@ -581,7 +660,7 @@ void ImGuiUI::renderGIControls() {
     ImGui::End();
 }
 
-void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx, PendingOutlinerActions& pending) {
+void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx, int depth, PendingOutlinerActions& pending) {
     if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= m_hierarchy.size()) {
         return;
     }
@@ -606,12 +685,17 @@ void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx, PendingOutlinerActio
     if (node.primPath == m_selectedPrimPath) {
         flags |= ImGuiTreeNodeFlags_Selected;
     }
-    if (node.parentIndex < 0) {
+    const bool isAncestorOfSelected =
+        !m_selectedPrimPath.empty() &&
+        m_selectedPrimPath.size() > node.primPath.size() &&
+        m_selectedPrimPath.starts_with(node.primPath) &&
+        (node.primPath == "/" || m_selectedPrimPath[node.primPath.size()] == '/');
+    if (depth < m_outlinerDefaultExpandDepth || isAncestorOfSelected) {
         flags |= ImGuiTreeNodeFlags_DefaultOpen;
     }
 
-    const std::string label = node.name.empty() ? node.primPath : node.name;
-    const bool opened = ImGui::TreeNodeEx("##node", flags, "%s", label.c_str());
+    const char* label = node.name.empty() ? node.primPath.c_str() : node.name.c_str();
+    const bool opened = ImGui::TreeNodeEx("##node", flags, "%s", label);
 
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
         pending.hasSelect = true;
@@ -635,7 +719,7 @@ void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx, PendingOutlinerActio
 
     if (opened && !node.childrenIndices.empty()) {
         for (int32_t childIdx : node.childrenIndices) {
-            renderHierarchyNodeRecursive(childIdx, pending);
+            renderHierarchyNodeRecursive(childIdx, depth + 1, pending);
         }
         ImGui::TreePop();
     }
@@ -646,7 +730,7 @@ void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx, PendingOutlinerActio
 void ImGuiUI::renderSceneOutliner() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(
-        ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 300.0f),
+        ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 318.0f),
         ImGuiCond_FirstUseEver
     );
     ImGui::SetNextWindowSize(ImVec2(320.0f, 360.0f), ImGuiCond_FirstUseEver);
@@ -679,7 +763,7 @@ void ImGuiUI::renderSceneOutliner() {
         } else {
             for (size_t i = 0; i < m_hierarchy.size(); ++i) {
                 if (m_hierarchy[i].parentIndex < 0) {
-                    renderHierarchyNodeRecursive(static_cast<int32_t>(i), pending);
+                    renderHierarchyNodeRecursive(static_cast<int32_t>(i), 0, pending);
                 }
             }
         }
@@ -765,26 +849,12 @@ void ImGuiUI::renderSkeletonInspector() {
         } else {
             for (size_t s = 0; s < m_skeletons.size(); ++s) {
                 const auto& skel = m_skeletons[s];
+                const auto& cache = m_cachedSkeletonTrees[s];
                 ImGui::PushID(static_cast<int>(s));
-                const std::string header = (skel.name.empty() ? skel.skeletonPath : skel.name) +
-                                           " (" + std::to_string(skel.jointCount) + " joints)";
-                if (ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (ImGui::CollapsingHeader(cache.headerLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
                     ImGui::TextDisabled("Path: %s", skel.skeletonPath.c_str());
-
-                    const size_t n = skel.jointNames.size();
-                    std::vector<std::vector<uint32_t>> children(n);
-                    std::vector<uint32_t> roots;
-                    for (size_t j = 0; j < n; ++j) {
-                        const int32_t parent = (j < skel.jointParents.size()) ? skel.jointParents[j] : -1;
-                        if (parent >= 0 && static_cast<size_t>(parent) < n && static_cast<size_t>(parent) != j) {
-                            children[static_cast<size_t>(parent)].push_back(static_cast<uint32_t>(j));
-                        } else {
-                            roots.push_back(static_cast<uint32_t>(j));
-                        }
-                    }
-
-                    for (uint32_t rootIdx : roots) {
-                        renderJointNodeRecursive(skel, children, rootIdx);
+                    for (uint32_t rootIdx : cache.roots) {
+                        renderJointNodeRecursive(skel, cache.children, rootIdx);
                     }
                 }
                 ImGui::PopID();
@@ -796,11 +866,12 @@ void ImGuiUI::renderSkeletonInspector() {
 
 void ImGuiUI::renderGpuProfiler() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(
-        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 380.0f, viewport->WorkPos.y + 32.0f),
-        ImGuiCond_FirstUseEver
-    );
-    ImGui::SetNextWindowSize(ImVec2(370.0f, 420.0f), ImGuiCond_FirstUseEver);
+    const ImVec2 profilerPos =
+        (viewport->WorkSize.y >= 1020.0f)
+            ? ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 380.0f, viewport->WorkPos.y + 584.0f)
+            : ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 760.0f, viewport->WorkPos.y + 32.0f);
+    ImGui::SetNextWindowPos(profilerPos, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(370.0f, 410.0f), ImGuiCond_FirstUseEver);
 
     if (ImGui::Begin("GPU Profiler & Telemetry", &m_showGpuProfiler)) {
         ImGui::Text("Total GPU Frame: %.3f ms", m_telemetry.totalGpuMs);
@@ -1090,7 +1161,7 @@ void ImGuiUI::renderStats() {
         ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 32.0f),
         ImGuiCond_FirstUseEver
     );
-    ImGui::SetNextWindowSize(ImVec2(320.0f, 285.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 275.0f), ImGuiCond_FirstUseEver);
 
     const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoResize |
                                          ImGuiWindowFlags_NoScrollbar |
@@ -1124,13 +1195,9 @@ void ImGuiUI::renderStats() {
         ImGui::Text("BLAS: %u | VRAM: %.1f MiB (%u tex)",
                     m_giStats.blasCount, vramMiB, m_telemetry.textureResidency.residentTextureCount);
 
-        if (!m_currentFile.empty()) {
+        if (!m_shortCurrentFile.empty()) {
             ImGui::Separator();
-            std::string shortFile = m_currentFile;
-            if (shortFile.length() > 36) {
-                shortFile = "..." + shortFile.substr(shortFile.length() - 33);
-            }
-            ImGui::Text("Asset: %s", shortFile.c_str());
+            ImGui::Text("Asset: %s", m_shortCurrentFile.c_str());
         }
     }
     ImGui::End();

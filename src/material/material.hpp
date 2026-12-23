@@ -19,9 +19,9 @@ public:
     Material() = default;
     explicit Material(std::string name, OpenPBRParams params = {});
 
-    static Material fromOpenPBR(std::string name, const OpenPBRParams& params);
-    static Material fromUsdPreviewSurface(std::string name, const UsdPreviewSurfaceParams& params);
-    static Material fromMaterialXFile(
+    [[nodiscard]] static Material fromOpenPBR(std::string name, const OpenPBRParams& params);
+    [[nodiscard]] static Material fromUsdPreviewSurface(std::string name, const UsdPreviewSurfaceParams& params);
+    [[nodiscard]] static Material fromMaterialXFile(
         const MaterialXCompiler& compiler,
         const std::filesystem::path& mtlxPath,
         const std::string& materialName = {},
@@ -53,30 +53,30 @@ public:
      * @brief Compile this material through `MaterialXCompiler` (using its `.mtlx` file if present,
      *        otherwise synthesizing an OpenPBR v1.1.2 MaterialX graph from `m_params`).
      */
-    bool compile(const MaterialXCompiler& compiler,
-                 const MaterialXCompiler::CompileOptions& opts = {});
+    [[nodiscard]] bool compile(const MaterialXCompiler& compiler,
+                               const MaterialXCompiler::CompileOptions& opts = {});
 
     /**
      * @brief Compile a specialized G-Buffer MRT shader for this material via `MaterialXCompiler`.
      */
-    bool compileGBuffer(const MaterialXCompiler& compiler,
-                        const MaterialXCompiler::CompileOptions& opts = {});
+    [[nodiscard]] bool compileGBuffer(const MaterialXCompiler& compiler,
+                                      const MaterialXCompiler::CompileOptions& opts = {});
 
-    bool hasCompiledArtifact() const {
+    [[nodiscard]] bool hasCompiledArtifact() const noexcept {
         return m_artifact.has_value() && m_artifact->success;
     }
-    const MaterialCompiledArtifact* getCompiledArtifact() const {
+    [[nodiscard]] const MaterialCompiledArtifact* getCompiledArtifact() const noexcept {
         return m_artifact ? &(*m_artifact) : nullptr;
     }
 
-    bool hasCompiledGBufferArtifact() const {
+    [[nodiscard]] bool hasCompiledGBufferArtifact() const noexcept {
         return m_gbufferArtifact.has_value() && m_gbufferArtifact->success;
     }
-    const MaterialCompiledArtifact* getCompiledGBufferArtifact() const {
+    [[nodiscard]] const MaterialCompiledArtifact* getCompiledGBufferArtifact() const noexcept {
         return m_gbufferArtifact ? &(*m_gbufferArtifact) : nullptr;
     }
 
-    uint64_t getContentHash() const;
+    [[nodiscard]] uint64_t getContentHash() const;
 
 private:
     std::string m_name = "DefaultOpenPBR";

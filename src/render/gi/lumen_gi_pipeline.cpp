@@ -1,6 +1,7 @@
 #include "render/gi/lumen_gi_pipeline.hpp"
 #include "render/shader.hpp"
 #include "render/shader_compiler.hpp"
+#include "render/shader_loader.hpp"
 #include "render/vulkan_context.hpp"
 
 #include <glm/gtc/packing.hpp>
@@ -11,54 +12,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
-
-#if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
-#endif
 
 namespace usd_vk {
 
 namespace {
-
-std::filesystem::path getCurrentExecutablePath() {
-    std::error_code ec;
-#if defined(_WIN32)
-    std::vector<char> buf(MAX_PATH, '\0');
-    DWORD len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    while (len > 0 && len == buf.size() && buf.size() < 32768) {
-        buf.resize(buf.size() * 2, '\0');
-        len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    }
-    if (len > 0 && len < buf.size()) {
-        return std::filesystem::path(std::string(buf.data(), len));
-    }
-#elif defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    if (size > 0) {
-        std::string buf(size, '\0');
-        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
-            const auto canonical = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
-            return ec ? std::filesystem::path(buf.c_str()) : canonical;
-        }
-    }
-#elif defined(__linux__)
-    const auto selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
-    if (!ec && !selfExe.empty()) {
-        return selfExe;
-    }
-#endif
-    return {};
-}
 
 constexpr uint32_t kMaxHiZMips = 8u;
 
@@ -99,57 +56,6 @@ void cmdComputeMemoryBarrier(vk::CommandBuffer cmd,
     mb.setSrcAccessMask(srcAccess);
     mb.setDstAccessMask(dstAccess);
     cmd.pipelineBarrier(srcStage, dstStage, {}, 1, &mb, 0, nullptr, 0, nullptr);
-}
-
-std::filesystem::path resolveShaderFile(const std::string& relPath) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::path p(relPath);
-    if (fs::exists(p, ec) && !ec) {
-        return p;
-    }
-
-    std::vector<fs::path> roots;
-    fs::path cwd = fs::current_path(ec);
-    if (!ec) {
-        roots.push_back(cwd);
-        roots.push_back(cwd / "build");
-        roots.push_back(cwd / "build" / "gcc15-release");
-        roots.push_back(cwd.parent_path());
-        roots.push_back(cwd.parent_path().parent_path());
-    }
-    fs::path exe = getCurrentExecutablePath();
-    if (!exe.empty()) {
-        fs::path d = exe.parent_path();
-        for (int i = 0; i < 6 && !d.empty(); ++i) {
-            roots.push_back(d);
-            if (d == d.parent_path()) break;
-            d = d.parent_path();
-        }
-    }
-
-    for (const auto& root : roots) {
-        fs::path cand = root / relPath;
-        if (fs::exists(cand, ec) && !ec) {
-            return fs::weakly_canonical(cand, ec);
-        }
-    }
-    return {};
-}
-
-bool readSpirvFile(const std::filesystem::path& path, std::vector<uint32_t>& outCode) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        return false;
-    }
-    const std::streampos size = in.tellg();
-    if (size <= 0 || (static_cast<size_t>(size) % 4u) != 0u) {
-        return false;
-    }
-    in.seekg(0);
-    outCode.resize(static_cast<size_t>(size) / 4u);
-    in.read(reinterpret_cast<char*>(outCode.data()), size);
-    return in.good() && !outCode.empty() && outCode[0] == 0x07230203u;
 }
 
 // CPU-matching tonemap + exact IEC 61966-2-1 sRGB OETF for clean PNG screenshots
@@ -203,7 +109,12 @@ struct PreparedDrawItem {
 
 } // namespace
 
-LumenGIPipeline::~LumenGIPipeline() = default;
+LumenGIPipeline::~LumenGIPipeline() {
+    if (m_initialized && m_device) {
+        static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
+        destroyOwnedResources(m_device, m_allocator);
+    }
+}
 
 vk::Extent2D LumenGIPipeline::computeEffectiveRenderExtent(vk::Extent2D displayExt) const {
     if (m_upscalerConfig.backend == UpscalerBackend::None) {
@@ -409,6 +320,48 @@ bool LumenGIPipeline::resize(VulkanContext& context,
     return resize(context, m_swapchainRenderPass, vk::Extent2D{newWidth, newHeight});
 }
 
+void LumenGIPipeline::destroyOwnedResources(vk::Device dev, VmaAllocator alloc) noexcept {
+    destroyPipelines(dev);
+    destroyScreenSizedResources(dev, alloc, /*destroyRenderPass=*/true);
+
+    if (dev) {
+        if (m_descriptorPool)          dev.destroyDescriptorPool(m_descriptorPool);
+        if (m_sceneSetLayout)          dev.destroyDescriptorSetLayout(m_sceneSetLayout);
+        if (m_hizSetLayout)            dev.destroyDescriptorSetLayout(m_hizSetLayout);
+        if (m_cacheSetLayout)          dev.destroyDescriptorSetLayout(m_cacheSetLayout);
+        if (m_gatherRtSetLayout)       dev.destroyDescriptorSetLayout(m_gatherRtSetLayout);
+        if (m_gatherFallbackSetLayout) dev.destroyDescriptorSetLayout(m_gatherFallbackSetLayout);
+        if (m_denoiseSetLayout)        dev.destroyDescriptorSetLayout(m_denoiseSetLayout);
+        if (m_atrousSetLayout)         dev.destroyDescriptorSetLayout(m_atrousSetLayout);
+        if (m_tonemapSetLayout)        dev.destroyDescriptorSetLayout(m_tonemapSetLayout);
+        if (m_nearestSampler)          dev.destroySampler(m_nearestSampler);
+        if (m_linearSampler)           dev.destroySampler(m_linearSampler);
+    }
+
+    m_descriptorPool           = vk::DescriptorPool();
+    m_sceneSetLayout           = vk::DescriptorSetLayout();
+    m_hizSetLayout             = vk::DescriptorSetLayout();
+    m_cacheSetLayout           = vk::DescriptorSetLayout();
+    m_gatherRtSetLayout        = vk::DescriptorSetLayout();
+    m_gatherFallbackSetLayout  = vk::DescriptorSetLayout();
+    m_denoiseSetLayout         = vk::DescriptorSetLayout();
+    m_atrousSetLayout          = vk::DescriptorSetLayout();
+    m_tonemapSetLayout         = vk::DescriptorSetLayout();
+    m_nearestSampler           = vk::Sampler();
+    m_linearSampler            = vk::Sampler();
+
+    m_hizSets.clear();
+    m_swapchainRenderPass      = vk::RenderPass();
+    m_device                   = vk::Device();
+    m_allocator                = VK_NULL_HANDLE;
+    m_lastCullStats            = GpuCullStats{};
+    m_cullDataUploaded         = false;
+    m_lastFrameUsedUpscaler    = false;
+    m_hasValidCaptureFrame     = false;
+    m_lastWrittenBindlessCount = 0u;
+    m_initialized              = false;
+}
+
 void LumenGIPipeline::cleanup(VulkanContext& context) {
     if (!m_initialized) {
         return;
@@ -425,9 +378,6 @@ void LumenGIPipeline::cleanup(VulkanContext& context) {
     m_temporalUpscaler.cleanup(context);
     m_frustumCuller.cleanup(context);
 
-    destroyPipelines(dev);
-    destroyScreenSizedResources(dev, alloc, /*destroyRenderPass=*/true);
-
     m_cacheCells.cleanup(context);
     for (auto& b : m_cacheTotal)        b.cleanup(context);
     for (auto& b : m_cacheIndirect)     b.cleanup(context);
@@ -436,42 +386,7 @@ void LumenGIPipeline::cleanup(VulkanContext& context) {
     m_cullCountMapped.fill(nullptr);
     m_cullSlotRecorded.fill(false);
 
-    if (dev) {
-        if (m_descriptorPool)          dev.destroyDescriptorPool(m_descriptorPool);
-        if (m_sceneSetLayout)          dev.destroyDescriptorSetLayout(m_sceneSetLayout);
-        if (m_hizSetLayout)            dev.destroyDescriptorSetLayout(m_hizSetLayout);
-        if (m_cacheSetLayout)          dev.destroyDescriptorSetLayout(m_cacheSetLayout);
-        if (m_gatherRtSetLayout)       dev.destroyDescriptorSetLayout(m_gatherRtSetLayout);
-        if (m_gatherFallbackSetLayout) dev.destroyDescriptorSetLayout(m_gatherFallbackSetLayout);
-        if (m_denoiseSetLayout)        dev.destroyDescriptorSetLayout(m_denoiseSetLayout);
-        if (m_atrousSetLayout)         dev.destroyDescriptorSetLayout(m_atrousSetLayout);
-        if (m_tonemapSetLayout)        dev.destroyDescriptorSetLayout(m_tonemapSetLayout);
-        if (m_nearestSampler)          dev.destroySampler(m_nearestSampler);
-        if (m_linearSampler)           dev.destroySampler(m_linearSampler);
-    }
-
-    m_descriptorPool          = vk::DescriptorPool();
-    m_sceneSetLayout          = vk::DescriptorSetLayout();
-    m_hizSetLayout            = vk::DescriptorSetLayout();
-    m_cacheSetLayout          = vk::DescriptorSetLayout();
-    m_gatherRtSetLayout       = vk::DescriptorSetLayout();
-    m_gatherFallbackSetLayout = vk::DescriptorSetLayout();
-    m_denoiseSetLayout        = vk::DescriptorSetLayout();
-    m_atrousSetLayout         = vk::DescriptorSetLayout();
-    m_tonemapSetLayout        = vk::DescriptorSetLayout();
-    m_nearestSampler          = vk::Sampler();
-    m_linearSampler           = vk::Sampler();
-
-    m_hizSets.clear();
-    m_swapchainRenderPass   = vk::RenderPass();
-    m_device                = vk::Device();
-    m_allocator             = VK_NULL_HANDLE;
-    m_lastCullStats         = GpuCullStats{};
-    m_cullDataUploaded      = false;
-    m_lastFrameUsedUpscaler    = false;
-    m_hasValidCaptureFrame     = false;
-    m_lastWrittenBindlessCount = 0u;
-    m_initialized              = false;
+    destroyOwnedResources(dev, alloc);
 }
 
 bool LumenGIPipeline::createSamplers(VulkanContext& context) {
@@ -523,16 +438,17 @@ bool LumenGIPipeline::createSurfaceCacheBuffers(VulkanContext& context) {
         }
     }
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         return false;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
     cmd.fillBuffer(m_cacheCells.getBuffer(), 0, VK_WHOLE_SIZE, 0u);
     for (uint32_t i = 0; i < 2; ++i) {
         cmd.fillBuffer(m_cacheTotal[i].getBuffer(), 0, VK_WHOLE_SIZE, 0u);
         cmd.fillBuffer(m_cacheIndirect[i].getBuffer(), 0, VK_WHOLE_SIZE, 0u);
     }
-    return context.endSingleTimeCommands(cmd);
+    return cmdScope.submitAndWait();
 }
 
 bool LumenGIPipeline::createFrameUniformBuffers(VulkanContext& context) {
@@ -750,7 +666,7 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
         {vk::DescriptorType::eStorageImage,         160},
     };
     if (hwRT) {
-        poolSizes.push_back({vk::DescriptorType::eAccelerationStructureKHR, 16});
+        poolSizes.emplace_back(vk::DescriptorType::eAccelerationStructureKHR, 16u);
     }
 
     vk::DescriptorPoolCreateInfo poolInfo{};
@@ -802,24 +718,24 @@ bool LumenGIPipeline::createImage2D(VulkanContext& context,
                                     vk::ImageUsageFlags usage,
                                     vk::ImageAspectFlags aspect,
                                     GpuImage& outImage) {
-    VkImageCreateInfo ci{};
-    ci.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ci.imageType     = VK_IMAGE_TYPE_2D;
-    ci.extent        = {width, height, 1};
-    ci.mipLevels     = mipLevels;
-    ci.arrayLayers   = 1;
-    ci.format        = static_cast<VkFormat>(format);
-    ci.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    ci.usage         = static_cast<VkImageUsageFlags>(usage);
-    ci.samples       = VK_SAMPLE_COUNT_1_BIT;
-    ci.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    vk::ImageCreateInfo ci{};
+    ci.setImageType(vk::ImageType::e2D);
+    ci.setExtent(vk::Extent3D{width, height, 1u});
+    ci.setMipLevels(mipLevels);
+    ci.setArrayLayers(1u);
+    ci.setFormat(format);
+    ci.setTiling(vk::ImageTiling::eOptimal);
+    ci.setInitialLayout(vk::ImageLayout::eUndefined);
+    ci.setUsage(usage);
+    ci.setSamples(vk::SampleCountFlagBits::e1);
+    ci.setSharingMode(vk::SharingMode::eExclusive);
+    const VkImageCreateInfo rawCi = static_cast<VkImageCreateInfo>(ci);
 
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
     VkImage rawImg = VK_NULL_HANDLE;
-    if (vmaCreateImage(context.getVmaAllocator(), &ci, &ai, &rawImg, &outImage.allocation, nullptr) != VK_SUCCESS) {
+    if (vmaCreateImage(context.getVmaAllocator(), &rawCi, &ai, &rawImg, &outImage.allocation, nullptr) != VK_SUCCESS) {
         return false;
     }
     outImage.image     = vk::Image(rawImg);
@@ -907,10 +823,11 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
         return false;
     }
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         return false;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     const vk::ClearColorValue zeroClear(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
     auto clearToReadOnly = [&](const GpuImage& img) {
@@ -944,7 +861,7 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
         clearToReadOnly(m_hdrDisplay[i]);
     }
 
-    return context.endSingleTimeCommands(cmd);
+    return cmdScope.submitAndWait();
 }
 
 void LumenGIPipeline::destroyScreenSizedResources(vk::Device device,
@@ -997,28 +914,33 @@ bool LumenGIPipeline::createGBufferRenderPassAndFramebuffer(VulkanContext& conte
             vk::Format::eR16G16B16A16Sfloat,
         };
 
-        std::array<vk::AttachmentDescription, 6> attachments{};
+        std::vector<vk::AttachmentDescription> attachments;
+        attachments.reserve(6u);
         std::array<vk::AttachmentReference, 5> colorRefs{};
         for (uint32_t i = 0; i < 5; ++i) {
-            attachments[i].setFormat(colorFormats[i]);
-            attachments[i].setSamples(vk::SampleCountFlagBits::e1);
-            attachments[i].setLoadOp(vk::AttachmentLoadOp::eClear);
-            attachments[i].setStoreOp(vk::AttachmentStoreOp::eStore);
-            attachments[i].setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
-            attachments[i].setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
-            attachments[i].setInitialLayout(vk::ImageLayout::eUndefined);
-            attachments[i].setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+            attachments.emplace_back(
+                vk::AttachmentDescriptionFlags{},
+                colorFormats[i],
+                vk::SampleCountFlagBits::e1,
+                vk::AttachmentLoadOp::eClear,
+                vk::AttachmentStoreOp::eStore,
+                vk::AttachmentLoadOp::eDontCare,
+                vk::AttachmentStoreOp::eDontCare,
+                vk::ImageLayout::eUndefined,
+                vk::ImageLayout::eShaderReadOnlyOptimal);
             colorRefs[i] = vk::AttachmentReference{i, vk::ImageLayout::eColorAttachmentOptimal};
         }
 
-        attachments[5].setFormat(vk::Format::eD32Sfloat);
-        attachments[5].setSamples(vk::SampleCountFlagBits::e1);
-        attachments[5].setLoadOp(vk::AttachmentLoadOp::eClear);
-        attachments[5].setStoreOp(vk::AttachmentStoreOp::eStore);
-        attachments[5].setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
-        attachments[5].setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
-        attachments[5].setInitialLayout(vk::ImageLayout::eUndefined);
-        attachments[5].setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+        attachments.emplace_back(
+            vk::AttachmentDescriptionFlags{},
+            vk::Format::eD32Sfloat,
+            vk::SampleCountFlagBits::e1,
+            vk::AttachmentLoadOp::eClear,
+            vk::AttachmentStoreOp::eStore,
+            vk::AttachmentLoadOp::eDontCare,
+            vk::AttachmentStoreOp::eDontCare,
+            vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eShaderReadOnlyOptimal);
         vk::AttachmentReference depthRef{5, vk::ImageLayout::eDepthStencilAttachmentOptimal};
 
         vk::SubpassDescription subpass{};
@@ -1086,17 +1008,7 @@ bool LumenGIPipeline::createGBufferRenderPassAndFramebuffer(VulkanContext& conte
 
 vk::ShaderModule LumenGIPipeline::createShaderModuleFromSpirv(vk::Device device,
                                                               const std::vector<uint32_t>& spirv) const {
-    if (!device || spirv.empty() || spirv[0] != 0x07230203u) {
-        return vk::ShaderModule();
-    }
-    vk::ShaderModuleCreateInfo ci{};
-    ci.setCodeSize(spirv.size() * sizeof(uint32_t));
-    ci.setPCode(spirv.data());
-    vk::ShaderModule mod;
-    if (device.createShaderModule(&ci, nullptr, &mod) != vk::Result::eSuccess) {
-        return vk::ShaderModule();
-    }
-    return mod;
+    return usd_vk::createShaderModuleFromSpirv(device, spirv);
 }
 
 vk::ShaderModule LumenGIPipeline::loadComputeOrGraphicsShader(VulkanContext& context,
@@ -1104,33 +1016,10 @@ vk::ShaderModule LumenGIPipeline::loadComputeOrGraphicsShader(VulkanContext& con
                                                               const std::string& relSpvPath,
                                                               bool isCompute,
                                                               bool isVertex) {
-    std::vector<uint32_t> spirv;
-
-    if (const auto spvPath = resolveShaderFile(relSpvPath); !spvPath.empty()) {
-        readSpirvFile(spvPath, spirv);
-    }
-
-    if (spirv.empty()) {
-        const auto glslPath = resolveShaderFile(relGlslPath);
-        if (glslPath.empty()) {
-            SPDLOG_ERROR("LumenGIPipeline: Could not locate shader '{}' or '{}'", relSpvPath, relGlslPath);
-            return vk::ShaderModule();
-        }
-        const Shader::Stage stage = isCompute ? Shader::Stage::Compute
-                                              : (isVertex ? Shader::Stage::Vertex : Shader::Stage::Fragment);
-        std::vector<std::string> includes;
-        if (auto shaderRoot = resolveShaderFile("src/shaders/openpbr_bsdf.glsl"); !shaderRoot.empty()) {
-            includes.push_back(shaderRoot.parent_path().string());
-        }
-        auto compiled = ShaderCompiler::compileGLSLFile(glslPath.string(), stage, includes, false);
-        if (!compiled.success) {
-            SPDLOG_ERROR("LumenGIPipeline: Failed to compile '{}': {}", glslPath.string(), compiled.errorMessage);
-            return vk::ShaderModule();
-        }
-        spirv = std::move(compiled.spirvCode);
-    }
-
-    return createShaderModuleFromSpirv(context.getDevice(), spirv);
+    const Shader::Stage stage = isCompute ? Shader::Stage::Compute
+                                          : (isVertex ? Shader::Stage::Vertex : Shader::Stage::Fragment);
+    return usd_vk::loadShaderModule(context.getDevice(), relGlslPath, relSpvPath,
+                                    stage, "LumenGIPipeline");
 }
 
 bool LumenGIPipeline::createTonemapPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass) {
@@ -1882,16 +1771,16 @@ void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context,
         vk::DescriptorBufferInfo uboBuf{m_frameUBOs[f].getBuffer(), 0, sizeof(GpuFrameUniforms)};
         std::vector<vk::WriteDescriptorSet> writes;
         writes.reserve(7u);
-        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 0, 0, 1, vk::DescriptorType::eUniformBuffer, nullptr, &uboBuf});
-        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &matBuf});
-        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 2, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &lightBuf});
-        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 3, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &instBuf});
-        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 4, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &subBuf});
+        writes.emplace_back(m_sceneSets[f], 0u, 0u, 1u, vk::DescriptorType::eUniformBuffer, nullptr, &uboBuf);
+        writes.emplace_back(m_sceneSets[f], 1u, 0u, 1u, vk::DescriptorType::eStorageBuffer, nullptr, &matBuf);
+        writes.emplace_back(m_sceneSets[f], 2u, 0u, 1u, vk::DescriptorType::eStorageBuffer, nullptr, &lightBuf);
+        writes.emplace_back(m_sceneSets[f], 3u, 0u, 1u, vk::DescriptorType::eStorageBuffer, nullptr, &instBuf);
+        writes.emplace_back(m_sceneSets[f], 4u, 0u, 1u, vk::DescriptorType::eStorageBuffer, nullptr, &subBuf);
         if (needBindlessWrite && !texInfos.empty()) {
-            writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 5, 0, static_cast<uint32_t>(texInfos.size()),
-                                                    vk::DescriptorType::eCombinedImageSampler, texInfos.data()});
+            writes.emplace_back(m_sceneSets[f], 5u, 0u, static_cast<uint32_t>(texInfos.size()),
+                                vk::DescriptorType::eCombinedImageSampler, texInfos.data());
         }
-        writes.push_back(vk::WriteDescriptorSet{m_sceneSets[f], 6, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &udimBuf});
+        writes.emplace_back(m_sceneSets[f], 6u, 0u, 1u, vk::DescriptorType::eStorageBuffer, nullptr, &udimBuf);
         dev.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
 
@@ -2600,11 +2489,12 @@ bool LumenGIPipeline::captureLinearHDR(VulkanContext& context,
         return false;
     }
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         staging.cleanup(context);
         return false;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     cmdImageBarrier(cmd, srcVkImage,
                     vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eTransferSrcOptimal,
@@ -2623,7 +2513,7 @@ bool LumenGIPipeline::captureLinearHDR(VulkanContext& context,
                     vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
                     vk::AccessFlagBits::eTransferRead, vk::AccessFlagBits::eShaderRead);
 
-    if (!context.endSingleTimeCommands(cmd)) {
+    if (!cmdScope.submitAndWait()) {
         staging.cleanup(context);
         return false;
     }

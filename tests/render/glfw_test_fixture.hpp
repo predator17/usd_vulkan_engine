@@ -110,7 +110,7 @@ struct ScopedVulkanTestContext {
         : window(width, height, title)
     {
         if (window.valid()) {
-            context.initialize(window.get(), enableValidation);
+            static_cast<void>(context.initialize(window.get(), enableValidation));
         }
     }
 

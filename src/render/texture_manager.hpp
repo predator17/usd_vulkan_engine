@@ -55,10 +55,10 @@ struct TextureResidencyStats {
 
 struct UdimTextureSet {
     std::string pattern;
-    std::map<uint32_t, uint32_t> tileSlots; // UDIM tile ID (1001..1100) -> bindless texture slot
+    std::map<uint32_t, uint32_t> tileSlots; // UDIM tile ID (1001..1120) -> bindless texture slot
     uint32_t baseSlot = UINT32_MAX;
 
-    bool valid() const { return !tileSlots.empty(); }
+    [[nodiscard]] bool valid() const noexcept { return !tileSlots.empty(); }
 };
 
 struct GpuTexture {
@@ -101,7 +101,7 @@ struct GpuTexture {
  *  - LDR PNG/JPG/TGA/BMP via `stb_image` v2.34 (`eR8G8B8A8Srgb` vs `eR8G8B8A8Unorm`)
  *  - Radiance `.hdr` via `stb_image` v2.34 (`eR16G16B16A16Sfloat` / `eR32G32B32A32Sfloat`)
  *  - OpenEXR `.exr` (float16 & float32) via `tinyexr` v1.0.13
- *  - UDIM `<UDIM>` & numbered (`1001..1099`) tile resolution & set loading
+ *  - UDIM `<UDIM>` & numbered (`1001..1120`) tile resolution & set loading
  *  - Virtual mip residency cap & VRAM budget tracking (`firstResidentMip` clamping)
  */
 class TextureManager {
@@ -121,7 +121,7 @@ public:
     /**
      * @brief Initialize default fallback textures (white, flat normal, black, neutral HDR env).
      */
-    bool initialize(VulkanContext& context);
+    [[nodiscard]] bool initialize(VulkanContext& context);
 
     /**
      * @brief Destroy all VMA images, image views, and samplers deterministically.
@@ -238,10 +238,10 @@ public:
         const TextureCreateParams& params = {});
 
     /**
-     * @brief Resolve UDIM tile files matching `<UDIM>` or numbered `1001..1099` path patterns.
-     * @return Sorted map of UDIM tile ID (1001..1099) -> resolved filesystem path.
+     * @brief Resolve UDIM tile files matching `<UDIM>` or numbered `1001..1120` path patterns.
+     * @return Sorted map of UDIM tile ID (1001..1120) -> resolved filesystem path.
      */
-    static std::map<uint32_t, std::filesystem::path> resolveUdimTiles(
+    [[nodiscard]] static std::map<uint32_t, std::filesystem::path> resolveUdimTiles(
         const std::string& pathPattern);
 
     /**

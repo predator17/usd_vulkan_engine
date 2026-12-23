@@ -35,9 +35,9 @@ public:
                                        size_t /*includeDepth*/) override {
         namespace fs = std::filesystem;
 
-        auto* result = new shaderc_include_result{};
-        auto* storage = new IncludeStorage{};
-        result->user_data = storage;
+        auto result = std::make_unique<shaderc_include_result>();
+        auto storage = std::make_unique<IncludeStorage>();
+        result->user_data = storage.get();
 
         std::vector<fs::path> candidates;
         if (type == shaderc_include_type_relative && requestingSource && requestingSource[0] != '\0') {
@@ -71,7 +71,8 @@ public:
                     result->source_name_length = storage->path.size();
                     result->content = storage->content.c_str();
                     result->content_length = storage->content.size();
-                    return result;
+                    result->user_data = storage.release();
+                    return result.release();
                 }
             }
         }
@@ -82,13 +83,14 @@ public:
         result->source_name_length = 0;
         result->content = storage->content.c_str();
         result->content_length = storage->content.size();
-        return result;
+        result->user_data = storage.release();
+        return result.release();
     }
 
     void ReleaseInclude(shaderc_include_result* data) override {
         if (data) {
-            delete static_cast<IncludeStorage*>(data->user_data);
-            delete data;
+            std::unique_ptr<IncludeStorage> ownedStorage(static_cast<IncludeStorage*>(data->user_data));
+            std::unique_ptr<shaderc_include_result> ownedResult(data);
         }
     }
 

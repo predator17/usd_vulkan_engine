@@ -219,8 +219,8 @@ TEST_CASE("MeshExtractor: All primvar interpolation modes (constant, uniform, ve
 TEST_CASE("Scene: Spinning cube & Cornell Box geometry extraction", "[usd][mesh][tier1]") {
     Scene scene;
 
-    SECTION("data/spinning_cube.usda") {
-        REQUIRE(scene.load(dataPath("spinning_cube.usda")));
+    SECTION("data/scenes/spinning_cube.usda") {
+        REQUIRE(scene.load(dataPath("scenes/spinning_cube.usda")));
         REQUIRE(scene.getMeshCount() == 1);
         const MeshData* cube = scene.findMeshByPath("/Root/SpinningCubeXform/SpinningCube");
         REQUIRE(cube != nullptr);
@@ -339,6 +339,14 @@ TEST_CASE("Scene: 04_usd_composition_instancing — PointInstancer, Scenegraph I
 
             pedestalProtoIds.insert(ped->prototypeId);
             ornamentProtoIds.insert(orn->prototypeId);
+
+            // P0-2: Instanced MeshData must share prototype geometry without duplicating CPU buffers
+            REQUIRE(ped->vertices.empty());
+            REQUIRE(ped->indices.empty());
+            REQUIRE(ped->prototype != nullptr);
+            REQUIRE(ped->isValid());
+            REQUIRE(ped->getVertexCount() == scene.getPrototypes()[static_cast<size_t>(ped->prototypeId)].getVertexCount());
+            REQUIRE(ped->getTriangleCount() > 0u);
 
             REQUIRE(ped->translation.x == Approx(expectedX[i]).margin(1e-5f));
             REQUIRE(ped->translation.z == Approx(-4.5f).margin(1e-5f));

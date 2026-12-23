@@ -224,6 +224,7 @@ struct MeshData {
     std::string prototypePath;
     int32_t prototypeId = -1;
     int32_t instanceIndex = -1;
+    const Mesh* prototype = nullptr; ///< Non-owning pointer into Scene::m_prototypes (shared geometry for instances)
     usd_vk::Bounds localBounds;
     usd_vk::Bounds worldBounds;
     bool isInstance = false;
@@ -235,24 +236,36 @@ struct MeshData {
     bool visible = true;
     uint8_t shadowExcludeGroupMask = 0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
 
-    // Accessor helpers matching Mesh interface
-    const std::vector<glm::vec3>& getVertices() const { return vertices; }
-    const std::vector<uint32_t>& getIndices() const { return indices; }
-    const std::vector<glm::vec3>& getNormals() const { return normals; }
-    const std::vector<glm::vec4>& getTangents() const { return tangents; }
-    const std::vector<glm::vec2>& getUVs() const { return texCoords; }
-    const std::vector<glm::vec3>& getColors() const { return colors; }
-    const std::vector<SubMesh>& getSubMeshes() const { return subMeshes; }
-    const glm::mat4& getTransform() const { return transform; }
-    int32_t getMaterialIndex() const { return materialIndex; }
-    int32_t getPrototypeId() const { return prototypeId; }
-    const std::string& getPrimPath() const { return primPath; }
-    const usd_vk::Bounds& getLocalBounds() const { return localBounds; }
-    const usd_vk::Bounds& getWorldBounds() const { return worldBounds; }
-    size_t getVertexCount() const { return vertices.size(); }
-    size_t getIndexCount() const { return indices.size(); }
-    size_t getTriangleCount() const { return indices.size() / 3; }
-    bool isValid() const { return !vertices.empty() && !indices.empty(); }
+    // Accessor helpers matching Mesh interface (transparently backed by `prototype` for instances)
+    [[nodiscard]] const std::vector<glm::vec3>& getVertices() const noexcept {
+        return (vertices.empty() && prototype != nullptr) ? prototype->getVertices() : vertices;
+    }
+    [[nodiscard]] const std::vector<uint32_t>& getIndices() const noexcept {
+        return (indices.empty() && prototype != nullptr) ? prototype->getIndices() : indices;
+    }
+    [[nodiscard]] const std::vector<glm::vec3>& getNormals() const noexcept {
+        return (normals.empty() && prototype != nullptr) ? prototype->getNormals() : normals;
+    }
+    [[nodiscard]] const std::vector<glm::vec4>& getTangents() const noexcept {
+        return (tangents.empty() && prototype != nullptr) ? prototype->getTangents() : tangents;
+    }
+    [[nodiscard]] const std::vector<glm::vec2>& getUVs() const noexcept {
+        return (texCoords.empty() && prototype != nullptr) ? prototype->getUVs() : texCoords;
+    }
+    [[nodiscard]] const std::vector<glm::vec3>& getColors() const noexcept {
+        return (colors.empty() && prototype != nullptr) ? prototype->getColors() : colors;
+    }
+    [[nodiscard]] const std::vector<SubMesh>& getSubMeshes() const noexcept { return subMeshes; }
+    [[nodiscard]] const glm::mat4& getTransform() const noexcept { return transform; }
+    [[nodiscard]] int32_t getMaterialIndex() const noexcept { return materialIndex; }
+    [[nodiscard]] int32_t getPrototypeId() const noexcept { return prototypeId; }
+    [[nodiscard]] const std::string& getPrimPath() const noexcept { return primPath; }
+    [[nodiscard]] const usd_vk::Bounds& getLocalBounds() const noexcept { return localBounds; }
+    [[nodiscard]] const usd_vk::Bounds& getWorldBounds() const noexcept { return worldBounds; }
+    [[nodiscard]] size_t getVertexCount() const noexcept { return getVertices().size(); }
+    [[nodiscard]] size_t getIndexCount() const noexcept { return getIndices().size(); }
+    [[nodiscard]] size_t getTriangleCount() const noexcept { return getIndices().size() / 3u; }
+    [[nodiscard]] bool isValid() const noexcept { return !getVertices().empty() && !getIndices().empty(); }
 };
 
 /**
@@ -276,17 +289,17 @@ public:
      * @param loadPayloads Whether to load stage payloads immediately.
      * @return true if loaded successfully.
      */
-    bool load(const std::string& filePath, bool loadPayloads = true);
+    [[nodiscard]] bool load(const std::string& filePath, bool loadPayloads = true);
 
     /**
      * @brief Clear previous state and load a USD scene with explicit ingestion options.
      */
-    bool load(const std::string& filePath, const SceneLoadOptions& options);
+    [[nodiscard]] bool load(const std::string& filePath, const SceneLoadOptions& options);
 
     /**
      * @brief Clear previous state and load a USD scene from file with explicit ingestion options.
      */
-    bool loadFromFile(const std::string& filePath, const SceneLoadOptions& options = {});
+    [[nodiscard]] bool loadFromFile(const std::string& filePath, const SceneLoadOptions& options = {});
 
     /**
      * @brief Returns the SceneLoadOptions used for the currently loaded scene.

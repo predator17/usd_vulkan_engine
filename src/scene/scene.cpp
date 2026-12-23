@@ -4,6 +4,7 @@
 #include "usd/material_extractor.hpp"
 #include "usd/mesh_extractor.hpp"
 #include "usd/stage.hpp"
+#include "usd/stage_internal.hpp"
 #include "usd/volume_extractor.hpp"
 
 #include <pxr/base/gf/camera.h>
@@ -98,8 +99,8 @@ bool matricesDiffer(const glm::mat4& a, const glm::mat4& b, float eps = 1e-6f) {
 std::string toLowerAsciiScene(const std::string& str) {
     std::string out;
     out.reserve(str.size());
-    for (unsigned char c : str) {
-        out.push_back(static_cast<char>(std::tolower(c)));
+    for (char ch : str) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     }
     return out;
 }
@@ -801,12 +802,17 @@ MeshData buildMeshDataFromPrototype(const Mesh& proto,
                                     int32_t instanceIndex,
                                     bool isSkinned) {
     MeshData md;
-    md.vertices = proto.getVertices();
-    md.indices = proto.getIndices();
-    md.normals = proto.getNormals();
-    md.tangents = proto.getTangents();
-    md.texCoords = proto.getUVs();
-    md.colors = proto.getColors();
+    // Share prototype geometry without deep-copying CPU vertex/index arrays for USD
+    // scenegraph instances and PointInstancers (eliminates N× CPU RAM duplication).
+    // Non-instanced meshes retain direct arrays for backward compatibility and CPU skinning.
+    if (!isInstance && !isPointInstance) {
+        md.vertices = proto.getVertices();
+        md.indices = proto.getIndices();
+        md.normals = proto.getNormals();
+        md.tangents = proto.getTangents();
+        md.texCoords = proto.getUVs();
+        md.colors = proto.getColors();
+    }
     md.subMeshes = subMeshes;
 
     md.transform = worldTransform;
@@ -1472,7 +1478,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         return false;
     }
 
-    pxr::UsdStageRefPtr rawStage = m_stage->getRawStage();
+    pxr::UsdStageRefPtr rawStage = USDStageInternal::getRawStage(*m_stage);
     if (!rawStage) {
         return false;
     }
@@ -2966,6 +2972,13 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         }
     }
 
+    // Bind stable non-owning prototype pointers now that m_prototypes will no longer reallocate
+    for (auto& md : m_meshes) {
+        if (md.prototypeId >= 0 && static_cast<size_t>(md.prototypeId) < m_prototypes.size()) {
+            md.prototype = &m_prototypes[static_cast<size_t>(md.prototypeId)];
+        }
+    }
+
     refreshHierarchyVisibility();
     recomputeSceneBounds();
     m_prototypeVertexRevisions.assign(m_prototypes.size(), m_dynamicVertexRevision);
@@ -3023,7 +3036,7 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
         return false;
     }
 
-    pxr::UsdStageRefPtr rawStage = m_stage->getRawStage();
+    pxr::UsdStageRefPtr rawStage = USDStageInternal::getRawStage(*m_stage);
     if (!rawStage) {
         return false;
     }
@@ -3542,13 +3555,17 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     continue;
                 }
                 MeshData& md = m_meshes[meshIdx];
-                md.vertices = proto.getVertices();
-                md.normals = proto.getNormals();
-                md.tangents = proto.getTangents();
+                if (!md.isInstance && !md.isPointInstance) {
+                    md.vertices = proto.getVertices();
+                    md.normals = proto.getNormals();
+                    md.tangents = proto.getTangents();
+                    if (isStructural) {
+                        md.indices = proto.getIndices();
+                        md.texCoords = proto.getUVs();
+                        md.colors = proto.getColors();
+                    }
+                }
                 if (isStructural) {
-                    md.indices = proto.getIndices();
-                    md.texCoords = proto.getUVs();
-                    md.colors = proto.getColors();
                     md.subMeshes = preserveInstanceSubMeshMaterials(
                         md.subMeshes, proto.getSubMeshes(), md.materialIndex, md.materialPath);
                 }
@@ -3673,12 +3690,14 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     continue;
                 }
                 MeshData& md = m_meshes[meshIdx];
-                md.vertices = proto.getVertices();
-                md.indices = proto.getIndices();
-                md.normals = proto.getNormals();
-                md.tangents = proto.getTangents();
-                md.texCoords = proto.getUVs();
-                md.colors = proto.getColors();
+                if (!md.isInstance && !md.isPointInstance) {
+                    md.vertices = proto.getVertices();
+                    md.indices = proto.getIndices();
+                    md.normals = proto.getNormals();
+                    md.tangents = proto.getTangents();
+                    md.texCoords = proto.getUVs();
+                    md.colors = proto.getColors();
+                }
                 md.subMeshes = preserveInstanceSubMeshMaterials(
                     md.subMeshes, proto.getSubMeshes(), md.materialIndex, md.materialPath);
                 md.localBounds = proto.getLocalBounds();
@@ -3749,12 +3768,14 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     continue;
                 }
                 MeshData& md = m_meshes[meshIdx];
-                md.vertices = proto.getVertices();
-                md.indices = proto.getIndices();
-                md.normals = proto.getNormals();
-                md.tangents = proto.getTangents();
-                md.texCoords = proto.getUVs();
-                md.colors = proto.getColors();
+                if (!md.isInstance && !md.isPointInstance) {
+                    md.vertices = proto.getVertices();
+                    md.indices = proto.getIndices();
+                    md.normals = proto.getNormals();
+                    md.tangents = proto.getTangents();
+                    md.texCoords = proto.getUVs();
+                    md.colors = proto.getColors();
+                }
                 md.subMeshes = preserveInstanceSubMeshMaterials(
                     md.subMeshes, proto.getSubMeshes(), md.materialIndex, md.materialPath);
                 md.localBounds = proto.getLocalBounds();

@@ -1,4 +1,5 @@
 #include <catch2/catch_all.hpp>
+#include <core/path_utils.hpp>
 #include <core/timer.hpp>
 
 #include <chrono>
@@ -182,4 +183,17 @@ TEST_CASE("Timer: Multiple independent timers and monotonic high-frequency reads
         }
         REQUIRE(measurements.back() < 2.0);
     }
+}
+
+TEST_CASE("PathUtils: Executable path discovery and ASCII lowercasing", "[core][path_utils]") {
+    const auto exePath = getExecutablePath();
+    const auto exeDir = getExecutableDirectory();
+    REQUIRE_FALSE(exePath.empty());
+    REQUIRE_FALSE(exeDir.empty());
+    REQUIRE(exePath.parent_path() == exeDir);
+    REQUIRE(std::filesystem::exists(exePath));
+
+    REQUIRE(toLowerAscii("USD_Vulkan_Engine.USDA") == "usd_vulkan_engine.usda");
+    REQUIRE(toLowerAscii("<UDIM>_1001.EXR") == "<udim>_1001.exr");
+    REQUIRE(toLowerAscii("").empty());
 }

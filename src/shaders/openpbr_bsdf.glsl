@@ -477,6 +477,22 @@ float openpbrComputeEffectiveEtaS(float specIor, float coatIor, float coatWeight
 
 // ============================================================================
 // Full Multi-Lobe OpenPBR v1.1.2 BSDF Evaluation
+vec3 openpbrSafeNormalize(vec3 v, vec3 fallback) {
+    float len2 = dot(v, v);
+    return (len2 > 1e-12) ? (v * inversesqrt(len2)) : fallback;
+}
+
+vec3 openpbrBeerLambertTransmittance(vec3 transColor, float transDepth, float pathLength) {
+    vec3 c = clamp(transColor, vec3(0.0), vec3(1.0));
+    if (transDepth <= 1e-6) {
+        return c;
+    }
+    vec3 sigmaA = max(-log(max(c, vec3(1e-4))) / transDepth, vec3(0.0));
+    return exp(-sigmaA * max(pathLength, 0.0));
+}
+
+// ============================================================================
+// Main 8-Lobe OpenPBR v1.1.2 BSDF Evaluation
 // ============================================================================
 
 OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
@@ -577,14 +593,17 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
             return res;
         }
         float absNdotL = -NdotL;
-        vec3 transTint = (transDepth > 0.0)
-            ? exp(-max(-log(max(transColor, vec3(1e-4))) / transDepth, vec3(0.0)) * transDepth)
-            : transColor;
+        // OpenPBR v1.1.2 §3.6: thin-walled surfaces ignore transmission_depth and tint directly by
+        // transColor; solid dielectrics with transDepth > 0 apply Beer-Lambert extinction sigma_a
+        // over the oblique unit-slab path length (1 / cosTheta_t), avoiding algebraic cancellation.
+        vec3 transTint = (thinWalled || transDepth <= 1e-6)
+            ? transColor
+            : openpbrBeerLambertTransmittance(transColor, transDepth, min(1.0 / max(absNdotL, 0.25), 4.0));
 
         if (thinWalled) {
             // Thin-walled slab transmission (symmetric GGX mirrored lobe)
-            vec3 Lmirrored = normalize(L + 2.0 * absNdotL * N);
-            vec3 H = normalize(V + Lmirrored);
+            vec3 Lmirrored = openpbrSafeNormalize(L + 2.0 * absNdotL * N, N);
+            vec3 H = openpbrSafeNormalize(V + Lmirrored, N);
             vec3 Hlocal = openpbrToLocal(H, specT, specB, N);
             float VdotH = clamp(dot(V, H), 0.0, 1.0);
             float D = openpbrGgxD(Hlocal, specAlpha);
@@ -634,7 +653,7 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
     // ------------------------------------------------------------------------
     // Case B: Reflection Hemisphere (NdotL > 0)
     // ------------------------------------------------------------------------
-    vec3 H = normalize(V + L);
+    vec3 H = openpbrSafeNormalize(V + L, N);
     float VdotH = clamp(dot(V, H), 0.0, 1.0);
     float LdotV = clamp(dot(L, V), -1.0, 1.0);
     vec3 Hlocal = openpbrToLocal(H, specT, specB, N);

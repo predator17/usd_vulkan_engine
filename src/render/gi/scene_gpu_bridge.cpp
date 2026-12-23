@@ -485,7 +485,6 @@ uint64_t SceneGpuBridge::getGeometryVramBytes() const {
     if (m_prevDynamicPosBuffer.isInitialized()) total += static_cast<uint64_t>(m_prevDynamicPosBuffer.getSize());
     for (const auto& p : m_prototypes) {
         if (p.vertexBuffer.isInitialized()) total += static_cast<uint64_t>(p.vertexBuffer.getSize());
-        if (p.indexBuffer.isInitialized())  total += static_cast<uint64_t>(p.indexBuffer.getSize());
     }
     if (m_materialBuffer.isInitialized())   total += static_cast<uint64_t>(m_materialBuffer.getSize());
     if (m_lightBuffer.isInitialized())      total += static_cast<uint64_t>(m_lightBuffer.getSize());
@@ -513,7 +512,6 @@ bool SceneGpuBridge::uploadDummyBuffers(VulkanContext& context) {
 void SceneGpuBridge::destroyPrototypes(VulkanContext& context) {
     for (auto& proto : m_prototypes) {
         proto.vertexBuffer.cleanup(context);
-        proto.indexBuffer.cleanup(context);
         proto.vertexBDA          = 0;
         proto.indexBDA           = 0;
         proto.prevPosBDA         = 0;
@@ -980,9 +978,7 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
                              bool isColorSemantic,
                              bool isNormalMap = false) -> TextureCreateParams {
         TextureCreateParams tp{};
-        if (isColorSemantic && texInfo.colorSpace == UsdTextureColorSpace::Raw) {
-            tp.colorSpace = TextureColorSpace::Linear;
-        } else if (!isColorSemantic) {
+        if (!isColorSemantic || texInfo.colorSpace == UsdTextureColorSpace::Raw) {
             tp.colorSpace = TextureColorSpace::Linear;
         } else {
             tp.colorSpace = defaultCs;
@@ -2000,10 +1996,11 @@ bool SceneGpuBridge::updateDynamicGeocacheVerticesAndBLAS(
                              0,
                              totalStagingBytes);
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         return false;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     cmd.copyBuffer(m_dynamicVertexStagingBuffer.getBuffer(),
                    m_mergedVertexBuffer.getBuffer(),
@@ -2041,7 +2038,7 @@ bool SceneGpuBridge::updateDynamicGeocacheVerticesAndBLAS(
         }
     }
 
-    if (!context.endSingleTimeCommands(cmd)) {
+    if (!cmdScope.submitAndWait()) {
         return false;
     }
 

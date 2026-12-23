@@ -185,8 +185,8 @@ bool VulkanBuffer::uploadViaStaging(VulkanContext& context, const void* data,
         return false;
     }
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         staging.cleanup(context);
         return false;
     }
@@ -195,9 +195,9 @@ bool VulkanBuffer::uploadViaStaging(VulkanContext& context, const void* data,
     copyRegion.setSrcOffset(0);
     copyRegion.setDstOffset(dstOffset);
     copyRegion.setSize(size);
-    cmd.copyBuffer(staging.getBuffer(), m_buffer, 1, &copyRegion);
+    cmdScope.get().copyBuffer(staging.getBuffer(), m_buffer, 1, &copyRegion);
 
-    bool submitted = context.endSingleTimeCommands(cmd);
+    const bool submitted = cmdScope.submitAndWait();
     staging.cleanup(context);
     return submitted;
 }
@@ -226,8 +226,8 @@ bool VulkanBuffer::readback(VulkanContext& context, void* outData,
         return false;
     }
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         readbackStaging.cleanup(context);
         return false;
     }
@@ -236,9 +236,9 @@ bool VulkanBuffer::readback(VulkanContext& context, void* outData,
     copyRegion.setSrcOffset(srcOffset);
     copyRegion.setDstOffset(0);
     copyRegion.setSize(size);
-    cmd.copyBuffer(m_buffer, readbackStaging.getBuffer(), 1, &copyRegion);
+    cmdScope.get().copyBuffer(m_buffer, readbackStaging.getBuffer(), 1, &copyRegion);
 
-    if (!context.endSingleTimeCommands(cmd)) {
+    if (!cmdScope.submitAndWait()) {
         readbackStaging.cleanup(context);
         return false;
     }
@@ -313,14 +313,15 @@ bool VertexBuffer::update(VulkanContext& context, const void* data,
 // ============================================================================
 
 IndexBuffer::IndexBuffer(IndexBuffer&& other) noexcept
-    : VulkanBuffer(std::move(other))
+    : VulkanBuffer(static_cast<VulkanBuffer&&>(other))
     , m_indexCount(std::exchange(other.m_indexCount, 0u))
 {}
 
 IndexBuffer& IndexBuffer::operator=(IndexBuffer&& other) noexcept {
     if (this != &other) {
-        VulkanBuffer::operator=(std::move(other));
-        m_indexCount = std::exchange(other.m_indexCount, 0u);
+        const uint32_t movedIndexCount = std::exchange(other.m_indexCount, 0u);
+        VulkanBuffer::operator=(static_cast<VulkanBuffer&&>(other));
+        m_indexCount = movedIndexCount;
     }
     return *this;
 }
@@ -374,14 +375,15 @@ void IndexBuffer::cleanup(VulkanContext& context) {
 // ============================================================================
 
 UniformBuffer::UniformBuffer(UniformBuffer&& other) noexcept
-    : VulkanBuffer(std::move(other))
+    : VulkanBuffer(static_cast<VulkanBuffer&&>(other))
     , m_manuallyMapped(std::exchange(other.m_manuallyMapped, false))
 {}
 
 UniformBuffer& UniformBuffer::operator=(UniformBuffer&& other) noexcept {
     if (this != &other) {
-        VulkanBuffer::operator=(std::move(other));
-        m_manuallyMapped = std::exchange(other.m_manuallyMapped, false);
+        const bool movedManuallyMapped = std::exchange(other.m_manuallyMapped, false);
+        VulkanBuffer::operator=(static_cast<VulkanBuffer&&>(other));
+        m_manuallyMapped = movedManuallyMapped;
     }
     return *this;
 }

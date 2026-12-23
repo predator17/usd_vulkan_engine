@@ -1,13 +1,11 @@
 #include "render/gi/temporal_upscaler.hpp"
-#include "render/shader_compiler.hpp"
+#include "render/shader_loader.hpp"
 #include "render/vulkan_context.hpp"
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
-#include <fstream>
 #include <vector>
 
 namespace usd_vk {
@@ -73,78 +71,6 @@ void cmdImageBarrier(vk::CommandBuffer cmd,
     cmd.pipelineBarrier(srcStage, dstStage, {}, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
-std::filesystem::path resolveShaderPath(const std::string& relPath) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-
-    if (fs::exists(relPath, ec) && !ec) {
-        return fs::path(relPath);
-    }
-
-#ifdef TEST_SHADER_DIR
-    {
-        fs::path p = fs::path(TEST_SHADER_DIR) / relPath;
-        if (fs::exists(p, ec) && !ec) {
-            return p;
-        }
-        // Handle relPath starting with "shaders/"
-        const std::string prefix = "shaders/";
-        if (relPath.rfind(prefix, 0) == 0) {
-            fs::path p2 = fs::path(TEST_SHADER_DIR) / relPath.substr(prefix.size());
-            if (fs::exists(p2, ec) && !ec) {
-                return p2;
-            }
-        }
-    }
-#endif
-
-#ifdef TEST_SHADER_SOURCE_DIR
-    {
-        const std::string prefix = "src/shaders/";
-        if (relPath.rfind(prefix, 0) == 0) {
-            fs::path p = fs::path(TEST_SHADER_SOURCE_DIR) / relPath.substr(prefix.size());
-            if (fs::exists(p, ec) && !ec) {
-                return p;
-            }
-        }
-    }
-#endif
-
-    fs::path cur = fs::current_path(ec);
-    if (!ec) {
-        for (int depth = 0; depth < 6 && !cur.empty(); ++depth) {
-            fs::path candidate = cur / relPath;
-            if (fs::exists(candidate, ec) && !ec) {
-                return candidate;
-            }
-            if (cur == cur.parent_path()) {
-                break;
-            }
-            cur = cur.parent_path();
-        }
-    }
-    return {};
-}
-
-bool readSpirvBinary(const std::filesystem::path& path, std::vector<uint32_t>& outCode) {
-    std::error_code ec;
-    const uintmax_t size = std::filesystem::file_size(path, ec);
-    if (ec || size == 0 || (size % sizeof(uint32_t)) != 0) {
-        return false;
-    }
-    std::ifstream in(path, std::ios::binary);
-    if (!in.is_open()) {
-        return false;
-    }
-    std::vector<uint32_t> words(static_cast<size_t>(size / sizeof(uint32_t)));
-    in.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(size));
-    if (!in || words.empty() || words[0] != 0x07230203u) {
-        return false;
-    }
-    outCode = std::move(words);
-    return true;
-}
-
 } // namespace
 
 // ============================================================================
@@ -152,31 +78,25 @@ bool readSpirvBinary(const std::filesystem::path& path, std::vector<uint32_t>& o
 // ============================================================================
 
 bool TemporalUpscaler::isBackendAvailable(UpscalerBackend backend) {
-    switch (backend) {
-        case UpscalerBackend::None:
-        case UpscalerBackend::BuiltinTAAU:
-            return true;
-        case UpscalerBackend::DLSS:
-#if defined(USD_VK_ENABLE_DLSS)
-            return true;
-#else
-            return false;
-#endif
-        case UpscalerBackend::FSR:
-#if defined(USD_VK_ENABLE_FSR)
-            return true;
-#else
-            return false;
-#endif
-        case UpscalerBackend::XeSS:
-#if defined(USD_VK_ENABLE_XESS)
-            return true;
-#else
-            return false;
-#endif
-        default:
-            return false;
+    if (backend == UpscalerBackend::None || backend == UpscalerBackend::BuiltinTAAU) {
+        return true;
     }
+#if defined(USD_VK_ENABLE_DLSS)
+    if (backend == UpscalerBackend::DLSS) {
+        return true;
+    }
+#endif
+#if defined(USD_VK_ENABLE_FSR)
+    if (backend == UpscalerBackend::FSR) {
+        return true;
+    }
+#endif
+#if defined(USD_VK_ENABLE_XESS)
+    if (backend == UpscalerBackend::XeSS) {
+        return true;
+    }
+#endif
+    return false;
 }
 
 UpscalerBackend TemporalUpscaler::resolveEffectiveBackend(UpscalerBackend requested) {
@@ -448,36 +368,8 @@ bool TemporalUpscaler::createDescriptors() {
 vk::ShaderModule TemporalUpscaler::loadComputeShader(const std::string& relGlslPath,
                                                      const std::string& relSpvPath) const
 {
-    std::vector<uint32_t> spirv;
-    if (const auto spvPath = resolveShaderPath(relSpvPath); !spvPath.empty()) {
-        readSpirvBinary(spvPath, spirv);
-    }
-
-    if (spirv.empty()) {
-        const auto glslPath = resolveShaderPath(relGlslPath);
-        if (glslPath.empty()) {
-            SPDLOG_ERROR("TemporalUpscaler: Could not locate shader '{}' or '{}'",
-                         relSpvPath, relGlslPath);
-            return vk::ShaderModule();
-        }
-        auto compiled = ShaderCompiler::compileGLSLFile(glslPath.string(), Shader::Stage::Compute, {}, false);
-        if (!compiled.success) {
-            SPDLOG_ERROR("TemporalUpscaler: Failed to compile '{}': {}",
-                         glslPath.string(), compiled.errorMessage);
-            return vk::ShaderModule();
-        }
-        spirv = std::move(compiled.spirvCode);
-    }
-
-    vk::ShaderModuleCreateInfo ci{};
-    ci.setCodeSize(spirv.size() * sizeof(uint32_t));
-    ci.setPCode(spirv.data());
-
-    vk::ShaderModule mod;
-    if (m_device.createShaderModule(&ci, nullptr, &mod) != vk::Result::eSuccess) {
-        return vk::ShaderModule();
-    }
-    return mod;
+    return loadShaderModule(m_device, relGlslPath, relSpvPath,
+                            Shader::Stage::Compute, "TemporalUpscaler");
 }
 
 bool TemporalUpscaler::createPipelines(VulkanContext& /*ctx*/) {
@@ -545,27 +437,27 @@ bool TemporalUpscaler::createPipelines(VulkanContext& /*ctx*/) {
 }
 
 bool TemporalUpscaler::createImage2D(uint32_t width, uint32_t height, InternalImage& outImg) {
-    VkImageCreateInfo ci{};
-    ci.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ci.imageType     = VK_IMAGE_TYPE_2D;
-    ci.extent        = {width, height, 1};
-    ci.mipLevels     = 1;
-    ci.arrayLayers   = 1;
-    ci.format        = VK_FORMAT_R16G16B16A16_SFLOAT;
-    ci.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    ci.usage         = VK_IMAGE_USAGE_STORAGE_BIT |
-                       VK_IMAGE_USAGE_SAMPLED_BIT |
-                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                       VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    ci.samples       = VK_SAMPLE_COUNT_1_BIT;
-    ci.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    vk::ImageCreateInfo ci{};
+    ci.setImageType(vk::ImageType::e2D);
+    ci.setExtent(vk::Extent3D{width, height, 1u});
+    ci.setMipLevels(1u);
+    ci.setArrayLayers(1u);
+    ci.setFormat(vk::Format::eR16G16B16A16Sfloat);
+    ci.setTiling(vk::ImageTiling::eOptimal);
+    ci.setInitialLayout(vk::ImageLayout::eUndefined);
+    ci.setUsage(vk::ImageUsageFlagBits::eStorage |
+                vk::ImageUsageFlagBits::eSampled |
+                vk::ImageUsageFlagBits::eTransferSrc |
+                vk::ImageUsageFlagBits::eTransferDst);
+    ci.setSamples(vk::SampleCountFlagBits::e1);
+    ci.setSharingMode(vk::SharingMode::eExclusive);
+    const VkImageCreateInfo rawCi = static_cast<VkImageCreateInfo>(ci);
 
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
     VkImage rawImg = VK_NULL_HANDLE;
-    if (vmaCreateImage(m_allocator, &ci, &ai, &rawImg, &outImg.allocation, nullptr) != VK_SUCCESS) {
+    if (vmaCreateImage(m_allocator, &rawCi, &ai, &rawImg, &outImg.allocation, nullptr) != VK_SUCCESS) {
         return false;
     }
     outImg.image  = vk::Image(rawImg);
@@ -603,11 +495,12 @@ bool TemporalUpscaler::createDisplayImages(VulkanContext& ctx, uint32_t displayW
     }
 
     // Clear all 3 display-resolution images to zero and transition to eShaderReadOnlyOptimal
-    vk::CommandBuffer cmd = ctx.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = ctx.acquireSingleTimeCommands();
+    if (!cmdScope) {
         destroyDisplayImages();
         return false;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     const vk::ClearColorValue zeroClear(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
     const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
@@ -629,7 +522,7 @@ bool TemporalUpscaler::createDisplayImages(VulkanContext& ctx, uint32_t displayW
     initImage(m_history[1]);
     initImage(m_rcasOutput);
 
-    if (!ctx.endSingleTimeCommands(cmd)) {
+    if (!cmdScope.submitAndWait()) {
         destroyDisplayImages();
         return false;
     }

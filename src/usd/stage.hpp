@@ -1,7 +1,6 @@
 #pragma once
 
 #include <glm/glm.hpp>
-#include <pxr/usd/usd/stage.h>
 
 #include <memory>
 #include <string>
@@ -9,8 +8,13 @@
 
 namespace usd_vk {
 
+struct USDStageInternal;
+
 /**
  * @brief OpenUSD v26.11.1 Stage wrapper with payload, variant, and stage-metrics control.
+ *
+ * Pure PIMPL public interface with zero `<pxr/...>` header leakage; internal OpenUSD
+ * consumers retrieve the underlying `pxr::UsdStageRefPtr` via `usd/stage_internal.hpp`.
  */
 class USDStage {
 public:
@@ -28,63 +32,60 @@ public:
      * @param loadPayloads Whether to load payloads immediately (LoadAll vs LoadNone).
      * @return true if a valid USD stage was opened, false otherwise.
      */
-    bool load(const std::string& path, bool loadPayloads = true);
+    [[nodiscard]] bool load(const std::string& path, bool loadPayloads = true);
 
     /**
      * @brief Close and release the currently loaded USD stage.
      */
     void unload();
 
-    bool isValid() const { return m_valid; }
+    [[nodiscard]] bool isValid() const noexcept { return m_valid; }
 
     // Path accessors (both getPath and getFilePath retained for compatibility)
-    std::string getPath() const { return m_path; }
-    std::string getFilePath() const { return m_path; }
+    [[nodiscard]] std::string getPath() const { return m_path; }
+    [[nodiscard]] std::string getFilePath() const { return m_path; }
 
     /**
      * @brief Root prim path: defaultPrim if authored, else first root child, else empty.
      */
-    std::string getRootPrimPath() const;
+    [[nodiscard]] std::string getRootPrimPath() const;
 
     // Stage timing metadata
-    double getStartTimeCode() const;
-    double getEndTimeCode() const;
-    double getTimeCodesPerSecond() const;
-    double getFramesPerSecond() const;
+    [[nodiscard]] double getStartTimeCode() const;
+    [[nodiscard]] double getEndTimeCode() const;
+    [[nodiscard]] double getTimeCodesPerSecond() const;
+    [[nodiscard]] double getFramesPerSecond() const;
 
     // Stage spatial metrics
-    double getMetersPerUnit() const;
-    bool hasAuthoredMetersPerUnit() const;
-    std::string getUpAxis() const;
+    [[nodiscard]] double getMetersPerUnit() const;
+    [[nodiscard]] bool hasAuthoredMetersPerUnit() const;
+    [[nodiscard]] std::string getUpAxis() const;
 
     /**
      * @brief Canonical root conversion matrix mapping stage coordinates into right-handed Y-up meters.
      *
      * Applies metersPerUnit scaling and a -90 deg X rotation when stage upAxis is "Z".
      */
-    glm::mat4 getStageRootTransform() const;
+    [[nodiscard]] glm::mat4 getStageRootTransform() const;
 
     // Payload control
-    bool loadPayloads();
-    bool unloadPayloads();
-    bool arePayloadsLoaded() const { return m_payloadsLoaded; }
+    [[nodiscard]] bool loadPayloads();
+    [[nodiscard]] bool unloadPayloads();
+    [[nodiscard]] bool arePayloadsLoaded() const noexcept { return m_payloadsLoaded; }
 
     // Variant control
-    bool setVariantSelection(const std::string& primPath,
-                             const std::string& variantSet,
-                             const std::string& variantName);
-    std::string getVariantSelection(const std::string& primPath,
-                                    const std::string& variantSet) const;
-    std::vector<std::string> getVariantSetNames(const std::string& primPath) const;
-    std::vector<std::string> getVariantNames(const std::string& primPath,
-                                             const std::string& variantSet) const;
-
-    /**
-     * @brief Access the underlying pxr::UsdStageRefPtr (null if not valid).
-     */
-    pxr::UsdStageRefPtr getRawStage() const;
+    [[nodiscard]] bool setVariantSelection(const std::string& primPath,
+                                           const std::string& variantSet,
+                                           const std::string& variantName);
+    [[nodiscard]] std::string getVariantSelection(const std::string& primPath,
+                                                  const std::string& variantSet) const;
+    [[nodiscard]] std::vector<std::string> getVariantSetNames(const std::string& primPath) const;
+    [[nodiscard]] std::vector<std::string> getVariantNames(const std::string& primPath,
+                                                           const std::string& variantSet) const;
 
 private:
+    friend struct USDStageInternal;
+
     class Impl;
     std::unique_ptr<Impl> m_impl;
     std::string m_path;

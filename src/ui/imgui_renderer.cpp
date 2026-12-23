@@ -78,7 +78,6 @@ bool ImGuiRenderer::initialize(VulkanContext& context,
         return false;
     }
 
-    m_boundContext = ImGui::GetCurrentContext();
     m_apiVersion = context.getApiVersion();
     m_instance = instance;
     m_physicalDevice = physicalDevice;
@@ -92,7 +91,6 @@ bool ImGuiRenderer::initialize(VulkanContext& context,
 
     if (!createDescriptorPool(m_device)) {
         SPDLOG_ERROR("Failed to create ImGui descriptor pool");
-        m_boundContext = nullptr;
         m_instance = vk::Instance{};
         m_physicalDevice = vk::PhysicalDevice{};
         m_device = vk::Device{};
@@ -104,7 +102,6 @@ bool ImGuiRenderer::initialize(VulkanContext& context,
     if (!initVulkanBackend()) {
         SPDLOG_ERROR("Failed to initialize ImGui Vulkan backend");
         destroyDescriptorPool();
-        m_boundContext = nullptr;
         m_instance = vk::Instance{};
         m_physicalDevice = vk::PhysicalDevice{};
         m_device = vk::Device{};
@@ -231,7 +228,6 @@ void ImGuiRenderer::shutdown() {
     }
     destroyDescriptorPool();
 
-    m_boundContext = nullptr;
     m_renderPass = vk::RenderPass{};
     m_queue = vk::Queue{};
     m_device = vk::Device{};

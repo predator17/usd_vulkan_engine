@@ -79,7 +79,7 @@ void main() {
         int stepSize  = max(push.pc.x, 1);
         float cDepth  = wpDepth.w;
         vec3  cGeoN   = octDecodeNormal(motGeo.zw);
-        vec3  cShadeN = normalize(nRough.xyz);
+        vec3  cShadeN = safeNormalize(nRough.xyz, cGeoN);
         vec3  cAlb    = albMet.rgb;
         uint  cMatRaw  = unpackMatIdRaw(emMat.a);
         bool  cIsCurve = unpackIsCurvePixel(emMat.a);
@@ -186,7 +186,7 @@ void main() {
                         // Tight albedo + shading-normal edge-stopping keeps text ("SYD", "113") & micro-relief razor sharp;
                         // relaxed on curves (stepSize <= 2) to suppress 1-spp salt-and-pepper without blurring tufts.
                         vec4 sAlbMet  = texelFetch(gAlbedoMetal, sp, 0);
-                        vec3 sShadeN  = normalize(texelFetch(gNormalRough, sp, 0).xyz);
+                        vec3 sShadeN  = safeNormalize(texelFetch(gNormalRough, sp, 0).xyz, sGeoN);
                         float wAlb    = exp(-length(cAlb - sAlbMet.rgb) * albSigma);
                         float wShadeN = pow(max(dot(cShadeN, sShadeN), 0.0), shadePow);
                         vec3  sDir    = sanitizeColor(texelFetch(srcDirectTex, sp, 0).rgb);
@@ -247,8 +247,8 @@ void main() {
     float fuzzWeight  = clamp(mat.fuzzColorWeight.a, 0.0, 1.0);
     float fuzzRough   = clamp(mat.fuzzRoughThinFilm.x, 0.01, 1.0);
 
-    vec3 N = normalize(nRough.xyz);
-    vec3 V = normalize(ubo.cameraPosTime.xyz - wpDepth.xyz);
+    vec3 N = safeNormalize(nRough.xyz, octDecodeNormal(motGeo.zw));
+    vec3 V = safeNormalize(ubo.cameraPosTime.xyz - wpDepth.xyz, vec3(0.0, 0.0, 1.0));
     float NdotV = max(dot(N, V), 1e-4);
 
     // Energy-conserving OpenPBR diffuse re-modulation matching openpbr_bsdf.glsl

@@ -1,5 +1,7 @@
 #include "color.hpp"
 
+#include <glm/gtc/color_space.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>

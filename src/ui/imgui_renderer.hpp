@@ -21,9 +21,11 @@ public:
     ImGuiRenderer();
     ~ImGuiRenderer();
 
-    // Non-copyable
+    // Non-copyable, non-movable
     ImGuiRenderer(const ImGuiRenderer&) = delete;
     ImGuiRenderer& operator=(const ImGuiRenderer&) = delete;
+    ImGuiRenderer(ImGuiRenderer&&) = delete;
+    ImGuiRenderer& operator=(ImGuiRenderer&&) = delete;
 
     /**
      * @brief Initialize Dear ImGui Vulkan backend against a caller-owned render pass.
@@ -64,8 +66,8 @@ public:
      */
     void shutdown();
 
-    bool isInitialized() const { return m_initialized; }
-    vk::RenderPass getRenderPass() const { return m_renderPass; }
+    [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
+    [[nodiscard]] vk::RenderPass getRenderPass() const noexcept { return m_renderPass; }
 
 private:
     bool createDescriptorPool(vk::Device device);
@@ -73,7 +75,6 @@ private:
     bool initVulkanBackend();
 
     bool m_initialized = false;
-    void* m_boundContext = nullptr;
     uint32_t m_apiVersion = 0;
     vk::Instance m_instance{};
     vk::PhysicalDevice m_physicalDevice{};

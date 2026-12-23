@@ -1,10 +1,17 @@
 #pragma once
 
-#include "scene/volume.hpp"
+#include "usd/volume_data.hpp"
 
 #include <glm/glm.hpp>
+#if defined(__GNUC__) && !defined(__clang__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wcpp"
+#endif
 #include <pxr/usd/usd/timeCode.h>
 #include <pxr/usd/usdVol/volume.h>
+#if defined(__GNUC__) && !defined(__clang__)
+#  pragma GCC diagnostic pop
+#endif
 
 #include <cstdint>
 #include <string>

@@ -1,9 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_access.hpp>
 
-#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -17,15 +15,15 @@ public:
     void expand(const glm::vec3& point);
     void expand(const Bounds& other);
 
-    glm::vec3 getMin() const { return m_min; }
-    glm::vec3 getMax() const { return m_max; }
-    glm::vec3 getCenter() const;
-    glm::vec3 getSize() const;
-    float getRadius() const;
+    [[nodiscard]] glm::vec3 getMin() const noexcept { return m_min; }
+    [[nodiscard]] glm::vec3 getMax() const noexcept { return m_max; }
+    [[nodiscard]] glm::vec3 getCenter() const;
+    [[nodiscard]] glm::vec3 getSize() const;
+    [[nodiscard]] float getRadius() const;
 
-    bool isValid() const { return m_valid; }
-    bool contains(const glm::vec3& point) const;
-    bool intersects(const Bounds& other) const;
+    [[nodiscard]] bool isValid() const noexcept { return m_valid; }
+    [[nodiscard]] bool contains(const glm::vec3& point) const;
+    [[nodiscard]] bool intersects(const Bounds& other) const;
 
 private:
     glm::vec3 m_min{std::numeric_limits<float>::max()};

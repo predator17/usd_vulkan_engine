@@ -75,6 +75,24 @@ fs::path getRepoRootDir() {
 #endif
 }
 
+fs::path findMaterialXOpenPbrExamplesDir() {
+    const std::array<fs::path, 3> candidates = {
+        getRepoRootDir() / "third_party" / "openusd" / "deps" / "src" / "materialx-1.39.6" /
+            "resources" / "Materials" / "Examples" / "OpenPbr",
+        getDataDir() / "external" / "materialx-resources" /
+            "resources" / "Materials" / "Examples" / "OpenPbr",
+        getRepoRootDir() / "OpenUSD" / "deps" / "src" / "materialx-1.39.6" /
+            "resources" / "Materials" / "Examples" / "OpenPbr",
+    };
+    std::error_code ec;
+    for (const auto& dir : candidates) {
+        if (fs::is_directory(dir, ec) && !ec) {
+            return dir;
+        }
+    }
+    return {};
+}
+
 void verifySpirvModuleOnGpu(VulkanContext& ctx,
                             const std::vector<uint32_t>& spirv,
                             const std::string& label) {
@@ -575,11 +593,9 @@ void main() {
     }
 
     SECTION("Official ASWF MaterialX v1.39.6 OpenPbr examples (when source tree present)") {
-        const fs::path examplesDir =
-            getRepoRootDir() / "OpenUSD" / "deps" / "src" / "materialx-1.39.6" /
-            "resources" / "Materials" / "Examples" / "OpenPbr";
-        if (!fs::is_directory(examplesDir)) {
-            SKIP("OpenUSD MaterialX v1.39.6 Examples/OpenPbr directory not present on host");
+        const fs::path examplesDir = findMaterialXOpenPbrExamplesDir();
+        if (examplesDir.empty()) {
+            SKIP("MaterialX v1.39.6 Examples/OpenPbr directory not present on host");
         }
         const std::vector<std::string> exampleFiles = {
             "open_pbr_carpaint.mtlx",
@@ -1656,15 +1672,13 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
 
     // Verify ASWF Examples/OpenPbr/*.mtlx also specialize cleanly into G-Buffer MRT pipelines
     SECTION("ASWF Examples/OpenPbr G-Buffer MRT specialization (when source tree present)") {
-        const fs::path examplesDir =
-            getRepoRootDir() / "OpenUSD" / "deps" / "src" / "materialx-1.39.6" /
-            "resources" / "Materials" / "Examples" / "OpenPbr";
-        if (!fs::is_directory(examplesDir)) {
+        const fs::path examplesDir = findMaterialXOpenPbrExamplesDir();
+        if (examplesDir.empty()) {
             cache.cleanup(vkFixture.context);
             dev.destroyPipelineLayout(gbufferPL);
             dev.destroyDescriptorSetLayout(sceneDsl);
             dev.destroyRenderPass(gbufferRP);
-            SKIP("OpenUSD MaterialX v1.39.6 Examples/OpenPbr directory not present on host");
+            SKIP("MaterialX v1.39.6 Examples/OpenPbr directory not present on host");
         }
         size_t compiledExamples = 0u;
         for (const char* filename : {"open_pbr_carpaint.mtlx", "open_pbr_velvet.mtlx", "open_pbr_lightbulb.mtlx"}) {

@@ -97,7 +97,8 @@ void main() {
     if (wpDepth.w <= 0.0) {
         vec4 ndc = vec4(uv * 2.0 - 1.0, 1.0, 1.0);
         vec4 viewDir4 = ubo.invProj * ndc;
-        vec3 worldDir = normalize((ubo.invView * vec4(normalize(viewDir4.xyz / max(viewDir4.w, 1e-5)), 0.0)).xyz);
+        vec3 viewDir = safeNormalize(viewDir4.xyz / max(viewDir4.w, 1e-5), vec3(0.0, 0.0, -1.0));
+        vec3 worldDir = safeNormalize((ubo.invView * vec4(viewDir, 0.0)).xyz, vec3(0.0, 0.0, -1.0));
         vec3 sky = evalEnvironmentRadiance(worldDir);
         imageStore(outDirectEmissive, px, vec4(sky, 1.0));
         imageStore(outIndirectDiffuse, px, vec4(0.0));
@@ -129,9 +130,9 @@ void main() {
     }
 
     vec3 P    = wpDepth.xyz;
-    vec3 N    = normalize(nRough.xyz);
     vec3 geoN = octDecodeNormal(motGeo.zw);
-    vec3 V    = normalize(ubo.cameraPosTime.xyz - P);
+    vec3 N    = safeNormalize(nRough.xyz, geoN);
+    vec3 V    = safeNormalize(ubo.cameraPosTime.xyz - P, vec3(0.0, 0.0, 1.0));
     if (dot(geoN, V) < 0.0) {
         geoN = -geoN;
     }

@@ -1718,23 +1718,22 @@ uint32_t TextureManager::uploadImageInternal(
     }
 
     // Create VMA-backed VkImage
-    VkImageCreateInfo imageInfo{};
-    imageInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imageInfo.imageType     = VK_IMAGE_TYPE_2D;
-    imageInfo.extent.width  = width;
-    imageInfo.extent.height = height;
-    imageInfo.extent.depth  = 1;
-    imageInfo.mipLevels     = mipLevels;
-    imageInfo.arrayLayers   = 1;
-    imageInfo.format        = static_cast<VkFormat>(format);
-    imageInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    imageInfo.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    vk::ImageUsageFlags imageUsage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled;
     if (useGpuBlit) {
-        imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        imageUsage |= vk::ImageUsageFlagBits::eTransferSrc;
     }
-    imageInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    vk::ImageCreateInfo imageInfo{};
+    imageInfo.setImageType(vk::ImageType::e2D);
+    imageInfo.setExtent(vk::Extent3D{width, height, 1u});
+    imageInfo.setMipLevels(mipLevels);
+    imageInfo.setArrayLayers(1u);
+    imageInfo.setFormat(format);
+    imageInfo.setTiling(vk::ImageTiling::eOptimal);
+    imageInfo.setInitialLayout(vk::ImageLayout::eUndefined);
+    imageInfo.setUsage(imageUsage);
+    imageInfo.setSamples(vk::SampleCountFlagBits::e1);
+    imageInfo.setSharingMode(vk::SharingMode::eExclusive);
+    const VkImageCreateInfo rawImageInfo = static_cast<VkImageCreateInfo>(imageInfo);
 
     VmaAllocationCreateInfo allocInfo{};
     allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -1757,7 +1756,7 @@ uint32_t TextureManager::uploadImageInternal(
     VkImage rawImage = VK_NULL_HANDLE;
     VmaAllocationInfo vmaInfo{};
     VkResult vmaRes = vmaCreateImage(
-        m_allocator, &imageInfo, &allocInfo, &rawImage, &tex.allocation, &vmaInfo);
+        m_allocator, &rawImageInfo, &allocInfo, &rawImage, &tex.allocation, &vmaInfo);
     if (vmaRes != VK_SUCCESS) {
         SPDLOG_ERROR("TextureManager: vmaCreateImage failed ({}x{}, VkResult={})",
                      width, height, static_cast<int>(vmaRes));
@@ -1768,12 +1767,13 @@ uint32_t TextureManager::uploadImageInternal(
     tex.allocatedVramBytes = (vmaInfo.size > 0u) ? static_cast<uint64_t>(vmaInfo.size) : tex.vramBytes;
 
     // Record upload + mipmap generation command buffer
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         destroyTexture(tex);
         staging.cleanup(context);
         return kInvalidSlot;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     transitionImageLayout(
         cmd,
@@ -1808,7 +1808,7 @@ uint32_t TextureManager::uploadImageInternal(
             vk::AccessFlagBits::eShaderRead);
     }
 
-    if (!context.endSingleTimeCommands(cmd)) {
+    if (!cmdScope.submitAndWait()) {
         SPDLOG_ERROR("TextureManager: Failed to submit texture upload commands");
         destroyTexture(tex);
         staging.cleanup(context);
@@ -1927,20 +1927,18 @@ uint32_t TextureManager::uploadCompressedInternal(
     (void)vmaFlushAllocation(m_allocator, staging.getAllocation(), 0, totalStagingBytes);
 
     // Create VMA-backed optimal compressed VkImage directly (zero CPU decompression)
-    VkImageCreateInfo imageInfo{};
-    imageInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imageInfo.imageType     = VK_IMAGE_TYPE_2D;
-    imageInfo.extent.width  = resW;
-    imageInfo.extent.height = resH;
-    imageInfo.extent.depth  = 1;
-    imageInfo.mipLevels     = residentMips;
-    imageInfo.arrayLayers   = 1;
-    imageInfo.format        = static_cast<VkFormat>(parsed.format);
-    imageInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    imageInfo.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    imageInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    vk::ImageCreateInfo imageInfo{};
+    imageInfo.setImageType(vk::ImageType::e2D);
+    imageInfo.setExtent(vk::Extent3D{resW, resH, 1u});
+    imageInfo.setMipLevels(residentMips);
+    imageInfo.setArrayLayers(1u);
+    imageInfo.setFormat(parsed.format);
+    imageInfo.setTiling(vk::ImageTiling::eOptimal);
+    imageInfo.setInitialLayout(vk::ImageLayout::eUndefined);
+    imageInfo.setUsage(vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled);
+    imageInfo.setSamples(vk::SampleCountFlagBits::e1);
+    imageInfo.setSharingMode(vk::SharingMode::eExclusive);
+    const VkImageCreateInfo rawImageInfo = static_cast<VkImageCreateInfo>(imageInfo);
 
     VmaAllocationCreateInfo allocInfo{};
     allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -1963,7 +1961,7 @@ uint32_t TextureManager::uploadCompressedInternal(
     VkImage rawImage = VK_NULL_HANDLE;
     VmaAllocationInfo vmaInfo{};
     VkResult vmaRes = vmaCreateImage(
-        m_allocator, &imageInfo, &allocInfo, &rawImage, &tex.allocation, &vmaInfo);
+        m_allocator, &rawImageInfo, &allocInfo, &rawImage, &tex.allocation, &vmaInfo);
     if (vmaRes != VK_SUCCESS) {
         SPDLOG_ERROR("TextureManager: vmaCreateImage failed for compressed {}x{} ({}, VkResult={})",
                      resW, resH, vk::to_string(parsed.format), static_cast<int>(vmaRes));
@@ -1973,12 +1971,13 @@ uint32_t TextureManager::uploadCompressedInternal(
     tex.image              = vk::Image(rawImage);
     tex.allocatedVramBytes = (vmaInfo.size > 0u) ? static_cast<uint64_t>(vmaInfo.size) : tex.vramBytes;
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         destroyTexture(tex);
         staging.cleanup(context);
         return kInvalidSlot;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     transitionImageLayout(
         cmd,
@@ -2009,7 +2008,7 @@ uint32_t TextureManager::uploadCompressedInternal(
         vk::AccessFlagBits::eTransferWrite,
         vk::AccessFlagBits::eShaderRead);
 
-    if (!context.endSingleTimeCommands(cmd)) {
+    if (!cmdScope.submitAndWait()) {
         SPDLOG_ERROR("TextureManager: Failed to submit compressed texture upload commands");
         destroyTexture(tex);
         staging.cleanup(context);
@@ -2143,6 +2142,240 @@ uint32_t TextureManager::createTextureRGBAFloat(
     return slot;
 }
 
+namespace {
+
+struct ExrErrorGuard {
+    const char* err = nullptr;
+    ~ExrErrorGuard() {
+        if (err) {
+            FreeEXRErrorMessage(err);
+        }
+    }
+};
+
+struct ExrHeaderGuard {
+    EXRHeader value{};
+    ExrHeaderGuard() { InitEXRHeader(&value); }
+    ~ExrHeaderGuard() { FreeEXRHeader(&value); }
+    ExrHeaderGuard(const ExrHeaderGuard&) = delete;
+    ExrHeaderGuard& operator=(const ExrHeaderGuard&) = delete;
+};
+
+struct ExrImageGuard {
+    EXRImage value{};
+    ExrImageGuard() { InitEXRImage(&value); }
+    ~ExrImageGuard() { FreeEXRImage(&value); }
+    ExrImageGuard(const ExrImageGuard&) = delete;
+    ExrImageGuard& operator=(const ExrImageGuard&) = delete;
+};
+
+struct ExrMultipartHeadersDeleter {
+    int count = 0;
+    void operator()(EXRHeader** ptr) const noexcept {
+        if (!ptr) {
+            return;
+        }
+        for (int p = 0; p < count; ++p) {
+            if (ptr[p]) {
+                FreeEXRHeader(ptr[p]);
+                std::free(ptr[p]);
+            }
+        }
+        std::free(static_cast<void*>(ptr));
+    }
+};
+
+using ExrMultipartHeadersPtr = std::unique_ptr<EXRHeader*, ExrMultipartHeadersDeleter>;
+
+struct ExrMultipartImagesGuard {
+    std::vector<EXRImage> images;
+    explicit ExrMultipartImagesGuard(int count) : images(static_cast<size_t>(std::max(count, 0))) {
+        for (auto& img : images) {
+            InitEXRImage(&img);
+        }
+    }
+    ~ExrMultipartImagesGuard() {
+        for (auto& img : images) {
+            FreeEXRImage(&img);
+        }
+    }
+    ExrMultipartImagesGuard(const ExrMultipartImagesGuard&) = delete;
+    ExrMultipartImagesGuard& operator=(const ExrMultipartImagesGuard&) = delete;
+};
+
+bool extractDecodedExrImageLevel(
+    const EXRHeader& header,
+    const EXRImage& rootImage,
+    const std::string& label,
+    const TextureCreateParams& params,
+    uint32_t desiredSkipMips,
+    const ExrChannelMapping& mapping,
+    std::vector<float>& outPixels,
+    uint32_t& outWidth,
+    uint32_t& outHeight,
+    uint32_t& outOrigW,
+    uint32_t& outOrigH,
+    uint32_t& outPreDroppedMips,
+    bool& outIsSingleChannel)
+{
+    const uint32_t origW = static_cast<uint32_t>(rootImage.width);
+    const uint32_t origH = static_cast<uint32_t>(rootImage.height);
+
+    // If tiled & mipmapped, select matching pre-filtered mip level directly from EXRImage::next_level
+    // (For normal maps with (0,0,0) UV gutters, decode level 0 and downsample with gutter masking so
+    //  empty UV borders never contaminate valid tangent normals!)
+    const EXRImage* chosen = &rootImage;
+    uint32_t selectedLevel = 0u;
+    if (!params.isNormalMap && header.tiled && rootImage.next_level != nullptr && desiredSkipMips > 0u) {
+        for (const EXRImage* cur = rootImage.next_level; cur != nullptr; cur = cur->next_level) {
+            if (cur->level_x != cur->level_y || cur->width <= 0 || cur->height <= 0) {
+                continue;
+            }
+            if (!cur->tiles || cur->num_tiles <= 0) {
+                continue;
+            }
+            if (cur->level_x > static_cast<int>(desiredSkipMips)) {
+                continue;
+            }
+            if (cur->level_x > static_cast<int>(selectedLevel)) {
+                chosen = cur;
+                selectedLevel = static_cast<uint32_t>(cur->level_x);
+            }
+        }
+    }
+
+    uint32_t curW = static_cast<uint32_t>(chosen->width);
+    uint32_t curH = static_cast<uint32_t>(chosen->height);
+    const size_t pixelCount = static_cast<size_t>(curW) * curH;
+    const size_t channelsOut = mapping.isSingleChannel ? 1u : 4u;
+    std::vector<float> pixels(pixelCount * channelsOut, 0.0f);
+
+    if (header.tiled) {
+        if (!chosen->tiles || chosen->num_tiles <= 0 || header.tile_size_x <= 0 || header.tile_size_y <= 0) {
+            SPDLOG_ERROR("TextureManager: Tiled OpenEXR '{}' has empty tiles or invalid tile size ({}x{})",
+                         label, header.tile_size_x, header.tile_size_y);
+            return false;
+        }
+        const size_t tileSizeX = static_cast<size_t>(header.tile_size_x);
+        const size_t tileSizeY = static_cast<size_t>(header.tile_size_y);
+
+        for (int t = 0; t < chosen->num_tiles; ++t) {
+            const EXRTile& tile = chosen->tiles[t];
+            if (!tile.images || tile.offset_x < 0 || tile.offset_y < 0 || tile.width <= 0 || tile.height <= 0) {
+                continue;
+            }
+            const size_t baseX = static_cast<size_t>(tile.offset_x) * tileSizeX;
+            const size_t baseY = static_cast<size_t>(tile.offset_y) * tileSizeY;
+            const size_t copyW = std::min<size_t>(static_cast<size_t>(tile.width), tileSizeX);
+            const size_t copyH = std::min<size_t>(static_cast<size_t>(tile.height), tileSizeY);
+
+            for (size_t j = 0; j < copyH; ++j) {
+                const size_t dstY = baseY + j;
+                if (dstY >= curH) {
+                    continue;
+                }
+                const size_t srcRow = j * tileSizeX;
+                const size_t dstRow = dstY * curW;
+                for (size_t i = 0; i < copyW; ++i) {
+                    const size_t dstX = baseX + i;
+                    if (dstX >= curW) {
+                        continue;
+                    }
+                    const size_t srcIdx = srcRow + i;
+                    const size_t dstPx  = dstRow + dstX;
+                    if (mapping.isSingleChannel) {
+                        pixels[dstPx] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxR, srcIdx);
+                    } else {
+                        pixels[dstPx * 4u + 0u] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxR, srcIdx);
+                        pixels[dstPx * 4u + 1u] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxG, srcIdx);
+                        pixels[dstPx * 4u + 2u] = (mapping.idxB >= 0)
+                                                      ? readExrChannelSample(tile.images, header.pixel_types, mapping.idxB, srcIdx)
+                                                      : 0.0f;
+                        pixels[dstPx * 4u + 3u] = (mapping.idxA >= 0)
+                                                      ? readExrChannelSample(tile.images, header.pixel_types, mapping.idxA, srcIdx)
+                                                      : 1.0f;
+                    }
+                }
+            }
+        }
+    } else {
+        if (!chosen->images) {
+            SPDLOG_ERROR("TextureManager: Scanline OpenEXR '{}' has null channel image pointers", label);
+            return false;
+        }
+        if (mapping.isSingleChannel) {
+            for (size_t i = 0; i < pixelCount; ++i) {
+                pixels[i] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxR, i);
+            }
+        } else {
+            for (size_t i = 0; i < pixelCount; ++i) {
+                pixels[i * 4u + 0u] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxR, i);
+                pixels[i * 4u + 1u] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxG, i);
+                pixels[i * 4u + 2u] = (mapping.idxB >= 0)
+                                          ? readExrChannelSample(chosen->images, header.pixel_types, mapping.idxB, i)
+                                          : 0.0f;
+                pixels[i * 4u + 3u] = (mapping.idxA >= 0)
+                                          ? readExrChannelSample(chosen->images, header.pixel_types, mapping.idxA, i)
+                                          : 1.0f;
+            }
+        }
+    }
+
+    if (params.flipVertically) {
+        flipImageRowsInPlace(pixels.data(), curW, curH, channelsOut * sizeof(float));
+    }
+
+    if (params.isNormalMap && !mapping.isSingleChannel) {
+        sanitizeNormalMapGutterRgbaFloat(pixels.data(), static_cast<size_t>(curW) * curH);
+    }
+
+    // Pre-upload CPU downsampling for any remaining mip levels beyond what the EXR stored
+    const uint32_t extraDrops = (desiredSkipMips > selectedLevel) ? (desiredSkipMips - selectedLevel) : 0u;
+    for (uint32_t s = 0; s < extraDrops && (curW > 1u || curH > 1u); ++s) {
+        uint32_t nextW = 1u, nextH = 1u;
+        if (mapping.isSingleChannel) {
+            pixels = downsampleScalarFloat2x2(pixels.data(), curW, curH, nextW, nextH);
+        } else if (params.isNormalMap) {
+            pixels = downsampleNormalRgbaFloat2x2(pixels.data(), curW, curH, nextW, nextH);
+        } else {
+            pixels = downsampleRgbaFloat2x2(pixels.data(), curW, curH, nextW, nextH);
+        }
+        curW = nextW;
+        curH = nextH;
+    }
+
+    // ACEScg (AP1) -> Linear Rec.709/sRGB ONLY on RGB(A) color textures (NEVER on single-channel data maps)
+    if (!mapping.isSingleChannel && params.convertExrAcesCgToLinearSrgb) {
+        const size_t finalPixels = static_cast<size_t>(curW) * curH;
+        for (size_t i = 0; i < finalPixels; ++i) {
+            TextureManager::convertAcesCgToLinearSrgb(
+                pixels[i * 4u + 0u], pixels[i * 4u + 1u], pixels[i * 4u + 2u]);
+        }
+    }
+
+    // Clamp EXR negative mip/filter ringing cleanly when requested
+    if (params.clampUnitRange) {
+        for (float& v : pixels) {
+            v = std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f);
+        }
+    } else if (params.clampNonNegative) {
+        for (float& v : pixels) {
+            v = std::max(std::isfinite(v) ? v : 0.0f, 0.0f);
+        }
+    }
+
+    outPixels          = std::move(pixels);
+    outWidth           = curW;
+    outHeight          = curH;
+    outOrigW           = origW;
+    outOrigH           = origH;
+    outPreDroppedMips  = selectedLevel + extraDrops;
+    outIsSingleChannel = mapping.isSingleChannel;
+    return true;
+}
+
+} // namespace
+
 bool TextureManager::decodeExrFromFile(
     const std::filesystem::path& path,
     const TextureCreateParams& params,
@@ -2167,256 +2400,90 @@ bool TextureManager::decodeExrFromFile(
 
     auto extractLevel = [&](const EXRHeader& header, const EXRImage& rootImage) -> bool {
         if (rootImage.width <= 0 || rootImage.height <= 0 || header.num_channels <= 0) {
-            SPDLOG_ERROR("TextureManager: Invalid OpenEXR dimensions ({}x{}, ch={}) in '{}'",
-                         rootImage.width, rootImage.height, header.num_channels, pathStr);
             return false;
         }
-
         const ExrChannelMapping mapping = resolveExrChannelMapping(header);
         if (mapping.idxR < 0) {
-            SPDLOG_ERROR("TextureManager: Could not resolve usable channels in OpenEXR '{}'", pathStr);
             return false;
         }
-
         const uint32_t origW = static_cast<uint32_t>(rootImage.width);
         const uint32_t origH = static_cast<uint32_t>(rootImage.height);
         const vk::Format estFmt = mapping.isSingleChannel ? targetSingleChannelFormat : targetRgbaFormat;
         const uint32_t desiredSkipMips = computeFirstResidentMip(
             origW, origH, computeMipLevels(origW, origH), estFmt, params.generateMipmaps, maxDimOverride);
-
-        // If tiled & mipmapped, select matching pre-filtered mip level directly from EXRImage::next_level
-        // (For normal maps with (0,0,0) UV gutters, decode level 0 and downsample with gutter masking so
-        //  empty UV borders never contaminate valid tangent normals!)
-        const EXRImage* chosen = &rootImage;
-        uint32_t selectedLevel = 0u;
-        if (!params.isNormalMap && header.tiled && rootImage.next_level != nullptr && desiredSkipMips > 0u) {
-            for (const EXRImage* cur = rootImage.next_level; cur != nullptr; cur = cur->next_level) {
-                if (cur->level_x != cur->level_y || cur->width <= 0 || cur->height <= 0) {
-                    continue;
-                }
-                if (header.tiled && (!cur->tiles || cur->num_tiles <= 0)) {
-                    continue;
-                }
-                if (cur->level_x > static_cast<int>(desiredSkipMips)) {
-                    continue;
-                }
-                if (cur->level_x > static_cast<int>(selectedLevel)) {
-                    chosen = cur;
-                    selectedLevel = static_cast<uint32_t>(cur->level_x);
-                }
-            }
-        }
-
-        uint32_t curW = static_cast<uint32_t>(chosen->width);
-        uint32_t curH = static_cast<uint32_t>(chosen->height);
-        const size_t pixelCount = static_cast<size_t>(curW) * curH;
-        const size_t channelsOut = mapping.isSingleChannel ? 1u : 4u;
-        std::vector<float> pixels(pixelCount * channelsOut, 0.0f);
-
-        if (header.tiled) {
-            if (!chosen->tiles || chosen->num_tiles <= 0 || header.tile_size_x <= 0 || header.tile_size_y <= 0) {
-                SPDLOG_ERROR("TextureManager: Tiled OpenEXR '{}' has empty tiles or invalid tile size ({}x{})",
-                             pathStr, header.tile_size_x, header.tile_size_y);
-                return false;
-            }
-            const size_t tileSizeX = static_cast<size_t>(header.tile_size_x);
-            const size_t tileSizeY = static_cast<size_t>(header.tile_size_y);
-
-            for (int t = 0; t < chosen->num_tiles; ++t) {
-                const EXRTile& tile = chosen->tiles[t];
-                if (!tile.images || tile.offset_x < 0 || tile.offset_y < 0 || tile.width <= 0 || tile.height <= 0) {
-                    continue;
-                }
-                const size_t baseX = static_cast<size_t>(tile.offset_x) * tileSizeX;
-                const size_t baseY = static_cast<size_t>(tile.offset_y) * tileSizeY;
-                const size_t copyW = std::min<size_t>(static_cast<size_t>(tile.width), tileSizeX);
-                const size_t copyH = std::min<size_t>(static_cast<size_t>(tile.height), tileSizeY);
-
-                for (size_t j = 0; j < copyH; ++j) {
-                    const size_t dstY = baseY + j;
-                    if (dstY >= curH) {
-                        continue;
-                    }
-                    const size_t srcRow = j * tileSizeX;
-                    const size_t dstRow = dstY * curW;
-                    for (size_t i = 0; i < copyW; ++i) {
-                        const size_t dstX = baseX + i;
-                        if (dstX >= curW) {
-                            continue;
-                        }
-                        const size_t srcIdx = srcRow + i;
-                        const size_t dstPx  = dstRow + dstX;
-                        if (mapping.isSingleChannel) {
-                            pixels[dstPx] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxR, srcIdx);
-                        } else {
-                            pixels[dstPx * 4u + 0u] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxR, srcIdx);
-                            pixels[dstPx * 4u + 1u] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxG, srcIdx);
-                            pixels[dstPx * 4u + 2u] = (mapping.idxB >= 0)
-                                                          ? readExrChannelSample(tile.images, header.pixel_types, mapping.idxB, srcIdx)
-                                                          : 0.0f;
-                            pixels[dstPx * 4u + 3u] = (mapping.idxA >= 0)
-                                                          ? readExrChannelSample(tile.images, header.pixel_types, mapping.idxA, srcIdx)
-                                                          : 1.0f;
-                        }
-                    }
-                }
-            }
-        } else {
-            if (!chosen->images) {
-                SPDLOG_ERROR("TextureManager: Scanline OpenEXR '{}' has null channel image pointers", pathStr);
-                return false;
-            }
-            if (mapping.isSingleChannel) {
-                for (size_t i = 0; i < pixelCount; ++i) {
-                    pixels[i] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxR, i);
-                }
-            } else {
-                for (size_t i = 0; i < pixelCount; ++i) {
-                    pixels[i * 4u + 0u] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxR, i);
-                    pixels[i * 4u + 1u] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxG, i);
-                    pixels[i * 4u + 2u] = (mapping.idxB >= 0)
-                                              ? readExrChannelSample(chosen->images, header.pixel_types, mapping.idxB, i)
-                                              : 0.0f;
-                    pixels[i * 4u + 3u] = (mapping.idxA >= 0)
-                                              ? readExrChannelSample(chosen->images, header.pixel_types, mapping.idxA, i)
-                                              : 1.0f;
-                }
-            }
-        }
-
-        if (params.flipVertically) {
-            flipImageRowsInPlace(pixels.data(), curW, curH, channelsOut * sizeof(float));
-        }
-
-        if (params.isNormalMap && !mapping.isSingleChannel) {
-            sanitizeNormalMapGutterRgbaFloat(pixels.data(), static_cast<size_t>(curW) * curH);
-        }
-
-        // Pre-upload CPU downsampling for any remaining mip levels beyond what the EXR stored
-        uint32_t extraDrops = (desiredSkipMips > selectedLevel) ? (desiredSkipMips - selectedLevel) : 0u;
-        for (uint32_t s = 0; s < extraDrops && (curW > 1u || curH > 1u); ++s) {
-            uint32_t nextW = 1u, nextH = 1u;
-            if (mapping.isSingleChannel) {
-                pixels = downsampleScalarFloat2x2(pixels.data(), curW, curH, nextW, nextH);
-            } else if (params.isNormalMap) {
-                pixels = downsampleNormalRgbaFloat2x2(pixels.data(), curW, curH, nextW, nextH);
-            } else {
-                pixels = downsampleRgbaFloat2x2(pixels.data(), curW, curH, nextW, nextH);
-            }
-            curW = nextW;
-            curH = nextH;
-        }
-
-        // ACEScg (AP1) -> Linear Rec.709/sRGB ONLY on RGB(A) color textures (NEVER on single-channel data maps)
-        if (!mapping.isSingleChannel && params.convertExrAcesCgToLinearSrgb) {
-            const size_t finalPixels = static_cast<size_t>(curW) * curH;
-            for (size_t i = 0; i < finalPixels; ++i) {
-                convertAcesCgToLinearSrgb(pixels[i * 4u + 0u], pixels[i * 4u + 1u], pixels[i * 4u + 2u]);
-            }
-        }
-
-        // Clamp EXR negative mip/filter ringing cleanly when requested
-        if (params.clampUnitRange) {
-            for (float& v : pixels) {
-                v = std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f);
-            }
-        } else if (params.clampNonNegative) {
-            for (float& v : pixels) {
-                v = std::max(std::isfinite(v) ? v : 0.0f, 0.0f);
-            }
-        }
-
-        outResult.pixels          = std::move(pixels);
-        outResult.width           = curW;
-        outResult.height          = curH;
-        outResult.originalWidth   = origW;
-        outResult.originalHeight  = origH;
-        outResult.preDroppedMips  = selectedLevel + extraDrops;
-        outResult.isSingleChannel = mapping.isSingleChannel;
-        return true;
+        return extractDecodedExrImageLevel(
+            header, rootImage, pathStr, params, desiredSkipMips, mapping,
+            outResult.pixels, outResult.width, outResult.height,
+            outResult.originalWidth, outResult.originalHeight,
+            outResult.preDroppedMips, outResult.isSingleChannel);
     };
 
-    const char* err = nullptr;
     if (exrVersion.multipart) {
-        EXRHeader** headers = nullptr;
+        EXRHeader** rawHeaders = nullptr;
         int numHeaders = 0;
-        const int hRet = ParseEXRMultipartHeaderFromFile(&headers, &numHeaders, &exrVersion, pathStr.c_str(), &err);
+        ExrErrorGuard errGuard;
+        const int hRet = ParseEXRMultipartHeaderFromFile(&rawHeaders, &numHeaders, &exrVersion, pathStr.c_str(), &errGuard.err);
+        ExrMultipartHeadersPtr headers(rawHeaders, ExrMultipartHeadersDeleter{numHeaders});
         if (hRet != TINYEXR_SUCCESS || !headers || numHeaders <= 0) {
             SPDLOG_ERROR("TextureManager: ParseEXRMultipartHeaderFromFile failed for '{}': {}",
-                         pathStr, err ? err : "unknown error");
-            if (err) FreeEXRErrorMessage(err);
+                         pathStr, errGuard.err ? errGuard.err : "unknown error");
             return false;
         }
         for (int p = 0; p < numHeaders; ++p) {
-            for (int c = 0; c < headers[p]->num_channels; ++c) {
-                if (headers[p]->pixel_types[c] == TINYEXR_PIXELTYPE_HALF) {
-                    headers[p]->requested_pixel_types[c] = TINYEXR_PIXELTYPE_FLOAT;
+            for (int c = 0; c < headers.get()[p]->num_channels; ++c) {
+                if (headers.get()[p]->pixel_types[c] == TINYEXR_PIXELTYPE_HALF) {
+                    headers.get()[p]->requested_pixel_types[c] = TINYEXR_PIXELTYPE_FLOAT;
                 }
             }
         }
-        std::vector<EXRImage> images(static_cast<size_t>(numHeaders));
-        for (int p = 0; p < numHeaders; ++p) {
-            InitEXRImage(&images[static_cast<size_t>(p)]);
-        }
+        ExrMultipartImagesGuard imagesGuard(numHeaders);
+        ExrErrorGuard imgErrGuard;
         const int imgRet = LoadEXRMultipartImageFromFile(
-            images.data(), const_cast<const EXRHeader**>(headers), static_cast<unsigned int>(numHeaders), pathStr.c_str(), &err);
-        bool ok = false;
+            imagesGuard.images.data(),
+            const_cast<const EXRHeader**>(headers.get()),
+            static_cast<unsigned int>(numHeaders),
+            pathStr.c_str(),
+            &imgErrGuard.err);
         if (imgRet != TINYEXR_SUCCESS) {
             SPDLOG_ERROR("TextureManager: LoadEXRMultipartImageFromFile failed for '{}': {}",
-                         pathStr, err ? err : "unknown error");
-            if (err) FreeEXRErrorMessage(err);
-        } else {
-            ok = extractLevel(*headers[0], images[0]);
+                         pathStr, imgErrGuard.err ? imgErrGuard.err : "unknown error");
+            return false;
         }
-        for (int p = 0; p < numHeaders; ++p) {
-            FreeEXRImage(&images[static_cast<size_t>(p)]);
-            FreeEXRHeader(headers[p]);
-            std::free(headers[p]);
-        }
-        std::free(headers);
-        return ok;
+        return extractLevel(*headers.get()[0], imagesGuard.images[0]);
     }
 
-    EXRHeader exrHeader{};
-    EXRImage exrImage{};
-    InitEXRHeader(&exrHeader);
-    InitEXRImage(&exrImage);
+    ExrHeaderGuard headerGuard;
+    ExrImageGuard imageGuard;
+    ExrErrorGuard errGuard;
 
-    const int hRet = ParseEXRHeaderFromFile(&exrHeader, &exrVersion, pathStr.c_str(), &err);
+    const int hRet = ParseEXRHeaderFromFile(&headerGuard.value, &exrVersion, pathStr.c_str(), &errGuard.err);
     if (hRet != TINYEXR_SUCCESS) {
         SPDLOG_ERROR("TextureManager: ParseEXRHeaderFromFile failed for '{}': {}",
-                     pathStr, err ? err : "unknown error");
-        if (err) FreeEXRErrorMessage(err);
-        FreeEXRHeader(&exrHeader);
+                     pathStr, errGuard.err ? errGuard.err : "unknown error");
         return false;
     }
 
-    if (exrHeader.compression_type == TINYEXR_COMPRESSIONTYPE_DWAA ||
-        exrHeader.compression_type == TINYEXR_COMPRESSIONTYPE_DWAB) {
+    if (headerGuard.value.compression_type == TINYEXR_COMPRESSIONTYPE_DWAA ||
+        headerGuard.value.compression_type == TINYEXR_COMPRESSIONTYPE_DWAB) {
         SPDLOG_WARN("TextureManager: OpenEXR '{}' uses DWAA/DWAB compression (unsupported by tinyexr v1.0.13)",
                     pathStr);
     }
 
-    for (int i = 0; i < exrHeader.num_channels; ++i) {
-        if (exrHeader.pixel_types[i] == TINYEXR_PIXELTYPE_HALF) {
-            exrHeader.requested_pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
+    for (int i = 0; i < headerGuard.value.num_channels; ++i) {
+        if (headerGuard.value.pixel_types[i] == TINYEXR_PIXELTYPE_HALF) {
+            headerGuard.value.requested_pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
         }
     }
 
-    const int imgRet = LoadEXRImageFromFile(&exrImage, &exrHeader, pathStr.c_str(), &err);
+    ExrErrorGuard imgErrGuard;
+    const int imgRet = LoadEXRImageFromFile(&imageGuard.value, &headerGuard.value, pathStr.c_str(), &imgErrGuard.err);
     if (imgRet != TINYEXR_SUCCESS) {
         SPDLOG_ERROR("TextureManager: LoadEXRImageFromFile failed for '{}': {}",
-                     pathStr, err ? err : "unknown error");
-        if (err) FreeEXRErrorMessage(err);
-        FreeEXRHeader(&exrHeader);
-        FreeEXRImage(&exrImage);
+                     pathStr, imgErrGuard.err ? imgErrGuard.err : "unknown error");
         return false;
     }
 
-    const bool ok = extractLevel(exrHeader, exrImage);
-    FreeEXRHeader(&exrHeader);
-    FreeEXRImage(&exrImage);
-    return ok;
+    return extractLevel(headerGuard.value, imageGuard.value);
 }
 
 bool TextureManager::decodeExrFromMemory(
@@ -2452,215 +2519,70 @@ bool TextureManager::decodeExrFromMemory(
         if (mapping.idxR < 0) {
             return false;
         }
-
         const uint32_t origW = static_cast<uint32_t>(rootImage.width);
         const uint32_t origH = static_cast<uint32_t>(rootImage.height);
         const vk::Format estFmt = mapping.isSingleChannel ? targetSingleChannelFormat : targetRgbaFormat;
         const uint32_t desiredSkipMips = computeFirstResidentMip(
             origW, origH, computeMipLevels(origW, origH), estFmt, params.generateMipmaps);
-
-        const EXRImage* chosen = &rootImage;
-        uint32_t selectedLevel = 0u;
-        if (!params.isNormalMap && header.tiled && rootImage.next_level != nullptr && desiredSkipMips > 0u) {
-            for (const EXRImage* cur = rootImage.next_level; cur != nullptr; cur = cur->next_level) {
-                if (cur->level_x != cur->level_y || cur->width <= 0 || cur->height <= 0) {
-                    continue;
-                }
-                if (header.tiled && (!cur->tiles || cur->num_tiles <= 0)) {
-                    continue;
-                }
-                if (cur->level_x > static_cast<int>(desiredSkipMips)) {
-                    continue;
-                }
-                if (cur->level_x > static_cast<int>(selectedLevel)) {
-                    chosen = cur;
-                    selectedLevel = static_cast<uint32_t>(cur->level_x);
-                }
-            }
-        }
-
-        uint32_t curW = static_cast<uint32_t>(chosen->width);
-        uint32_t curH = static_cast<uint32_t>(chosen->height);
-        const size_t pixelCount = static_cast<size_t>(curW) * curH;
-        const size_t channelsOut = mapping.isSingleChannel ? 1u : 4u;
-        std::vector<float> pixels(pixelCount * channelsOut, 0.0f);
-
-        if (header.tiled) {
-            if (!chosen->tiles || chosen->num_tiles <= 0 || header.tile_size_x <= 0 || header.tile_size_y <= 0) {
-                return false;
-            }
-            const size_t tileSizeX = static_cast<size_t>(header.tile_size_x);
-            const size_t tileSizeY = static_cast<size_t>(header.tile_size_y);
-            for (int t = 0; t < chosen->num_tiles; ++t) {
-                const EXRTile& tile = chosen->tiles[t];
-                if (!tile.images || tile.offset_x < 0 || tile.offset_y < 0 || tile.width <= 0 || tile.height <= 0) {
-                    continue;
-                }
-                const size_t baseX = static_cast<size_t>(tile.offset_x) * tileSizeX;
-                const size_t baseY = static_cast<size_t>(tile.offset_y) * tileSizeY;
-                const size_t copyW = std::min<size_t>(static_cast<size_t>(tile.width), tileSizeX);
-                const size_t copyH = std::min<size_t>(static_cast<size_t>(tile.height), tileSizeY);
-                for (size_t j = 0; j < copyH; ++j) {
-                    const size_t dstY = baseY + j;
-                    if (dstY >= curH) continue;
-                    const size_t srcRow = j * tileSizeX;
-                    const size_t dstRow = dstY * curW;
-                    for (size_t i = 0; i < copyW; ++i) {
-                        const size_t dstX = baseX + i;
-                        if (dstX >= curW) continue;
-                        const size_t srcIdx = srcRow + i;
-                        const size_t dstPx  = dstRow + dstX;
-                        if (mapping.isSingleChannel) {
-                            pixels[dstPx] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxR, srcIdx);
-                        } else {
-                            pixels[dstPx * 4u + 0u] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxR, srcIdx);
-                            pixels[dstPx * 4u + 1u] = readExrChannelSample(tile.images, header.pixel_types, mapping.idxG, srcIdx);
-                            pixels[dstPx * 4u + 2u] = (mapping.idxB >= 0)
-                                                          ? readExrChannelSample(tile.images, header.pixel_types, mapping.idxB, srcIdx)
-                                                          : 0.0f;
-                            pixels[dstPx * 4u + 3u] = (mapping.idxA >= 0)
-                                                          ? readExrChannelSample(tile.images, header.pixel_types, mapping.idxA, srcIdx)
-                                                          : 1.0f;
-                        }
-                    }
-                }
-            }
-        } else {
-            if (!chosen->images) {
-                return false;
-            }
-            if (mapping.isSingleChannel) {
-                for (size_t i = 0; i < pixelCount; ++i) {
-                    pixels[i] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxR, i);
-                }
-            } else {
-                for (size_t i = 0; i < pixelCount; ++i) {
-                    pixels[i * 4u + 0u] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxR, i);
-                    pixels[i * 4u + 1u] = readExrChannelSample(chosen->images, header.pixel_types, mapping.idxG, i);
-                    pixels[i * 4u + 2u] = (mapping.idxB >= 0)
-                                              ? readExrChannelSample(chosen->images, header.pixel_types, mapping.idxB, i)
-                                              : 0.0f;
-                    pixels[i * 4u + 3u] = (mapping.idxA >= 0)
-                                              ? readExrChannelSample(chosen->images, header.pixel_types, mapping.idxA, i)
-                                              : 1.0f;
-                }
-            }
-        }
-
-        if (params.flipVertically) {
-            flipImageRowsInPlace(pixels.data(), curW, curH, channelsOut * sizeof(float));
-        }
-
-        if (params.isNormalMap && !mapping.isSingleChannel) {
-            sanitizeNormalMapGutterRgbaFloat(pixels.data(), static_cast<size_t>(curW) * curH);
-        }
-
-        uint32_t extraDrops = (desiredSkipMips > selectedLevel) ? (desiredSkipMips - selectedLevel) : 0u;
-        for (uint32_t s = 0; s < extraDrops && (curW > 1u || curH > 1u); ++s) {
-            uint32_t nextW = 1u, nextH = 1u;
-            if (mapping.isSingleChannel) {
-                pixels = downsampleScalarFloat2x2(pixels.data(), curW, curH, nextW, nextH);
-            } else if (params.isNormalMap) {
-                pixels = downsampleNormalRgbaFloat2x2(pixels.data(), curW, curH, nextW, nextH);
-            } else {
-                pixels = downsampleRgbaFloat2x2(pixels.data(), curW, curH, nextW, nextH);
-            }
-            curW = nextW;
-            curH = nextH;
-        }
-
-        if (!mapping.isSingleChannel && params.convertExrAcesCgToLinearSrgb) {
-            const size_t finalPixels = static_cast<size_t>(curW) * curH;
-            for (size_t i = 0; i < finalPixels; ++i) {
-                convertAcesCgToLinearSrgb(pixels[i * 4u + 0u], pixels[i * 4u + 1u], pixels[i * 4u + 2u]);
-            }
-        }
-
-        // Clamp EXR negative mip/filter ringing cleanly when requested
-        if (params.clampUnitRange) {
-            for (float& v : pixels) {
-                v = std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f);
-            }
-        } else if (params.clampNonNegative) {
-            for (float& v : pixels) {
-                v = std::max(std::isfinite(v) ? v : 0.0f, 0.0f);
-            }
-        }
-
-        outResult.pixels          = std::move(pixels);
-        outResult.width           = curW;
-        outResult.height          = curH;
-        outResult.originalWidth   = origW;
-        outResult.originalHeight  = origH;
-        outResult.preDroppedMips  = selectedLevel + extraDrops;
-        outResult.isSingleChannel = mapping.isSingleChannel;
-        return true;
+        return extractDecodedExrImageLevel(
+            header, rootImage, debugLabel, params, desiredSkipMips, mapping,
+            outResult.pixels, outResult.width, outResult.height,
+            outResult.originalWidth, outResult.originalHeight,
+            outResult.preDroppedMips, outResult.isSingleChannel);
     };
 
-    const char* err = nullptr;
     if (exrVersion.multipart) {
-        EXRHeader** headers = nullptr;
+        EXRHeader** rawHeaders = nullptr;
         int numHeaders = 0;
-        if (ParseEXRMultipartHeaderFromMemory(&headers, &numHeaders, &exrVersion, data, byteSize, &err) != TINYEXR_SUCCESS ||
-            !headers || numHeaders <= 0) {
-            if (err) FreeEXRErrorMessage(err);
+        ExrErrorGuard errGuard;
+        const int hRet = ParseEXRMultipartHeaderFromMemory(&rawHeaders, &numHeaders, &exrVersion, data, byteSize, &errGuard.err);
+        ExrMultipartHeadersPtr headers(rawHeaders, ExrMultipartHeadersDeleter{numHeaders});
+        if (hRet != TINYEXR_SUCCESS || !headers || numHeaders <= 0) {
             return false;
         }
         for (int p = 0; p < numHeaders; ++p) {
-            for (int c = 0; c < headers[p]->num_channels; ++c) {
-                if (headers[p]->pixel_types[c] == TINYEXR_PIXELTYPE_HALF) {
-                    headers[p]->requested_pixel_types[c] = TINYEXR_PIXELTYPE_FLOAT;
+            for (int c = 0; c < headers.get()[p]->num_channels; ++c) {
+                if (headers.get()[p]->pixel_types[c] == TINYEXR_PIXELTYPE_HALF) {
+                    headers.get()[p]->requested_pixel_types[c] = TINYEXR_PIXELTYPE_FLOAT;
                 }
             }
         }
-        std::vector<EXRImage> images(static_cast<size_t>(numHeaders));
-        for (int p = 0; p < numHeaders; ++p) InitEXRImage(&images[static_cast<size_t>(p)]);
+        ExrMultipartImagesGuard imagesGuard(numHeaders);
+        ExrErrorGuard imgErrGuard;
         const int imgRet = LoadEXRMultipartImageFromMemory(
-            images.data(), const_cast<const EXRHeader**>(headers), static_cast<unsigned int>(numHeaders), data, byteSize, &err);
-        bool ok = false;
+            imagesGuard.images.data(),
+            const_cast<const EXRHeader**>(headers.get()),
+            static_cast<unsigned int>(numHeaders),
+            data,
+            byteSize,
+            &imgErrGuard.err);
         if (imgRet != TINYEXR_SUCCESS) {
-            if (err) FreeEXRErrorMessage(err);
-        } else {
-            ok = extractLevel(*headers[0], images[0]);
+            return false;
         }
-        for (int p = 0; p < numHeaders; ++p) {
-            FreeEXRImage(&images[static_cast<size_t>(p)]);
-            FreeEXRHeader(headers[p]);
-            std::free(headers[p]);
-        }
-        std::free(headers);
-        return ok;
+        return extractLevel(*headers.get()[0], imagesGuard.images[0]);
     }
 
-    EXRHeader exrHeader{};
-    EXRImage exrImage{};
-    InitEXRHeader(&exrHeader);
-    InitEXRImage(&exrImage);
+    ExrHeaderGuard headerGuard;
+    ExrImageGuard imageGuard;
+    ExrErrorGuard errGuard;
 
-    if (ParseEXRHeaderFromMemory(&exrHeader, &exrVersion, data, byteSize, &err) != TINYEXR_SUCCESS) {
+    if (ParseEXRHeaderFromMemory(&headerGuard.value, &exrVersion, data, byteSize, &errGuard.err) != TINYEXR_SUCCESS) {
         SPDLOG_ERROR("TextureManager: ParseEXRHeaderFromMemory failed for '{}': {}",
-                     debugLabel, err ? err : "unknown error");
-        if (err) FreeEXRErrorMessage(err);
-        FreeEXRHeader(&exrHeader);
+                     debugLabel, errGuard.err ? errGuard.err : "unknown error");
         return false;
     }
-    for (int i = 0; i < exrHeader.num_channels; ++i) {
-        if (exrHeader.pixel_types[i] == TINYEXR_PIXELTYPE_HALF) {
-            exrHeader.requested_pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
+    for (int i = 0; i < headerGuard.value.num_channels; ++i) {
+        if (headerGuard.value.pixel_types[i] == TINYEXR_PIXELTYPE_HALF) {
+            headerGuard.value.requested_pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
         }
     }
-    if (LoadEXRImageFromMemory(&exrImage, &exrHeader, data, byteSize, &err) != TINYEXR_SUCCESS) {
+    ExrErrorGuard imgErrGuard;
+    if (LoadEXRImageFromMemory(&imageGuard.value, &headerGuard.value, data, byteSize, &imgErrGuard.err) != TINYEXR_SUCCESS) {
         SPDLOG_ERROR("TextureManager: LoadEXRImageFromMemory failed for '{}': {}",
-                     debugLabel, err ? err : "unknown error");
-        if (err) FreeEXRErrorMessage(err);
-        FreeEXRHeader(&exrHeader);
-        FreeEXRImage(&exrImage);
+                     debugLabel, imgErrGuard.err ? imgErrGuard.err : "unknown error");
         return false;
     }
-    const bool ok = extractLevel(exrHeader, exrImage);
-    FreeEXRHeader(&exrHeader);
-    FreeEXRImage(&exrImage);
-    return ok;
+    return extractLevel(headerGuard.value, imageGuard.value);
 }
 
 uint32_t TextureManager::uploadDecodedExr(
@@ -3380,46 +3302,43 @@ void TextureManager::loadTexturesBatch(
             std::vector<ExrHeaderEst> ests(exrQueue.size());
             std::atomic<size_t> hCursor{0u};
             const size_t hWorkers = std::min(hwThreads, exrQueue.size());
-            std::vector<std::thread> hThreads;
-            hThreads.reserve(hWorkers);
-            for (size_t w = 0; w < hWorkers; ++w) {
-                hThreads.emplace_back([&]() {
-                    while (true) {
-                        const size_t idx = hCursor.fetch_add(1u, std::memory_order_relaxed);
-                        if (idx >= exrQueue.size()) break;
-                        const PendingExr& job = exrQueue[idx];
-                        EXRVersion ver{};
-                        if (ParseEXRVersionFromFile(&ver, job.canonical.string().c_str()) != TINYEXR_SUCCESS ||
-                            ver.non_image || ver.multipart) {
-                            continue;
-                        }
-                        EXRHeader hdr{};
-                        InitEXRHeader(&hdr);
-                        const char* err = nullptr;
-                        if (ParseEXRHeaderFromFile(&hdr, &ver, job.canonical.string().c_str(), &err) == TINYEXR_SUCCESS) {
-                            const int dw = hdr.data_window.max_x - hdr.data_window.min_x + 1;
-                            const int dh = hdr.data_window.max_y - hdr.data_window.min_y + 1;
-                            if (dw > 0 && dh > 0) {
-                                const ExrChannelMapping map = resolveExrChannelMapping(hdr);
-                                const vk::Format rgbaFmt = job.params.preferFloat32
-                                                               ? vk::Format::eR32G32B32A32Sfloat
-                                                               : vk::Format::eR16G16B16A16Sfloat;
-                                const vk::Format scalFmt = job.params.preferFloat32
-                                                               ? (supportsR32 ? vk::Format::eR32Sfloat : rgbaFmt)
-                                                               : (supportsR16 ? vk::Format::eR16Sfloat : rgbaFmt);
-                                ests[idx].width  = static_cast<uint32_t>(dw);
-                                ests[idx].height = static_cast<uint32_t>(dh);
-                                ests[idx].fmt    = map.isSingleChannel ? scalFmt : rgbaFmt;
-                                ests[idx].mips   = job.params.generateMipmaps;
+            {
+                std::vector<std::jthread> hThreads;
+                hThreads.reserve(hWorkers);
+                for (size_t w = 0; w < hWorkers; ++w) {
+                    hThreads.emplace_back([&]() {
+                        while (true) {
+                            const size_t idx = hCursor.fetch_add(1u, std::memory_order_relaxed);
+                            if (idx >= exrQueue.size()) break;
+                            const PendingExr& job = exrQueue[idx];
+                            EXRVersion ver{};
+                            if (ParseEXRVersionFromFile(&ver, job.canonical.string().c_str()) != TINYEXR_SUCCESS ||
+                                ver.non_image || ver.multipart) {
+                                continue;
                             }
-                        } else if (err) {
-                            FreeEXRErrorMessage(err);
+                            ExrHeaderGuard hdrGuard;
+                            ExrErrorGuard errGuard;
+                            if (ParseEXRHeaderFromFile(&hdrGuard.value, &ver, job.canonical.string().c_str(), &errGuard.err) == TINYEXR_SUCCESS) {
+                                const int dw = hdrGuard.value.data_window.max_x - hdrGuard.value.data_window.min_x + 1;
+                                const int dh = hdrGuard.value.data_window.max_y - hdrGuard.value.data_window.min_y + 1;
+                                if (dw > 0 && dh > 0) {
+                                    const ExrChannelMapping map = resolveExrChannelMapping(hdrGuard.value);
+                                    const vk::Format rgbaFmt = job.params.preferFloat32
+                                                                   ? vk::Format::eR32G32B32A32Sfloat
+                                                                   : vk::Format::eR16G16B16A16Sfloat;
+                                    const vk::Format scalFmt = job.params.preferFloat32
+                                                                   ? (supportsR32 ? vk::Format::eR32Sfloat : rgbaFmt)
+                                                                   : (supportsR16 ? vk::Format::eR16Sfloat : rgbaFmt);
+                                    ests[idx].width  = static_cast<uint32_t>(dw);
+                                    ests[idx].height = static_cast<uint32_t>(dh);
+                                    ests[idx].fmt    = map.isSingleChannel ? scalFmt : rgbaFmt;
+                                    ests[idx].mips   = job.params.generateMipmaps;
+                                }
+                            }
                         }
-                        FreeEXRHeader(&hdr);
-                    }
-                });
+                    });
+                }
             }
-            for (auto& t : hThreads) t.join();
 
             const uint64_t availBudget =
                 (m_vramBudgetBytes > m_vramUsageBytes) ? (m_vramBudgetBytes - m_vramUsageBytes) : 0ull;
@@ -3474,7 +3393,7 @@ void TextureManager::loadTexturesBatch(
                 }
             } else {
                 std::atomic<size_t> cursor{0u};
-                std::vector<std::thread> workers;
+                std::vector<std::jthread> workers;
                 workers.reserve(numWorkers);
                 for (size_t w = 0; w < numWorkers; ++w) {
                     workers.emplace_back([&]() {
@@ -3497,9 +3416,6 @@ void TextureManager::loadTexturesBatch(
                             }
                         }
                     });
-                }
-                for (auto& t : workers) {
-                    t.join();
                 }
             }
 

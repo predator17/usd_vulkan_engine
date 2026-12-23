@@ -98,6 +98,22 @@ void main() {
         N = geoN;
     }
 
+    // Normal mapping (skip on billboarded ribbon curves so Kajiya-Kay cylindrical N_cyl stays pure!)
+    // Evaluated BEFORE alpha-cutout discard so Kaplanyan/Toksvig dFdx(N)/dFdy(N) run strictly in
+    // uniform quad control flow (zero derivative UB on cutout silhouette edges).
+    vec4 normalSample;
+    if (!isRibbonCurve && trySampleSceneTextureGrad(mat.texIndices0.w, inUV, uvDdx, uvDdy, normalSample)) {
+        vec3 tsN = normalSample.xyz * 2.0 - 1.0;
+        float nScale = max(mat.geometryParams.x, 0.0);
+        tsN.xy *= nScale;
+        tsN.z = max(tsN.z, 0.05);
+        tsN = safeNormalize(tsN, vec3(0.0, 0.0, 1.0));
+        N = safeNormalize(T * tsN.x + B * tsN.y + geoN * tsN.z, geoN);
+    }
+
+    vec3 dNdx = dFdx(N);
+    vec3 dNdy = dFdy(N);
+
     // Classify dielectric glass vs backlit translucent skylight vs binary alpha-cutout (P0-3 / P0-4 / #192)
     bool isBacklit = (mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
     bool isGlass   = !isBacklit && (
@@ -120,17 +136,6 @@ void main() {
         if (effAlpha < cutoff) {
             discard;
         }
-    }
-
-    // Normal mapping (skip on billboarded ribbon curves so Kajiya-Kay cylindrical N_cyl stays pure!)
-    vec4 normalSample;
-    if (!isRibbonCurve && trySampleSceneTextureGrad(mat.texIndices0.w, inUV, uvDdx, uvDdy, normalSample)) {
-        vec3 tsN = normalSample.xyz * 2.0 - 1.0;
-        float nScale = max(mat.geometryParams.x, 0.0);
-        tsN.xy *= nScale;
-        tsN.z = max(tsN.z, 0.05);
-        tsN = normalize(tsN);
-        N = normalize(T * tsN.x + B * tsN.y + geoN * tsN.z);
     }
 
     // Base color, metalness, roughness, coatRoughness, transmission with bindless / multi-UDIM + channel swizzles
@@ -193,11 +198,7 @@ void main() {
         }
     }
 
-    // General-purpose Kaplanyan/Toksvig geometric specular anti-aliasing for non-curve meshes:
-    // eliminates micro-normal specular aliasing on ribbed knitwear & fine bevels with zero effect
-    // on flat walls, mirrors, or clear glass (computed unconditionally for clean quad derivatives).
-    vec3 dNdx = dFdx(N);
-    vec3 dNdy = dFdy(N);
+    // Apply Kaplanyan/Toksvig geometric specular anti-aliasing (derivatives pre-computed above discard)
     if (!isCurve && !(isGlass && packedMetalOrTrans < -0.1)) {
         float nVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
         if (!isnan(nVar) && !isinf(nVar)) {

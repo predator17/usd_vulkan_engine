@@ -3,16 +3,17 @@
 #include "vulkan_swapchain.hpp"
 #include "vulkan_pipeline.hpp"
 #include "shader.hpp"
+#include "core/path_utils.hpp"
 #include "gi/scene_gpu_bridge.hpp"
 #include "gi/lumen_gi_pipeline.hpp"
 #include "scene/scene.hpp"
 #include "camera/camera.hpp"
-#include "ui/imgui_renderer.hpp"
 
 #include <GLFW/glfw3.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <spdlog/spdlog.h>
+#include <stb_image_write.h>
 
 #include <algorithm>
 #include <array>
@@ -20,18 +21,6 @@
 #include <cmath>
 #include <cstddef>
 #include <utility>
-
-#if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
-#endif
 
 namespace usd_vk {
 
@@ -68,40 +57,8 @@ struct Vertex {
     }
 };
 
-std::filesystem::path getRendererExePath() {
-    std::error_code ec;
-#if defined(_WIN32)
-    std::vector<char> buf(MAX_PATH, '\0');
-    DWORD len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    while (len > 0 && len == buf.size() && buf.size() < 32768) {
-        buf.resize(buf.size() * 2, '\0');
-        len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    }
-    if (len > 0 && len < buf.size()) {
-        return std::filesystem::path(std::string(buf.data(), len));
-    }
-#elif defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    if (size > 0) {
-        std::string buf(size, '\0');
-        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
-            return std::filesystem::path(buf.c_str());
-        }
-    }
-#elif defined(__linux__)
-    const auto selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
-    if (!ec && !selfExe.empty()) {
-        return selfExe;
-    }
-#endif
-    return {};
-}
-
 bool isWatchedShaderExtension(const std::filesystem::path& path) {
-    std::string ext = path.extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string ext = toLowerAscii(path.extension().string());
     return ext == ".vert" || ext == ".frag" || ext == ".comp" || ext == ".glsl";
 }
 
@@ -109,10 +66,20 @@ bool isWatchedShaderExtension(const std::filesystem::path& path) {
 
 Renderer::Renderer() = default;
 
-Renderer::~Renderer() = default;
+Renderer::~Renderer() {
+    if (m_initialized && m_context != nullptr && m_context->isInitialized()) {
+        try {
+            cleanup(*m_context);
+        } catch (...) {
+            m_initialized = false;
+            m_context = nullptr;
+        }
+    }
+}
 
 Renderer::Renderer(Renderer&& other) noexcept
-    : m_renderPass(std::exchange(other.m_renderPass, vk::RenderPass()))
+    : m_context(std::exchange(other.m_context, nullptr))
+    , m_renderPass(std::exchange(other.m_renderPass, vk::RenderPass()))
     , m_framebuffers(std::move(other.m_framebuffers))
     , m_commandBuffers(std::move(other.m_commandBuffers))
     , m_imageAvailable(std::move(other.m_imageAvailable))
@@ -168,7 +135,8 @@ Renderer::Renderer(Renderer&& other) noexcept
     , m_cameraFarClip(std::exchange(other.m_cameraFarClip, 500.0f))
     , m_scene(std::exchange(other.m_scene, nullptr))
     , m_camera(std::exchange(other.m_camera, nullptr))
-    , m_imguiRenderer(std::exchange(other.m_imguiRenderer, nullptr))
+    , m_overlayRenderCallback(std::move(other.m_overlayRenderCallback))
+    , m_swapchainRecreatedCallback(std::move(other.m_swapchainRecreatedCallback))
     , m_currentFrame(std::exchange(other.m_currentFrame, 0u))
     , m_pendingWidth(std::exchange(other.m_pendingWidth, 0u))
     , m_pendingHeight(std::exchange(other.m_pendingHeight, 0u))
@@ -184,6 +152,15 @@ Renderer::Renderer(Renderer&& other) noexcept
 
 Renderer& Renderer::operator=(Renderer&& other) noexcept {
     if (this != &other) {
+        if (m_initialized && m_context != nullptr && m_context->isInitialized()) {
+            try {
+                cleanup(*m_context);
+            } catch (...) {
+                m_initialized = false;
+                m_context = nullptr;
+            }
+        }
+        m_context = std::exchange(other.m_context, nullptr);
         m_renderPass = std::exchange(other.m_renderPass, vk::RenderPass());
         m_framebuffers = std::move(other.m_framebuffers);
         m_commandBuffers = std::move(other.m_commandBuffers);
@@ -240,7 +217,8 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_cameraFarClip = std::exchange(other.m_cameraFarClip, 500.0f);
         m_scene = std::exchange(other.m_scene, nullptr);
         m_camera = std::exchange(other.m_camera, nullptr);
-        m_imguiRenderer = std::exchange(other.m_imguiRenderer, nullptr);
+        m_overlayRenderCallback = std::move(other.m_overlayRenderCallback);
+        m_swapchainRecreatedCallback = std::move(other.m_swapchainRecreatedCallback);
         m_currentFrame = std::exchange(other.m_currentFrame, 0u);
         m_pendingWidth = std::exchange(other.m_pendingWidth, 0u);
         m_pendingHeight = std::exchange(other.m_pendingHeight, 0u);
@@ -262,11 +240,14 @@ bool Renderer::initialize(VulkanContext& context) {
         return true;
     }
 
+    m_context = &context;
+
     VulkanSwapchain& swapchain = context.getSwapchain();
     m_renderPass = swapchain.getRenderPass();
     m_framebuffers = swapchain.getFramebuffers();
     if (!m_renderPass || m_framebuffers.empty()) {
         SPDLOG_ERROR("Renderer: Swapchain render pass or framebuffers not ready");
+        m_context = nullptr;
         return false;
     }
 
@@ -399,8 +380,12 @@ void Renderer::setCamera(Camera* camera) {
     }
 }
 
-void Renderer::setImGuiRenderer(ImGuiRenderer* imguiRenderer) {
-    m_imguiRenderer = imguiRenderer;
+void Renderer::setOverlayRenderCallback(OverlayRenderCallback callback) {
+    m_overlayRenderCallback = std::move(callback);
+}
+
+void Renderer::setSwapchainRecreatedCallback(SwapchainRecreatedCallback callback) {
+    m_swapchainRecreatedCallback = std::move(callback);
 }
 
 void Renderer::setWireframeMode(bool enabled) {
@@ -605,7 +590,7 @@ std::filesystem::path Renderer::discoverShaderWatchDir() const {
         roots.push_back(cwd.parent_path());
         roots.push_back(cwd.parent_path().parent_path());
     }
-    if (fs::path exe = getRendererExePath(); !exe.empty()) {
+    if (fs::path exe = getExecutablePath(); !exe.empty()) {
         fs::path d = exe.parent_path();
         for (int i = 0; i < 6 && !d.empty(); ++i) {
             roots.push_back(d);
@@ -672,7 +657,7 @@ bool Renderer::pollShaderHotReload(VulkanContext& context, bool forceImmediate) 
     for (const auto& entry : fs::recursive_directory_iterator(m_shaderWatchDir, ec)) {
         if (ec) break;
         if (!entry.is_regular_file(ec) || ec) continue;
-        const fs::path p = entry.path();
+        const fs::path& p = entry.path();
         if (!isWatchedShaderExtension(p)) continue;
 
         const auto wt = fs::last_write_time(p, ec);
@@ -728,13 +713,15 @@ bool Renderer::pollShaderHotReload(VulkanContext& context, bool forceImmediate) 
         const vk::Extent2D ext = context.getSwapchain().getExtent();
         m_fillPipelineConfig.renderPass = m_renderPass;
         m_fillPipelineConfig.extent = ext;
-        if (m_pipeline) {
-            m_pipeline->rebuildGraphicsPipeline(context, m_fillPipelineConfig);
+        if (m_pipeline && !m_pipeline->rebuildGraphicsPipeline(context, m_fillPipelineConfig)) {
+            SPDLOG_WARN("Renderer: Failed to rebuild fill pipeline after shader hot-reload");
         }
         if (m_wireframePipeline) {
             m_wireframePipelineConfig.renderPass = m_renderPass;
             m_wireframePipelineConfig.extent = ext;
-            m_wireframePipeline->rebuildGraphicsPipeline(context, m_wireframePipelineConfig);
+            if (!m_wireframePipeline->rebuildGraphicsPipeline(context, m_wireframePipelineConfig)) {
+                SPDLOG_WARN("Renderer: Failed to rebuild wireframe pipeline after shader hot-reload");
+            }
         }
         reloadedAny = true;
     }
@@ -836,6 +823,411 @@ bool Renderer::saveScreenshotEXR(VulkanContext& context, const std::filesystem::
         return false;
     }
     return m_giPipeline->saveScreenshotEXR(context, outputPath);
+}
+
+void Renderer::recordLegacyScenePass(vk::CommandBuffer cmd, vk::Extent2D extent, uint32_t frameSlot) const {
+    VulkanPipeline* activePipeline =
+        (m_wireframeMode && m_wireframePipeline && m_wireframePipeline->getPipeline())
+            ? m_wireframePipeline.get()
+            : m_pipeline.get();
+
+    if (!activePipeline || !activePipeline->getPipeline()) {
+        return;
+    }
+
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, activePipeline->getPipeline());
+
+    vk::Viewport viewport{};
+    viewport.setX(0.0f);
+    viewport.setY(0.0f);
+    viewport.setWidth(static_cast<float>(extent.width));
+    viewport.setHeight(static_cast<float>(extent.height));
+    viewport.setMinDepth(0.0f);
+    viewport.setMaxDepth(1.0f);
+
+    vk::Rect2D scissor{};
+    scissor.setOffset({0, 0});
+    scissor.setExtent(extent);
+
+    cmd.setViewport(0, 1, &viewport);
+    cmd.setScissor(0, 1, &scissor);
+
+    if (frameSlot < m_descriptorSets.size()) {
+        cmd.bindDescriptorSets(
+            vk::PipelineBindPoint::eGraphics,
+            activePipeline->getPipelineLayout(),
+            0,
+            1,
+            &m_descriptorSets[frameSlot],
+            0,
+            nullptr
+        );
+    }
+
+    if (m_scene && !m_meshBuffers.empty()) {
+        const auto& meshes = m_scene->getMeshes();
+        const size_t drawCount = std::min(m_meshBuffers.size(), meshes.size());
+
+        for (size_t i = 0; i < drawCount; ++i) {
+            const auto& meshBuf = m_meshBuffers[i];
+            if (!meshBuf.valid || !meshes[i].visible || meshBuf.indexBuffer.getIndexCount() == 0) {
+                continue;
+            }
+
+            vk::Buffer vertexBuffers[] = {meshBuf.vertexBuffer.getBuffer()};
+            vk::DeviceSize offsets[] = {0};
+            cmd.bindVertexBuffers(0, 1, vertexBuffers, offsets);
+            cmd.bindIndexBuffer(meshBuf.indexBuffer.getBuffer(), 0, vk::IndexType::eUint32);
+
+            DrawPushConstants push{};
+            push.model = meshes[i].transform;
+
+            cmd.pushConstants(
+                activePipeline->getPipelineLayout(),
+                vk::ShaderStageFlagBits::eVertex,
+                0,
+                sizeof(DrawPushConstants),
+                &push
+            );
+
+            cmd.drawIndexed(meshBuf.indexBuffer.getIndexCount(), 1, 0, 0, 0);
+        }
+    }
+}
+
+bool Renderer::captureCompositeRGBA8(VulkanContext& context,
+                                     uint32_t& outWidth,
+                                     uint32_t& outHeight,
+                                     std::vector<uint8_t>& outRgba8) {
+    if (!m_initialized) {
+        return false;
+    }
+
+    vk::Device device = context.getDevice();
+    VmaAllocator allocator = context.getVmaAllocator();
+    VulkanSwapchain& swapchain = context.getSwapchain();
+    if (!device || allocator == VK_NULL_HANDLE || !swapchain.isInitialized()) {
+        return false;
+    }
+
+    const vk::Extent2D extent = swapchain.getExtent();
+    const vk::Format colorFormat = swapchain.getImageFormat();
+    const vk::Format depthFormat = swapchain.getDepthFormat();
+    const vk::ImageView depthView = swapchain.getDepthImageView();
+
+    if (extent.width == 0u || extent.height == 0u ||
+        colorFormat == vk::Format::eUndefined ||
+        depthFormat == vk::Format::eUndefined ||
+        !depthView) {
+        return false;
+    }
+
+    bool swizzleBgra = false;
+    switch (colorFormat) {
+        case vk::Format::eB8G8R8A8Srgb:
+        case vk::Format::eB8G8R8A8Unorm:
+            swizzleBgra = true;
+            break;
+        case vk::Format::eR8G8B8A8Srgb:
+        case vk::Format::eR8G8B8A8Unorm:
+        case vk::Format::eA8B8G8R8SrgbPack32:
+        case vk::Format::eA8B8G8R8UnormPack32:
+            swizzleBgra = false;
+            break;
+        default:
+            SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Unsupported swapchain format {}",
+                         vk::to_string(colorFormat));
+            return false;
+    }
+
+    context.waitIdle();
+
+    struct CaptureTempResources {
+        VulkanContext& ctx;
+        vk::Device dev;
+        VmaAllocator alloc;
+        VkImage offscreenImage = VK_NULL_HANDLE;
+        VmaAllocation offscreenAlloc = VK_NULL_HANDLE;
+        vk::ImageView offscreenView{};
+        vk::RenderPass captureRenderPass{};
+        vk::Framebuffer captureFramebuffer{};
+        VulkanBuffer staging{};
+
+        ~CaptureTempResources() {
+            if (dev) {
+                if (captureFramebuffer) {
+                    dev.destroyFramebuffer(captureFramebuffer);
+                }
+                if (captureRenderPass) {
+                    dev.destroyRenderPass(captureRenderPass);
+                }
+                if (offscreenView) {
+                    dev.destroyImageView(offscreenView);
+                }
+            }
+            if (offscreenImage != VK_NULL_HANDLE && alloc != VK_NULL_HANDLE) {
+                vmaDestroyImage(alloc, offscreenImage, offscreenAlloc);
+            }
+            staging.cleanup(ctx);
+        }
+    } temp{context, device, allocator};
+
+    // 1. Create on-demand offscreen color image matching swapchain format & extent
+    vk::ImageCreateInfo imgInfo{};
+    imgInfo.setImageType(vk::ImageType::e2D);
+    imgInfo.setExtent(vk::Extent3D{extent.width, extent.height, 1u});
+    imgInfo.setMipLevels(1u);
+    imgInfo.setArrayLayers(1u);
+    imgInfo.setFormat(colorFormat);
+    imgInfo.setTiling(vk::ImageTiling::eOptimal);
+    imgInfo.setInitialLayout(vk::ImageLayout::eUndefined);
+    imgInfo.setUsage(vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc);
+    imgInfo.setSamples(vk::SampleCountFlagBits::e1);
+    imgInfo.setSharingMode(vk::SharingMode::eExclusive);
+    const VkImageCreateInfo rawImgInfo = static_cast<VkImageCreateInfo>(imgInfo);
+
+    VmaAllocationCreateInfo allocCreateInfo{};
+    allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+    const VkResult vmaRes = vmaCreateImage(allocator, &rawImgInfo, &allocCreateInfo,
+                                           &temp.offscreenImage, &temp.offscreenAlloc, nullptr);
+    if (vmaRes != VK_SUCCESS) {
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: vmaCreateImage failed ({})",
+                     static_cast<int>(vmaRes));
+        return false;
+    }
+
+    vk::ImageViewCreateInfo viewInfo{};
+    viewInfo.setImage(vk::Image(temp.offscreenImage));
+    viewInfo.setViewType(vk::ImageViewType::e2D);
+    viewInfo.setFormat(colorFormat);
+    viewInfo.setSubresourceRange(vk::ImageSubresourceRange{
+        vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u
+    });
+    if (device.createImageView(&viewInfo, nullptr, &temp.offscreenView) != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Failed to create offscreen image view");
+        return false;
+    }
+
+    // 2. Create Vulkan §8.2-compatible render pass (matching swapchain attachment formats,
+    //    samples, subpass 0, and single VK_SUBPASS_EXTERNAL -> 0 dependency -> zero pipeline rebuilds!)
+    vk::AttachmentDescription colorAttachment{};
+    colorAttachment.setFormat(colorFormat);
+    colorAttachment.setSamples(vk::SampleCountFlagBits::e1);
+    colorAttachment.setLoadOp(vk::AttachmentLoadOp::eClear);
+    colorAttachment.setStoreOp(vk::AttachmentStoreOp::eStore);
+    colorAttachment.setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
+    colorAttachment.setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+    colorAttachment.setInitialLayout(vk::ImageLayout::eUndefined);
+    colorAttachment.setFinalLayout(vk::ImageLayout::eColorAttachmentOptimal);
+
+    vk::AttachmentDescription depthAttachment{};
+    depthAttachment.setFormat(depthFormat);
+    depthAttachment.setSamples(vk::SampleCountFlagBits::e1);
+    depthAttachment.setLoadOp(vk::AttachmentLoadOp::eClear);
+    depthAttachment.setStoreOp(vk::AttachmentStoreOp::eStore);
+    depthAttachment.setStencilLoadOp(vk::AttachmentLoadOp::eDontCare);
+    depthAttachment.setStencilStoreOp(vk::AttachmentStoreOp::eDontCare);
+    depthAttachment.setInitialLayout(vk::ImageLayout::eUndefined);
+    depthAttachment.setFinalLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal);
+
+    vk::AttachmentReference colorRef{0u, vk::ImageLayout::eColorAttachmentOptimal};
+    vk::AttachmentReference depthRef{1u, vk::ImageLayout::eDepthStencilAttachmentOptimal};
+
+    vk::SubpassDescription subpass{};
+    subpass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics);
+    subpass.setColorAttachmentCount(1u);
+    subpass.setPColorAttachments(&colorRef);
+    subpass.setPDepthStencilAttachment(&depthRef);
+
+    // Match VulkanSwapchain::createRenderPass (dependencyCount == 1) per Vulkan §8.2 render-pass compatibility;
+    // color layout transition to eTransferSrcOptimal is performed via explicit pipeline barrier after endRenderPass().
+    vk::SubpassDependency dependency{};
+    dependency.setSrcSubpass(VK_SUBPASS_EXTERNAL);
+    dependency.setDstSubpass(0u);
+    dependency.setSrcStageMask(
+        vk::PipelineStageFlagBits::eColorAttachmentOutput |
+        vk::PipelineStageFlagBits::eEarlyFragmentTests |
+        vk::PipelineStageFlagBits::eLateFragmentTests);
+    dependency.setSrcAccessMask(vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+    dependency.setDstStageMask(
+        vk::PipelineStageFlagBits::eColorAttachmentOutput |
+        vk::PipelineStageFlagBits::eEarlyFragmentTests |
+        vk::PipelineStageFlagBits::eLateFragmentTests);
+    dependency.setDstAccessMask(
+        vk::AccessFlagBits::eColorAttachmentWrite |
+        vk::AccessFlagBits::eDepthStencilAttachmentRead |
+        vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+
+    const std::array<vk::AttachmentDescription, 2> attachments = {colorAttachment, depthAttachment};
+    vk::RenderPassCreateInfo rpInfo{};
+    rpInfo.setAttachmentCount(static_cast<uint32_t>(attachments.size()));
+    rpInfo.setPAttachments(attachments.data());
+    rpInfo.setSubpassCount(1u);
+    rpInfo.setPSubpasses(&subpass);
+    rpInfo.setDependencyCount(1u);
+    rpInfo.setPDependencies(&dependency);
+
+    if (device.createRenderPass(&rpInfo, nullptr, &temp.captureRenderPass) != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Failed to create capture render pass");
+        return false;
+    }
+
+    const std::array<vk::ImageView, 2> fbAttachments = {temp.offscreenView, depthView};
+    vk::FramebufferCreateInfo fbInfo{};
+    fbInfo.setRenderPass(temp.captureRenderPass);
+    fbInfo.setAttachmentCount(static_cast<uint32_t>(fbAttachments.size()));
+    fbInfo.setPAttachments(fbAttachments.data());
+    fbInfo.setWidth(extent.width);
+    fbInfo.setHeight(extent.height);
+    fbInfo.setLayers(1u);
+
+    if (device.createFramebuffer(&fbInfo, nullptr, &temp.captureFramebuffer) != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Failed to create capture framebuffer");
+        return false;
+    }
+
+    // 3. Allocate mapped staging buffer for CPU readback
+    const size_t pixelCount = static_cast<size_t>(extent.width) * extent.height;
+    const vk::DeviceSize byteSize = pixelCount * 4u;
+    if (!temp.staging.createVma(
+            context,
+            byteSize,
+            vk::BufferUsageFlagBits::eTransferDst,
+            VMA_MEMORY_USAGE_AUTO,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+            vk::MemoryPropertyFlagBits::eHostVisible)) {
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Failed to create staging buffer");
+        return false;
+    }
+
+    // 4. Replay tonemap/wireframe + overlay callback into offscreen color image, then copy to staging
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Failed to begin single-time command buffer");
+        return false;
+    }
+    vk::CommandBuffer cmd = cmdScope.get();
+
+    std::array<vk::ClearValue, 2> clearValues{};
+    clearValues[0].color = vk::ClearColorValue(std::array<float, 4>{0.04f, 0.05f, 0.07f, 1.0f});
+    clearValues[1].depthStencil = vk::ClearDepthStencilValue(1.0f, 0u);
+
+    vk::RenderPassBeginInfo rpBegin{};
+    rpBegin.setRenderPass(temp.captureRenderPass);
+    rpBegin.setFramebuffer(temp.captureFramebuffer);
+    rpBegin.setRenderArea(vk::Rect2D{{0, 0}, extent});
+    rpBegin.setClearValueCount(static_cast<uint32_t>(clearValues.size()));
+    rpBegin.setPClearValues(clearValues.data());
+
+    cmd.beginRenderPass(rpBegin, vk::SubpassContents::eInline);
+
+    const bool useGIPipeline = (!m_wireframeMode && m_giPipeline && m_giPipeline->isInitialized() && m_sceneBridge);
+    if (useGIPipeline) {
+        m_giPipeline->recordTonemapPass(cmd, extent, m_giSettings, nullptr, 0u);
+    } else {
+        const uint32_t lastFrameSlot = (m_currentFrame + MAX_FRAMES_IN_FLIGHT - 1u) % MAX_FRAMES_IN_FLIGHT;
+        recordLegacyScenePass(cmd, extent, lastFrameSlot);
+    }
+
+    if (m_overlayRenderCallback) {
+        m_overlayRenderCallback(cmd);
+    }
+
+    cmd.endRenderPass();
+
+    vk::ImageMemoryBarrier toTransferSrc{};
+    toTransferSrc.setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite);
+    toTransferSrc.setDstAccessMask(vk::AccessFlagBits::eTransferRead);
+    toTransferSrc.setOldLayout(vk::ImageLayout::eColorAttachmentOptimal);
+    toTransferSrc.setNewLayout(vk::ImageLayout::eTransferSrcOptimal);
+    toTransferSrc.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+    toTransferSrc.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+    toTransferSrc.setImage(vk::Image(temp.offscreenImage));
+    toTransferSrc.setSubresourceRange(vk::ImageSubresourceRange{
+        vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u
+    });
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                        vk::PipelineStageFlagBits::eTransfer,
+                        vk::DependencyFlags{},
+                        {},
+                        {},
+                        toTransferSrc);
+
+    vk::BufferImageCopy region{};
+    region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u});
+    region.setImageExtent(vk::Extent3D{extent.width, extent.height, 1u});
+    cmd.copyImageToBuffer(vk::Image(temp.offscreenImage),
+                          vk::ImageLayout::eTransferSrcOptimal,
+                          temp.staging.getBuffer(),
+                          1u,
+                          &region);
+
+    if (!cmdScope.submitAndWait()) {
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: submitAndWait failed");
+        return false;
+    }
+
+    // 5. Read back, swizzle BGRA -> RGBA if required, and force opaque alpha
+    VmaAllocationInfo allocInfo{};
+    vmaGetAllocationInfo(allocator, temp.staging.getAllocation(), &allocInfo);
+    vmaInvalidateAllocation(allocator, temp.staging.getAllocation(), 0, byteSize);
+
+    const auto* srcBytes = static_cast<const uint8_t*>(allocInfo.pMappedData);
+    if (!srcBytes) {
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Staging buffer not mapped");
+        return false;
+    }
+
+    outWidth  = extent.width;
+    outHeight = extent.height;
+    outRgba8.resize(pixelCount * 4u);
+
+    if (swizzleBgra) {
+        for (size_t p = 0; p < pixelCount; ++p) {
+            const size_t idx = p * 4u;
+            outRgba8[idx + 0u] = srcBytes[idx + 2u];
+            outRgba8[idx + 1u] = srcBytes[idx + 1u];
+            outRgba8[idx + 2u] = srcBytes[idx + 0u];
+            outRgba8[idx + 3u] = 255u;
+        }
+    } else {
+        for (size_t p = 0; p < pixelCount; ++p) {
+            const size_t idx = p * 4u;
+            outRgba8[idx + 0u] = srcBytes[idx + 0u];
+            outRgba8[idx + 1u] = srcBytes[idx + 1u];
+            outRgba8[idx + 2u] = srcBytes[idx + 2u];
+            outRgba8[idx + 3u] = 255u;
+        }
+    }
+
+    return true;
+}
+
+bool Renderer::saveCompositeScreenshotPNG(VulkanContext& context,
+                                          const std::filesystem::path& outputPath) {
+    uint32_t w = 0u;
+    uint32_t h = 0u;
+    std::vector<uint8_t> rgba8;
+    if (!captureCompositeRGBA8(context, w, h, rgba8)) {
+        return false;
+    }
+    if (outputPath.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(outputPath.parent_path(), ec);
+    }
+    const int ok = stbi_write_png(outputPath.string().c_str(),
+                                  static_cast<int>(w),
+                                  static_cast<int>(h),
+                                  4,
+                                  rgba8.data(),
+                                  static_cast<int>(w * 4u));
+    if (ok == 0) {
+        SPDLOG_ERROR("Renderer: stbi_write_png failed for '{}'", outputPath.string());
+        return false;
+    }
+    SPDLOG_INFO("Renderer: Saved composite PNG screenshot '{}' ({}x{})", outputPath.string(), w, h);
+    return true;
 }
 
 usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExtent,
@@ -1182,75 +1574,13 @@ void Renderer::render(VulkanContext& context, float time) {
     if (useGIPipeline) {
         m_giPipeline->recordTonemapPass(cmd, extent, m_giSettings, m_gpuProfiler.get(), m_currentFrame);
     } else {
-        VulkanPipeline* activePipeline =
-            (m_wireframeMode && m_wireframePipeline && m_wireframePipeline->getPipeline())
-                ? m_wireframePipeline.get()
-                : m_pipeline.get();
-
-        if (activePipeline && activePipeline->getPipeline()) {
-            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, activePipeline->getPipeline());
-
-            vk::Viewport viewport{};
-            viewport.setX(0.0f);
-            viewport.setY(0.0f);
-            viewport.setWidth(static_cast<float>(extent.width));
-            viewport.setHeight(static_cast<float>(extent.height));
-            viewport.setMinDepth(0.0f);
-            viewport.setMaxDepth(1.0f);
-
-            vk::Rect2D scissor{};
-            scissor.setOffset({0, 0});
-            scissor.setExtent(extent);
-
-            cmd.setViewport(0, 1, &viewport);
-            cmd.setScissor(0, 1, &scissor);
-
-            cmd.bindDescriptorSets(
-                vk::PipelineBindPoint::eGraphics,
-                activePipeline->getPipelineLayout(),
-                0,
-                1,
-                &m_descriptorSets[m_currentFrame],
-                0,
-                nullptr
-            );
-
-            if (m_scene && !m_meshBuffers.empty()) {
-                const auto& meshes = m_scene->getMeshes();
-                const size_t drawCount = std::min(m_meshBuffers.size(), meshes.size());
-
-                for (size_t i = 0; i < drawCount; ++i) {
-                    const auto& meshBuf = m_meshBuffers[i];
-                    if (!meshBuf.valid || !meshes[i].visible || meshBuf.indexBuffer.getIndexCount() == 0) {
-                        continue;
-                    }
-
-                    vk::Buffer vertexBuffers[] = {meshBuf.vertexBuffer.getBuffer()};
-                    vk::DeviceSize offsets[] = {0};
-                    cmd.bindVertexBuffers(0, 1, vertexBuffers, offsets);
-                    cmd.bindIndexBuffer(meshBuf.indexBuffer.getBuffer(), 0, vk::IndexType::eUint32);
-
-                    DrawPushConstants push{};
-                    push.model = meshes[i].transform;
-
-                    cmd.pushConstants(
-                        activePipeline->getPipelineLayout(),
-                        vk::ShaderStageFlagBits::eVertex,
-                        0,
-                        sizeof(DrawPushConstants),
-                        &push
-                    );
-
-                    cmd.drawIndexed(meshBuf.indexBuffer.getIndexCount(), 1, 0, 0, 0);
-                }
-            }
-        }
+        recordLegacyScenePass(cmd, extent, m_currentFrame);
     }
 
-    // Record ImGui overlay inside the shared swapchain render pass
-    if (m_imguiRenderer) {
+    // Record injected UI overlay inside the shared swapchain render pass
+    if (m_overlayRenderCallback) {
         if (m_gpuProfiler) m_gpuProfiler->beginScope(cmd, m_currentFrame, "ImGui");
-        m_imguiRenderer->renderDrawData(cmd, nullptr);
+        m_overlayRenderCallback(cmd);
         if (m_gpuProfiler) m_gpuProfiler->endScope(cmd, m_currentFrame, "ImGui");
     }
 
@@ -1295,7 +1625,7 @@ void Renderer::render(VulkanContext& context, float time) {
         submitInfo.setSignalSemaphoreCount(static_cast<uint32_t>(signalSemaphores.size()));
         submitInfo.setPSignalSemaphores(signalSemaphores.data());
 
-        submitRes = context.getGraphicsQueue().submit(1, &submitInfo, m_inFlightFences[m_currentFrame]);
+        submitRes = context.submitGraphicsQueue(1, &submitInfo, m_inFlightFences[m_currentFrame]);
         if (submitRes == vk::Result::eSuccess) {
             m_lastGraphicsTimelineVal = graphicsSignalVal;
         }
@@ -1313,7 +1643,7 @@ void Renderer::render(VulkanContext& context, float time) {
         submitInfo.setSignalSemaphoreCount(1);
         submitInfo.setPSignalSemaphores(signalSemaphores);
 
-        submitRes = context.getGraphicsQueue().submit(1, &submitInfo, m_inFlightFences[m_currentFrame]);
+        submitRes = context.submitGraphicsQueue(1, &submitInfo, m_inFlightFences[m_currentFrame]);
     }
 
     if (submitRes != vk::Result::eSuccess) {
@@ -1483,6 +1813,7 @@ void Renderer::cleanup(VulkanContext& context) {
     m_framebufferResized = false;
     m_minimized = false;
     m_initialized = false;
+    m_context = nullptr;
 }
 
 bool Renderer::createDescriptorResources(VulkanContext& context) {
@@ -1776,8 +2107,8 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
         }
     }
 
-    if (m_imguiRenderer) {
-        m_imguiRenderer->onSwapchainRecreated(
+    if (m_swapchainRecreatedCallback) {
+        m_swapchainRecreatedCallback(
             m_renderPass,
             swapchain.getMinImageCount(),
             swapchain.getImageCount()
@@ -1846,24 +2177,28 @@ bool Renderer::createMeshBuffers(VulkanContext& context, const Scene* scene) {
 
     for (size_t meshIdx = 0; meshIdx < meshes.size(); ++meshIdx) {
         const auto& meshData = meshes[meshIdx];
-        if (meshData.vertices.empty() || meshData.indices.empty()) {
+        const auto& srcVertices = meshData.getVertices();
+        const auto& srcIndices = meshData.getIndices();
+        const auto& srcNormals = meshData.getNormals();
+        const auto& srcColors = meshData.getColors();
+        if (srcVertices.empty() || srcIndices.empty()) {
             m_meshBuffers[meshIdx].valid = false;
             continue;
         }
 
         std::vector<Vertex> vertices;
-        vertices.reserve(meshData.vertices.size());
+        vertices.reserve(srcVertices.size());
 
-        for (size_t i = 0; i < meshData.vertices.size(); ++i) {
+        for (size_t i = 0; i < srcVertices.size(); ++i) {
             Vertex v{};
-            v.pos = meshData.vertices[i];
-            v.color = (i < meshData.colors.size()) ? meshData.colors[i] : meshData.baseColor;
-            v.normal = (i < meshData.normals.size()) ? meshData.normals[i] : glm::vec3(0.0f, 1.0f, 0.0f);
+            v.pos = srcVertices[i];
+            v.color = (i < srcColors.size()) ? srcColors[i] : meshData.baseColor;
+            v.normal = (i < srcNormals.size()) ? srcNormals[i] : glm::vec3(0.0f, 1.0f, 0.0f);
             vertices.push_back(v);
         }
 
         const vk::DeviceSize vertexSize = sizeof(Vertex) * vertices.size();
-        const vk::DeviceSize indexSize = sizeof(uint32_t) * meshData.indices.size();
+        const vk::DeviceSize indexSize = sizeof(uint32_t) * srcIndices.size();
 
         if (!m_meshBuffers[meshIdx].vertexBuffer.create(context, vertices.data(), vertexSize)) {
             SPDLOG_ERROR("Renderer: Failed to create VertexBuffer for mesh {}", meshIdx);
@@ -1872,8 +2207,8 @@ bool Renderer::createMeshBuffers(VulkanContext& context, const Scene* scene) {
         }
 
         if (!m_meshBuffers[meshIdx].indexBuffer.create(
-                context, meshData.indices.data(), indexSize,
-                static_cast<uint32_t>(meshData.indices.size()))) {
+                context, srcIndices.data(), indexSize,
+                static_cast<uint32_t>(srcIndices.size()))) {
             SPDLOG_ERROR("Renderer: Failed to create IndexBuffer for mesh {}", meshIdx);
             m_meshBuffers[meshIdx].vertexBuffer.cleanup(context);
             m_meshBuffers[meshIdx].valid = false;

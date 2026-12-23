@@ -27,7 +27,6 @@ class VulkanContext;
 
 struct GpuPrototypeMesh {
     VulkanBuffer         vertexBuffer; // Allocated ONLY for dynamic GPU-skinned prototypes (empty for static!)
-    VulkanBuffer         indexBuffer;  // Unused for unified static/dynamic index storage (kept for compatibility)
     vk::DeviceAddress    vertexBDA          = 0;
     vk::DeviceAddress    indexBDA           = 0;
     vk::DeviceAddress    prevPosBDA         = 0; // BDA of previous-frame vec4(pos, halfWidth) slice (0 if static/no BDA)

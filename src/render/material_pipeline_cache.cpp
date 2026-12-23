@@ -6,10 +6,17 @@
 #include <spdlog/spdlog.h>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <fstream>
 #include <sstream>
 #include <utility>
+
+#if defined(_WIN32)
+#  include <process.h>
+#else
+#  include <unistd.h>
+#endif
 
 namespace usd_vk {
 
@@ -73,6 +80,19 @@ bool readStr(std::ifstream& in, std::string& s) {
     return static_cast<bool>(in);
 }
 
+std::filesystem::path makeUniqueTempPath(const std::filesystem::path& targetPath) {
+    static std::atomic<uint64_t> s_tmpCounter{0u};
+    const uint64_t seq = s_tmpCounter.fetch_add(1u, std::memory_order_relaxed);
+#if defined(_WIN32)
+    const uint64_t pid = static_cast<uint64_t>(_getpid());
+#else
+    const uint64_t pid = static_cast<uint64_t>(::getpid());
+#endif
+    std::filesystem::path tmp = targetPath;
+    tmp += ".tmp." + std::to_string(pid) + "." + std::to_string(seq);
+    return tmp;
+}
+
 bool writeMetadataAtomic(const std::filesystem::path& path, const CachedMaterialShaders& entry) {
     std::error_code ec;
     if (path.has_parent_path()) {
@@ -81,8 +101,7 @@ bool writeMetadataAtomic(const std::filesystem::path& path, const CachedMaterial
             return false;
         }
     }
-    std::filesystem::path tmpPath = path;
-    tmpPath += ".tmp";
+    const std::filesystem::path tmpPath = makeUniqueTempPath(path);
     {
         std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
@@ -268,8 +287,7 @@ bool writeSpirvBinaryFileAtomic(const std::filesystem::path& path, const std::ve
         }
     }
 
-    std::filesystem::path tmpPath = path;
-    tmpPath += ".tmp";
+    const std::filesystem::path tmpPath = makeUniqueTempPath(path);
 
     {
         std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);

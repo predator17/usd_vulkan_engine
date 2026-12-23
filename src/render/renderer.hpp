@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -27,7 +28,6 @@ class VulkanContext;
 class Scene;
 class Shader;
 class Camera;
-class ImGuiRenderer;
 class SceneGpuBridge;
 class LumenGIPipeline;
 
@@ -54,12 +54,16 @@ public:
     Renderer(Renderer&& other) noexcept;
     Renderer& operator=(Renderer&& other) noexcept;
 
-    bool initialize(VulkanContext& context);
+    using OverlayRenderCallback      = std::function<void(vk::CommandBuffer)>;
+    using SwapchainRecreatedCallback = std::function<void(vk::RenderPass, uint32_t, uint32_t)>;
+
+    [[nodiscard]] bool initialize(VulkanContext& context);
     void cleanup(VulkanContext& context);
 
     void setScene(const Scene* scene);
     void setCamera(Camera* camera);
-    void setImGuiRenderer(ImGuiRenderer* imguiRenderer);
+    void setOverlayRenderCallback(OverlayRenderCallback callback);
+    void setSwapchainRecreatedCallback(SwapchainRecreatedCallback callback);
 
     // Display & GI Controls
     void setWireframeMode(bool enabled);
@@ -148,21 +152,32 @@ public:
     void render(VulkanContext& context, float time = 0.0f);
 
     // Headless / Automated Radiometric & Visual Capture (pre-ImGui)
-    bool captureLinearHDR(VulkanContext& context,
-                          uint32_t& outWidth,
-                          uint32_t& outHeight,
-                          std::vector<float>& outRgbaFloat) const;
+    [[nodiscard]] bool captureLinearHDR(VulkanContext& context,
+                                        uint32_t& outWidth,
+                                        uint32_t& outHeight,
+                                        std::vector<float>& outRgbaFloat) const;
 
-    bool captureTonemappedRGBA8(VulkanContext& context,
-                                uint32_t& outWidth,
-                                uint32_t& outHeight,
-                                std::vector<uint8_t>& outRgba8) const;
+    [[nodiscard]] bool captureTonemappedRGBA8(VulkanContext& context,
+                                              uint32_t& outWidth,
+                                              uint32_t& outHeight,
+                                              std::vector<uint8_t>& outRgba8) const;
 
-    bool saveScreenshotPNG(VulkanContext& context, const std::filesystem::path& outputPath) const;
-    bool saveScreenshotEXR(VulkanContext& context, const std::filesystem::path& outputPath) const;
+    [[nodiscard]] bool saveScreenshotPNG(VulkanContext& context,
+                                         const std::filesystem::path& outputPath) const;
+    [[nodiscard]] bool saveScreenshotEXR(VulkanContext& context,
+                                         const std::filesystem::path& outputPath) const;
 
-    uint32_t getCurrentFrame() const { return m_currentFrame; }
-    bool isInitialized() const { return m_initialized; }
+    // Full-Window Composite Capture (Tonemap/Wireframe + Overlay, Vulkan §8.2 compatible)
+    [[nodiscard]] bool captureCompositeRGBA8(VulkanContext& context,
+                                             uint32_t& outWidth,
+                                             uint32_t& outHeight,
+                                             std::vector<uint8_t>& outRgba8);
+
+    [[nodiscard]] bool saveCompositeScreenshotPNG(VulkanContext& context,
+                                                  const std::filesystem::path& outputPath);
+
+    [[nodiscard]] uint32_t getCurrentFrame() const noexcept { return m_currentFrame; }
+    [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
 
 private:
     static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
@@ -202,7 +217,11 @@ private:
                                                   glm::mat4& outUnjitteredViewProj);
     bool createMeshBuffers(VulkanContext& context, const Scene* scene);
     void destroyMeshBuffers(VulkanContext& context);
+    void recordLegacyScenePass(vk::CommandBuffer cmd, vk::Extent2D extent, uint32_t frameSlot) const;
     std::filesystem::path discoverShaderWatchDir() const;
+
+    // Non-owning VulkanContext reference for RAII destructor/move-assign safety
+    VulkanContext* m_context = nullptr;
 
     // Swapchain-borrowed handles
     vk::RenderPass m_renderPass;
@@ -282,10 +301,11 @@ private:
     float m_cameraNearClip = 0.05f;
     float m_cameraFarClip = 500.0f;
 
-    // Non-owning references
+    // Non-owning references & injected overlay callbacks (no render -> ui coupling)
     const Scene* m_scene = nullptr;
     Camera* m_camera = nullptr;
-    ImGuiRenderer* m_imguiRenderer = nullptr;
+    OverlayRenderCallback m_overlayRenderCallback;
+    SwapchainRecreatedCallback m_swapchainRecreatedCallback;
 
     uint32_t m_currentFrame = 0;
     uint32_t m_pendingWidth = 0;

@@ -12,6 +12,18 @@
 namespace usd_vk {
 
 /**
+ * @brief Explicit initial visibility for floating Dear ImGui panels (--ui-panels).
+ */
+struct UiPanelVisibility {
+    bool customized = false;
+    bool stats      = true;
+    bool gi         = false;
+    bool outliner   = false;
+    bool skeleton   = false;
+    bool profiler   = false;
+};
+
+/**
  * @brief Parsed command-line options for the USD Vulkan Engine executable.
  */
 struct CliOptions {
@@ -44,7 +56,10 @@ struct CliOptions {
     DebugView debugView = DebugView::Final;
     TonemapMode tonemapMode = TonemapMode::ACES;
     std::filesystem::path screenshotPath;
+    std::filesystem::path screenshotUiPath;
     std::filesystem::path exrOutPath;
+    UiPanelVisibility uiPanels{};
+    std::string selectPrimPath;
     bool showHelp = false;
 };
 

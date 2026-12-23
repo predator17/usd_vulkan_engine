@@ -513,7 +513,7 @@ TEST_CASE("Scene: SceneHierarchyNode tree, visibility cascade, and SceneVariantS
 TEST_CASE("Scene: SkeletonInspectorData & GpuSkinnedMeshData match CPU UsdSkel (<= 1e-4)", "[usd][skel][gpu-skinning]") {
     SECTION("walk_cycle.usda 19-joint rig & GPU LBS parity across keyframes") {
         Scene scene;
-        REQUIRE(scene.load(dataPath("walk_cycle.usda")));
+        REQUIRE(scene.load(dataPath("scenes/walk_cycle.usda")));
         REQUIRE_FALSE(scene.isGpuSkinningEnabled());
 
         // SkeletonInspectorData hierarchy check
@@ -700,7 +700,7 @@ TEST_CASE("Scene: SkeletonInspectorData & GpuSkinnedMeshData match CPU UsdSkel (
 
 TEST_CASE("Scene: geometryRevision vs transformRevision separation", "[usd][revisions]") {
     Scene scene;
-    REQUIRE(scene.load(dataPath("spinning_cube.usda")));
+    REQUIRE(scene.load(dataPath("scenes/spinning_cube.usda")));
 
     const uint64_t geomRev0 = scene.getGeometryRevision();
     const uint64_t xfRev0 = scene.getTransformRevision();

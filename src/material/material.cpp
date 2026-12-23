@@ -122,8 +122,8 @@ namespace {
 std::string toLowerMatAscii(const std::string& s) {
     std::string out;
     out.reserve(s.size());
-    for (unsigned char c : s) {
-        out.push_back(static_cast<char>(std::tolower(c)));
+    for (char ch : s) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     }
     return out;
 }
@@ -403,7 +403,11 @@ float sampleRepresentativeDielectricIor(const std::string& iorTexturePath, float
     }
 
     {
+        constexpr size_t kMaxIorCacheEntries = 2048u;
         std::scoped_lock lock(s_iorCacheMutex);
+        if (s_iorCache.size() >= kMaxIorCacheEntries) {
+            s_iorCache.clear();
+        }
         s_iorCache.emplace(iorTexturePath, result);
     }
     return result;
@@ -497,7 +501,11 @@ bool refineTranslucentClassificationFromTextures(const std::string& opacityTextu
     }
 
     {
+        constexpr size_t kMaxTransCacheEntries = 2048u;
         std::scoped_lock lock(s_transCacheMutex);
+        if (s_transCache.size() >= kMaxTransCacheEntries) {
+            s_transCache.clear();
+        }
         s_transCache.emplace(cacheKey, res);
     }
 

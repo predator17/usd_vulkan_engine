@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -71,7 +72,7 @@ public:
     MaterialPipelineCache(MaterialPipelineCache&& other) noexcept;
     MaterialPipelineCache& operator=(MaterialPipelineCache&& other) noexcept;
 
-    bool initialize(VulkanContext& context, const std::filesystem::path& diskCacheDir = {});
+    [[nodiscard]] bool initialize(VulkanContext& context, const std::filesystem::path& diskCacheDir = {});
     void setDiskCacheDirectory(const std::filesystem::path& diskCacheDir);
     const std::filesystem::path& getDiskCacheDirectory() const { return m_diskCacheDir; }
 
@@ -172,10 +173,19 @@ private:
     };
 
     struct GBufferPipelineKeyHash {
+        template <typename Handle>
+        static uint64_t handleToU64(Handle h) noexcept {
+            if constexpr (std::is_pointer_v<Handle>) {
+                return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h));
+            } else {
+                return static_cast<uint64_t>(h);
+            }
+        }
+
         size_t operator()(const GBufferPipelineKey& k) const noexcept {
             size_t h = std::hash<uint64_t>{}(k.contentHash);
-            h ^= std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(k.renderPass)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
-            h ^= std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(k.pipelineLayout)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            h ^= std::hash<uint64_t>{}(handleToU64(k.renderPass)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            h ^= std::hash<uint64_t>{}(handleToU64(k.pipelineLayout)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
             return h;
         }
     };

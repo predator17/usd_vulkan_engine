@@ -41,8 +41,8 @@ uint32_t hashU32(uint32_t x) {
 
 uint32_t hashString(const std::string& s) {
     uint32_t h = 2166136261u;
-    for (unsigned char c : s) {
-        h ^= static_cast<uint32_t>(c);
+    for (char ch : s) {
+        h ^= static_cast<uint32_t>(static_cast<unsigned char>(ch));
         h *= 16777619u;
     }
     return hashU32(h);

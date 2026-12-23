@@ -1,60 +1,14 @@
 #include "shader.hpp"
 #include "shader_compiler.hpp"
 #include "vulkan_context.hpp"
+#include "core/path_utils.hpp"
 
 #include <spdlog/spdlog.h>
 #include <cstring>
 #include <fstream>
 #include <utility>
 
-#if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
-#endif
-
 namespace usd_vk {
-
-namespace {
-
-std::filesystem::path getCurrentExecutablePath() {
-    std::error_code ec;
-#if defined(_WIN32)
-    std::vector<char> buf(MAX_PATH, '\0');
-    DWORD len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    while (len > 0 && len == buf.size() && buf.size() < 32768) {
-        buf.resize(buf.size() * 2, '\0');
-        len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    }
-    if (len > 0 && len < buf.size()) {
-        return std::filesystem::path(std::string(buf.data(), len));
-    }
-#elif defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    if (size > 0) {
-        std::string buf(size, '\0');
-        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
-            const auto canonical = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
-            return ec ? std::filesystem::path(buf.c_str()) : canonical;
-        }
-    }
-#elif defined(__linux__)
-    const auto selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
-    if (!ec && !selfExe.empty()) {
-        return selfExe;
-    }
-#endif
-    return {};
-}
-
-} // namespace
 
 Shader::~Shader() {
     destroyModule();
@@ -137,7 +91,7 @@ std::string Shader::resolveShaderPath(const std::string& path) {
     std::vector<fs::path> searchRoots;
 
     // Executable directory (cross-platform: Windows / macOS / Linux)
-    fs::path exePath = getCurrentExecutablePath();
+    fs::path exePath = getExecutablePath();
     if (!exePath.empty()) {
         fs::path exeDir = exePath.parent_path();
         searchRoots.push_back(exeDir / "shaders");

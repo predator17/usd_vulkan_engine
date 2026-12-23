@@ -307,8 +307,15 @@ TEST_CASE("AsyncComputeSync: Dedicated async compute queue and timeline semaphor
     REQUIRE(asyncSync.getCompletedTimelineValue() >= lastVal);
 
     // Submit a graphics command buffer waiting on the compute timeline value and signaling a new value
-    vk::CommandBuffer gfxCmd = fx.context.beginSingleTimeCommands();
-    REQUIRE(gfxCmd != vk::CommandBuffer());
+    vk::CommandBufferAllocateInfo gfxAllocInfo{};
+    gfxAllocInfo.setCommandPool(fx.context.getCommandPool());
+    gfxAllocInfo.setLevel(vk::CommandBufferLevel::ePrimary);
+    gfxAllocInfo.setCommandBufferCount(1u);
+    vk::CommandBuffer gfxCmd;
+    REQUIRE(fx.context.getDevice().allocateCommandBuffers(&gfxAllocInfo, &gfxCmd) == vk::Result::eSuccess);
+    vk::CommandBufferBeginInfo gfxBeginInfo{};
+    gfxBeginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+    REQUIRE(gfxCmd.begin(&gfxBeginInfo) == vk::Result::eSuccess);
     gfxCmd.end();
 
     uint64_t gfxSignaled = 0ull;
@@ -1069,4 +1076,55 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
     recorder.cleanup(fx.context);
     fx.context.waitIdle();
     REQUIRE(fx.context.getValidationErrorCount() == 0);
+}
+
+TEST_CASE("VulkanContext: Concurrent SingleTimeCommandScope external sync",
+          "[render][vulkan][sync][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(320, 240, /*enableValidation=*/true, "SyncTest");
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.ready());
+
+    // P0-1: 4 concurrent worker threads simultaneously recording & submitting single-time commands
+    // must serialize cleanly with 0 Vulkan external sync validation errors.
+    constexpr size_t kWorkers = 4u;
+    constexpr size_t kItersPerWorker = 6u;
+    std::vector<usd_vk::VulkanBuffer> buffers(kWorkers);
+    for (size_t w = 0; w < kWorkers; ++w) {
+        REQUIRE(buffers[w].createVma(
+            fx.context, 256u,
+            vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
+    }
+
+    std::atomic<uint32_t> failures{0u};
+    {
+        std::vector<std::jthread> threads;
+        threads.reserve(kWorkers);
+        for (size_t w = 0; w < kWorkers; ++w) {
+            threads.emplace_back([&, w]() {
+                for (size_t it = 0; it < kItersPerWorker; ++it) {
+                    const uint32_t pattern = static_cast<uint32_t>(0xA5000000u | (w << 8u) | it);
+                    auto scope = fx.context.acquireSingleTimeCommands();
+                    if (!scope) {
+                        failures.fetch_add(1u, std::memory_order_relaxed);
+                        continue;
+                    }
+                    scope.get().fillBuffer(buffers[w].getBuffer(), 0u, 256u, pattern);
+                    if (!scope.submitAndWait()) {
+                        failures.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                }
+            });
+        }
+    }
+    REQUIRE(failures.load() == 0u);
+
+    for (size_t w = 0; w < kWorkers; ++w) {
+        uint32_t readVal = 0u;
+        REQUIRE(buffers[w].readback(fx.context, &readVal, sizeof(uint32_t), 0u));
+        const uint32_t expected = static_cast<uint32_t>(0xA5000000u | (w << 8u) | (kItersPerWorker - 1u));
+        REQUIRE(readVal == expected);
+        buffers[w].cleanup(fx.context);
+    }
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
 }

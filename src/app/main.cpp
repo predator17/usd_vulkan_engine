@@ -113,8 +113,21 @@ int main(int argc, char* argv[]) {
     if (!opts.screenshotPath.empty()) {
         app.setScreenshotPath(opts.screenshotPath);
     }
+    if (!opts.screenshotUiPath.empty()) {
+        app.setScreenshotUiPath(opts.screenshotUiPath);
+    }
     if (!opts.exrOutPath.empty()) {
         app.setExrOutputPath(opts.exrOutPath);
+    }
+    if (opts.uiPanels.customized) {
+        app.setInitialUiPanels(opts.uiPanels.stats,
+                               opts.uiPanels.gi,
+                               opts.uiPanels.outliner,
+                               opts.uiPanels.skeleton,
+                               opts.uiPanels.profiler);
+    }
+    if (!opts.selectPrimPath.empty()) {
+        app.setSelectedPrimPath(opts.selectPrimPath);
     }
 
     if (!app.initialize("USD Vulkan Engine",

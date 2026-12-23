@@ -734,9 +734,9 @@ TEST_CASE("Lumen GI Regression: External USDZ BrainStem normals & CesiumMan embe
         size_t alignedTris = 0;
         size_t totalTris   = 0;
         for (const auto& mesh : scene.getMeshes()) {
-            const auto& v = mesh.vertices;
-            const auto& n = mesh.normals;
-            const auto& idx = mesh.indices;
+            const auto& v = mesh.getVertices();
+            const auto& n = mesh.getNormals();
+            const auto& idx = mesh.getIndices();
             for (size_t t = 0; t + 2 < idx.size(); t += 3) {
                 const uint32_t i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
                 if (i0 >= v.size() || i1 >= v.size() || i2 >= v.size()) continue;
@@ -1136,7 +1136,8 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
             if (ctx.isInitialized()) {
                 ctx.waitIdle();
             }
-            ren.setImGuiRenderer(nullptr);
+            ren.setOverlayRenderCallback(nullptr);
+            ren.setSwapchainRecreatedCallback(nullptr);
             igRen.shutdown();
             igCtx.shutdown();
             if (ctx.isInitialized()) {
@@ -1196,7 +1197,12 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
                                      std::max(initialSwapchain.getMinImageCount(), 2u),
                                      initialSwapchain.getImageCount(),
                                      0));
-    renderer.setImGuiRenderer(&imguiRenderer);
+    renderer.setOverlayRenderCallback([&imguiRenderer](vk::CommandBuffer cmd) {
+        imguiRenderer.renderDrawData(cmd, nullptr);
+    });
+    renderer.setSwapchainRecreatedCallback([&imguiRenderer](vk::RenderPass rp, uint32_t minCount, uint32_t count) {
+        imguiRenderer.onSwapchainRecreated(rp, minCount, count);
+    });
 
     ImGuiUI imguiUI;
     imguiUI.setRayTracingSupported(context.supportsRayTracing());
@@ -1933,7 +1939,7 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
     // --- Part C: GPU Compute Skinning + In-Place BLAS Refit on walk_cycle.usda ---
     {
         Scene scene;
-        const std::filesystem::path walkPath = std::filesystem::path(TEST_DATA_DIR) / "walk_cycle.usda";
+        const std::filesystem::path walkPath = std::filesystem::path(TEST_DATA_DIR) / "scenes" / "walk_cycle.usda";
         REQUIRE(scene.load(walkPath.string()));
         scene.setGpuSkinningEnabled(true);
         REQUIRE_FALSE(scene.getGpuSkinnedMeshes().empty());
@@ -3656,4 +3662,91 @@ def Xform "World" {
     REQUIRE(finalStats.nonFiniteCount == 0u);
     REQUIRE(finalStats.meanLuminance > 0.05f);
     REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+TEST_CASE("Wave 3 Hardening: Renderer RAII destructor cleanup & Vulkan 8.2 composite overlay capture",
+          "[lumen_gi][renderer][composite][raii][VulkanGPUTests]") {
+    // 1. Verify Renderer RAII destructor frees all owned Vulkan handles & VMA buffers without explicit cleanup()
+    {
+        usd_vk::test::ScopedVulkanTestContext fx(320, 240, /*enableValidation=*/true, "RendererRaiiTest");
+        SKIP_IF_NO_DISPLAY(fx);
+        REQUIRE(fx.ready());
+
+        const uint64_t vmaBefore = fx.context.getVmaAllocatedBytes();
+        {
+            usd_vk::LumenGIPipeline giPipeline;
+            REQUIRE(giPipeline.initialize(
+                fx.context, fx.context.getSwapchain().getRenderPass(), fx.context.getSwapchain().getExtent()));
+            REQUIRE(fx.context.getVmaAllocatedBytes() > vmaBefore);
+            // Intentionally omit giPipeline.cleanup(fx.context) to verify ~LumenGIPipeline() RAII cleanup!
+        }
+        fx.context.waitIdle();
+        REQUIRE(fx.context.getVmaAllocatedBytes() <= vmaBefore);
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
+
+        {
+            usd_vk::Renderer renderer;
+            REQUIRE(renderer.initialize(fx.context));
+            renderer.render(fx.context, 0.0f);
+            // Intentionally omit renderer.cleanup(fx.context) to verify ~Renderer() RAII cleanup!
+        }
+        fx.context.waitIdle();
+        const uint64_t vmaAfter = fx.context.getVmaAllocatedBytes();
+        REQUIRE(vmaAfter <= vmaBefore);
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
+    }
+
+    // 2. Verify Vulkan §8.2 composite capture invokes injected OverlayRenderCallback, outputs valid PNG,
+    //    forces alpha == 255, leaves 0 persistent VRAM, and causes 0 validation errors.
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/true);
+
+        Scene scene;
+        REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 1.0f, 3.2f), glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.renderer.setCamera(&h.camera);
+
+        uint32_t overlayCalls = 0u;
+        h.renderer.setOverlayRenderCallback([&overlayCalls](vk::CommandBuffer cmd) {
+            if (cmd) {
+                ++overlayCalls;
+            }
+        });
+
+        h.renderFrames(2, 0.0f);
+        REQUIRE(overlayCalls == 2u);
+
+        const uint64_t vmaBeforeCapture = h.context.getVmaAllocatedBytes();
+        uint32_t capW = 0u;
+        uint32_t capH = 0u;
+        std::vector<uint8_t> rgba8;
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, capW, capH, rgba8));
+        REQUIRE(overlayCalls == 3u);
+        REQUIRE(capW == h.context.getSwapchain().getExtent().width);
+        REQUIRE(capH == h.context.getSwapchain().getExtent().height);
+        REQUIRE(rgba8.size() == static_cast<size_t>(capW) * capH * 4u);
+
+        // Verify alpha == 255 everywhere and image is non-black
+        uint64_t rgbSum = 0ull;
+        for (size_t i = 0; i < static_cast<size_t>(capW) * capH; ++i) {
+            REQUIRE(rgba8[i * 4u + 3u] == 255u);
+            rgbSum += rgba8[i * 4u + 0u] + rgba8[i * 4u + 1u] + rgba8[i * 4u + 2u];
+        }
+        REQUIRE(rgbSum > 0ull);
+
+        const std::filesystem::path tmpPng =
+            std::filesystem::temp_directory_path() / "usd_vk_composite_capture_test.png";
+        std::error_code ec;
+        std::filesystem::remove(tmpPng, ec);
+        REQUIRE(h.renderer.saveCompositeScreenshotPNG(h.context, tmpPng));
+        REQUIRE(std::filesystem::exists(tmpPng, ec));
+        REQUIRE(std::filesystem::file_size(tmpPng, ec) > 64u);
+        std::filesystem::remove(tmpPng, ec);
+
+        // Confirm zero persistent VRAM retained by temporary composite capture resources
+        REQUIRE(h.context.getVmaAllocatedBytes() <= vmaBeforeCapture);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
 }

@@ -85,25 +85,21 @@ struct MaterialCompileOptions {
 };
 
 struct BakedProceduralMaps {
-    bool valid = false;
-    uint32_t resolution = 0;
-
-    bool hasBaseColor = false;
     std::vector<float> baseColorRgbaFloat; // Linear RGBA32F (resolution * resolution * 4)
-
-    bool hasMetalness = false;
     std::vector<uint8_t> metalnessRgba8;   // Linear RGBA8 (resolution * resolution * 4)
-
-    bool hasRoughness = false;
     std::vector<uint8_t> roughnessRgba8;   // Linear RGBA8 (resolution * resolution * 4)
-
-    bool hasNormal = false;
     std::vector<uint8_t> normalRgba8;      // Tangent-space [0..255] RGBA8 (resolution * resolution * 4)
+    std::string errorMessage;
 
-    bool hasFuzzWeight = false;
+    uint32_t resolution = 0;
     float averageFuzzWeight = 0.0f;
 
-    std::string errorMessage;
+    bool valid = false;
+    bool hasBaseColor = false;
+    bool hasMetalness = false;
+    bool hasRoughness = false;
+    bool hasNormal = false;
+    bool hasFuzzWeight = false;
 };
 
 // ============================================================================
@@ -142,13 +138,14 @@ public:
     MaterialXCompiler& operator=(const MaterialXCompiler&) = delete;
 
     /**
-     * @brief Initialize MaterialX standard libraries (`OpenUSD/deps/materialx/1.39.6/libraries`).
+     * @brief Initialize MaterialX standard libraries (`third_party/openusd/deps/materialx/1.39.6/libraries`).
      *
      * Search order:
      *  1. Explicit `stdlibSearchPath` argument (either `.../libraries` or its parent directory)
      *  2. `MATERIALX_SEARCH_PATH` environment variable
      *  3. Compile-time `MATERIALX_STDLIB_DIR` macro from CMake
-     *  4. Relative walk from current working directory (`OpenUSD/deps/materialx/1.39.6/libraries`)
+     *  4. Relative walk from current working directory (`third_party/openusd/deps/materialx/1.39.6/libraries`,
+     *     with legacy `OpenUSD/deps/materialx/1.39.6/libraries` fallback)
      */
     bool initialize(const std::filesystem::path& stdlibSearchPath = {});
 

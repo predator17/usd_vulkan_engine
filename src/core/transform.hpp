@@ -4,11 +4,19 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
-#include <mutex>
 #include <vector>
 
 namespace usd_vk {
 
+/**
+ * @brief Hierarchical 3D transform node with lazy cached world matrix.
+ *
+ * Threading model (Pixar OpenUSD / Unreal Engine single-threaded scene-graph ownership):
+ * All mutations (`setPosition`, `setParent`, `markDirty`, etc.) and dirty cache
+ * evaluations (`update()`, lazy `getWorldMatrix()` while dirty) must execute on the
+ * owning scene thread. Once `update()` has populated a clean cache (`!isDirty()`),
+ * concurrent read-only `getWorldMatrix()` calls across worker threads are race-free.
+ */
 class Transform {
 public:
     Transform() = default;
@@ -24,37 +32,38 @@ public:
     void setScale(const glm::vec3& s);
     void setScale(float s);
 
-    glm::vec3 getPosition() const { return m_position; }
-    glm::quat getRotation() const { return m_rotation; }
-    glm::vec3 getScale() const { return m_scale; }
+    [[nodiscard]] glm::vec3 getPosition() const noexcept { return m_position; }
+    [[nodiscard]] glm::quat getRotation() const noexcept { return m_rotation; }
+    [[nodiscard]] glm::vec3 getScale() const noexcept { return m_scale; }
 
-    glm::mat4 getLocalMatrix() const;
-    glm::mat4 getWorldMatrix() const;
+    [[nodiscard]] glm::mat4 getLocalMatrix() const;
+    [[nodiscard]] glm::mat4 getWorldMatrix() const;
 
     void translate(const glm::vec3& delta);
     void rotate(const glm::quat& delta);
     void rotate(float angle, const glm::vec3& axis);
     void scale(const glm::vec3& factor);
 
-    glm::vec3 forward() const;
-    glm::vec3 up() const;
-    glm::vec3 right() const;
+    [[nodiscard]] glm::vec3 forward() const;
+    [[nodiscard]] glm::vec3 up() const;
+    [[nodiscard]] glm::vec3 right() const;
 
     void setParent(Transform* parent);
-    Transform* getParent() const { return m_parent; }
-    const std::vector<Transform*>& getChildren() const { return m_children; }
+    [[nodiscard]] Transform* getParent() const noexcept { return m_parent; }
+    [[nodiscard]] const std::vector<Transform*>& getChildren() const noexcept { return m_children; }
     void addChild(Transform* child);
     void removeChild(Transform* child);
 
-    bool isDirty() const;
-    void markDirty();
+    [[nodiscard]] bool isDirty() const noexcept { return m_dirty; }
+    void markDirty() noexcept;
     void update();
 
 private:
-    bool isAncestorOf(const Transform* node) const;
-    void detachAllChildren();
+    bool isAncestorOf(const Transform* node) const noexcept;
+    void detachAllChildren() noexcept;
     void attachChildInternal(Transform* child);
-    void detachChildInternal(Transform* child);
+    void detachChildInternal(Transform* child) noexcept;
+    void replaceChildInternal(Transform* oldChild, Transform* newChild) noexcept;
 
     glm::vec3 m_position{0.0f};
     glm::quat m_rotation{1.0f, 0.0f, 0.0f, 0.0f};
@@ -63,7 +72,6 @@ private:
     Transform* m_parent = nullptr;
     std::vector<Transform*> m_children;
 
-    mutable std::mutex m_cacheMutex;
     mutable bool m_dirty = true;
     mutable glm::mat4 m_worldMatrix{1.0f};
 };

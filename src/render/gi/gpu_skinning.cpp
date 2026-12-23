@@ -1,6 +1,6 @@
 #include "render/gi/gpu_skinning.hpp"
 #include "render/shader.hpp"
-#include "render/shader_compiler.hpp"
+#include "render/shader_loader.hpp"
 #include "render/vulkan_context.hpp"
 
 #include <spdlog/spdlog.h>
@@ -8,21 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <string>
-
-#if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
-#endif
 
 namespace usd_vk {
 
@@ -37,119 +23,11 @@ struct SkinningPushConstants {
 
 static_assert(sizeof(SkinningPushConstants) == 16);
 
-std::filesystem::path getExePath() {
-    std::error_code ec;
-#if defined(_WIN32)
-    std::vector<char> buf(MAX_PATH, '\0');
-    DWORD len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    while (len > 0 && len == buf.size() && buf.size() < 32768) {
-        buf.resize(buf.size() * 2, '\0');
-        len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    }
-    if (len > 0 && len < buf.size()) {
-        return std::filesystem::path(std::string(buf.data(), len));
-    }
-#elif defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    if (size > 0) {
-        std::string buf(size, '\0');
-        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
-            return std::filesystem::path(buf.c_str());
-        }
-    }
-#elif defined(__linux__)
-    const auto selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
-    if (!ec && !selfExe.empty()) {
-        return selfExe;
-    }
-#endif
-    return {};
-}
-
-std::filesystem::path resolveSkinShaderPath(const std::string& relPath) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::path p(relPath);
-    if (fs::exists(p, ec) && !ec) {
-        return p;
-    }
-
-    std::vector<fs::path> roots;
-    fs::path cwd = fs::current_path(ec);
-    if (!ec) {
-        roots.push_back(cwd);
-        roots.push_back(cwd / "build");
-        roots.push_back(cwd / "build" / "gcc15-release");
-        roots.push_back(cwd.parent_path());
-        roots.push_back(cwd.parent_path().parent_path());
-    }
-    fs::path exe = getExePath();
-    if (!exe.empty()) {
-        fs::path d = exe.parent_path();
-        for (int i = 0; i < 6 && !d.empty(); ++i) {
-            roots.push_back(d);
-            if (d == d.parent_path()) break;
-            d = d.parent_path();
-        }
-    }
-
-    for (const auto& root : roots) {
-        fs::path cand = root / relPath;
-        if (fs::exists(cand, ec) && !ec) {
-            return fs::weakly_canonical(cand, ec);
-        }
-    }
-    return {};
-}
-
-bool readSpirvBinary(const std::filesystem::path& path, std::vector<uint32_t>& outCode) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        return false;
-    }
-    const std::streampos size = in.tellg();
-    if (size <= 0 || (static_cast<size_t>(size) % 4u) != 0u) {
-        return false;
-    }
-    in.seekg(0);
-    outCode.resize(static_cast<size_t>(size) / 4u);
-    in.read(reinterpret_cast<char*>(outCode.data()), size);
-    return in.good() && !outCode.empty() && outCode[0] == 0x07230203u;
-}
-
 vk::ShaderModule loadSkinShaderModule(VulkanContext& context,
                                       const std::string& relGlslPath,
                                       const std::string& relSpvPath) {
-    std::vector<uint32_t> spirv;
-    if (auto spvPath = resolveSkinShaderPath(relSpvPath); !spvPath.empty()) {
-        readSpirvBinary(spvPath, spirv);
-    }
-
-    if (spirv.empty()) {
-        auto glslPath = resolveSkinShaderPath(relGlslPath);
-        if (glslPath.empty()) {
-            SPDLOG_ERROR("GpuSkinner: Cannot find shader '{}' or '{}'", relSpvPath, relGlslPath);
-            return vk::ShaderModule();
-        }
-        std::vector<std::string> includeDirs{glslPath.parent_path().string()};
-        auto compiled = ShaderCompiler::compileGLSLFile(glslPath.string(), Shader::Stage::Compute, includeDirs, false);
-        if (!compiled.success) {
-            SPDLOG_ERROR("GpuSkinner: GLSL compile failed for '{}': {}",
-                         glslPath.string(), compiled.errorMessage);
-            return vk::ShaderModule();
-        }
-        spirv = std::move(compiled.spirvCode);
-    }
-
-    vk::ShaderModuleCreateInfo ci{};
-    ci.setCodeSize(spirv.size() * sizeof(uint32_t));
-    ci.setPCode(spirv.data());
-    vk::ShaderModule mod;
-    if (context.getDevice().createShaderModule(&ci, nullptr, &mod) != vk::Result::eSuccess) {
-        return vk::ShaderModule();
-    }
-    return mod;
+    return loadShaderModule(context.getDevice(), relGlslPath, relSpvPath,
+                            Shader::Stage::Compute, "GpuSkinner");
 }
 
 } // namespace

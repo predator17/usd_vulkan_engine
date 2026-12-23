@@ -1,4 +1,5 @@
 #include "stage.hpp"
+#include "stage_internal.hpp"
 
 #include "core/logger.hpp"
 
@@ -315,11 +316,11 @@ std::vector<std::string> USDStage::getVariantNames(const std::string& primPath,
     return vsets.GetVariantSet(variantSet).GetVariantNames();
 }
 
-pxr::UsdStageRefPtr USDStage::getRawStage() const {
-    if (!m_valid || !m_impl) {
+pxr::UsdStageRefPtr USDStageInternal::getRawStage(const USDStage& stage) {
+    if (!stage.m_valid || !stage.m_impl) {
         return nullptr;
     }
-    return m_impl->stage;
+    return stage.m_impl->stage;
 }
 
 } // namespace usd_vk

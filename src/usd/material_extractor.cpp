@@ -38,8 +38,8 @@ namespace {
 std::string toLowerAscii(const std::string& str) {
     std::string out;
     out.reserve(str.size());
-    for (unsigned char c : str) {
-        out.push_back(static_cast<char>(std::tolower(c)));
+    for (char ch : str) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     }
     return out;
 }
@@ -635,7 +635,11 @@ bool inspectBc4DdsOpacityRoughness(const std::string& opacityPattern,
     }
 
     {
+        constexpr size_t kMaxBc4CacheEntries = 2048u;
         std::scoped_lock lock(s_bc4CacheMutex);
+        if (s_bc4Cache.size() >= kMaxBc4CacheEntries) {
+            s_bc4Cache.clear();
+        }
         s_bc4Cache.emplace(cacheKey, entry);
     }
     if (!entry.valid) {

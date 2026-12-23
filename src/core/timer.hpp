@@ -1,7 +1,6 @@
 #pragma once
 
 #include <chrono>
-#include <string>
 
 namespace usd_vk {
 
@@ -13,8 +12,8 @@ public:
     void reset();
     void restart();
 
-    double elapsed() const;
-    double elapsedMs() const;
+    [[nodiscard]] double elapsed() const;
+    [[nodiscard]] double elapsedMs() const;
 
 private:
     std::chrono::steady_clock::time_point m_start;

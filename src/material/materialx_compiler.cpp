@@ -761,14 +761,14 @@ public:
 class UsdVkGBufferShaderGenerator : public mx::VkShaderGenerator {
 public:
     explicit UsdVkGBufferShaderGenerator(mx::TypeSystemPtr typeSystem)
-        : mx::VkShaderGenerator(typeSystem)
+        : mx::VkShaderGenerator(std::move(typeSystem))
     {
         registerImplementation("IM_usd_vk_gbuffer_pack_genglsl", UsdVkGBufferPackNodeImpl::create);
     }
 
     static mx::ShaderGeneratorPtr create(mx::TypeSystemPtr typeSystem = nullptr) {
         return std::make_shared<UsdVkGBufferShaderGenerator>(
-            typeSystem ? typeSystem : mx::TypeSystem::create());
+            typeSystem ? std::move(typeSystem) : mx::TypeSystem::create());
     }
 
     const std::string& getVersion() const override {
@@ -1056,20 +1056,38 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
                 }
                 if (port->getType() == mx::Type::FILENAME) {
                     const std::string slotVar = "_usdVkTexSlot_" + std::to_string(samplerSlots.size());
-                    emitLine("int " + slotVar + " = 0", stage);
-                    emitLine("#define " + varName + " bindlessTextures[nonuniformEXT(" + slotVar + ")]", stage, false);
+                    std::string declLine = "int ";
+                    declLine += slotVar;
+                    declLine += " = 0";
+                    emitLine(declLine, stage);
+                    std::string macroLine = "#define ";
+                    macroLine += varName;
+                    macroLine += " bindlessTextures[nonuniformEXT(";
+                    macroLine += slotVar;
+                    macroLine += ")]";
+                    emitLine(macroLine, stage, false);
                     samplerSlots.push_back({slotVar, inferBindlessSlotExpr(port)});
                     continue;
                 }
                 if (const std::string mapped = mapKnownPrivateUniform(varName); !mapped.empty()) {
-                    emitLine("#define " + varName + " " + mapped, stage, false);
+                    std::string macroLine = "#define ";
+                    macroLine += varName;
+                    macroLine += ' ';
+                    macroLine += mapped;
+                    emitLine(macroLine, stage, false);
                     continue;
                 }
                 const std::string typeName = _syntax->getTypeName(port->getType());
                 const std::string valStr = port->getValue()
                                                ? _syntax->getValue(port->getType(), *port->getValue(), true)
                                                : _syntax->getDefaultValue(port->getType(), true);
-                emitLine("const " + typeName + " " + varName + " = " + valStr, stage);
+                std::string constLine = "const ";
+                constLine += typeName;
+                constLine += ' ';
+                constLine += varName;
+                constLine += " = ";
+                constLine += valStr;
+                emitLine(constLine, stage);
             }
         }
         emitLineBreak(stage);
@@ -1143,7 +1161,10 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
 )GLSL", stage);
 
         for (const auto& s : samplerSlots) {
-            emitLine(s.slotVarName + " = " + s.materialSlotExpr, stage);
+            std::string assignLine = s.slotVarName;
+            assignLine += " = ";
+            assignLine += s.materialSlotExpr;
+            emitLine(assignLine, stage);
         }
 
         if (!vertexData.empty()) {
@@ -1184,7 +1205,11 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
                 } else {
                     rhs = _syntax->getDefaultValue(port->getType(), true);
                 }
-                emitLine(prefix + var + " = " + rhs, stage);
+                std::string assignLine = prefix;
+                assignLine += var;
+                assignLine += " = ";
+                assignLine += rhs;
+                emitLine(assignLine, stage);
             }
         }
 
@@ -1770,8 +1795,8 @@ const std::filesystem::path& MaterialXCompiler::getSearchRootPath() const {
 uint64_t MaterialXCompiler::hashString64(const std::string& text, uint64_t seed) {
     constexpr uint64_t kFnvPrime = 1099511628211ull;
     uint64_t h = seed;
-    for (unsigned char c : text) {
-        h ^= static_cast<uint64_t>(c);
+    for (char ch : text) {
+        h ^= static_cast<uint64_t>(static_cast<unsigned char>(ch));
         h *= kFnvPrime;
     }
     return h;
@@ -1820,6 +1845,9 @@ std::filesystem::path MaterialXCompiler::Impl::discoverStdlibLibrariesDir(
     fs::path cur = fs::current_path(ec);
     if (!ec) {
         for (int depth = 0; depth < 6 && !cur.empty(); ++depth) {
+            pushCandidate(cur / "third_party" / "openusd" / "deps" / "materialx" / "1.39.6" / "libraries");
+            pushCandidate(cur / "third_party" / "openusd" / "deps" / "materialx" / "1.39.6");
+            // Legacy fallback for pre-migration checkouts
             pushCandidate(cur / "OpenUSD" / "deps" / "materialx" / "1.39.6" / "libraries");
             pushCandidate(cur / "OpenUSD" / "deps" / "materialx" / "1.39.6");
             if (cur == cur.parent_path()) {
@@ -3073,7 +3101,7 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     auto m = evalBakeInput(surfaceNode, metalInpName,
                                            BakeEvalValue{glm::vec4(0.0f), 1},
                                            evalCtx, 0);
-                    const uint8_t b = static_cast<uint8_t>(std::clamp(m.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    const uint8_t b = static_cast<uint8_t>(std::lround(std::clamp(m.v.x, 0.0f, 1.0f) * 255.0f));
                     result.metalnessRgba8[idx + 0] = b;
                     result.metalnessRgba8[idx + 1] = b;
                     result.metalnessRgba8[idx + 2] = b;
@@ -3083,7 +3111,7 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     auto r = evalBakeInput(surfaceNode, roughInpName,
                                            BakeEvalValue{glm::vec4(0.3f), 1},
                                            evalCtx, 0);
-                    const uint8_t b = static_cast<uint8_t>(std::clamp(r.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    const uint8_t b = static_cast<uint8_t>(std::lround(std::clamp(r.v.x, 0.0f, 1.0f) * 255.0f));
                     result.roughnessRgba8[idx + 0] = b;
                     result.roughnessRgba8[idx + 1] = b;
                     result.roughnessRgba8[idx + 2] = b;
@@ -3093,9 +3121,9 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     auto n = evalBakeInput(surfaceNode, normalInpName,
                                            BakeEvalValue{glm::vec4(0.5f, 0.5f, 1.0f, 1.0f), 3},
                                            evalCtx, 0);
-                    result.normalRgba8[idx + 0] = static_cast<uint8_t>(std::clamp(n.v.x, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    result.normalRgba8[idx + 1] = static_cast<uint8_t>(std::clamp(n.v.y, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    result.normalRgba8[idx + 2] = static_cast<uint8_t>(std::clamp(n.v.z, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    result.normalRgba8[idx + 0] = static_cast<uint8_t>(std::lround(std::clamp(n.v.x, 0.0f, 1.0f) * 255.0f));
+                    result.normalRgba8[idx + 1] = static_cast<uint8_t>(std::lround(std::clamp(n.v.y, 0.0f, 1.0f) * 255.0f));
+                    result.normalRgba8[idx + 2] = static_cast<uint8_t>(std::lround(std::clamp(n.v.z, 0.0f, 1.0f) * 255.0f));
                     result.normalRgba8[idx + 3] = 255u;
                 }
                 if (bakeFuzz) {

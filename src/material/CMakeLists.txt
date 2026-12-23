@@ -16,14 +16,14 @@ set(MATERIAL_HEADERS
 
 add_library(usd_vk_material STATIC ${MATERIAL_SOURCES} ${MATERIAL_HEADERS})
 
-target_include_directories(usd_vk_material PUBLIC "${CMAKE_SOURCE_DIR}/src")
+target_include_directories(usd_vk_material PUBLIC "${PROJECT_SOURCE_DIR}/src")
 
 if(DEFINED MATERIALX_INCLUDE_DIRS)
-    target_include_directories(usd_vk_material SYSTEM PUBLIC ${MATERIALX_INCLUDE_DIRS})
+    target_include_directories(usd_vk_material SYSTEM PRIVATE ${MATERIALX_INCLUDE_DIRS})
 endif()
 
 if(DEFINED MATERIALX_STDLIB_DIR)
-    target_compile_definitions(usd_vk_material PUBLIC
+    target_compile_definitions(usd_vk_material PRIVATE
         MATERIALX_STDLIB_DIR="${MATERIALX_STDLIB_DIR}"
     )
 endif()
@@ -31,18 +31,15 @@ endif()
 target_link_libraries(usd_vk_material
     PUBLIC
         usd_vk_core
+    PRIVATE
         MaterialXCore
         MaterialXFormat
         MaterialXGenShader
         MaterialXGenGlsl
         stb
         tinyexr
-    PRIVATE
         shaderc_shared
-)
-
-target_compile_options(usd_vk_material PRIVATE
-    "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+        usd_vk_compiler_options
 )
 
 # Suppress third-party warnings inside the dedicated stb_image / tinyexr implementation TU

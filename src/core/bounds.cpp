@@ -1,5 +1,6 @@
 #include "bounds.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace usd_vk {

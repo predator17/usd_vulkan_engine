@@ -2,11 +2,13 @@
 
 #include <vulkan/vulkan.hpp>
 #include <vk_mem_alloc.h>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <vector>
 
 // Forward declaration for GLFWwindow
@@ -39,10 +41,44 @@ public:
     VulkanContext(VulkanContext&& other) noexcept;
     VulkanContext& operator=(VulkanContext&& other) noexcept;
 
-    bool initialize(GLFWwindow* window, bool enableValidationLayers = true);
-    void shutdown();
+    /**
+     * @brief RAII scope for one-time primary command buffers allocated from the dedicated
+     *        single-time command pool. Holds the pool mutex across allocation, recording,
+     *        synchronized graphics-queue submission, fence wait, and deallocation so
+     *        concurrent callers never violate Vulkan external synchronization rules.
+     */
+    class SingleTimeCommandScope {
+    public:
+        SingleTimeCommandScope() = default;
+        ~SingleTimeCommandScope();
 
-    bool isInitialized() const { return m_initialized; }
+        SingleTimeCommandScope(const SingleTimeCommandScope&) = delete;
+        SingleTimeCommandScope& operator=(const SingleTimeCommandScope&) = delete;
+
+        SingleTimeCommandScope(SingleTimeCommandScope&& other) noexcept;
+        SingleTimeCommandScope& operator=(SingleTimeCommandScope&& other) noexcept;
+
+        [[nodiscard]] vk::CommandBuffer get() const noexcept { return m_cmd; }
+        [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(m_cmd); }
+
+        [[nodiscard]] bool submitAndWait();
+        void discard() noexcept;
+
+    private:
+        friend class VulkanContext;
+        SingleTimeCommandScope(const VulkanContext* ctx,
+                               std::unique_lock<std::mutex> poolLock,
+                               vk::CommandBuffer cmd) noexcept;
+
+        const VulkanContext* m_context = nullptr;
+        std::unique_lock<std::mutex> m_poolLock;
+        vk::CommandBuffer m_cmd{};
+    };
+
+    [[nodiscard]] bool initialize(GLFWwindow* window, bool enableValidationLayers = true);
+    void shutdown() noexcept;
+
+    [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
 
     uint32_t getApiVersion() const { return m_apiVersion; }
     bool supportsRayTracing() const { return m_supportsRayTracing; }
@@ -113,21 +149,37 @@ public:
     uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) const;
 
     /**
-     * @brief Allocate and begin a one-time-submit primary command buffer from the graphics pool
+     * @brief Thread-safe submission to the graphics queue (externally synchronized).
      */
-    vk::CommandBuffer beginSingleTimeCommands() const;
+    [[nodiscard]] vk::Result submitGraphicsQueue(uint32_t submitCount,
+                                                 const vk::SubmitInfo* submits,
+                                                 vk::Fence fence) const;
 
     /**
-     * @brief End, submit, wait for completion, and free a one-time command buffer
+     * @brief Acquire an RAII-locked single-time command buffer from the dedicated transient pool.
      */
-    bool endSingleTimeCommands(vk::CommandBuffer commandBuffer) const;
+    [[nodiscard]] SingleTimeCommandScope acquireSingleTimeCommands() const;
+
+    /**
+     * @brief Allocate and begin a one-time-submit primary command buffer while holding the
+     *        single-time pool lock until the matching `endSingleTimeCommands()` call.
+     */
+    [[nodiscard]] vk::CommandBuffer beginSingleTimeCommands() const;
+
+    /**
+     * @brief End, submit (with graphics queue synchronization), wait for completion, free,
+     *        and release the single-time pool lock acquired by `beginSingleTimeCommands()`.
+     */
+    [[nodiscard]] bool endSingleTimeCommands(vk::CommandBuffer commandBuffer) const;
 
 private:
     struct DebugCallbackState {
         std::atomic<uint32_t> errorCount{0};
     };
 
-    static const std::vector<const char*> s_requiredDeviceExtensions;
+    static constexpr std::array<const char*, 1> s_requiredDeviceExtensions = {
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME
+    };
 
     bool createInstance(bool enableValidationLayers);
     bool setupDebugMessenger();
@@ -138,7 +190,8 @@ private:
     bool createVmaAllocator();
     VulkanQueueFamilyIndices findQueueFamilies(vk::PhysicalDevice device) const;
     bool checkDeviceExtensionSupport(vk::PhysicalDevice device,
-                                     const std::vector<const char*>& requiredExtensions) const;
+                                     std::span<const char* const> requiredExtensions) const;
+    bool submitAndFreeSingleTimeCommandLocked(vk::CommandBuffer commandBuffer) const;
 
     vk::Instance m_instance;
     vk::PhysicalDevice m_physicalDevice;
@@ -148,6 +201,7 @@ private:
     vk::Queue m_presentQueue;
     vk::Queue m_computeQueue;
     vk::CommandPool m_commandPool;
+    vk::CommandPool m_singleTimeCommandPool;
     VmaAllocator m_vmaAllocator = VK_NULL_HANDLE;
     GLFWwindow* m_window = nullptr;
 
@@ -182,6 +236,7 @@ private:
     VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
     std::unique_ptr<DebugCallbackState> m_debugState;
     mutable std::unique_ptr<std::mutex> m_singleTimeCmdMutex;
+    mutable std::unique_ptr<std::mutex> m_graphicsQueueMutex;
 };
 
 } // namespace usd_vk

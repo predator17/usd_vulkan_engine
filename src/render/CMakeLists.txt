@@ -11,6 +11,7 @@ set(RENDER_SOURCES
     vulkan_descriptor.cpp
     shader.cpp
     shader_compiler.cpp
+    shader_loader.cpp
     texture_manager.cpp
     material_pipeline_cache.cpp
     gi/accel_structure.cpp
@@ -33,6 +34,7 @@ set(RENDER_HEADERS
     vulkan_descriptor.hpp
     shader.hpp
     shader_compiler.hpp
+    shader_loader.hpp
     texture_manager.hpp
     material_pipeline_cache.hpp
     gi/gi_types.hpp
@@ -52,8 +54,8 @@ set(RENDER_HEADERS
 # Build-Time GLSL -> SPIR-V Shader Compilation (Always from source)
 #==============================================================================
 
-set(SHADER_SOURCE_DIR "${CMAKE_SOURCE_DIR}/src/shaders")
-set(SPIRV_OUTPUT_DIR "${CMAKE_BINARY_DIR}/shaders")
+set(SHADER_SOURCE_DIR "${PROJECT_SOURCE_DIR}/src/shaders")
+set(SPIRV_OUTPUT_DIR "${PROJECT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SPIRV_OUTPUT_DIR}")
 
 set(_VULKAN_BIN_HINTS)
@@ -173,7 +175,7 @@ add_custom_target(shaders DEPENDS ${SPIRV_BINARY_FILES})
 add_library(usd_vk_render ${RENDER_SOURCES} ${RENDER_HEADERS})
 add_dependencies(usd_vk_render shaders)
 
-target_include_directories(usd_vk_render PUBLIC "${CMAKE_SOURCE_DIR}/src")
+target_include_directories(usd_vk_render PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(usd_vk_render
     PUBLIC
         usd_vk_core
@@ -181,16 +183,19 @@ target_link_libraries(usd_vk_render
         Vulkan::Loader
         GPUOpen::VulkanMemoryAllocator
         usd_vk_material
-        shaderc_shared
         glm::glm
+    PRIVATE
+        shaderc_shared
         glfw
+        stb
+        tinyexr
+        usd_vk_compiler_options
 )
 target_compile_definitions(usd_vk_render PUBLIC GLFW_INCLUDE_NONE)
-target_compile_options(usd_vk_render PRIVATE "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>")
 
 # Suppress third-party macro/unused warnings inside the single VMA implementation TU
-if(NOT MSVC)
-    set_source_files_properties(vma_impl.cpp PROPERTIES
-        COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-unused-variable;-Wno-missing-field-initializers"
-    )
+if(MSVC)
+    set_source_files_properties(vma_impl.cpp PROPERTIES COMPILE_OPTIONS "/W0")
+else()
+    set_source_files_properties(vma_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
 endif()

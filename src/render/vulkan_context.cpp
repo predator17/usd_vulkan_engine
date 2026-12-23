@@ -92,13 +92,65 @@ bool queryAvailableDeviceExtensions(vk::PhysicalDevice device, std::set<std::str
 
 } // namespace
 
-const std::vector<const char*> VulkanContext::s_requiredDeviceExtensions = {
-    VK_KHR_SWAPCHAIN_EXTENSION_NAME
-};
+VulkanContext::SingleTimeCommandScope::SingleTimeCommandScope(
+    const VulkanContext* ctx,
+    std::unique_lock<std::mutex> poolLock,
+    vk::CommandBuffer cmd) noexcept
+    : m_context(ctx)
+    , m_poolLock(std::move(poolLock))
+    , m_cmd(cmd)
+{}
+
+VulkanContext::SingleTimeCommandScope::~SingleTimeCommandScope() {
+    discard();
+}
+
+VulkanContext::SingleTimeCommandScope::SingleTimeCommandScope(
+    SingleTimeCommandScope&& other) noexcept
+    : m_context(std::exchange(other.m_context, nullptr))
+    , m_poolLock(std::move(other.m_poolLock))
+    , m_cmd(std::exchange(other.m_cmd, vk::CommandBuffer()))
+{}
+
+VulkanContext::SingleTimeCommandScope& VulkanContext::SingleTimeCommandScope::operator=(
+    SingleTimeCommandScope&& other) noexcept {
+    if (this != &other) {
+        discard();
+        m_context  = std::exchange(other.m_context, nullptr);
+        m_poolLock = std::move(other.m_poolLock);
+        m_cmd      = std::exchange(other.m_cmd, vk::CommandBuffer());
+    }
+    return *this;
+}
+
+bool VulkanContext::SingleTimeCommandScope::submitAndWait() {
+    if (!m_context || !m_cmd) {
+        return false;
+    }
+    const VulkanContext* ctx = std::exchange(m_context, nullptr);
+    vk::CommandBuffer cmd    = std::exchange(m_cmd, vk::CommandBuffer());
+    const bool ok            = ctx->submitAndFreeSingleTimeCommandLocked(cmd);
+    if (m_poolLock.owns_lock()) {
+        m_poolLock.unlock();
+    }
+    return ok;
+}
+
+void VulkanContext::SingleTimeCommandScope::discard() noexcept {
+    if (m_context && m_cmd && m_context->m_device && m_context->m_singleTimeCommandPool) {
+        m_context->m_device.freeCommandBuffers(m_context->m_singleTimeCommandPool, 1u, &m_cmd);
+    }
+    m_cmd     = vk::CommandBuffer();
+    m_context = nullptr;
+    if (m_poolLock.owns_lock()) {
+        m_poolLock.unlock();
+    }
+}
 
 VulkanContext::VulkanContext()
     : m_debugState(std::make_unique<DebugCallbackState>())
-    , m_singleTimeCmdMutex(std::make_unique<std::mutex>()) {}
+    , m_singleTimeCmdMutex(std::make_unique<std::mutex>())
+    , m_graphicsQueueMutex(std::make_unique<std::mutex>()) {}
 
 VulkanContext::~VulkanContext() {
     shutdown();
@@ -113,6 +165,7 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
     , m_presentQueue(std::exchange(other.m_presentQueue, vk::Queue()))
     , m_computeQueue(std::exchange(other.m_computeQueue, vk::Queue()))
     , m_commandPool(std::exchange(other.m_commandPool, vk::CommandPool()))
+    , m_singleTimeCommandPool(std::exchange(other.m_singleTimeCommandPool, vk::CommandPool()))
     , m_vmaAllocator(std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE))
     , m_window(std::exchange(other.m_window, nullptr))
     , m_swapchain(std::move(other.m_swapchain))
@@ -144,10 +197,8 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
     , m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE))
     , m_debugState(std::move(other.m_debugState))
     , m_singleTimeCmdMutex(std::move(other.m_singleTimeCmdMutex))
-{
-    other.m_debugState = std::make_unique<DebugCallbackState>();
-    other.m_singleTimeCmdMutex = std::make_unique<std::mutex>();
-}
+    , m_graphicsQueueMutex(std::move(other.m_graphicsQueueMutex))
+{}
 
 VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
     if (this != &other) {
@@ -161,6 +212,7 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_presentQueue = std::exchange(other.m_presentQueue, vk::Queue());
         m_computeQueue = std::exchange(other.m_computeQueue, vk::Queue());
         m_commandPool = std::exchange(other.m_commandPool, vk::CommandPool());
+        m_singleTimeCommandPool = std::exchange(other.m_singleTimeCommandPool, vk::CommandPool());
         m_vmaAllocator = std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE);
         m_window = std::exchange(other.m_window, nullptr);
         m_swapchain = std::move(other.m_swapchain);
@@ -192,9 +244,7 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_debugMessenger = std::exchange(other.m_debugMessenger, VK_NULL_HANDLE);
         m_debugState = std::move(other.m_debugState);
         m_singleTimeCmdMutex = std::move(other.m_singleTimeCmdMutex);
-
-        other.m_debugState = std::make_unique<DebugCallbackState>();
-        other.m_singleTimeCmdMutex = std::make_unique<std::mutex>();
+        m_graphicsQueueMutex = std::move(other.m_graphicsQueueMutex);
     }
     return *this;
 }
@@ -211,6 +261,10 @@ void VulkanContext::resetValidationErrorCount() {
 
 void VulkanContext::waitIdle() const {
     if (m_device) {
+        std::unique_lock<std::mutex> queueLock;
+        if (m_graphicsQueueMutex) {
+            queueLock = std::unique_lock<std::mutex>(*m_graphicsQueueMutex);
+        }
         VkResult res = vkDeviceWaitIdle(static_cast<VkDevice>(m_device));
         if (res != VK_SUCCESS) {
             SPDLOG_WARN("VulkanContext::waitIdle failed with VkResult {}", static_cast<int>(res));
@@ -230,6 +284,12 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
 
     if (!m_debugState) {
         m_debugState = std::make_unique<DebugCallbackState>();
+    }
+    if (!m_singleTimeCmdMutex) {
+        m_singleTimeCmdMutex = std::make_unique<std::mutex>();
+    }
+    if (!m_graphicsQueueMutex) {
+        m_graphicsQueueMutex = std::make_unique<std::mutex>();
     }
     resetValidationErrorCount();
     m_window = window;
@@ -289,12 +349,17 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
     return true;
 }
 
-void VulkanContext::shutdown() {
+void VulkanContext::shutdown() noexcept {
     if (m_device) {
-        waitIdle();
+        static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
 
         // Destroy swapchain before VMA allocator (swapchain depth image uses VMA)
         m_swapchain.cleanup(*this);
+
+        if (m_singleTimeCommandPool) {
+            m_device.destroyCommandPool(m_singleTimeCommandPool);
+            m_singleTimeCommandPool = vk::CommandPool();
+        }
 
         if (m_commandPool) {
             m_device.destroyCommandPool(m_commandPool);
@@ -619,7 +684,7 @@ VulkanQueueFamilyIndices VulkanContext::findQueueFamilies(vk::PhysicalDevice dev
 
 bool VulkanContext::checkDeviceExtensionSupport(
     vk::PhysicalDevice device,
-    const std::vector<const char*>& requiredExtensions) const
+    std::span<const char* const> requiredExtensions) const
 {
     std::set<std::string> availableExtensions;
     if (!queryAvailableDeviceExtensions(device, availableExtensions)) {
@@ -723,7 +788,6 @@ bool VulkanContext::pickPhysicalDevice() {
         }
         if (hasRQ) {
             *tail = &rqFeatures;
-            tail = &rqFeatures.pNext;
         }
 
         device.getFeatures2(&features2);
@@ -771,11 +835,17 @@ bool VulkanContext::pickPhysicalDevice() {
 }
 
 bool VulkanContext::createLogicalDevice() {
+    if (!m_queueFamilyIndices.graphicsFamily.has_value() ||
+        !m_queueFamilyIndices.presentFamily.has_value()) {
+        SPDLOG_ERROR("VulkanContext::createLogicalDevice: Incomplete queue family indices");
+        return false;
+    }
+
+    const uint32_t graphicsFamily = m_queueFamilyIndices.graphicsFamily.value();
+    const uint32_t presentFamily  = m_queueFamilyIndices.presentFamily.value();
+
     std::vector<vk::DeviceQueueCreateInfo> queueCreateInfos;
-    std::set<uint32_t> uniqueQueueFamilies = {
-        m_queueFamilyIndices.graphicsFamily.value(),
-        m_queueFamilyIndices.presentFamily.value()
-    };
+    std::set<uint32_t> uniqueQueueFamilies = {graphicsFamily, presentFamily};
     if (m_queueFamilyIndices.computeFamily.has_value()) {
         uniqueQueueFamilies.insert(m_queueFamilyIndices.computeFamily.value());
     }
@@ -815,7 +885,6 @@ bool VulkanContext::createLogicalDevice() {
     }
     if (hasRQ) {
         *queryTail = &supportedRQ;
-        queryTail = &supportedRQ.pNext;
     }
 
     m_physicalDevice.getFeatures2(&supportedFeatures2);
@@ -876,7 +945,8 @@ bool VulkanContext::createLogicalDevice() {
     enabledVk12.pNext = &enabledVk13;
 
     // Device extensions
-    std::vector<const char*> enabledExtensions = s_requiredDeviceExtensions;
+    std::vector<const char*> enabledExtensions(
+        s_requiredDeviceExtensions.begin(), s_requiredDeviceExtensions.end());
 
     // Vulkan spec (VUID-VkDeviceCreateInfo-pProperties-04451): if VK_KHR_portability_subset
     // is exposed by the physical device (e.g., MoltenVK on macOS), it MUST be enabled.
@@ -922,8 +992,8 @@ bool VulkanContext::createLogicalDevice() {
         return false;
     }
 
-    m_device.getQueue(m_queueFamilyIndices.graphicsFamily.value(), 0, &m_graphicsQueue);
-    m_device.getQueue(m_queueFamilyIndices.presentFamily.value(), 0, &m_presentQueue);
+    m_device.getQueue(graphicsFamily, 0, &m_graphicsQueue);
+    m_device.getQueue(presentFamily, 0, &m_presentQueue);
     if (m_queueFamilyIndices.computeFamily.has_value()) {
         m_device.getQueue(m_queueFamilyIndices.computeFamily.value(), 0, &m_computeQueue);
         m_hasDedicatedComputeQueue = m_queueFamilyIndices.hasDedicatedCompute;
@@ -1008,13 +1078,34 @@ bool VulkanContext::createLogicalDevice() {
 }
 
 bool VulkanContext::createCommandPool() {
+    if (!m_queueFamilyIndices.graphicsFamily.has_value()) {
+        SPDLOG_ERROR("VulkanContext::createCommandPool: Missing graphics queue family index");
+        return false;
+    }
+    const uint32_t graphicsFamily = m_queueFamilyIndices.graphicsFamily.value();
+
     vk::CommandPoolCreateInfo poolInfo{};
-    poolInfo.setQueueFamilyIndex(m_queueFamilyIndices.graphicsFamily.value());
+    poolInfo.setQueueFamilyIndex(graphicsFamily);
     poolInfo.setFlags(vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
 
     vk::Result result = m_device.createCommandPool(&poolInfo, nullptr, &m_commandPool);
     if (result != vk::Result::eSuccess) {
         SPDLOG_ERROR("VulkanContext: createCommandPool failed: {}", vk::to_string(result));
+        return false;
+    }
+
+    // Dedicated transient pool for one-time upload/transfer commands so frame recording
+    // on `m_commandPool` and single-time operations never contend on the same VkCommandPool.
+    vk::CommandPoolCreateInfo singleTimePoolInfo{};
+    singleTimePoolInfo.setQueueFamilyIndex(graphicsFamily);
+    singleTimePoolInfo.setFlags(vk::CommandPoolCreateFlagBits::eTransient |
+                                vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
+
+    result = m_device.createCommandPool(&singleTimePoolInfo, nullptr, &m_singleTimeCommandPool);
+    if (result != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: createCommandPool (single-time) failed: {}", vk::to_string(result));
+        m_device.destroyCommandPool(m_commandPool);
+        m_commandPool = vk::CommandPool();
         return false;
     }
     return true;
@@ -1077,55 +1168,29 @@ uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFl
     return UINT32_MAX;
 }
 
-vk::CommandBuffer VulkanContext::beginSingleTimeCommands() const {
-    if (!m_device || !m_commandPool) {
-        return vk::CommandBuffer();
+vk::Result VulkanContext::submitGraphicsQueue(uint32_t submitCount,
+                                              const vk::SubmitInfo* submits,
+                                              vk::Fence fence) const {
+    if (!m_graphicsQueue) {
+        return vk::Result::eErrorDeviceLost;
     }
-
-    std::unique_lock<std::mutex> lock;
-    if (m_singleTimeCmdMutex) {
-        lock = std::unique_lock<std::mutex>(*m_singleTimeCmdMutex);
+    std::unique_lock<std::mutex> queueLock;
+    if (m_graphicsQueueMutex) {
+        queueLock = std::unique_lock<std::mutex>(*m_graphicsQueueMutex);
     }
-
-    vk::CommandBufferAllocateInfo allocInfo{};
-    allocInfo.setLevel(vk::CommandBufferLevel::ePrimary);
-    allocInfo.setCommandPool(m_commandPool);
-    allocInfo.setCommandBufferCount(1);
-
-    vk::CommandBuffer cmdBuffer;
-    vk::Result res = m_device.allocateCommandBuffers(&allocInfo, &cmdBuffer);
-    if (res != vk::Result::eSuccess) {
-        SPDLOG_ERROR("VulkanContext: allocateCommandBuffers failed: {}", vk::to_string(res));
-        return vk::CommandBuffer();
-    }
-
-    vk::CommandBufferBeginInfo beginInfo{};
-    beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
-    res = cmdBuffer.begin(&beginInfo);
-    if (res != vk::Result::eSuccess) {
-        SPDLOG_ERROR("VulkanContext: commandBuffer.begin failed: {}", vk::to_string(res));
-        m_device.freeCommandBuffers(m_commandPool, 1, &cmdBuffer);
-        return vk::CommandBuffer();
-    }
-
-    return cmdBuffer;
+    return m_graphicsQueue.submit(submitCount, submits, fence);
 }
 
-bool VulkanContext::endSingleTimeCommands(vk::CommandBuffer commandBuffer) const {
-    if (!m_device || !m_commandPool || !commandBuffer) {
+bool VulkanContext::submitAndFreeSingleTimeCommandLocked(vk::CommandBuffer commandBuffer) const {
+    if (!m_device || !m_singleTimeCommandPool || !commandBuffer) {
         return false;
-    }
-
-    std::unique_lock<std::mutex> lock;
-    if (m_singleTimeCmdMutex) {
-        lock = std::unique_lock<std::mutex>(*m_singleTimeCmdMutex);
     }
 
     try {
         commandBuffer.end();
     } catch (const vk::SystemError& e) {
         SPDLOG_ERROR("VulkanContext: commandBuffer.end failed: {}", e.what());
-        m_device.freeCommandBuffers(m_commandPool, 1, &commandBuffer);
+        m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &commandBuffer);
         return false;
     }
 
@@ -1134,25 +1199,25 @@ bool VulkanContext::endSingleTimeCommands(vk::CommandBuffer commandBuffer) const
     vk::Result res = m_device.createFence(&fenceInfo, nullptr, &fence);
     if (res != vk::Result::eSuccess) {
         SPDLOG_ERROR("VulkanContext: createFence failed: {}", vk::to_string(res));
-        m_device.freeCommandBuffers(m_commandPool, 1, &commandBuffer);
+        m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &commandBuffer);
         return false;
     }
 
     vk::SubmitInfo submitInfo{};
-    submitInfo.setCommandBufferCount(1);
+    submitInfo.setCommandBufferCount(1u);
     submitInfo.setPCommandBuffers(&commandBuffer);
 
-    res = m_graphicsQueue.submit(1, &submitInfo, fence);
+    res = submitGraphicsQueue(1u, &submitInfo, fence);
     if (res != vk::Result::eSuccess) {
         SPDLOG_ERROR("VulkanContext: graphicsQueue.submit failed: {}", vk::to_string(res));
         m_device.destroyFence(fence);
-        m_device.freeCommandBuffers(m_commandPool, 1, &commandBuffer);
+        m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &commandBuffer);
         return false;
     }
 
-    res = m_device.waitForFences(1, &fence, VK_TRUE, UINT64_MAX);
+    res = m_device.waitForFences(1u, &fence, VK_TRUE, UINT64_MAX);
     m_device.destroyFence(fence);
-    m_device.freeCommandBuffers(m_commandPool, 1, &commandBuffer);
+    m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &commandBuffer);
 
     if (res != vk::Result::eSuccess) {
         SPDLOG_ERROR("VulkanContext: waitForFences failed: {}", vk::to_string(res));
@@ -1160,6 +1225,89 @@ bool VulkanContext::endSingleTimeCommands(vk::CommandBuffer commandBuffer) const
     }
 
     return true;
+}
+
+VulkanContext::SingleTimeCommandScope VulkanContext::acquireSingleTimeCommands() const {
+    if (!m_device || !m_singleTimeCommandPool || !m_singleTimeCmdMutex) {
+        return {};
+    }
+
+    std::unique_lock<std::mutex> lock(*m_singleTimeCmdMutex);
+
+    vk::CommandBufferAllocateInfo allocInfo{};
+    allocInfo.setLevel(vk::CommandBufferLevel::ePrimary);
+    allocInfo.setCommandPool(m_singleTimeCommandPool);
+    allocInfo.setCommandBufferCount(1u);
+
+    vk::CommandBuffer cmdBuffer;
+    vk::Result res = m_device.allocateCommandBuffers(&allocInfo, &cmdBuffer);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: allocateCommandBuffers failed: {}", vk::to_string(res));
+        return {};
+    }
+
+    vk::CommandBufferBeginInfo beginInfo{};
+    beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+    res = cmdBuffer.begin(&beginInfo);
+    if (res != vk::Result::eSuccess) {
+        SPDLOG_ERROR("VulkanContext: commandBuffer.begin failed: {}", vk::to_string(res));
+        m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &cmdBuffer);
+        return {};
+    }
+
+    return SingleTimeCommandScope(this, std::move(lock), cmdBuffer);
+}
+
+vk::CommandBuffer VulkanContext::beginSingleTimeCommands() const {
+    if (!m_device || !m_singleTimeCommandPool || !m_singleTimeCmdMutex) {
+        return vk::CommandBuffer();
+    }
+
+    // Hold m_singleTimeCmdMutex across allocation, caller recording, submit, and free
+    // until endSingleTimeCommands() releases it (guarantees Vulkan external sync on the pool).
+    m_singleTimeCmdMutex->lock();
+
+    vk::CommandBufferAllocateInfo allocInfo{};
+    allocInfo.setLevel(vk::CommandBufferLevel::ePrimary);
+    allocInfo.setCommandPool(m_singleTimeCommandPool);
+    allocInfo.setCommandBufferCount(1u);
+
+    vk::CommandBuffer cmdBuffer;
+    vk::Result res = m_device.allocateCommandBuffers(&allocInfo, &cmdBuffer);
+    if (res != vk::Result::eSuccess) {
+        m_singleTimeCmdMutex->unlock();
+        SPDLOG_ERROR("VulkanContext: allocateCommandBuffers failed: {}", vk::to_string(res));
+        return vk::CommandBuffer();
+    }
+
+    vk::CommandBufferBeginInfo beginInfo{};
+    beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+    res = cmdBuffer.begin(&beginInfo);
+    if (res != vk::Result::eSuccess) {
+        m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &cmdBuffer);
+        m_singleTimeCmdMutex->unlock();
+        SPDLOG_ERROR("VulkanContext: commandBuffer.begin failed: {}", vk::to_string(res));
+        return vk::CommandBuffer();
+    }
+
+    return cmdBuffer;
+}
+
+bool VulkanContext::endSingleTimeCommands(vk::CommandBuffer commandBuffer) const {
+    if (!m_device || !m_singleTimeCommandPool || !commandBuffer) {
+        return false;
+    }
+
+    struct MutexUnlockGuard {
+        std::mutex* mtx = nullptr;
+        ~MutexUnlockGuard() {
+            if (mtx) {
+                mtx->unlock();
+            }
+        }
+    } unlockGuard{m_singleTimeCmdMutex.get()};
+
+    return submitAndFreeSingleTimeCommandLocked(commandBuffer);
 }
 
 } // namespace usd_vk

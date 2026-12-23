@@ -1,6 +1,6 @@
 #include "render/gi/volumetric_pass.hpp"
 #include "render/shader.hpp"
-#include "render/shader_compiler.hpp"
+#include "render/shader_loader.hpp"
 #include "render/vulkan_context.hpp"
 
 #include <glm/gtc/packing.hpp>
@@ -9,21 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <string>
-
-#if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
-#endif
 
 namespace usd_vk {
 
@@ -43,119 +29,11 @@ struct alignas(16) VolumetricUniformData {
 
 static_assert(sizeof(VolumetricUniformData) == 192);
 
-std::filesystem::path getExePath() {
-    std::error_code ec;
-#if defined(_WIN32)
-    std::vector<char> buf(MAX_PATH, '\0');
-    DWORD len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    while (len > 0 && len == buf.size() && buf.size() < 32768) {
-        buf.resize(buf.size() * 2, '\0');
-        len = GetModuleFileNameA(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    }
-    if (len > 0 && len < buf.size()) {
-        return std::filesystem::path(std::string(buf.data(), len));
-    }
-#elif defined(__APPLE__)
-    uint32_t size = 0;
-    _NSGetExecutablePath(nullptr, &size);
-    if (size > 0) {
-        std::string buf(size, '\0');
-        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
-            return std::filesystem::path(buf.c_str());
-        }
-    }
-#elif defined(__linux__)
-    const auto selfExe = std::filesystem::read_symlink("/proc/self/exe", ec);
-    if (!ec && !selfExe.empty()) {
-        return selfExe;
-    }
-#endif
-    return {};
-}
-
-std::filesystem::path resolveVolShaderPath(const std::string& relPath) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::path p(relPath);
-    if (fs::exists(p, ec) && !ec) {
-        return p;
-    }
-
-    std::vector<fs::path> roots;
-    fs::path cwd = fs::current_path(ec);
-    if (!ec) {
-        roots.push_back(cwd);
-        roots.push_back(cwd / "build");
-        roots.push_back(cwd / "build" / "gcc15-release");
-        roots.push_back(cwd.parent_path());
-        roots.push_back(cwd.parent_path().parent_path());
-    }
-    fs::path exe = getExePath();
-    if (!exe.empty()) {
-        fs::path d = exe.parent_path();
-        for (int i = 0; i < 6 && !d.empty(); ++i) {
-            roots.push_back(d);
-            if (d == d.parent_path()) break;
-            d = d.parent_path();
-        }
-    }
-
-    for (const auto& root : roots) {
-        fs::path cand = root / relPath;
-        if (fs::exists(cand, ec) && !ec) {
-            return fs::weakly_canonical(cand, ec);
-        }
-    }
-    return {};
-}
-
-bool readSpirvBinary(const std::filesystem::path& path, std::vector<uint32_t>& outCode) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        return false;
-    }
-    const std::streampos size = in.tellg();
-    if (size <= 0 || (static_cast<size_t>(size) % 4u) != 0u) {
-        return false;
-    }
-    in.seekg(0);
-    outCode.resize(static_cast<size_t>(size) / 4u);
-    in.read(reinterpret_cast<char*>(outCode.data()), size);
-    return in.good() && !outCode.empty() && outCode[0] == 0x07230203u;
-}
-
 vk::ShaderModule loadVolShaderModule(VulkanContext& context,
                                      const std::string& relGlslPath,
                                      const std::string& relSpvPath) {
-    std::vector<uint32_t> spirv;
-    if (auto spvPath = resolveVolShaderPath(relSpvPath); !spvPath.empty()) {
-        readSpirvBinary(spvPath, spirv);
-    }
-
-    if (spirv.empty()) {
-        auto glslPath = resolveVolShaderPath(relGlslPath);
-        if (glslPath.empty()) {
-            SPDLOG_ERROR("VolumetricPass: Cannot find shader '{}' or '{}'", relSpvPath, relGlslPath);
-            return vk::ShaderModule();
-        }
-        std::vector<std::string> includeDirs{glslPath.parent_path().string()};
-        auto compiled = ShaderCompiler::compileGLSLFile(glslPath.string(), Shader::Stage::Compute, includeDirs, false);
-        if (!compiled.success) {
-            SPDLOG_ERROR("VolumetricPass: GLSL compile failed for '{}': {}",
-                         glslPath.string(), compiled.errorMessage);
-            return vk::ShaderModule();
-        }
-        spirv = std::move(compiled.spirvCode);
-    }
-
-    vk::ShaderModuleCreateInfo ci{};
-    ci.setCodeSize(spirv.size() * sizeof(uint32_t));
-    ci.setPCode(spirv.data());
-    vk::ShaderModule mod;
-    if (context.getDevice().createShaderModule(&ci, nullptr, &mod) != vk::Result::eSuccess) {
-        return vk::ShaderModule();
-    }
-    return mod;
+    return loadShaderModule(context.getDevice(), relGlslPath, relSpvPath,
+                            Shader::Stage::Compute, "VolumetricPass");
 }
 
 std::vector<uint16_t> packHalfGrid(const std::vector<float>& src, size_t voxelCount) {
@@ -401,24 +279,24 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
     const vk::DeviceSize byteSize =
         static_cast<vk::DeviceSize>(dimX) * dimY * dimZ * sizeof(uint16_t);
 
-    VkImageCreateInfo imgInfo{};
-    imgInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imgInfo.imageType     = VK_IMAGE_TYPE_3D;
-    imgInfo.format        = VK_FORMAT_R16_SFLOAT;
-    imgInfo.extent        = {dimX, dimY, dimZ};
-    imgInfo.mipLevels     = 1u;
-    imgInfo.arrayLayers   = 1u;
-    imgInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
-    imgInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    imgInfo.usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    imgInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
-    imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    vk::ImageCreateInfo imgInfo{};
+    imgInfo.setImageType(vk::ImageType::e3D);
+    imgInfo.setFormat(vk::Format::eR16Sfloat);
+    imgInfo.setExtent(vk::Extent3D{dimX, dimY, dimZ});
+    imgInfo.setMipLevels(1u);
+    imgInfo.setArrayLayers(1u);
+    imgInfo.setSamples(vk::SampleCountFlagBits::e1);
+    imgInfo.setTiling(vk::ImageTiling::eOptimal);
+    imgInfo.setUsage(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
+    imgInfo.setSharingMode(vk::SharingMode::eExclusive);
+    imgInfo.setInitialLayout(vk::ImageLayout::eUndefined);
+    const VkImageCreateInfo rawImgInfo = static_cast<VkImageCreateInfo>(imgInfo);
 
     VmaAllocationCreateInfo allocInfo{};
     allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
     VkImage rawImg = VK_NULL_HANDLE;
-    VkResult vmaRes = vmaCreateImage(m_allocator, &imgInfo, &allocInfo, &rawImg, &outTex.allocation, nullptr);
+    VkResult vmaRes = vmaCreateImage(m_allocator, &rawImgInfo, &allocInfo, &rawImg, &outTex.allocation, nullptr);
     if (vmaRes != VK_SUCCESS) {
         SPDLOG_ERROR("VolumetricPass: vmaCreateImage(3D {}x{}x{}) failed: {}",
                      dimX, dimY, dimZ, static_cast<int>(vmaRes));
@@ -456,12 +334,13 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
     std::memcpy(stageInfo.pMappedData, halfData.data(), static_cast<size_t>(byteSize));
     (void)vmaFlushAllocation(m_allocator, staging.getAllocation(), 0, byteSize);
 
-    vk::CommandBuffer cmd = context.beginSingleTimeCommands();
-    if (!cmd) {
+    auto cmdScope = context.acquireSingleTimeCommands();
+    if (!cmdScope) {
         staging.cleanup(context);
         destroyTexture3D(outTex);
         return false;
     }
+    vk::CommandBuffer cmd = cmdScope.get();
 
     vk::ImageMemoryBarrier toTransfer{};
     toTransfer.setOldLayout(vk::ImageLayout::eUndefined);
@@ -500,7 +379,7 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
         vk::PipelineStageFlagBits::eComputeShader,
         {}, 0u, nullptr, 0u, nullptr, 1u, &toSampled);
 
-    const bool ok = context.endSingleTimeCommands(cmd);
+    const bool ok = cmdScope.submitAndWait();
     staging.cleanup(context);
     if (!ok) {
         destroyTexture3D(outTex);

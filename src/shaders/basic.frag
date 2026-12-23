@@ -68,9 +68,14 @@ vec3 tonemapACES(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+vec3 safeNormalize(vec3 v, vec3 fallback) {
+    float len2 = dot(v, v);
+    return (len2 > 1e-12) ? (v * inversesqrt(len2)) : fallback;
+}
+
 void main() {
-    vec3 N = normalize(fragNormal);
-    vec3 V = normalize(ubo.cameraPosTime.xyz - fragWorldPos);
+    vec3 N = safeNormalize(fragNormal, vec3(0.0, 1.0, 0.0));
+    vec3 V = safeNormalize(ubo.cameraPosTime.xyz - fragWorldPos, vec3(0.0, 0.0, 1.0));
     float NdotV = max(dot(N, V), 0.0);
 
     vec3 albedo = max(fragColor, vec3(0.0));
@@ -82,7 +87,7 @@ void main() {
     vec3 Lo = vec3(0.0);
     for (int i = 0; i < 3; ++i) {
         vec3 L = LIGHT_DIRECTIONS[i];
-        vec3 H = normalize(V + L);
+        vec3 H = safeNormalize(V + L, N);
         float NdotL = max(dot(N, L), 0.0);
         if (NdotL <= 0.0) {
             continue;

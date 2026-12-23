@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <ranges>
 #include <string_view>
 #include <vector>
 
@@ -28,8 +29,8 @@ namespace {
 
 std::string toLowerCopy(std::string_view sv) {
     std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::ranges::transform(out, out.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return out;
 }
 
@@ -220,6 +221,68 @@ bool parseCurveMode(std::string_view raw, CurveTessellationMode& out) {
     return false;
 }
 
+bool parseUiPanels(std::string_view raw, UiPanelVisibility& out) {
+    if (raw.empty() || raw.front() == '-') {
+        return false;
+    }
+
+    UiPanelVisibility parsed{};
+    parsed.customized = true;
+    parsed.stats      = false;
+    parsed.gi         = false;
+    parsed.outliner   = false;
+    parsed.skeleton   = false;
+    parsed.profiler   = false;
+
+    size_t pos = 0;
+    while (pos <= raw.size()) {
+        const size_t comma = raw.find(',', pos);
+        const std::string_view tokenView =
+            (comma == std::string_view::npos) ? raw.substr(pos) : raw.substr(pos, comma - pos);
+        if (tokenView.empty()) {
+            return false;
+        }
+
+        const std::string tok = toLowerCopy(tokenView);
+        if (tok == "none") {
+            parsed.stats    = false;
+            parsed.gi       = false;
+            parsed.outliner = false;
+            parsed.skeleton = false;
+            parsed.profiler = false;
+        } else if (tok == "all") {
+            parsed.stats    = true;
+            parsed.gi       = true;
+            parsed.outliner = true;
+            parsed.skeleton = true;
+            parsed.profiler = true;
+        } else if (tok == "stats") {
+            parsed.stats = true;
+        } else if (tok == "gi" || tok == "lumen" || tok == "lumen_gi" || tok == "lumen-gi") {
+            parsed.gi = true;
+        } else if (tok == "outliner" || tok == "hierarchy") {
+            parsed.outliner = true;
+        } else if (tok == "skeleton" || tok == "skel") {
+            parsed.skeleton = true;
+        } else if (tok == "profiler" || tok == "telemetry") {
+            parsed.profiler = true;
+        } else {
+            return false;
+        }
+
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        pos = comma + 1;
+        if (pos == raw.size()) {
+            return false; // Trailing comma
+        }
+    }
+
+    out = parsed;
+    return true;
+}
+
 bool looksLikeSignedInteger(const char* arg) {
     if (!arg || *arg == '\0') {
         return false;
@@ -345,6 +408,9 @@ void printCliUsage(const char* programName, std::ostream& out) {
         << "  --exposure <value>        Linear exposure multiplier (default: 1.0)\n"
         << "  --pause                   Start with animation paused\n"
         << "  --screenshot <out.png>    Save tonemapped PNG screenshot after final frame\n"
+        << "  --screenshot-ui <out.png> Save full-window PNG with ImGui UI composited\n"
+        << "  --ui-panels <csv>         Initial panels: none,stats,gi,outliner,skeleton,profiler,all\n"
+        << "  --select-prim <path>      Pre-select a USD prim in the Scene Outliner\n"
         << "  --exr-out <out.exr>       Save linear HDR EXR capture after final frame\n"
         << "  --wireframe               Shortcut for --render-mode wireframe\n";
 }
@@ -513,6 +579,28 @@ bool parseCommandLineArgs(int argc,
                 return false;
             }
             opts.screenshotPath = val;
+        } else if (arg == "--screenshot-ui" && i + 1 < argc) {
+            const char* val = argv[++i];
+            if (!val || val[0] == '\0' || val[0] == '-') {
+                reportCliError("Invalid --screenshot-ui value", outError);
+                return false;
+            }
+            opts.screenshotUiPath = val;
+        } else if (arg == "--ui-panels" && i + 1 < argc) {
+            const char* val = argv[++i];
+            if (!val || !parseUiPanels(val, opts.uiPanels)) {
+                reportCliError(
+                    "Invalid --ui-panels value (expected CSV of: none, stats, gi, outliner, skeleton, profiler, all)",
+                    outError);
+                return false;
+            }
+        } else if (arg == "--select-prim" && i + 1 < argc) {
+            const char* val = argv[++i];
+            if (!val || val[0] == '\0' || val[0] == '-') {
+                reportCliError("Invalid --select-prim value", outError);
+                return false;
+            }
+            opts.selectPrimPath = val;
         } else if (arg == "--exr-out" && i + 1 < argc) {
             const char* val = argv[++i];
             if (!val || val[0] == '\0' || val[0] == '-') {
@@ -533,7 +621,7 @@ bool parseCommandLineArgs(int argc,
     }
 
     if (opts.headless && !opts.framesExplicitlySet &&
-        (!opts.screenshotPath.empty() || !opts.exrOutPath.empty())) {
+        (!opts.screenshotPath.empty() || !opts.screenshotUiPath.empty() || !opts.exrOutPath.empty())) {
         opts.maxFrames = 24;
     }
 
@@ -569,7 +657,7 @@ std::string resolveAssetPath(const std::string& requestedPath, const char* argv0
 
     const std::vector<std::filesystem::path> defaults = {
         std::filesystem::path("data") / "scenes" / "01_cornell_box_gi.usda",
-        std::filesystem::path("data") / "spinning_cube.usda",
+        std::filesystem::path("data") / "scenes" / "spinning_cube.usda",
     };
 
     for (const auto& rel : defaults) {
@@ -581,7 +669,7 @@ std::string resolveAssetPath(const std::string& requestedPath, const char* argv0
         }
     }
 
-    return (std::filesystem::path("data") / "spinning_cube.usda").string();
+    return (std::filesystem::path("data") / "scenes" / "spinning_cube.usda").string();
 }
 
 } // namespace usd_vk

@@ -62,9 +62,9 @@ public:
     LumenGIPipeline(const LumenGIPipeline&) = delete;
     LumenGIPipeline& operator=(const LumenGIPipeline&) = delete;
 
-    bool initialize(VulkanContext& context,
-                    vk::RenderPass swapchainRenderPass,
-                    vk::Extent2D extent);
+    [[nodiscard]] bool initialize(VulkanContext& context,
+                                  vk::RenderPass swapchainRenderPass,
+                                  vk::Extent2D extent);
 
     void cleanup(VulkanContext& context);
 
@@ -214,6 +214,7 @@ private:
     bool createPipelines(VulkanContext& context, vk::RenderPass swapchainRenderPass);
     bool createTonemapPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass);
     void destroyPipelines(vk::Device device);
+    void destroyOwnedResources(vk::Device dev, VmaAllocator alloc) noexcept;
     void updateScreenDescriptorSets(vk::Device device);
 
     bool createImage2D(VulkanContext& context,

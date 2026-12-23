@@ -152,6 +152,15 @@ float extractTexChannel(vec4 texSample, uint matFlags, uint shiftBits) {
 // Sanitization, Octahedral Normals & PRNG
 // ============================================================================
 
+vec3 safeNormalize(vec3 v, vec3 fallback) {
+    float len2 = dot(v, v);
+    return (len2 > 1e-12) ? (v * inversesqrt(len2)) : fallback;
+}
+
+vec3 safeNormalize(vec3 v) {
+    return safeNormalize(v, vec3(0.0, 1.0, 0.0));
+}
+
 vec3 sanitizeColor(vec3 c) {
     bvec3 n = isnan(c);
     bvec3 inf = isinf(c);
@@ -175,7 +184,7 @@ vec3 octDecodeNormal(vec2 e) {
         vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
         n.xy = (1.0 - abs(n.yx)) * s;
     }
-    return normalize(n);
+    return safeNormalize(n, vec3(0.0, 1.0, 0.0));
 }
 
 uint pcgHash(uint v) {
@@ -248,14 +257,14 @@ uint surfaceCacheBucket(uint packedKey) {
 // ============================================================================
 
 vec2 dirToEquirectUV(vec3 d) {
-    vec3 n = normalize(d);
+    vec3 n = safeNormalize(d, vec3(0.0, 1.0, 0.0));
     float u = atan(n.z, n.x) / OPENPBR_TWO_PI + 0.5;
     float v = acos(clamp(n.y, -1.0, 1.0)) / OPENPBR_PI;
     return vec2(u, v);
 }
 
 vec3 evalStudioDomeRadiance(vec3 dir, vec3 domeColor, float domeIntensity) {
-    vec3 d = normalize(dir);
+    vec3 d = safeNormalize(dir, vec3(0.0, 1.0, 0.0));
     // Smooth studio sky/ground gradient with subtle overhead softbox key so smooth metals &
     // thin-film spheres display clear specular & Fresnel structure while preserving mean energy ~ 1.0
     float upMask = smoothstep(-0.35, 0.85, d.y);
@@ -357,7 +366,7 @@ int resolveSceneTextureSlot(int slotOrUdim, vec2 uv, out vec2 resolvedUV) {
     }
 
     // Handle exact boundary UVs (e.g. u == 1.0 on right edge of tile 1001 when tile 1002 is absent)
-    if (tileSlot < 0 && uTile > 0 && localUV.x < 1e-4 && vTile >= 0 && vTile < 12) {
+    if (tileSlot < 0 && uTile > 0 && uTile <= 10 && localUV.x < 1e-4 && vTile >= 0 && vTile < 12) {
         int prevSlot = udimSets[setIdx].tileSlots[vTile * 10 + (uTile - 1)];
         if (prevSlot >= 0) {
             tileSlot = prevSlot;

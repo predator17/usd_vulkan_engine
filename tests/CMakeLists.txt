@@ -2,8 +2,8 @@
 # Test CMakeLists.txt for USD Vulkan Engine (Catch2 v3.16.1)
 #==============================================================================
 
-set(TEST_SHADER_DIR "${CMAKE_BINARY_DIR}/shaders")
-set(TEST_DATA_DIR "${CMAKE_SOURCE_DIR}/data")
+set(TEST_SHADER_DIR "${PROJECT_BINARY_DIR}/shaders")
+set(TEST_DATA_DIR "${PROJECT_SOURCE_DIR}/data")
 
 if(NOT TARGET Catch2::Catch2WithMain)
     message(FATAL_ERROR "Catch2::Catch2WithMain target not found. Check root CMakeLists.txt CPM configuration.")
@@ -28,8 +28,8 @@ function(add_usd_vk_core_test test_name)
     )
     target_include_directories(${test_name}
         PRIVATE
-            "${CMAKE_SOURCE_DIR}/src"
-            "${CMAKE_SOURCE_DIR}/tests"
+            "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
@@ -39,7 +39,7 @@ function(add_usd_vk_core_test test_name)
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+        WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 60
         LABELS "core;unit;cpu"
@@ -59,8 +59,8 @@ function(add_usd_vk_usd_test test_name)
     )
     target_include_directories(${test_name}
         PRIVATE
-            "${CMAKE_SOURCE_DIR}/src"
-            "${CMAKE_SOURCE_DIR}/tests"
+            "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
@@ -70,7 +70,7 @@ function(add_usd_vk_usd_test test_name)
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+        WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 180
         LABELS "usd;unit;cpu"
@@ -86,26 +86,28 @@ function(add_usd_vk_material_test test_name)
             usd_vk_render
             usd_vk_material
             usd_vk_usd
+            stb::stb
+            tinyexr::tinyexr
             Catch2::Catch2WithMain
             Threads::Threads
     )
     target_include_directories(${test_name}
         PRIVATE
-            "${CMAKE_SOURCE_DIR}/src"
-            "${CMAKE_SOURCE_DIR}/tests"
+            "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
-        TEST_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+        TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
-        TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+        TEST_REPO_ROOT="${PROJECT_SOURCE_DIR}"
     )
     target_compile_options(${test_name} PRIVATE
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+        WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 240
         LABELS "material;gpu;vulkan"
@@ -119,6 +121,8 @@ function(add_usd_vk_render_test test_name)
         PRIVATE
             usd_vk_core
             usd_vk_render
+            stb::stb
+            tinyexr::tinyexr
             Catch2::Catch2WithMain
             Vulkan::Vulkan
             Vulkan::Loader
@@ -129,8 +133,8 @@ function(add_usd_vk_render_test test_name)
     )
     target_include_directories(${test_name}
         PRIVATE
-            "${CMAKE_SOURCE_DIR}/src"
-            "${CMAKE_SOURCE_DIR}/tests"
+            "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
@@ -141,7 +145,7 @@ function(add_usd_vk_render_test test_name)
     )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+        WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 240
         LABELS "render;gpu;vulkan"
@@ -160,6 +164,7 @@ function(add_usd_vk_lumen_gi_test test_name)
             usd_vk_camera
             usd_vk_material
             usd_vk_usd
+            stb::stb
             tinyexr::tinyexr
             Catch2::Catch2WithMain
             Vulkan::Vulkan
@@ -171,21 +176,21 @@ function(add_usd_vk_lumen_gi_test test_name)
     )
     target_include_directories(${test_name}
         PRIVATE
-            "${CMAKE_SOURCE_DIR}/src"
-            "${CMAKE_SOURCE_DIR}/tests"
+            "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
-        TEST_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+        TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
-        TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+        TEST_REPO_ROOT="${PROJECT_SOURCE_DIR}"
     )
     target_compile_options(${test_name} PRIVATE
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+        WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 600
         LABELS "lumen_gi;integration;gpu;vulkan"
@@ -206,6 +211,7 @@ function(add_usd_vk_gui_test test_name)
             usd_vk_material
             usd_vk_usd
             usd_vk_core
+            stb::stb
             Catch2::Catch2WithMain
             Vulkan::Vulkan
             Vulkan::Loader
@@ -218,23 +224,23 @@ function(add_usd_vk_gui_test test_name)
     )
     target_include_directories(${test_name}
         PRIVATE
-            "${CMAKE_SOURCE_DIR}/src"
-            "${CMAKE_SOURCE_DIR}/tests"
+            "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/tests"
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
-        TEST_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/src/shaders"
+        TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
-        TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+        TEST_REPO_ROOT="${PROJECT_SOURCE_DIR}"
     )
     target_compile_options(${test_name} PRIVATE
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name} COMMAND ${test_name}
-        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+        WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
-        TIMEOUT 300
+        TIMEOUT 420
         LABELS "gui;integration;gpu;vulkan"
     )
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")

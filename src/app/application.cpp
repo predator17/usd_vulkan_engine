@@ -13,8 +13,10 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #if defined(__linux__) || defined(__APPLE__)
@@ -67,7 +69,9 @@ bool imguiBlocksViewportHotkeys() {
     if (ImGui::GetCurrentContext() == nullptr) {
         return false;
     }
-    return ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive();
+    return ImGui::GetIO().WantTextInput ||
+           ImGui::IsAnyItemActive() ||
+           ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 }
 
 bool imguiWantsTextInput() {
@@ -101,6 +105,42 @@ ImGuiKey glfwKeyToImGuiKey(int key) {
         case GLFW_KEY_SPACE: return ImGuiKey_Space;
         case GLFW_KEY_ENTER: return ImGuiKey_Enter;
         case GLFW_KEY_ESCAPE: return ImGuiKey_Escape;
+        case GLFW_KEY_APOSTROPHE: return ImGuiKey_Apostrophe;
+        case GLFW_KEY_COMMA: return ImGuiKey_Comma;
+        case GLFW_KEY_MINUS: return ImGuiKey_Minus;
+        case GLFW_KEY_PERIOD: return ImGuiKey_Period;
+        case GLFW_KEY_SLASH: return ImGuiKey_Slash;
+        case GLFW_KEY_SEMICOLON: return ImGuiKey_Semicolon;
+        case GLFW_KEY_EQUAL: return ImGuiKey_Equal;
+        case GLFW_KEY_LEFT_BRACKET: return ImGuiKey_LeftBracket;
+        case GLFW_KEY_BACKSLASH: return ImGuiKey_Backslash;
+        case GLFW_KEY_WORLD_1:
+        case GLFW_KEY_WORLD_2: return ImGuiKey_Oem102;
+        case GLFW_KEY_RIGHT_BRACKET: return ImGuiKey_RightBracket;
+        case GLFW_KEY_GRAVE_ACCENT: return ImGuiKey_GraveAccent;
+        case GLFW_KEY_CAPS_LOCK: return ImGuiKey_CapsLock;
+        case GLFW_KEY_SCROLL_LOCK: return ImGuiKey_ScrollLock;
+        case GLFW_KEY_NUM_LOCK: return ImGuiKey_NumLock;
+        case GLFW_KEY_PRINT_SCREEN: return ImGuiKey_PrintScreen;
+        case GLFW_KEY_PAUSE: return ImGuiKey_Pause;
+        case GLFW_KEY_MENU: return ImGuiKey_Menu;
+        case GLFW_KEY_KP_0: return ImGuiKey_Keypad0;
+        case GLFW_KEY_KP_1: return ImGuiKey_Keypad1;
+        case GLFW_KEY_KP_2: return ImGuiKey_Keypad2;
+        case GLFW_KEY_KP_3: return ImGuiKey_Keypad3;
+        case GLFW_KEY_KP_4: return ImGuiKey_Keypad4;
+        case GLFW_KEY_KP_5: return ImGuiKey_Keypad5;
+        case GLFW_KEY_KP_6: return ImGuiKey_Keypad6;
+        case GLFW_KEY_KP_7: return ImGuiKey_Keypad7;
+        case GLFW_KEY_KP_8: return ImGuiKey_Keypad8;
+        case GLFW_KEY_KP_9: return ImGuiKey_Keypad9;
+        case GLFW_KEY_KP_DECIMAL: return ImGuiKey_KeypadDecimal;
+        case GLFW_KEY_KP_DIVIDE: return ImGuiKey_KeypadDivide;
+        case GLFW_KEY_KP_MULTIPLY: return ImGuiKey_KeypadMultiply;
+        case GLFW_KEY_KP_SUBTRACT: return ImGuiKey_KeypadSubtract;
+        case GLFW_KEY_KP_ADD: return ImGuiKey_KeypadAdd;
+        case GLFW_KEY_KP_ENTER: return ImGuiKey_KeypadEnter;
+        case GLFW_KEY_KP_EQUAL: return ImGuiKey_KeypadEqual;
         case GLFW_KEY_LEFT_CONTROL: return ImGuiKey_LeftCtrl;
         case GLFW_KEY_RIGHT_CONTROL: return ImGuiKey_RightCtrl;
         case GLFW_KEY_LEFT_SHIFT: return ImGuiKey_LeftShift;
@@ -117,7 +157,7 @@ ImGuiKey glfwKeyToImGuiKey(int key) {
     if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
         return static_cast<ImGuiKey>(ImGuiKey_0 + (key - GLFW_KEY_0));
     }
-    if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F12) {
+    if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F24) {
         return static_cast<ImGuiKey>(ImGuiKey_F1 + (key - GLFW_KEY_F1));
     }
     return ImGuiKey_None;
@@ -147,13 +187,16 @@ void windowRefreshCallback(GLFWwindow* window) {
 
 void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
     if (auto* app = getAppFromWindow(window)) {
+        if (app->isInputLockedForTesting()) {
+            return;
+        }
         app->handleKey(key, scancode, action, mods);
     }
 }
 
 void cursorPosCallback(GLFWwindow* window, double xpos, double ypos) {
     auto* app = getAppFromWindow(window);
-    if (!app) {
+    if (!app || app->isInputLockedForTesting()) {
         return;
     }
 
@@ -165,13 +208,16 @@ void cursorPosCallback(GLFWwindow* window, double xpos, double ypos) {
 
 void cursorEnterCallback(GLFWwindow* window, int entered) {
     if (auto* app = getAppFromWindow(window)) {
+        if (app->isInputLockedForTesting()) {
+            return;
+        }
         app->handleCursorEnter(entered == GLFW_TRUE);
     }
 }
 
 void scrollCallback(GLFWwindow* window, double /*xoffset*/, double yoffset) {
     auto* app = getAppFromWindow(window);
-    if (!app || imguiWantsMouse()) {
+    if (!app || app->isInputLockedForTesting() || imguiWantsMouse()) {
         return;
     }
 
@@ -180,7 +226,7 @@ void scrollCallback(GLFWwindow* window, double /*xoffset*/, double yoffset) {
 
 void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
     auto* app = getAppFromWindow(window);
-    if (!app) {
+    if (!app || app->isInputLockedForTesting()) {
         return;
     }
 
@@ -197,6 +243,9 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
 void windowFocusCallback(GLFWwindow* window, int focused) {
     if (focused == GLFW_FALSE) {
         if (auto* app = getAppFromWindow(window)) {
+            if (app->isInputLockedForTesting()) {
+                return;
+            }
             app->clearMouseDragState();
         }
     }
@@ -227,7 +276,8 @@ void Application::shutdown() {
     m_imguiUI.reset();
 
     if (m_renderer) {
-        m_renderer->setImGuiRenderer(nullptr);
+        m_renderer->setOverlayRenderCallback({});
+        m_renderer->setSwapchainRecreatedCallback({});
     }
 
     if (m_imguiRenderer) {
@@ -339,6 +389,7 @@ bool Application::initialize(const std::string& windowTitle,
         shutdown();
         return false;
     }
+    m_imguiContext->setInputLockedForTesting(m_inputLockedForTesting);
 
     const uint32_t imageCount = swapchain.getImageCount();
     const uint32_t minImageCount = std::max(swapchain.getMinImageCount(), 2u);
@@ -354,7 +405,17 @@ bool Application::initialize(const std::string& windowTitle,
         return false;
     }
 
-    m_renderer->setImGuiRenderer(m_imguiRenderer.get());
+    m_renderer->setOverlayRenderCallback([this](vk::CommandBuffer cmd) {
+        if (m_imguiRenderer) {
+            m_imguiRenderer->renderDrawData(cmd);
+        }
+    });
+    m_renderer->setSwapchainRecreatedCallback(
+        [this](vk::RenderPass renderPass, uint32_t minImgCount, uint32_t imgCount) {
+            if (m_imguiRenderer) {
+                m_imguiRenderer->onSwapchainRecreated(renderPass, minImgCount, imgCount);
+            }
+        });
 
     m_imguiUI = std::make_unique<ImGuiUI>();
     m_imguiUI->setRayTracingSupported(m_context->supportsRayTracing());
@@ -367,16 +428,30 @@ bool Application::initialize(const std::string& windowTitle,
     m_imguiUI->setAsyncComputeEnabled(m_asyncComputeEnabled);
     m_imguiUI->setMultithreadedRecording(m_mtRecordingEnabled);
     m_imguiUI->setShaderHotReloadEnabled(m_shaderHotReloadEnabled);
+    if (m_uiPanelsCustomized) {
+        m_imguiUI->showStats(m_initialShowStats);
+        m_imguiUI->showGIControls(m_initialShowGI);
+        m_imguiUI->showSceneOutliner(m_initialShowOutliner);
+        m_imguiUI->showSkeletonInspector(m_initialShowSkeleton);
+        m_imguiUI->showGpuProfiler(m_initialShowProfiler);
+        if (m_initialShowOutliner) {
+            m_imguiUI->setOutlinerAutoExpandDepth(2);
+        }
+    }
+    if (!m_initialSelectedPrimPath.empty()) {
+        m_selectedPrimPath = m_initialSelectedPrimPath;
+        m_imguiUI->setSelectedPrimPath(m_selectedPrimPath);
+    }
     setupUICallbacks();
 
-    m_lastFrameTime = static_cast<float>(glfwGetTime());
+    m_lastFrameTime = glfwGetTime();
     g_application = this;
     m_initialized = true;
     m_running.store(true, std::memory_order_relaxed);
 
     SPDLOG_INFO("Application initialized: {}x{} (validation={}, headless={}, RT={}, Upscaler={})",
                 width, height,
-                enableValidationLayers ? "on" : "off",
+                m_context->isValidationEnabled() ? "on" : "off",
                 headless ? "on" : "off",
                 m_renderer->isRayTracingActive() ? "active" : "fallback",
                 TemporalUpscaler::getBackendName(m_renderer->getActiveUpscalerBackend()));
@@ -401,7 +476,7 @@ bool Application::loadScene(const std::string& filePath, const SceneLoadOptions&
     }
 
     m_scene->setGpuSkinningEnabled(m_gpuSkinningEnabled);
-    m_selectedPrimPath.clear();
+    m_selectedPrimPath = m_initialSelectedPrimPath;
 
     // Synchronize AnimationPlayer range & FPS with loaded USD stage
     const double fps     = (m_scene->getFps() > 0.0) ? m_scene->getFps() : 24.0;
@@ -419,11 +494,11 @@ bool Application::loadScene(const std::string& filePath, const SceneLoadOptions&
     m_hasAppliedTimeCode  = true;
 
     if (m_imguiUI) {
-        const float uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
-        const float uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
+        const auto uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
+        const auto uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
         m_imguiUI->setFrameRange(uiStart, std::max(uiEnd, uiStart + 1.0f));
         m_imguiUI->setCurrentFile(filePath);
-        m_imguiUI->setSelectedPrimPath({});
+        m_imguiUI->setSelectedPrimPath(m_selectedPrimPath);
     }
 
     if (m_renderer) {
@@ -441,7 +516,7 @@ bool Application::loadScene(const std::string& filePath, const SceneLoadOptions&
         }
         if (!selected) {
             const int camIdx = (m_requestedCameraIndex >= 0 &&
-                                m_requestedCameraIndex < static_cast<int>(m_scene->getCameras().size()))
+                                std::cmp_less(m_requestedCameraIndex, m_scene->getCameras().size()))
                                    ? m_requestedCameraIndex
                                    : 0;
             selectSceneCamera(camIdx);
@@ -601,7 +676,10 @@ void Application::refreshSceneUIState() {
     for (const auto& vs : sceneVariantSets) {
         if (!vs.variants.empty()) {
             uiVariants.push_back(VariantSetUIInfo{
-                vs.primPath, vs.variantSetName, vs.variants, vs.currentSelection
+                .primPath = vs.primPath,
+                .variantSetName = vs.variantSetName,
+                .variants = vs.variants,
+                .currentSelection = vs.currentSelection
             });
         }
     }
@@ -617,8 +695,9 @@ void Application::pushTelemetryToUI() {
         return;
     }
 
-    GpuTelemetryUIInfo info{};
-    info.passTimings           = m_renderer->getGpuPassTimings();
+    auto& info = m_imguiUI->mutableGpuTelemetry();
+    const auto& srcTimings = m_renderer->getGpuPassTimings();
+    info.passTimings.assign(srcTimings.begin(), srcTimings.end());
     info.totalGpuMs            = m_renderer->getTotalGpuMs();
     info.profilerSupported     = m_renderer->isGpuProfilerSupported();
     info.cullStats             = m_renderer->getGpuCullStats();
@@ -632,12 +711,48 @@ void Application::pushTelemetryToUI() {
         const vk::Extent2D dispExt = m_context->getSwapchain().getExtent();
         info.displayWidth  = dispExt.width;
         info.displayHeight = dispExt.height;
+    } else {
+        info.displayWidth  = 0u;
+        info.displayHeight = 0u;
     }
     info.volumeCount        = m_renderer->getVolumeCount();
     info.shaderReloadCount  = m_renderer->getShaderReloadCount();
-    info.shaderReloadStatus = m_renderer->getLastShaderReloadStatus();
+    info.shaderReloadStatus.assign(m_renderer->getLastShaderReloadStatus());
+}
 
-    m_imguiUI->setGpuTelemetry(info);
+void Application::setInitialUiPanels(bool stats, bool gi, bool outliner, bool skeleton, bool profiler) {
+    m_uiPanelsCustomized  = true;
+    m_initialShowStats    = stats;
+    m_initialShowGI       = gi;
+    m_initialShowOutliner = outliner;
+    m_initialShowSkeleton = skeleton;
+    m_initialShowProfiler = profiler;
+
+    if (m_imguiUI) {
+        m_imguiUI->showStats(stats);
+        m_imguiUI->showGIControls(gi);
+        m_imguiUI->showSceneOutliner(outliner);
+        m_imguiUI->showSkeletonInspector(skeleton);
+        m_imguiUI->showGpuProfiler(profiler);
+        if (outliner) {
+            m_imguiUI->setOutlinerAutoExpandDepth(2);
+        }
+    }
+}
+
+void Application::setSelectedPrimPath(const std::string& primPath) {
+    m_initialSelectedPrimPath = primPath;
+    m_selectedPrimPath = primPath;
+    if (m_imguiUI) {
+        m_imguiUI->setSelectedPrimPath(primPath);
+    }
+}
+
+void Application::setInputLockedForTesting(bool locked) {
+    m_inputLockedForTesting = locked;
+    if (m_imguiContext) {
+        m_imguiContext->setInputLockedForTesting(locked);
+    }
 }
 
 void Application::setRenderMode(RenderMode mode) {
@@ -976,6 +1091,14 @@ void Application::handleWindowRefresh() {
 }
 
 void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
+    if (action == GLFW_PRESS && key == GLFW_KEY_F4 && (mods & GLFW_MOD_ALT) != 0) {
+        requestShutdown();
+        if (m_window) {
+            glfwSetWindowShouldClose(m_window, GLFW_TRUE);
+        }
+        return;
+    }
+
     if (action == GLFW_PRESS && key == GLFW_KEY_O && (mods & GLFW_MOD_CONTROL) != 0) {
         if (!imguiWantsTextInput()) {
             openFileDialog();
@@ -991,6 +1114,9 @@ void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
         switch (key) {
             case GLFW_KEY_ESCAPE:
                 if (action == GLFW_PRESS) {
+                    if (m_imguiUI && m_imguiUI->dismissActiveDialog()) {
+                        break;
+                    }
                     requestShutdown();
                     if (m_window) {
                         glfwSetWindowShouldClose(m_window, GLFW_TRUE);
@@ -1109,7 +1235,6 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
 
     if (pollEvents) {
         glfwPollEvents();
-        handleInput();
 
         if (!m_running.load(std::memory_order_relaxed) ||
             s_globalShutdownRequested.load(std::memory_order_relaxed) ||
@@ -1122,7 +1247,7 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
     int fbHeight = 0;
     glfwGetFramebufferSize(m_window, &fbWidth, &fbHeight);
     if (m_simulatedMinimized || fbWidth <= 0 || fbHeight <= 0) {
-        m_lastFrameTime = static_cast<float>(glfwGetTime());
+        m_lastFrameTime = glfwGetTime();
         if (outSkippedMinimized) {
             *outSkippedMinimized = true;
         }
@@ -1133,11 +1258,11 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
         handleFramebufferResize(static_cast<uint32_t>(fbWidth), static_cast<uint32_t>(fbHeight));
     }
 
-    const float now = static_cast<float>(glfwGetTime());
+    const double now = glfwGetTime();
     if (fixedDeltaTime > 0.0f) {
         m_deltaTime = std::clamp(fixedDeltaTime, 0.0f, 0.25f);
     } else {
-        m_deltaTime = std::clamp(now - m_lastFrameTime, 0.0f, 0.25f);
+        m_deltaTime = std::clamp(static_cast<float>(now - m_lastFrameTime), 0.0f, 0.25f);
     }
     m_lastFrameTime = now;
     m_elapsedTime += m_deltaTime;
@@ -1186,7 +1311,7 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
         m_imguiRenderer->newFrame();
     }
     if (m_imguiContext) {
-        m_imguiContext->newFrame();
+        m_imguiContext->newFrame(fixedDeltaTime);
     }
     if (m_imguiUI) {
         m_imguiUI->render();
@@ -1204,7 +1329,7 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
 }
 
 void Application::mainLoop() {
-    m_lastFrameTime = static_cast<float>(glfwGetTime());
+    m_lastFrameTime = glfwGetTime();
     m_renderedFrames = 0;
     m_firstFrameTimeMs = 0.0;
     m_avgFrameTimeMs = 0.0;
@@ -1250,6 +1375,12 @@ void Application::mainLoop() {
                 SPDLOG_ERROR("Failed to save PNG screenshot to '{}'", m_screenshotPath.string());
             }
         }
+        if (!m_screenshotUiPath.empty()) {
+            if (!m_renderer->saveCompositeScreenshotPNG(*m_context, m_screenshotUiPath)) {
+                SPDLOG_ERROR("Failed to save composite UI PNG screenshot to '{}'",
+                             m_screenshotUiPath.string());
+            }
+        }
         if (!m_exrOutputPath.empty()) {
             if (!m_renderer->saveScreenshotEXR(*m_context, m_exrOutputPath)) {
                 SPDLOG_ERROR("Failed to save EXR capture to '{}'", m_exrOutputPath.string());
@@ -1260,8 +1391,13 @@ void Application::mainLoop() {
     logDiagnosticsSummary();
 }
 
-void Application::handleInput() {
-    // Reserved for continuous per-frame input polling
+void Application::onVariantSelected(const std::string& primPath,
+                                    const std::string& variantSet,
+                                    const std::string& variantName) {
+    if (m_scene && m_scene->setVariantSelection(primPath, variantSet, variantName)) {
+        SPDLOG_INFO("Switched USD variant {}[{}] -> {}", primPath, variantSet, variantName);
+        refreshSceneUIState();
+    }
 }
 
 void Application::setupUICallbacks() {
@@ -1336,10 +1472,7 @@ void Application::setupUICallbacks() {
 
     m_imguiUI->setVariantSelectCallback(
         [this](const std::string& primPath, const std::string& variantSet, const std::string& variantName) {
-            if (m_scene && m_scene->setVariantSelection(primPath, variantSet, variantName)) {
-                SPDLOG_INFO("Switched USD variant {}[{}] -> {}", primPath, variantSet, variantName);
-                refreshSceneUIState();
-            }
+            onVariantSelected(primPath, variantSet, variantName);
         }
     );
 
@@ -1399,8 +1532,8 @@ void Application::setupUICallbacks() {
         }
     });
 
-    const float uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
-    const float uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
+    const auto uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
+    const auto uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
     m_imguiUI->setFrameRange(uiStart, std::max(uiEnd, uiStart + 1.0f));
 }
 
@@ -1477,8 +1610,8 @@ void Application::handleMouseMotion(double xpos, double ypos) {
         return;
     }
 
-    const float dx = static_cast<float>(deltaX);
-    const float dy = static_cast<float>(deltaY);
+    const auto dx = static_cast<float>(deltaX);
+    const auto dy = static_cast<float>(deltaY);
 
     switch (m_activeDragMode) {
         case ViewportDragMode::Tumble:
@@ -1524,6 +1657,13 @@ void Application::clearMouseDragState() {
 }
 
 void Application::simulateMouseButton(int button, int action, int mods) {
+    // Match real GLFW callback chaining order (ImGui_ImplGlfw_MouseButtonCallback invokes
+    // PrevUserCallbackMousebutton before io.AddMouseButtonEvent).
+    const bool blockedByImGui = (action == GLFW_PRESS && imguiWantsMouse());
+    if (!blockedByImGui) {
+        handleMouseButton(button, action, mods);
+    }
+
     if (ImGui::GetCurrentContext() != nullptr) {
         ImGuiIO& io = ImGui::GetIO();
         injectImGuiModifiers(io, mods);
@@ -1531,12 +1671,6 @@ void Application::simulateMouseButton(int button, int action, int mods) {
             io.AddMouseButtonEvent(button, action == GLFW_PRESS);
         }
     }
-
-    if (action == GLFW_PRESS && imguiWantsMouse()) {
-        return;
-    }
-
-    handleMouseButton(button, action, mods);
 }
 
 void Application::simulateCursorPos(double xpos, double ypos) {
@@ -1550,15 +1684,13 @@ void Application::simulateCursorPos(double xpos, double ypos) {
 }
 
 void Application::simulateScroll(double xoffset, double yoffset) {
+    if (!imguiWantsMouse()) {
+        handleMouseScroll(yoffset);
+    }
+
     if (ImGui::GetCurrentContext() != nullptr) {
         ImGui::GetIO().AddMouseWheelEvent(static_cast<float>(xoffset), static_cast<float>(yoffset));
     }
-
-    if (imguiWantsMouse()) {
-        return;
-    }
-
-    handleMouseScroll(yoffset);
 }
 
 void Application::simulateScroll(double yoffset) {
@@ -1566,16 +1698,56 @@ void Application::simulateScroll(double yoffset) {
 }
 
 void Application::simulateKey(int key, int action, int mods, int scancode) {
+    // Match real GLFW callback chaining order: Application::handleKey runs before ImGui IO enqueue.
+    handleKey(key, scancode, action, mods);
+
     if (ImGui::GetCurrentContext() != nullptr) {
         ImGuiIO& io = ImGui::GetIO();
         injectImGuiModifiers(io, mods);
         const ImGuiKey igKey = glfwKeyToImGuiKey(key);
-        if (igKey != ImGuiKey_None && (action == GLFW_PRESS || action == GLFW_RELEASE)) {
-            io.AddKeyEvent(igKey, action == GLFW_PRESS);
+        if (igKey != ImGuiKey_None &&
+            (action == GLFW_PRESS || action == GLFW_RELEASE || action == GLFW_REPEAT)) {
+            io.AddKeyEvent(igKey, action != GLFW_RELEASE);
         }
     }
+}
 
-    handleKey(key, scancode, action, mods);
+void Application::simulateChar(uint32_t codepoint) {
+    if (m_imguiContext && m_imguiContext->isInitialized()) {
+        m_imguiContext->simulateChar(codepoint);
+    } else if (ImGui::GetCurrentContext() != nullptr && codepoint != 0u) {
+        ImGui::GetIO().AddInputCharacter(codepoint);
+    }
+}
+
+void Application::simulateTextInput(std::string_view utf8) {
+    if (m_imguiContext && m_imguiContext->isInitialized()) {
+        m_imguiContext->simulateTextInput(utf8);
+    } else if (ImGui::GetCurrentContext() != nullptr && !utf8.empty()) {
+        const std::string nullTerminated(utf8);
+        ImGui::GetIO().AddInputCharactersUTF8(nullTerminated.c_str());
+    }
+}
+
+void Application::simulateWindowFocus(bool focused) {
+    if (!focused) {
+        clearMouseDragState();
+    }
+    if (ImGui::GetCurrentContext() != nullptr) {
+        ImGui::GetIO().AddFocusEvent(focused);
+    }
+}
+
+void Application::simulateCursorEnter(bool entered) {
+    handleCursorEnter(entered);
+    if (!entered) {
+        if (m_imguiContext && m_imguiContext->isInitialized()) {
+            m_imguiContext->clearSimulatedMousePos();
+        }
+        if (ImGui::GetCurrentContext() != nullptr) {
+            ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        }
+    }
 }
 
 void Application::simulateFramebufferResize(uint32_t width, uint32_t height) {
@@ -1592,7 +1764,7 @@ void Application::simulateFramebufferResize(uint32_t width, uint32_t height) {
             int fbW = 0;
             int fbH = 0;
             glfwGetFramebufferSize(m_window, &fbW, &fbH);
-            if (fbW == static_cast<int>(width) && fbH == static_cast<int>(height)) {
+            if (std::cmp_equal(fbW, width) && std::cmp_equal(fbH, height)) {
                 break;
             }
             glfwWaitEventsTimeout(0.01);

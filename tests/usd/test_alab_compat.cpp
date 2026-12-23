@@ -4,6 +4,7 @@
 #include "usd/material_extractor.hpp"
 #include "usd/mesh_extractor.hpp"
 #include "usd/stage.hpp"
+#include "usd/stage_internal.hpp"
 
 #include <glm/glm.hpp>
 
@@ -638,7 +639,7 @@ TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) comp
 
         USDStage stage;
         REQUIRE(stage.load(path));
-        const pxr::UsdGeomBasisCurves curves(stage.getRawStage()->GetPrimAtPath(pxr::SdfPath("/World/Strands")));
+        const pxr::UsdGeomBasisCurves curves(usd_vk::USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/Strands")));
 
         Mesh flatMesh;
         REQUIRE(MeshExtractor::extractBasisCurvesRibbon(curves, flatMesh, pxr::UsdTimeCode::Default(), nullptr, pxr::UsdPrim(), 1, 1, false));

@@ -1,10 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
-#include <glm/gtc/color_space.hpp>
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -20,31 +17,31 @@ public:
     explicit Color(const glm::vec3& rgb);
     explicit Color(const glm::vec4& rgba);
 
-    static Color fromHex(uint32_t hex);
-    static Color fromHex(const std::string& hex);
-    static Color gray(float value);
-    static Color red();
-    static Color green();
-    static Color blue();
-    static Color white();
-    static Color black();
+    [[nodiscard]] static Color fromHex(uint32_t hex);
+    [[nodiscard]] static Color fromHex(const std::string& hex);
+    [[nodiscard]] static Color gray(float value);
+    [[nodiscard]] static Color red();
+    [[nodiscard]] static Color green();
+    [[nodiscard]] static Color blue();
+    [[nodiscard]] static Color white();
+    [[nodiscard]] static Color black();
 
-    glm::vec3 toRGB() const { return glm::vec3(m_r, m_g, m_b); }
-    glm::vec4 toRGBA() const { return glm::vec4(m_r, m_g, m_b, m_a); }
-    uint32_t toHex() const;
+    [[nodiscard]] glm::vec3 toRGB() const noexcept { return glm::vec3(m_r, m_g, m_b); }
+    [[nodiscard]] glm::vec4 toRGBA() const noexcept { return glm::vec4(m_r, m_g, m_b, m_a); }
+    [[nodiscard]] uint32_t toHex() const;
 
-    float getR() const { return m_r; }
-    float getG() const { return m_g; }
-    float getB() const { return m_b; }
-    float getA() const { return m_a; }
+    [[nodiscard]] float getR() const noexcept { return m_r; }
+    [[nodiscard]] float getG() const noexcept { return m_g; }
+    [[nodiscard]] float getB() const noexcept { return m_b; }
+    [[nodiscard]] float getA() const noexcept { return m_a; }
 
-    float luminance() const;
-    Color toLinear() const;
-    Color toSRGB() const;
-    Color clamped() const;
+    [[nodiscard]] float luminance() const;
+    [[nodiscard]] Color toLinear() const;
+    [[nodiscard]] Color toSRGB() const;
+    [[nodiscard]] Color clamped() const;
 
-    static Color lerp(const Color& a, const Color& b, float t);
-    static Color clamp(const Color& c);
+    [[nodiscard]] static Color lerp(const Color& a, const Color& b, float t);
+    [[nodiscard]] static Color clamp(const Color& c);
 
     friend Color operator+(const Color& a, const Color& b);
     friend Color operator*(const Color& c, float s);

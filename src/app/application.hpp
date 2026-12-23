@@ -1,7 +1,6 @@
 #pragma once
 
 #include <GLFW/glfw3.h>
-#include <spdlog/spdlog.h>
 
 #include "animation/player.hpp"
 #include "core/bounds.hpp"
@@ -14,6 +13,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace usd_vk {
 
@@ -48,9 +48,11 @@ public:
     Application();
     ~Application();
 
-    // Non-copyable
+    // Non-copyable, non-movable
     Application(const Application&) = delete;
     Application& operator=(const Application&) = delete;
+    Application(Application&&) = delete;
+    Application& operator=(Application&&) = delete;
 
     /**
      * @brief Initialize window, Vulkan context, renderer, scene, camera, and UI.
@@ -132,10 +134,14 @@ public:
     void setMaxFrames(uint64_t maxFrames) { m_maxFrames = maxFrames; }
     uint64_t getMaxFrames() const { return m_maxFrames; }
 
-    // Headless / CLI Capture Outputs
+    // Headless / CLI Capture Outputs & Initial UI Layout
     void setScreenshotPath(const std::filesystem::path& path) { m_screenshotPath = path; }
+    void setScreenshotUiPath(const std::filesystem::path& path) { m_screenshotUiPath = path; }
     void setExrOutputPath(const std::filesystem::path& path) { m_exrOutputPath = path; }
     void setIniPersistenceEnabled(bool enabled) { m_iniPersistenceEnabled = enabled; }
+    void setInitialUiPanels(bool stats, bool gi, bool outliner, bool skeleton, bool profiler);
+    void setSelectedPrimPath(const std::string& primPath);
+    [[nodiscard]] const std::string& getSelectedPrimPath() const noexcept { return m_selectedPrimPath; }
 
     // Render / GI / Wave 2 GPU / Camera Configuration (callable before or after initialize/loadScene)
     void setRenderMode(RenderMode mode);
@@ -228,11 +234,17 @@ public:
     ViewportDragMode getActiveDragMode() const { return m_activeDragMode; }
 
     // Deterministic input-injection helpers for automated GUI & viewport testing
+    void setInputLockedForTesting(bool locked);
+    [[nodiscard]] bool isInputLockedForTesting() const noexcept { return m_inputLockedForTesting; }
     void simulateMouseButton(int button, int action, int mods = 0);
     void simulateCursorPos(double xpos, double ypos);
     void simulateScroll(double xoffset, double yoffset);
     void simulateScroll(double yoffset);
     void simulateKey(int key, int action, int mods = 0, int scancode = 0);
+    void simulateChar(uint32_t codepoint);
+    void simulateTextInput(std::string_view utf8);
+    void simulateWindowFocus(bool focused);
+    void simulateCursorEnter(bool entered);
     void simulateFramebufferResize(uint32_t width, uint32_t height);
 
 private:
@@ -240,8 +252,10 @@ private:
     void destroyWindow();
     void mainLoop();
     bool renderFrameInternal(float fixedDeltaTime, bool pollEvents, bool* outSkippedMinimized = nullptr);
-    void handleInput();
     void setupUICallbacks();
+    void onVariantSelected(const std::string& primPath,
+                           const std::string& variantSet,
+                           const std::string& variantName);
     void refreshSceneUIState();
     void pushTelemetryToUI();
     void updateActiveDragMode();
@@ -272,6 +286,16 @@ private:
     bool m_initialized = false;
     bool m_inFrameRender = false;
     bool m_simulatedMinimized = false;
+    bool m_inputLockedForTesting = false;
+
+    // Initial floating panel overrides (--ui-panels)
+    bool m_uiPanelsCustomized = false;
+    bool m_initialShowStats = true;
+    bool m_initialShowGI = false;
+    bool m_initialShowOutliner = false;
+    bool m_initialShowSkeleton = false;
+    bool m_initialShowProfiler = false;
+    std::string m_initialSelectedPrimPath;
 
     // Pending / active GI, Wave 2 GPU settings & camera selection
     LumenGISettings m_initialGISettings{};
@@ -296,12 +320,13 @@ private:
 
     // Output capture paths
     std::filesystem::path m_screenshotPath;
+    std::filesystem::path m_screenshotUiPath;
     std::filesystem::path m_exrOutputPath;
 
     // Timing & unified AnimationPlayer playback clock
     float m_deltaTime = 0.0f;
     float m_elapsedTime = 0.0f;
-    float m_lastFrameTime = 0.0f;
+    double m_lastFrameTime = 0.0;
     double m_firstFrameTimeMs = 0.0;
     double m_avgFrameTimeMs = 0.0;
     double m_lastAppliedTimeCode = 0.0;

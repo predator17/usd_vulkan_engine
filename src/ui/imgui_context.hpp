@@ -2,6 +2,10 @@
 
 #include <GLFW/glfw3.h>
 
+#include <cstdint>
+#include <string>
+#include <string_view>
+
 // Forward declarations for Dear ImGui (avoid forward-declaring global `struct ImGuiContext`
 // here so callers doing `using usd_vk::ImGuiContext;` never hit a namespace collision)
 struct ImGuiIO;
@@ -17,23 +21,26 @@ public:
     ImGuiContext();
     ~ImGuiContext();
 
-    // Non-copyable
+    // Non-copyable, non-movable
     ImGuiContext(const ImGuiContext&) = delete;
     ImGuiContext& operator=(const ImGuiContext&) = delete;
+    ImGuiContext(ImGuiContext&&) = delete;
+    ImGuiContext& operator=(ImGuiContext&&) = delete;
 
-    bool initialize(GLFWwindow* window,
-                    bool enableIniPersistence = true,
-                    bool srgbSwapchain = false);
+    [[nodiscard]] bool initialize(GLFWwindow* window,
+                                  bool enableIniPersistence = true,
+                                  bool srgbSwapchain = false);
     void shutdown();
 
-    bool isInitialized() const { return m_initialized; }
-    void* getRawContext() const { return m_context; }
-    ImGuiIO* getIO() const { return m_io; }
-    ImGuiStyle* getStyle() const { return m_style; }
-    float getContentScale() const { return m_contentScale; }
+    [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
+    [[nodiscard]] void* getRawContext() const noexcept { return m_context; }
+    [[nodiscard]] ImGuiIO* getIO() const noexcept { return m_io; }
+    [[nodiscard]] ImGuiStyle* getStyle() const noexcept { return m_style; }
+    [[nodiscard]] float getContentScale() const noexcept { return m_contentScale; }
+    [[nodiscard]] const std::string& getIniFilename() const noexcept { return m_iniFilename; }
 
     void setLinearizeStyleForSrgb(bool enabled);
-    bool isLinearizeStyleForSrgb() const { return m_linearizeForSrgb; }
+    [[nodiscard]] bool isLinearizeStyleForSrgb() const noexcept { return m_linearizeForSrgb; }
 
     void setDarkTheme();
     void setLightTheme();
@@ -45,10 +52,24 @@ public:
     void clearSimulatedMousePos();
 
     /**
+     * @brief Lock out stray OS cursor events while running automated GUI tests.
+     */
+    void setInputLockedForTesting(bool locked) noexcept { m_inputLockedForTesting = locked; }
+    [[nodiscard]] bool isInputLockedForTesting() const noexcept { return m_inputLockedForTesting; }
+
+    /**
+     * @brief Inject text/character input directly into Dear ImGui IO.
+     */
+    void simulateChar(uint32_t codepoint);
+    void simulateTextInput(std::string_view utf8);
+
+    /**
      * @brief Start a new GLFW + ImGui frame.
      * Call after ImGuiRenderer::newFrame() and before building UI widgets.
+     * @param fixedDeltaTime Optional fixed timestep in seconds (>0 overrides wall-clock io.DeltaTime
+     *                       for deterministic double-click/hover/repeat timing in automated tests).
      */
-    void newFrame();
+    void newFrame(float fixedDeltaTime = 0.0f);
 
     /**
      * @brief Finalize ImGui draw data for the current frame (calls ImGui::Render()).
@@ -64,8 +85,10 @@ private:
     bool m_isDarkTheme = true;
     bool m_linearizeForSrgb = false;
     bool m_hasSimulatedMousePos = false;
+    bool m_inputLockedForTesting = false;
     float m_simulatedMouseX = 0.0f;
     float m_simulatedMouseY = 0.0f;
+    std::string m_iniFilename;
 };
 
 } // namespace usd_vk

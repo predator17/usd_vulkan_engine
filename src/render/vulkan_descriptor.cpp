@@ -146,13 +146,10 @@ bool VulkanDescriptor::updateUniformBuffer(VulkanContext& context, uint32_t bind
     return true;
 }
 
-void VulkanDescriptor::destroyResources(vk::Device device) {
+void VulkanDescriptor::destroyResources(vk::Device device) noexcept {
     if (device) {
         if (m_hasDescriptorSet && m_hasPool && m_descriptorSet && m_descriptorPool) {
-            vk::Result res = device.freeDescriptorSets(m_descriptorPool, 1, &m_descriptorSet);
-            if (res != vk::Result::eSuccess) {
-                SPDLOG_WARN("VulkanDescriptor: freeDescriptorSets returned {}", vk::to_string(res));
-            }
+            static_cast<void>(device.freeDescriptorSets(m_descriptorPool, 1, &m_descriptorSet));
         }
         if (m_descriptorSetLayout) {
             device.destroyDescriptorSetLayout(m_descriptorSetLayout);

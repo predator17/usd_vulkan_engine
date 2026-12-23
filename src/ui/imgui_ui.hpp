@@ -80,6 +80,12 @@ public:
     ImGuiUI();
     ~ImGuiUI();
 
+    // Non-copyable, non-movable (manages global ImGuiFileDialog singleton lifetime)
+    ImGuiUI(const ImGuiUI&) = delete;
+    ImGuiUI& operator=(const ImGuiUI&) = delete;
+    ImGuiUI(ImGuiUI&&) = delete;
+    ImGuiUI& operator=(ImGuiUI&&) = delete;
+
     // Callbacks
     void setLoadFileCallback(LoadFileCallback cb) { m_loadFileCallback = std::move(cb); }
     void setExitCallback(ExitCallback cb) { m_exitCallback = std::move(cb); }
@@ -126,7 +132,8 @@ public:
     const LumenGISettings& getGISettings() const { return m_giSettings; }
 
     void setGIStats(const LumenGIStats& stats) { m_giStats = stats; }
-    void setGpuTelemetry(const GpuTelemetryUIInfo& telemetry) { m_telemetry = telemetry; }
+    void setGpuTelemetry(const GpuTelemetryUIInfo& telemetry);
+    [[nodiscard]] GpuTelemetryUIInfo& mutableGpuTelemetry() noexcept { return m_telemetry; }
 
     void setRayTracingSupported(bool supported) { m_rayTracingSupported = supported; }
     bool isRayTracingSupported() const { return m_rayTracingSupported; }
@@ -162,7 +169,9 @@ public:
     void setHierarchy(const std::vector<SceneHierarchyNode>& hierarchy);
     void setSkeletonInspectors(const std::vector<SkeletonInspectorData>& skeletons);
     void setSelectedPrimPath(const std::string& primPath) { m_selectedPrimPath = primPath; }
-    const std::string& getSelectedPrimPath() const { return m_selectedPrimPath; }
+    [[nodiscard]] const std::string& getSelectedPrimPath() const noexcept { return m_selectedPrimPath; }
+    void setOutlinerAutoExpandDepth(int depth) noexcept { m_outlinerDefaultExpandDepth = depth > 1 ? depth : 1; }
+    [[nodiscard]] int getOutlinerAutoExpandDepth() const noexcept { return m_outlinerDefaultExpandDepth; }
 
     // Playback state
     void setPlaying(bool playing) { m_playing = playing; }
@@ -205,13 +214,29 @@ public:
     void showSkeletonInspector(bool show) { m_showSkeletonInspector = show; }
     void showGpuProfiler(bool show) { m_showGpuProfiler = show; }
 
-    bool isFileLoaderVisible() const { return m_showFileLoader; }
-    bool isSceneOutlinerVisible() const { return m_showOutliner; }
-    bool isSkeletonInspectorVisible() const { return m_showSkeletonInspector; }
-    bool isGpuProfilerVisible() const { return m_showGpuProfiler; }
-    bool isGIControlsVisible() const { return m_showGIControls; }
+    /**
+     * @brief Dismiss the topmost open file dialog (ImGuiFileDialog or Open File window).
+     * @return true if a dialog was open and dismissed; false otherwise.
+     */
+    bool dismissActiveDialog();
+
+    [[nodiscard]] bool isStatsVisible() const noexcept { return m_showStats; }
+    [[nodiscard]] bool isFileLoaderVisible() const noexcept { return m_showFileLoader; }
+    [[nodiscard]] bool isSceneOutlinerVisible() const noexcept { return m_showOutliner; }
+    [[nodiscard]] bool isSkeletonInspectorVisible() const noexcept { return m_showSkeletonInspector; }
+    [[nodiscard]] bool isGpuProfilerVisible() const noexcept { return m_showGpuProfiler; }
+    [[nodiscard]] bool isGIControlsVisible() const noexcept { return m_showGIControls; }
 
 private:
+    struct CachedSkeletonTree {
+        std::string skeletonPath;
+        std::string headerLabel;
+        uint32_t jointCount = 0u;
+        std::vector<int32_t> jointParents;
+        std::vector<std::vector<uint32_t>> children;
+        std::vector<uint32_t> roots;
+    };
+
     struct PendingOutlinerActions {
         bool hasVisibilityToggle = false;
         std::string visibilityPrimPath;
@@ -228,7 +253,7 @@ private:
 
     void copyPathToBuffer(const std::string& path);
     void closeFileDialogIfOpen();
-    void renderHierarchyNodeRecursive(int32_t nodeIdx, PendingOutlinerActions& pending);
+    void renderHierarchyNodeRecursive(int32_t nodeIdx, int depth, PendingOutlinerActions& pending);
     void renderJointNodeRecursive(const SkeletonInspectorData& skel,
                                   const std::vector<std::vector<uint32_t>>& children,
                                   uint32_t jointIdx);
@@ -276,6 +301,7 @@ private:
     float m_startFrame = 0.0f;
     float m_endFrame = 100.0f;
     std::string m_currentFile;
+    std::string m_shortCurrentFile;
     std::vector<std::string> m_recentFiles;
 
     // Wave 2 GPU controls state
@@ -294,7 +320,9 @@ private:
     std::vector<VariantSetUIInfo>      m_variantSets;
     std::vector<SceneHierarchyNode>    m_hierarchy;
     std::vector<SkeletonInspectorData> m_skeletons;
+    std::vector<CachedSkeletonTree>    m_cachedSkeletonTrees;
     std::string                        m_selectedPrimPath;
+    int                                m_outlinerDefaultExpandDepth = 1;
 
     // Window visibility
     bool m_showFileLoader        = false;
