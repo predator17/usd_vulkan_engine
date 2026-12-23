@@ -68,7 +68,7 @@ jobs:
           glslc --version
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cpm-cache
           key: cpm-linux-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
@@ -77,7 +77,7 @@ jobs:
 
       - name: Restore OpenUSD + MaterialX + oneTBB native stack cache
         id: cache-openusd
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             third_party/openusd/install/26.11.1
@@ -178,7 +178,7 @@ jobs:
           cache: true
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cpm-cache
           key: cpm-windows-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
@@ -229,7 +229,7 @@ jobs:
           ls -la "${VULKAN_SDK}/share/vulkan/icd.d" || true
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cpm-cache
           key: cpm-macos-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
