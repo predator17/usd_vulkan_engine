@@ -3,10 +3,15 @@
 #include <GLFW/glfw3.h>
 
 #include "animation/player.hpp"
+#include "command/command_history.hpp"
+#include "command/command_registry.hpp"
 #include "core/bounds.hpp"
 #include "render/gi/gi_types.hpp"
 #include "render/gi/temporal_upscaler.hpp"
 #include "scene/scene.hpp"
+#include "scene/selection.hpp"
+
+#include <glm/glm.hpp>
 
 #include <atomic>
 #include <cstdint>
@@ -14,6 +19,8 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 namespace usd_vk {
 
@@ -24,15 +31,24 @@ class Camera;
 class ImGuiContext;
 class ImGuiRenderer;
 class ImGuiUI;
+struct GpuPickResult;
 
 /**
- * @brief Active viewport mouse navigation mode (Autodesk Maya standard).
+ * @brief Active viewport mouse navigation / selection mode (Strict Maya/Houdini standard).
  */
 enum class ViewportDragMode {
     None = 0,
-    Tumble, // Alt+LMB or LMB: orbit around target
-    Track,  // Alt+MMB or MMB: 1:1 screen-space pan
-    Dolly   // Alt+RMB or RMB: exponential zoom along view ray
+    Tumble, // Alt+LMB ONLY: orbit around target
+    Track,  // Alt+MMB ONLY: 1:1 screen-space pan
+    Dolly,  // Alt+RMB ONLY: exponential zoom along view ray
+    Marquee // Plain / Shift / Ctrl LMB drag (> 4 px without Alt): rubber-band box select
+};
+
+/**
+ * @brief Active viewport manipulation tool (Q = Select; W/E/R transform gizmos in Issue #11).
+ */
+enum class ViewportTool : uint8_t {
+    Select = 0
 };
 
 /**
@@ -141,7 +157,29 @@ public:
     void setIniPersistenceEnabled(bool enabled) { m_iniPersistenceEnabled = enabled; }
     void setInitialUiPanels(bool stats, bool gi, bool outliner, bool skeleton, bool profiler);
     void setSelectedPrimPath(const std::string& primPath);
-    [[nodiscard]] const std::string& getSelectedPrimPath() const noexcept { return m_selectedPrimPath; }
+    [[nodiscard]] const std::string& getSelectedPrimPath() const noexcept {
+        return m_selection.primaryPrimPath();
+    }
+
+    // Selection, Command Bus, Undo/Redo & Viewport Tool State
+    [[nodiscard]] const SelectionSet& getSelection() const noexcept { return m_selection; }
+    void setSelection(const SelectionSet& selection, bool revealInOutliner = false);
+    void clearSelection();
+    void frameSelection();
+    bool undo();
+    bool redo();
+
+    [[nodiscard]] CommandRegistry& getCommandRegistry() noexcept { return m_commandRegistry; }
+    [[nodiscard]] const CommandRegistry& getCommandRegistry() const noexcept { return m_commandRegistry; }
+    [[nodiscard]] CommandHistory& getCommandHistory() noexcept { return m_commandHistory; }
+    [[nodiscard]] const CommandHistory& getCommandHistory() const noexcept { return m_commandHistory; }
+
+    void setSelectionOutlineEnabled(bool enabled);
+    [[nodiscard]] bool isSelectionOutlineEnabled() const noexcept { return m_selectionOutlineEnabled; }
+
+    void setActiveTool(ViewportTool tool) noexcept { m_activeTool = tool; }
+    [[nodiscard]] ViewportTool getActiveTool() const noexcept { return m_activeTool; }
+    [[nodiscard]] bool isMarqueeActive() const noexcept { return m_marqueeActive; }
 
     // Render / GI / Wave 2 GPU / Camera Configuration (callable before or after initialize/loadScene)
     void setRenderMode(RenderMode mode);
@@ -229,7 +267,7 @@ public:
     void clearMouseDragState();
 
     bool isMouseDragging() const {
-        return m_mouseLeftPressed || m_mouseMiddlePressed || m_mouseRightPressed;
+        return m_activeDragMode != ViewportDragMode::None;
     }
     ViewportDragMode getActiveDragMode() const { return m_activeDragMode; }
 
@@ -248,11 +286,45 @@ public:
     void simulateFramebufferResize(uint32_t width, uint32_t height);
 
 private:
+    struct PickAnchorState {
+        double x = 0.0;
+        double y = 0.0;
+        glm::vec3 camPos{0.0f};
+        glm::vec3 camTarget{0.0f};
+        float fovY = 45.0f;
+        uint32_t vpW = 0u;
+        uint32_t vpH = 0u;
+        uint64_t sceneRev = 0u;
+        uint64_t transformRev = 0u;
+    };
+
+    struct PendingPickContext {
+        PickAnchorState anchor{};
+        float normU = 0.5f;
+        float normV = 0.5f;
+        bool isDepthCycle = false;
+    };
+
+    static constexpr double kMarqueeDragThresholdPx = 4.0;
+    static constexpr double kDepthCyclePixelRadius  = 2.0;
+
     bool createWindow(const std::string& title, int width, int height, bool headless);
     void destroyWindow();
     void mainLoop();
     bool renderFrameInternal(float fixedDeltaTime, bool pollEvents, bool* outSkippedMinimized = nullptr);
     void setupUICallbacks();
+    void registerCommands();
+    void applySelectionItems(std::span<const SelectionItem> items, bool revealInOutliner);
+    void frameSelectionBoundsInternal();
+    void handleGpuPickResult(const GpuPickResult& result);
+    void submitViewportPointPick(double cursorX, double cursorY, SelectionOp op);
+    void submitViewportMarqueePick(double x0, double y0, double x1, double y1, SelectionOp op);
+    void cancelActiveMarquee();
+    void resetDepthCycleState();
+    [[nodiscard]] PickAnchorState capturePickAnchor(double x, double y) const;
+    [[nodiscard]] static bool isSameDepthCycleAnchor(const PickAnchorState& a,
+                                                     const PickAnchorState& b) noexcept;
+    void cursorToNormalizedUV(double xpos, double ypos, float& outU, float& outV) const;
     void onVariantSelected(const std::string& primPath,
                            const std::string& variantSet,
                            const std::string& variantName);
@@ -316,7 +388,20 @@ private:
     std::string     m_requestedCameraName;
     int             m_activeCameraIndex      = -1;
     bool            m_cameraHasAuthoredUp    = false;
-    std::string     m_selectedPrimPath;
+
+    // Selection, Command Bus & Undo/Redo
+    CommandRegistry m_commandRegistry;
+    CommandHistory  m_commandHistory;
+    SelectionSet    m_selection;
+    bool            m_selectionOutlineEnabled = true;
+    ViewportTool    m_activeTool = ViewportTool::Select;
+
+    // Repeated-click depth-layer cycling state
+    bool m_hasLastPickAnchor = false;
+    PickAnchorState m_lastPickAnchor{};
+    std::vector<uint32_t> m_depthCycleExcludedInstances;
+    uint64_t m_nextPickTag = 0u;
+    std::unordered_map<uint64_t, PendingPickContext> m_pendingPickContexts;
 
     // Output capture paths
     std::filesystem::path m_screenshotPath;
@@ -336,10 +421,18 @@ private:
     uint64_t m_maxFrames = 0;
     uint64_t m_renderedFrames = 0;
 
-    // Maya viewport mouse drag state (Tumble / Track / Dolly)
+    // Strict Maya/Houdini viewport mouse drag & marquee selection state
     bool m_mouseLeftPressed = false;
     bool m_mouseMiddlePressed = false;
     bool m_mouseRightPressed = false;
+    bool m_altCameraChordActive = false;
+    bool m_lmbSelectPending = false;
+    bool m_marqueeActive = false;
+    SelectionOp m_pendingSelectOp = SelectionOp::Replace;
+    double m_lmbPressX = 0.0;
+    double m_lmbPressY = 0.0;
+    double m_lmbCurrentX = 0.0;
+    double m_lmbCurrentY = 0.0;
     ViewportDragMode m_activeDragMode = ViewportDragMode::None;
     bool m_hasLastMousePos = false;
     double m_lastMouseX = 0.0;

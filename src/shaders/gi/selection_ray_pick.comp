@@ -1,0 +1,188 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : enable
+
+// ============================================================================
+// Single-Invocation Hardware-RT Selection Ray Pick Compute Pass (GLSL 460)
+//  - Traces a single unjittered primary ray via rayQueryEXT on topLevelAS
+//  - Uses gl_RayFlagsNoOpaqueEXT so opaque & transparent instances alike
+//    can be cleanly excluded for depth-layer cycling (up to 16 excluded IDs)
+//  - Supports optional transparent dielectric glass skip & alpha-cutout discard
+//  - Writes uvec4(gpuInstId + 1, prototypeGlobalTriIdx, floatBitsToUint(hitT), hitFlag)
+// ============================================================================
+
+#define GI_HAS_BINDLESS_TEXTURES 1
+#include "gi/gi_common.glsl"
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer VertexBufferBDA {
+    GpuVertex vertices[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer IndexBufferBDA {
+    uint indices[];
+};
+
+// Set 0: Shared Global Scene Resources (LumenGIPipeline m_sceneSetLayout)
+layout(set = 0, binding = 0) uniform FrameUBO { GpuFrameUniforms ubo; };
+layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer   { GpuOpenPBRMaterial materials[]; };
+layout(std430, set = 0, binding = 2) readonly buffer LightBuffer      { GpuLight lights[]; };
+layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer   { GpuInstanceData instances[]; };
+layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer { GpuSubMeshRef subMeshRefs[]; };
+
+// Set 1: Ray Pick Pass Resources
+layout(set = 1, binding = 0) uniform accelerationStructureEXT topLevelAS;
+layout(std430, set = 1, binding = 1) writeonly buffer RayPickResultBuffer {
+    uvec4 pickResult; // x = gpuInstId + 1 (0=miss), y = triIdx, z = floatBitsToUint(hitT), w = hitFlag
+};
+
+// 112 bytes <= 128-byte Vulkan guaranteed minimum push constant range
+layout(push_constant) uniform RayPickPush {
+    vec4 rayOriginTMin;  // xyz = world origin, w = tMin
+    vec4 rayDirTMax;     // xyz = normalized world dir, w = tMax
+    uint flags;          // bit 0 = skipTransparentGlass
+    uint excludeCount;   // 0..16
+    uint instanceCount;  // valid GPU instance count
+    uint materialCount;  // valid GPU material count
+    uint excludeIds[16];
+} push;
+
+const uint RAY_PICK_FLAG_SKIP_GLASS = 1u << 0;
+
+bool isExcludedInstance(uint instId) {
+    uint count = min(push.excludeCount, 16u);
+    for (uint i = 0u; i < count; ++i) {
+        if (push.excludeIds[i] == instId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void main() {
+    if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u || gl_GlobalInvocationID.z != 0u) {
+        return;
+    }
+
+    bool skipGlass = (push.flags & RAY_PICK_FLAG_SKIP_GLASS) != 0u;
+
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(
+        rq,
+        topLevelAS,
+        gl_RayFlagsNoOpaqueEXT,
+        0xFFu,
+        push.rayOriginTMin.xyz,
+        max(push.rayOriginTMin.w, 1e-4),
+        push.rayDirTMax.xyz,
+        max(push.rayDirTMax.w, 1e-3));
+
+    uint instCount = max(push.instanceCount, max(ubo.counts.z, 1u));
+    uint matCount  = max(push.materialCount, max(ubo.counts.y, 1u));
+
+    [[dont_unroll]]
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+            uint instId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+            if (isExcludedInstance(instId)) {
+                continue;
+            }
+
+            uint clampedInst = min(instId, instCount - 1u);
+            uint geomId = rayQueryGetIntersectionGeometryIndexEXT(rq, false);
+            uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+            vec2 bary   = rayQueryGetIntersectionBarycentricsEXT(rq, false);
+
+            GpuInstanceData inst = instances[clampedInst];
+            uint subIdx = inst.meta.y + min(geomId, max(inst.meta.z, 1u) - 1u);
+            GpuSubMeshRef sub = subMeshRefs[subIdx];
+            GpuOpenPBRMaterial mat = materials[min(sub.materialIndex, matCount - 1u)];
+
+            bool isBacklit = (mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
+            bool isGlass   = !isBacklit && (
+                                 ((mat.flags.x & OPENPBR_FLAG_TRANSMISSIVE) != 0u) ||
+                                 (mat.specularAnisoTransWeightDepth.z > 0.05) ||
+                                 hasSceneTexture(mat.texIndices1.z));
+            bool isCutout  = !isGlass && !isBacklit && ((mat.flags.x & OPENPBR_FLAG_ALPHA_CUTOUT) != 0u);
+
+            bool needTexEval = (skipGlass && (isGlass || isBacklit)) || isCutout;
+            float opTexVal    = 1.0;
+            float transTexVal = 1.0;
+            bool hasOpTex     = hasSceneTexture(mat.texIndices1.w);
+            bool hasTransTex  = hasSceneTexture(mat.texIndices1.z);
+
+            if (needTexEval && (hasOpTex || hasTransTex) && sub.vertexBDA != 0ul && sub.indexBDA != 0ul) {
+                VertexBufferBDA vBuf = VertexBufferBDA(sub.vertexBDA);
+                IndexBufferBDA  iBuf = IndexBufferBDA(sub.indexBDA);
+
+                uint i0 = iBuf.indices[sub.indexOffset + primId * 3u + 0u];
+                uint i1 = iBuf.indices[sub.indexOffset + primId * 3u + 1u];
+                uint i2 = iBuf.indices[sub.indexOffset + primId * 3u + 2u];
+
+                GpuVertex v0 = vBuf.vertices[i0];
+                GpuVertex v1 = vBuf.vertices[i1];
+                GpuVertex v2 = vBuf.vertices[i2];
+
+                float b0 = 1.0 - bary.x - bary.y;
+                vec2 uv = vec2(v0.posU.w, v0.normalV.w) * b0 +
+                          vec2(v1.posU.w, v1.normalV.w) * bary.x +
+                          vec2(v2.posU.w, v2.normalV.w) * bary.y;
+                if (hasOpTex) {
+                    opTexVal = clamp(extractTexChannel(sampleSceneTexture(mat.texIndices1.w, uv),
+                                                       mat.flags.x, GI_MAT_CHAN_SHIFT_OPACITY), 0.0, 1.0);
+                }
+                if (hasTransTex) {
+                    transTexVal = clamp(extractTexChannel(sampleSceneTexture(mat.texIndices1.z, uv),
+                                                          mat.flags.x, GI_MAT_CHAN_SHIFT_TRANSMISSION), 0.0, 1.0);
+                }
+            }
+
+            float effAlpha = opTexVal * clamp(mat.transmissionColorOpacity.a, 0.0, 1.0);
+
+            if (skipGlass && isGlass) {
+                float baseTransW = clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+                if (hasTransTex) {
+                    baseTransW = clamp(((baseTransW > 1e-4) ? baseTransW : 1.0) * transTexVal, 0.0, 1.0);
+                }
+                float effTrans = clamp(max(baseTransW,
+                                           hasOpTex ? (1.0 - effAlpha)
+                                                    : (1.0 - clamp(mat.transmissionColorOpacity.a, 0.0, 1.0))),
+                                       0.0, 1.0);
+                if (effTrans >= 0.05) {
+                    continue;
+                }
+            } else if (skipGlass && isBacklit && effAlpha < 0.99) {
+                continue;
+            } else if (isCutout) {
+                float cutoff = (mat.subsurfaceColorPad.a > 1e-4) ? mat.subsurfaceColorPad.a : 0.25;
+                if (effAlpha < cutoff) {
+                    continue;
+                }
+            }
+
+            rayQueryConfirmIntersectionEXT(rq);
+        }
+    }
+
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+        uint instId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        uint geomId = rayQueryGetIntersectionGeometryIndexEXT(rq, true);
+        uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+        float hitT  = rayQueryGetIntersectionTEXT(rq, true);
+
+        uint clampedInst = min(instId, instCount - 1u);
+        GpuInstanceData inst = instances[clampedInst];
+        uint subIdx = inst.meta.y + min(geomId, max(inst.meta.z, 1u) - 1u);
+        GpuSubMeshRef sub = subMeshRefs[subIdx];
+        uint triIdx = (sub.indexOffset / 3u) + primId;
+
+        pickResult = uvec4(instId + 1u, triIdx, floatBitsToUint(hitT), 1u);
+    } else {
+        pickResult = uvec4(0u, 0u, 0u, 0u);
+    }
+}

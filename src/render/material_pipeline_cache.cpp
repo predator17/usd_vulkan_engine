@@ -632,9 +632,10 @@ vk::Pipeline MaterialPipelineCache::getOrCreateGBufferPipeline(
     ds.setDepthWriteEnable(VK_TRUE);
     ds.setDepthCompareOp(vk::CompareOp::eLessOrEqual);
 
-    // 5 MRT color attachments matching LumenGIPipeline's G-Buffer render pass
-    std::array<vk::PipelineColorBlendAttachmentState, 5> cbAtts{};
+    // 6 MRT color attachments matching LumenGIPipeline's G-Buffer render pass (incl. R32G32_UINT Object/Prim ID)
+    std::array<vk::PipelineColorBlendAttachmentState, 6> cbAtts{};
     for (auto& a : cbAtts) {
+        a.setBlendEnable(VK_FALSE);
         a.setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                             vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
     }

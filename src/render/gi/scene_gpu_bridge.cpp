@@ -1,6 +1,7 @@
 #include "render/gi/scene_gpu_bridge.hpp"
 #include "material/material.hpp"
 #include "render/vulkan_context.hpp"
+#include "scene/selection.hpp"
 
 #include <glm/gtc/constants.hpp>
 #include <spdlog/spdlog.h>
@@ -206,6 +207,83 @@ bool matchesFurOrKnitHint(const std::string& str) {
            lower.find("knit") != std::string::npos;
 }
 
+uint32_t evaluateInstanceSelectionState(const SceneInstance& inst,
+                                        const SelectionSet& selection) {
+    if (selection.empty()) {
+        return 0u;
+    }
+
+    const std::string canonPath = Scene::canonicalPrimPath(inst);
+    if (canonPath.empty()) {
+        return 0u;
+    }
+
+    uint32_t state = 0u;
+
+    // Exact prim / PointInstancer element match
+    const PrimSelectionSummary exactSummary = selection.getPrimSummary(canonPath);
+    if (exactSummary.isAnySelected()) {
+        if (inst.isPointInstance) {
+            if (exactSummary.pointInstanceCount > 0u &&
+                selection.contains(canonPath, inst.instanceIndex)) {
+                const bool isPrimaryPoint =
+                    exactSummary.containsPrimary &&
+                    exactSummary.primaryPointInstanceIndex == inst.instanceIndex;
+                state = std::max(state, isPrimaryPoint ? 2u : 1u);
+            }
+            if (exactSummary.wholePrimSelected) {
+                const bool isPrimaryWhole =
+                    exactSummary.containsPrimary &&
+                    exactSummary.primaryPointInstanceIndex < 0;
+                state = std::max(state, isPrimaryWhole ? 2u : 1u);
+            }
+        } else if (exactSummary.wholePrimSelected) {
+            const bool isPrimaryWhole =
+                exactSummary.containsPrimary &&
+                exactSummary.primaryPointInstanceIndex < 0;
+            state = std::max(state, isPrimaryWhole ? 2u : 1u);
+        }
+    }
+
+    if (state == 2u) {
+        return 2u;
+    }
+
+    // Ancestor prim selection (selecting a parent Xform highlights all descendant meshes & instancers)
+    std::string_view prefix(canonPath);
+    while (true) {
+        const size_t slash = prefix.find_last_of('/');
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        if (slash == 0u) {
+            if (prefix.size() > 1u) {
+                const PrimSelectionSummary rootSummary = selection.getPrimSummary("/");
+                if (rootSummary.wholePrimSelected) {
+                    const bool isPrimaryRoot =
+                        rootSummary.containsPrimary &&
+                        rootSummary.primaryPointInstanceIndex < 0;
+                    state = std::max(state, isPrimaryRoot ? 2u : 1u);
+                }
+            }
+            break;
+        }
+        prefix = prefix.substr(0u, slash);
+        const PrimSelectionSummary ancSummary = selection.getPrimSummary(prefix);
+        if (ancSummary.wholePrimSelected) {
+            const bool isPrimaryAnc =
+                ancSummary.containsPrimary &&
+                ancSummary.primaryPointInstanceIndex < 0;
+            state = std::max(state, isPrimaryAnc ? 2u : 1u);
+            if (state == 2u) {
+                return 2u;
+            }
+        }
+    }
+
+    return state;
+}
+
 } // namespace
 
 SceneGpuBridge::~SceneGpuBridge() = default;
@@ -277,6 +355,9 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_textureManager.cleanup(context);
 
     m_drawCommands.clear();
+    m_gpuToSceneInstanceIdx.clear();
+    m_sceneToGpuInstanceIdx.clear();
+    ++m_instanceMappingRevision;
     m_materialGBufferShaders.clear();
     m_materialNonOpaque.clear();
     m_activeMaterialTexSlots.clear();
@@ -669,6 +750,9 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             (void)uploadDummyBuffers(context);
 
             m_drawCommands.clear();
+            m_gpuToSceneInstanceIdx.clear();
+            m_sceneToGpuInstanceIdx.clear();
+            ++m_instanceMappingRevision;
             m_materialGBufferShaders.clear();
             m_materialNonOpaque.clear();
             m_materialCount             = 0;
@@ -2059,9 +2143,12 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
     std::vector<GpuSubMeshRef>     gpuSubMeshRefs;
     std::vector<TlasInstanceInput> tlasInputs;
     m_drawCommands.clear();
+    m_gpuToSceneInstanceIdx.clear();
+    m_sceneToGpuInstanceIdx.assign(instances.size(), UINT32_MAX);
 
     gpuInstances.reserve(instances.size());
     tlasInputs.reserve(instances.size());
+    m_gpuToSceneInstanceIdx.reserve(instances.size());
 
     auto resolveMatIndex = [&](int32_t idx) -> uint32_t {
         if (idx >= 0 && static_cast<uint32_t>(idx) < m_defaultMaterialIndex) {
@@ -2163,6 +2250,8 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
             instFlags);
         gi.prevVertMeta = prevVertMeta;
         gpuInstances.push_back(gi);
+        m_gpuToSceneInstanceIdx.push_back(static_cast<uint32_t>(i));
+        m_sceneToGpuInstanceIdx[i] = gpuInstId;
 
         // Hardware TLAS 8-bit cull mask matching gi_rt_helpers.glsl:
         //  - Normal instances (exMask == 0): mask = 0x80u (always hit by shadow cullMask 0x80 | (~lightEx & 0x7F))
@@ -2180,6 +2269,7 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
     }
 
     m_instanceCount = static_cast<uint32_t>(gpuInstances.size());
+    ++m_instanceMappingRevision;
     m_totalTriangleCount = 0u;
     for (const auto& dc : m_drawCommands) {
         m_totalTriangleCount += static_cast<uint64_t>(dc.indexCount / 3u);
@@ -2256,6 +2346,50 @@ void SceneGpuBridge::updateVolumeTransforms(const Scene& scene) {
                 entry.pass->setSettings(makeVolumetricSettings(vol));
                 break;
             }
+        }
+    }
+}
+
+std::optional<uint32_t> SceneGpuBridge::mapGpuInstanceToSceneIndex(uint32_t gpuInstId) const {
+    if (gpuInstId < m_gpuToSceneInstanceIdx.size()) {
+        return m_gpuToSceneInstanceIdx[gpuInstId];
+    }
+    return std::nullopt;
+}
+
+std::optional<uint32_t> SceneGpuBridge::mapSceneIndexToGpuInstance(uint32_t sceneInstanceIndex) const {
+    if (sceneInstanceIndex < m_sceneToGpuInstanceIdx.size()) {
+        const uint32_t gpuId = m_sceneToGpuInstanceIdx[sceneInstanceIndex];
+        if (gpuId != UINT32_MAX) {
+            return gpuId;
+        }
+    }
+    return std::nullopt;
+}
+
+void SceneGpuBridge::buildSelectionMaskWords(const Scene& scene,
+                                             const SelectionSet& selection,
+                                             std::vector<uint32_t>& outWords,
+                                             bool& outHasAnySelected) const {
+    outHasAnySelected = false;
+    const uint32_t gpuCount = static_cast<uint32_t>(m_gpuToSceneInstanceIdx.size());
+    const uint32_t wordCount = std::max<uint32_t>((gpuCount + 15u) / 16u, 1u);
+    outWords.assign(wordCount, 0u);
+
+    if (selection.empty() || gpuCount == 0u) {
+        return;
+    }
+
+    const auto& sceneInstances = scene.getInstances();
+    for (uint32_t gpuInstId = 0u; gpuInstId < gpuCount; ++gpuInstId) {
+        const uint32_t sceneIdx = m_gpuToSceneInstanceIdx[gpuInstId];
+        if (sceneIdx >= sceneInstances.size()) {
+            continue;
+        }
+        const uint32_t state = evaluateInstanceSelectionState(sceneInstances[sceneIdx], selection);
+        if (state != 0u) {
+            outWords[gpuInstId >> 4u] |= (state & 3u) << ((gpuInstId & 15u) * 2u);
+            outHasAnySelected = true;
         }
     }
 }

@@ -732,6 +732,13 @@ bool VulkanContext::pickPhysicalDevice() {
             continue;
         }
 
+        // Deferred 6-MRT G-Buffer (incl. R32G32_UINT Object/Prim ID) requires >= 6 color attachments
+        if (props.limits.maxColorAttachments < 6u) {
+            SPDLOG_WARN("VulkanContext: Skipping {} (maxColorAttachments={} < 6 required for 6-MRT G-Buffer)",
+                        props.deviceName.data(), props.limits.maxColorAttachments);
+            continue;
+        }
+
         // Fresh queue family lookup per candidate device
         VulkanQueueFamilyIndices candidateIndices = findQueueFamilies(device);
         if (!candidateIndices.isComplete()) {
@@ -898,6 +905,7 @@ bool VulkanContext::createLogicalDevice() {
 
     // Vulkan 1.0 core features
     enabledFeatures2.features.fillModeNonSolid = supportedFeatures2.features.fillModeNonSolid;
+    enabledFeatures2.features.geometryShader = supportedFeatures2.features.geometryShader;
     enabledFeatures2.features.samplerAnisotropy = supportedFeatures2.features.samplerAnisotropy;
     enabledFeatures2.features.shaderInt64 = supportedFeatures2.features.shaderInt64;
     enabledFeatures2.features.multiDrawIndirect = supportedFeatures2.features.multiDrawIndirect;
@@ -1009,6 +1017,11 @@ bool VulkanContext::createLogicalDevice() {
     m_physicalDevice.getProperties2(&props2);
     const vk::PhysicalDeviceProperties& deviceProps = props2.properties;
     m_timestampPeriodNs = deviceProps.limits.timestampPeriod;
+    if (deviceProps.limits.maxColorAttachments < 6u) {
+        SPDLOG_ERROR("VulkanContext: Selected device only supports {} color attachments (minimum 6 required for 6-MRT G-Buffer)",
+                     deviceProps.limits.maxColorAttachments);
+        return false;
+    }
 
     {
         uint32_t sampledLimit = std::min({
@@ -1057,13 +1070,15 @@ bool VulkanContext::createLogicalDevice() {
         m_computeTimestampValidBits = qfProps[m_queueFamilyIndices.computeFamily.value()].timestampValidBits;
     }
 
-    SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={}, "
+    SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={}, GeomShader={}, MaxColorAtts={}, "
                 "AsyncCompute={} [family {}], MultiDrawIndirect={}, DrawIndirectCount={}, "
                 "BindlessMax={}, PartiallyBound={}, UpdateAfterBind={}, RuntimeArray={}, VRAM={:.2f} GiB, TimestampPeriod={}ns)",
                 m_supportsRayTracing ? "ON" : "OFF",
                 m_supportsDynamicRendering ? "ON" : "OFF",
                 m_supportsBufferDeviceAddress ? "ON" : "OFF",
                 m_supportsFillModeNonSolid ? "ON" : "OFF",
+                (enabledFeatures2.features.geometryShader == VK_TRUE) ? "ON" : "OFF",
+                deviceProps.limits.maxColorAttachments,
                 m_hasDedicatedComputeQueue ? "DEDICATED" : "SHARED",
                 getComputeQueueFamilyIndex(),
                 m_supportsMultiDrawIndirect ? "ON" : "OFF",

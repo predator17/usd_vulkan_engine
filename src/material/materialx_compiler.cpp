@@ -592,6 +592,7 @@ struct GpuFrameUniforms {
     vec4  giParams1;
     uvec4 counts;
     uvec4 flags;
+    vec4  jitterParams;
 };
 
 layout(location = 0) in vec4 inPosU;
@@ -615,7 +616,7 @@ layout(push_constant) uniform GBufferPush {
     uint instanceId;
     uint materialId;
     uint useIndirectDraw;
-    uint pad1;
+    uint triBase;
 } push;
 
 layout(location = 0) out vec3 outWorldPos;
@@ -630,6 +631,7 @@ layout(location = 8) out flat float outDetSign;
 layout(location = 9) out vec3 outObjectPos;
 layout(location = 10) out vec3 outObjectNormal;
 layout(location = 11) out flat uint outInstanceId;
+layout(location = 12) out flat uint outTriBase;
 
 void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
     float s = (N.z >= 0.0) ? 1.0 : -1.0;
@@ -642,10 +644,12 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
 void main() {
     uint instIdx = push.instanceId;
     uint matIdx  = push.materialId;
+    uint triBase = push.triBase;
     if (push.useIndirectDraw != 0u) {
         GpuSubMeshRef subRef = subMeshRefs[gl_InstanceIndex];
         instIdx = subRef.flags >> 1u;
         matIdx  = subRef.materialIndex;
+        triBase = subRef.indexOffset / 3u;
     }
 
     GpuInstanceData inst = instances[instIdx];
@@ -699,6 +703,7 @@ void main() {
     outObjectPos    = inPosU.xyz;
     outObjectNormal = objN;
     outInstanceId   = instIdx;
+    outTriBase      = triBase;
 }
 )GLSL";
 }
@@ -753,6 +758,7 @@ public:
             shadergen.emitLine("outAlbedoMetal   = vec4(_usdVkSanitizeColor(_mxBaseColor), _mxPackedMetalOrTrans)", stage);
             shadergen.emitLine("outEmissiveMatId = vec4(_mxEmissive, uintBitsToFloat(matIdx + 1u))", stage);
             shadergen.emitLine("outMotionGeoNorm = vec4(motion, _usdVkOctEncodeNormal(geoN))", stage);
+            shadergen.emitLine("outObjectId      = uvec2(instIdx + 1u, inTriBase + uint(gl_PrimitiveID))", stage);
             shadergen.emitLine("vec4 " + node.getOutput()->getVariable() + " = vec4(_mxBaseColor, _mxOpacity)", stage);
         }
     }
@@ -811,6 +817,7 @@ struct GpuFrameUniforms {
     vec4  giParams1;
     uvec4 counts;
     uvec4 flags;
+    vec4  jitterParams;
 };
 
 struct GpuInstanceData {
@@ -858,6 +865,7 @@ layout(location = 8) in flat float inDetSign;
 layout(location = 9) in vec3 inObjectPos;
 layout(location = 10) in vec3 inObjectNormal;
 layout(location = 11) in flat uint inInstanceId;
+layout(location = 12) in flat uint inTriBase;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     GpuFrameUniforms ubo;
@@ -882,6 +890,7 @@ layout(location = 1) out vec4 outNormalRough;
 layout(location = 2) out vec4 outAlbedoMetal;
 layout(location = 3) out vec4 outEmissiveMatId;
 layout(location = 4) out vec4 outMotionGeoNorm;
+layout(location = 5) out uvec2 outObjectId;
 
 mat4 _usdVkWorldMatrix = mat4(1.0);
 mat4 _usdVkWorldInvMatrix = mat4(1.0);

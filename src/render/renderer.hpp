@@ -6,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "gi/gpu_culling.hpp"
 #include "gi/gpu_profiler.hpp"
 #include "gi/temporal_upscaler.hpp"
+#include "scene/selection.hpp"
 #include "texture_manager.hpp"
 #include "vulkan_buffer.hpp"
 #include "vulkan_pipeline.hpp"
@@ -30,6 +32,41 @@ class Shader;
 class Camera;
 class SceneGpuBridge;
 class LumenGIPipeline;
+
+// ============================================================================
+// GPU Viewport Selection & Picking Public Contracts
+// ============================================================================
+
+struct GpuPickRequest {
+    float normU = 0.5f;
+    float normV = 0.5f;
+    SelectionOp op = SelectionOp::Replace;
+    bool forceRaycast = false;
+    bool skipTransparentGlass = false;
+    std::vector<uint32_t> excludeSceneInstances;
+    uint64_t userTag = 0;
+};
+
+struct GpuMarqueeRequest {
+    float normU0 = 0.0f;
+    float normV0 = 0.0f;
+    float normU1 = 1.0f;
+    float normV1 = 1.0f;
+    SelectionOp op = SelectionOp::Replace;
+    uint64_t userTag = 0;
+};
+
+struct GpuPickResult {
+    bool hit = false;
+    bool isMarquee = false;
+    SelectionOp op = SelectionOp::Replace;
+    uint32_t sceneInstanceIndex = UINT32_MAX;
+    uint32_t triangleIndex = 0u;
+    std::vector<uint32_t> marqueeSceneInstances;
+    uint64_t userTag = 0;
+};
+
+using PickResultCallback = std::function<void(const GpuPickResult&)>;
 
 /**
  * @brief Main Vulkan renderer for USD Vulkan Engine.
@@ -64,6 +101,29 @@ public:
     void setCamera(Camera* camera);
     void setOverlayRenderCallback(OverlayRenderCallback callback);
     void setSwapchainRecreatedCallback(SwapchainRecreatedCallback callback);
+
+    // Viewport Selection Highlighting & Async / Sync GPU Picking
+    void setSelection(const SelectionSet& selection);
+    void setSelectionOutlineEnabled(bool enabled);
+    bool isSelectionOutlineEnabled() const { return m_selectionOutlineEnabled; }
+    void setPickResultCallback(PickResultCallback callback);
+    void requestPointPick(const GpuPickRequest& request);
+    void requestMarqueePick(const GpuMarqueeRequest& request);
+
+    [[nodiscard]] GpuPickResult pickAtNormalizedSync(
+        VulkanContext& context,
+        float normU,
+        float normV,
+        bool forceRaycast = false,
+        bool skipTransparentGlass = false,
+        const std::vector<uint32_t>& excludeSceneInstances = {});
+
+    [[nodiscard]] GpuPickResult pickMarqueeNormalizedSync(
+        VulkanContext& context,
+        float normU0,
+        float normV0,
+        float normU1,
+        float normV1);
 
     // Display & GI Controls
     void setWireframeMode(bool enabled);
@@ -190,11 +250,28 @@ private:
     };
     static_assert(sizeof(FrameUniforms) == 144, "FrameUniforms must match std140 layout");
 
-    // Per-draw push constants for wireframe pipeline
+    // Per-draw push constants for wireframe pipeline (80 bytes <= 128-byte Vulkan minimum)
     struct DrawPushConstants {
         alignas(16) glm::mat4 model{1.0f};
+        alignas(16) glm::vec4 highlightColor{0.0f, 0.0f, 0.0f, 0.0f};
     };
-    static_assert(sizeof(DrawPushConstants) == 64, "DrawPushConstants must be 64 bytes");
+    static_assert(sizeof(DrawPushConstants) == 80, "DrawPushConstants must be 80 bytes");
+
+    enum class InFlightPickKind : uint8_t {
+        None         = 0,
+        PointGBuffer = 1,
+        PointRay     = 2,
+        Marquee      = 3
+    };
+
+    struct InFlightPickSlot {
+        InFlightPickKind kind = InFlightPickKind::None;
+        SelectionOp      op = SelectionOp::Replace;
+        uint64_t         userTag = 0;
+        uint64_t         mappingRevision = 0;
+        uint32_t         instanceCount = 0;
+        uint32_t         wordCount = 0;
+    };
 
     struct MeshBuffers {
         VertexBuffer vertexBuffer;
@@ -218,6 +295,29 @@ private:
     bool createMeshBuffers(VulkanContext& context, const Scene* scene);
     void destroyMeshBuffers(VulkanContext& context);
     void recordLegacyScenePass(vk::CommandBuffer cmd, vk::Extent2D extent, uint32_t frameSlot) const;
+    void syncSelectionMask(VulkanContext& context);
+    void collectCompletedPickSlot(VulkanContext& context, uint32_t slot);
+    void computeUnjitteredCameraRay(vk::Extent2D displayExtent,
+                                    float normU,
+                                    float normV,
+                                    glm::vec3& outOrigin,
+                                    glm::vec3& outDir,
+                                    float& outTMin,
+                                    float& outTMax) const;
+    GpuPickResult pickPointCPU(vk::Extent2D displayExtent,
+                               float normU,
+                               float normV,
+                               SelectionOp op,
+                               bool skipTransparentGlass,
+                               const std::vector<uint32_t>& excludeSceneInstances,
+                               uint64_t userTag) const;
+    GpuPickResult pickMarqueeCPU(vk::Extent2D displayExtent,
+                                 float normU0,
+                                 float normV0,
+                                 float normU1,
+                                 float normV1,
+                                 SelectionOp op,
+                                 uint64_t userTag) const;
     std::filesystem::path discoverShaderWatchDir() const;
 
     // Non-owning VulkanContext reference for RAII destructor/move-assign safety
@@ -306,6 +406,21 @@ private:
     Camera* m_camera = nullptr;
     OverlayRenderCallback m_overlayRenderCallback;
     SwapchainRecreatedCallback m_swapchainRecreatedCallback;
+
+    // Viewport Selection Highlight & Async Picking State
+    SelectionSet m_selection;
+    uint64_t m_uploadedSelectionRevision = UINT64_MAX;
+    uint64_t m_uploadedMappingRevision   = UINT64_MAX;
+    std::vector<uint32_t> m_selectionMaskWords;
+    std::vector<uint8_t>  m_wireframeMeshSelectionState;
+    bool m_selectionHasAny         = false;
+    bool m_selectionOutlineEnabled = true;
+    bool m_selectionMaskDirty      = true;
+
+    PickResultCallback m_pickResultCallback;
+    std::deque<GpuPickRequest> m_pendingPointPicks;
+    std::deque<GpuMarqueeRequest> m_pendingMarqueePicks;
+    std::array<InFlightPickSlot, MAX_FRAMES_IN_FLIGHT> m_inFlightPicks{};
 
     uint32_t m_currentFrame = 0;
     uint32_t m_pendingWidth = 0;

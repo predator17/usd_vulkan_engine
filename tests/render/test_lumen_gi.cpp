@@ -12,6 +12,7 @@
 #include "render/vulkan_context.hpp"
 #include "render/vulkan_swapchain.hpp"
 #include "scene/scene.hpp"
+#include "scene/selection.hpp"
 #include "ui/imgui_context.hpp"
 #include "ui/imgui_renderer.hpp"
 #include "ui/imgui_ui.hpp"
@@ -3748,5 +3749,682 @@ TEST_CASE("Wave 3 Hardening: Renderer RAII destructor cleanup & Vulkan 8.2 compo
         // Confirm zero persistent VRAM retained by temporary composite capture resources
         REQUIRE(h.context.getVmaAllocatedBytes() <= vmaBeforeCapture);
         REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// Issue #9 Tests: 6-MRT Object/Prim ID, Picking (Native/TAAU/MtlX/PointInstancer/
+// Hidden Remap), Bitset Marquee, Glass Depth-Layer Cycling, Wireframe Highlight,
+// Post-Tonemap Outline vs Zero HDR Leak, GPU Timestamp Budgets & VMA Leak Safety
+// ============================================================================
+
+namespace {
+
+bool projectWorldToNormalizedUV(const glm::mat4& vp,
+                                const glm::vec3& worldPos,
+                                float& outU,
+                                float& outV) {
+    const glm::vec4 clip = vp * glm::vec4(worldPos, 1.0f);
+    if (clip.w <= 1e-5f) {
+        return false;
+    }
+    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+    if (ndc.z < 0.0f || ndc.z > 1.0f) {
+        return false;
+    }
+    outU = ndc.x * 0.5f + 0.5f;
+    outV = ndc.y * 0.5f + 0.5f;
+    return outU >= 0.0f && outU <= 1.0f && outV >= 0.0f && outV <= 1.0f;
+}
+
+std::optional<uint32_t> findSceneInstanceByPath(const Scene& scene, std::string_view exactPath) {
+    const auto& instances = scene.getInstances();
+    for (size_t i = 0; i < instances.size(); ++i) {
+        if (instances[i].primPath == exactPath) {
+            return static_cast<uint32_t>(i);
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scene 03), Hidden Prim Remapping & PointInstancer (Scene 04)",
+          "[lumen_gi][selection][picking][VulkanGPUTests]") {
+    // --- Part A: Cornell Box Picking across Native 1.0, TAAU 0.67, TAAU 0.5, Async Pick & Hidden Prim Remapping ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+        h.renderer.setScene(&scene);
+        h.applySceneCamera(scene, 0);
+
+        const auto tallIdxOpt  = findSceneInstanceByPath(scene, "/World/Geometry/TallBox");
+        const auto shortIdxOpt = findSceneInstanceByPath(scene, "/World/Geometry/ShortBox");
+        const auto backIdxOpt  = findSceneInstanceByPath(scene, "/World/Geometry/BackWall");
+        REQUIRE(tallIdxOpt.has_value());
+        REQUIRE(shortIdxOpt.has_value());
+        REQUIRE(backIdxOpt.has_value());
+
+        const uint32_t tallIdx  = *tallIdxOpt;
+        const uint32_t shortIdx = *shortIdxOpt;
+        const uint32_t backIdx  = *backIdxOpt;
+
+        const glm::vec3 tallWorld  = scene.getInstances()[tallIdx].worldBounds.getCenter();
+        const glm::vec3 shortWorld = scene.getInstances()[shortIdx].worldBounds.getCenter();
+        const glm::mat4 vp = h.currentViewProj(640u, 360u);
+
+        float tallU = 0.0f, tallV = 0.0f;
+        float shortU = 0.0f, shortV = 0.0f;
+        REQUIRE(projectWorldToNormalizedUV(vp, tallWorld, tallU, tallV));
+        REQUIRE(projectWorldToNormalizedUV(vp, shortWorld, shortU, shortV));
+
+        const std::array<std::pair<const char*, usd_vk::UpscalerConfig>, 3> modes = {{
+            {"Native 1.0",  {usd_vk::UpscalerBackend::None,        1.00f, 0.25f, true}},
+            {"TAAU 0.67x",  {usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true}},
+            {"TAAU 0.50x",  {usd_vk::UpscalerBackend::BuiltinTAAU, 0.50f, 0.25f, true}},
+        }};
+
+        for (const auto& [label, cfg] : modes) {
+            INFO("Checking pick accuracy in mode: " << label);
+            h.renderer.setUpscalerConfig(cfg);
+            h.renderFrames(4, 0.0f);
+
+            const auto tallPick = h.renderer.pickAtNormalizedSync(h.context, tallU, tallV);
+            REQUIRE(tallPick.hit);
+            REQUIRE(tallPick.sceneInstanceIndex == tallIdx);
+            const auto& tallProto = scene.getPrototypes()[static_cast<size_t>(scene.getInstances()[tallIdx].prototypeId)];
+            REQUIRE(tallPick.triangleIndex < tallProto.getTriangleCount());
+
+            const auto shortPick = h.renderer.pickAtNormalizedSync(h.context, shortU, shortV);
+            REQUIRE(shortPick.hit);
+            REQUIRE(shortPick.sceneInstanceIndex == shortIdx);
+            const auto& shortProto = scene.getPrototypes()[static_cast<size_t>(scene.getInstances()[shortIdx].prototypeId)];
+            REQUIRE(shortPick.triangleIndex < shortProto.getTriangleCount());
+        }
+
+        // Verify zero-waitIdle Async Point Pick delivery via callback
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+        h.renderFrames(2, 0.0f);
+
+        std::vector<usd_vk::GpuPickResult> asyncResults;
+        h.renderer.setPickResultCallback([&asyncResults](const usd_vk::GpuPickResult& res) {
+            asyncResults.push_back(res);
+        });
+
+        usd_vk::GpuPickRequest asyncReq{};
+        asyncReq.normU   = shortU;
+        asyncReq.normV   = shortV;
+        asyncReq.op      = usd_vk::SelectionOp::Add;
+        asyncReq.userTag = 0xCAFEBABEull;
+        h.renderer.requestPointPick(asyncReq);
+
+        // Render 3 frames (no waitIdle between request & delivery inside render loop!)
+        for (uint32_t f = 0; f < 3u; ++f) {
+            h.renderer.render(h.context, 0.0f);
+        }
+        h.context.waitIdle();
+        REQUIRE(asyncResults.size() == 1u);
+        REQUIRE(asyncResults[0].hit);
+        REQUIRE_FALSE(asyncResults[0].isMarquee);
+        REQUIRE(asyncResults[0].op == usd_vk::SelectionOp::Add);
+        REQUIRE(asyncResults[0].userTag == 0xCAFEBABEull);
+        REQUIRE(asyncResults[0].sceneInstanceIndex == shortIdx);
+
+        // Verify Hidden Prim Remapping (m_gpuToSceneInstanceIdx shifts cleanly when TallBox is hidden)
+        REQUIRE(scene.setPrimVisible("/World/Geometry/TallBox", false));
+        h.renderFrames(2, 0.0f);
+
+        const auto shortAfterHide = h.renderer.pickAtNormalizedSync(h.context, shortU, shortV);
+        REQUIRE(shortAfterHide.hit);
+        REQUIRE(shortAfterHide.sceneInstanceIndex == shortIdx);
+
+        const auto behindHiddenTall = h.renderer.pickAtNormalizedSync(h.context, tallU, tallV);
+        REQUIRE(behindHiddenTall.hit);
+        REQUIRE(behindHiddenTall.sceneInstanceIndex != tallIdx);
+        REQUIRE(behindHiddenTall.sceneInstanceIndex == backIdx);
+
+        // Restore visibility -> TallBox is pickable again
+        REQUIRE(scene.setPrimVisible("/World/Geometry/TallBox", true));
+        h.renderFrames(2, 0.0f);
+        const auto tallRestored = h.renderer.pickAtNormalizedSync(h.context, tallU, tallV);
+        REQUIRE(tallRestored.hit);
+        REQUIRE(tallRestored.sceneInstanceIndex == tallIdx);
+
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: Live MaterialX Procedural G-Buffer Shaders (--mtlx-live-shaders on Scene 03) ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        REQUIRE(scene.load(scenePath("03_materialx_nodegraph_showcase.usda").string()));
+        h.renderer.setMaterialXLiveShadersEnabled(true);
+        h.renderer.setScene(&scene);
+        h.applySceneCamera(scene, 0);
+        h.renderFrames(4, 0.0f);
+
+        const glm::mat4 vp = h.currentViewProj(640u, 360u);
+        uint32_t testedHeroCubes = 0u;
+        uint32_t testedHeroSpheres = 0u;
+        const auto& instances = scene.getInstances();
+        for (size_t i = 0; i < instances.size(); ++i) {
+            const auto& inst = instances[i];
+            if (!inst.visible || !inst.worldBounds.isValid()) {
+                continue;
+            }
+            const bool isCube   = inst.primPath.find("HeroCube") != std::string::npos;
+            const bool isSphere = inst.primPath.find("HeroSphere") != std::string::npos;
+            if (!isCube && !isSphere) {
+                continue;
+            }
+            // HeroSphere sits slightly behind HeroCube on each pedestal; on right-side pedestals
+            // (x > 0), HeroCube partially overlaps the sphere's exact center from MainCamera,
+            // so sample the unoccluded upper-right crown of each sphere (and verify GPU == RT).
+            const glm::vec3 samplePt = isSphere
+                ? (inst.worldBounds.getCenter() + glm::vec3(0.18f, 0.22f, 0.0f))
+                : inst.worldBounds.getCenter();
+            float u = 0.0f, v = 0.0f;
+            if (!projectWorldToNormalizedUV(vp, samplePt, u, v)) {
+                continue;
+            }
+            const auto pick = h.renderer.pickAtNormalizedSync(h.context, u, v);
+            const auto rtPick = h.renderer.pickAtNormalizedSync(h.context, u, v, /*forceRaycast=*/true);
+            INFO("Live MaterialX hero pick: " << inst.primPath << " at (" << u << ", " << v << ")");
+            REQUIRE(pick.hit);
+            REQUIRE(rtPick.hit);
+            REQUIRE(pick.sceneInstanceIndex == static_cast<uint32_t>(i));
+            REQUIRE(rtPick.sceneInstanceIndex == static_cast<uint32_t>(i));
+            if (isCube) {
+                ++testedHeroCubes;
+            } else {
+                ++testedHeroSpheres;
+            }
+        }
+        REQUIRE(testedHeroCubes == 4u);
+        REQUIRE(testedHeroSpheres == 4u);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part C: PointInstancer Sub-Instances & Canonical SelectionItem (Scene 04) ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 800u, 450u);
+
+        Scene scene;
+        REQUIRE(scene.load(scenePath("04_usd_composition_instancing.usda").string()));
+        h.renderer.setScene(&scene);
+        h.applySceneCamera(scene, 0);
+        h.renderFrames(4, 0.0f);
+
+        const glm::mat4 vp = h.currentViewProj(800u, 450u);
+        std::set<int32_t> pickedPointIndices;
+        const auto& instances = scene.getInstances();
+        for (size_t i = 0; i < instances.size() && pickedPointIndices.size() < 4u; ++i) {
+            const auto& inst = instances[i];
+            if (!inst.visible || !inst.isPointInstance || !inst.worldBounds.isValid()) {
+                continue;
+            }
+            float u = 0.0f, v = 0.0f;
+            if (!projectWorldToNormalizedUV(vp, inst.worldBounds.getCenter(), u, v)) {
+                continue;
+            }
+            const auto pick = h.renderer.pickAtNormalizedSync(h.context, u, v);
+            if (!pick.hit) {
+                continue;
+            }
+            const auto item = scene.selectionItemForInstance(pick.sceneInstanceIndex);
+            if (item.isPointInstance()) {
+                REQUIRE(item.primPath == Scene::canonicalPrimPath(scene.getInstances()[pick.sceneInstanceIndex]));
+                REQUIRE(item.primPath.find('[') == std::string::npos);
+                pickedPointIndices.insert(item.pointInstanceIndex);
+            }
+        }
+        REQUIRE(pickedPointIndices.size() >= 3u);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+TEST_CASE("Issue #9 Bitset Marquee, Glass Depth-Layer Cycling (RT & CPU Fallback) & Wireframe Pick/Highlight",
+          "[lumen_gi][selection][marquee][raypick][wireframe][VulkanGPUTests]") {
+    // --- Part A: Bitset Marquee (Sync & Async) on Scene 01 & Scene 04 ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene cornell;
+        REQUIRE(cornell.load(scenePath("01_cornell_box_gi.usda").string()));
+        h.renderer.setScene(&cornell);
+        h.applySceneCamera(cornell, 0);
+        h.renderFrames(3, 0.0f);
+
+        const uint32_t tallIdx  = findSceneInstanceByPath(cornell, "/World/Geometry/TallBox").value();
+        const uint32_t shortIdx = findSceneInstanceByPath(cornell, "/World/Geometry/ShortBox").value();
+        const glm::mat4 vp = h.currentViewProj(640u, 360u);
+
+        float tallU = 0.0f, tallV = 0.0f, shortU = 0.0f, shortV = 0.0f;
+        REQUIRE(projectWorldToNormalizedUV(vp, cornell.getInstances()[tallIdx].worldBounds.getCenter(), tallU, tallV));
+        REQUIRE(projectWorldToNormalizedUV(vp, cornell.getInstances()[shortIdx].worldBounds.getCenter(), shortU, shortV));
+
+        const float u0 = std::min(tallU, shortU) - 0.05f;
+        const float v0 = std::min(tallV, shortV) - 0.05f;
+        const float u1 = std::max(tallU, shortU) + 0.05f;
+        const float v1 = std::max(tallV, shortV) + 0.05f;
+
+        const auto marqueeSync = h.renderer.pickMarqueeNormalizedSync(h.context, u0, v0, u1, v1);
+        REQUIRE(marqueeSync.hit);
+        REQUIRE(marqueeSync.isMarquee);
+        REQUIRE(std::find(marqueeSync.marqueeSceneInstances.begin(),
+                          marqueeSync.marqueeSceneInstances.end(), tallIdx) != marqueeSync.marqueeSceneInstances.end());
+        REQUIRE(std::find(marqueeSync.marqueeSceneInstances.begin(),
+                          marqueeSync.marqueeSceneInstances.end(), shortIdx) != marqueeSync.marqueeSceneInstances.end());
+
+        // Async marquee via requestMarqueePick()
+        std::vector<usd_vk::GpuPickResult> asyncMarquee;
+        h.renderer.setPickResultCallback([&asyncMarquee](const usd_vk::GpuPickResult& res) {
+            asyncMarquee.push_back(res);
+        });
+        h.renderer.requestMarqueePick({u0, v0, u1, v1, usd_vk::SelectionOp::Toggle, 777ull});
+        for (uint32_t f = 0; f < 3u; ++f) {
+            h.renderer.render(h.context, 0.0f);
+        }
+        h.context.waitIdle();
+        REQUIRE(asyncMarquee.size() == 1u);
+        REQUIRE(asyncMarquee[0].isMarquee);
+        REQUIRE(asyncMarquee[0].op == usd_vk::SelectionOp::Toggle);
+        REQUIRE(asyncMarquee[0].userTag == 777ull);
+        REQUIRE(asyncMarquee[0].marqueeSceneInstances == marqueeSync.marqueeSceneInstances);
+
+        // Scene 04 full-frame marquee verifies bitset handles many PointInstancer instances cleanly
+        Scene instScene;
+        REQUIRE(instScene.load(scenePath("04_usd_composition_instancing.usda").string()));
+        h.renderer.setPickResultCallback(nullptr);
+        h.renderer.setScene(&instScene);
+        h.applySceneCamera(instScene, 0);
+        h.renderFrames(3, 0.0f);
+
+        const auto instMarquee = h.renderer.pickMarqueeNormalizedSync(h.context, 0.02f, 0.02f, 0.98f, 0.98f);
+        REQUIRE(instMarquee.hit);
+        REQUIRE(instMarquee.marqueeSceneInstances.size() >= 10u);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: Glass Depth-Layer Cycling (Hardware-RT selection_ray_pick.comp AND CPU Fallback) ---
+    {
+        ScopedTempDir tmp("usd_vk_depth_cycle");
+        const std::filesystem::path usdaPath = tmp.dir / "layered_glass.usda";
+        {
+            std::ofstream ofs(usdaPath);
+            ofs << "#usda 1.0\n"
+                   "(\n"
+                   "    defaultPrim = \"World\"\n"
+                   "    metersPerUnit = 1.0\n"
+                   "    upAxis = \"Y\"\n"
+                   ")\n"
+                   "def Xform \"World\" {\n"
+                   "    def Scope \"Looks\" {\n"
+                   "        def Material \"Mat_Glass\" {\n"
+                   "            token outputs:surface.connect = </World/Looks/Mat_Glass/PBR.outputs:surface>\n"
+                   "            def Shader \"PBR\" {\n"
+                   "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                   "                color3f inputs:diffuseColor = (0.95, 0.98, 1.0)\n"
+                   "                float inputs:roughness = 0.05\n"
+                   "                float inputs:ior = 1.5\n"
+                   "                float inputs:opacity = 0.15\n"
+                   "                token outputs:surface\n"
+                   "            }\n"
+                   "        }\n"
+                   "        def Material \"Mat_Red\" {\n"
+                   "            token outputs:surface.connect = </World/Looks/Mat_Red/PBR.outputs:surface>\n"
+                   "            def Shader \"PBR\" {\n"
+                   "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                   "                color3f inputs:diffuseColor = (0.85, 0.12, 0.12)\n"
+                   "                float inputs:roughness = 0.5\n"
+                   "                token outputs:surface\n"
+                   "            }\n"
+                   "        }\n"
+                   "        def Material \"Mat_Blue\" {\n"
+                   "            token outputs:surface.connect = </World/Looks/Mat_Blue/PBR.outputs:surface>\n"
+                   "            def Shader \"PBR\" {\n"
+                   "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                   "                color3f inputs:diffuseColor = (0.12, 0.25, 0.90)\n"
+                   "                float inputs:roughness = 0.5\n"
+                   "                token outputs:surface\n"
+                   "            }\n"
+                   "        }\n"
+                   "    }\n"
+                   "    def DistantLight \"Sun\" {\n"
+                   "        float inputs:intensity = 3.0\n"
+                   "        bool inputs:normalize = true\n"
+                   "    }\n"
+                   "    def Mesh \"FrontGlass\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                   "        rel material:binding = </World/Looks/Mat_Glass>\n"
+                   "        int[] faceVertexCounts = [4]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3]\n"
+                   "        point3f[] points = [(-1.0,-1.0,1.0),(1.0,-1.0,1.0),(1.0,1.0,1.0),(-1.0,1.0,1.0)]\n"
+                   "    }\n"
+                   "    def Mesh \"MidOpaqueBox\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                   "        rel material:binding = </World/Looks/Mat_Red>\n"
+                   "        int[] faceVertexCounts = [4]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3]\n"
+                   "        point3f[] points = [(-1.0,-1.0,0.0),(1.0,-1.0,0.0),(1.0,1.0,0.0),(-1.0,1.0,0.0)]\n"
+                   "    }\n"
+                   "    def Mesh \"BackOpaqueWall\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                   "        rel material:binding = </World/Looks/Mat_Blue>\n"
+                   "        int[] faceVertexCounts = [4]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3]\n"
+                   "        point3f[] points = [(-1.0,-1.0,-1.5),(1.0,-1.0,-1.5),(1.0,1.0,-1.5),(-1.0,1.0,-1.5)]\n"
+                   "    }\n"
+                   "}\n";
+        }
+
+        for (bool disableRT : {false, true}) {
+            INFO("Depth-layer cycling with forceDisableRT=" << disableRT);
+            HeadlessHarness h;
+            INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/disableRT, 320u, 240u);
+
+            Scene scene;
+            REQUIRE(scene.load(usdaPath.string()));
+            h.renderer.setScene(&scene);
+            h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 4.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            h.renderer.setCameraLens(45.0f, 0.05f, 100.0f);
+            h.renderFrames(3, 0.0f);
+
+            const uint32_t glassIdx = findSceneInstanceByPath(scene, "/World/FrontGlass").value();
+            const uint32_t midIdx   = findSceneInstanceByPath(scene, "/World/MidOpaqueBox").value();
+            const uint32_t backIdx  = findSceneInstanceByPath(scene, "/World/BackOpaqueWall").value();
+
+            // 1. Default front-most click hits FrontGlass
+            const auto p0 = h.renderer.pickAtNormalizedSync(h.context, 0.5f, 0.5f);
+            REQUIRE(p0.hit);
+            REQUIRE(p0.sceneInstanceIndex == glassIdx);
+
+            // 2. skipTransparentGlass skips FrontGlass -> hits MidOpaqueBox
+            const auto pSkipGlass = h.renderer.pickAtNormalizedSync(h.context, 0.5f, 0.5f, true, true);
+            REQUIRE(pSkipGlass.hit);
+            REQUIRE(pSkipGlass.sceneInstanceIndex == midIdx);
+
+            // 3. Explicit depth-layer cycling via excludeSceneInstances
+            const auto p1 = h.renderer.pickAtNormalizedSync(h.context, 0.5f, 0.5f, false, false, {glassIdx});
+            REQUIRE(p1.hit);
+            REQUIRE(p1.sceneInstanceIndex == midIdx);
+
+            const auto p2 = h.renderer.pickAtNormalizedSync(h.context, 0.5f, 0.5f, false, false, {glassIdx, midIdx});
+            REQUIRE(p2.hit);
+            REQUIRE(p2.sceneInstanceIndex == backIdx);
+
+            const auto p3 = h.renderer.pickAtNormalizedSync(h.context, 0.5f, 0.5f, false, false, {glassIdx, midIdx, backIdx});
+            REQUIRE_FALSE(p3.hit);
+
+            // 4. Async ray pick with exclusion list
+            std::vector<usd_vk::GpuPickResult> rayAsync;
+            h.renderer.setPickResultCallback([&rayAsync](const usd_vk::GpuPickResult& r) { rayAsync.push_back(r); });
+            usd_vk::GpuPickRequest rReq{};
+            rReq.normU = 0.5f;
+            rReq.normV = 0.5f;
+            rReq.excludeSceneInstances = {glassIdx};
+            rReq.userTag = 999ull;
+            h.renderer.requestPointPick(rReq);
+            for (uint32_t f = 0; f < 3u; ++f) {
+                h.renderer.render(h.context, 0.0f);
+            }
+            h.context.waitIdle();
+            REQUIRE(rayAsync.size() == 1u);
+            REQUIRE(rayAsync[0].hit);
+            REQUIRE(rayAsync[0].sceneInstanceIndex == midIdx);
+            REQUIRE(rayAsync[0].userTag == 999ull);
+
+            REQUIRE(h.context.getValidationErrorCount() == 0u);
+        }
+    }
+
+    // --- Part C: Wireframe Mode Pick, Marquee & Visual Highlight ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+        h.renderer.setScene(&scene);
+        h.applySceneCamera(scene, 0);
+        h.renderer.setWireframeMode(true);
+        h.renderFrames(3, 0.0f);
+
+        const uint32_t tallIdx  = findSceneInstanceByPath(scene, "/World/Geometry/TallBox").value();
+        const uint32_t shortIdx = findSceneInstanceByPath(scene, "/World/Geometry/ShortBox").value();
+        const glm::mat4 vp = h.currentViewProj(640u, 360u);
+
+        float tallU = 0.0f, tallV = 0.0f, shortU = 0.0f, shortV = 0.0f;
+        REQUIRE(projectWorldToNormalizedUV(vp, scene.getInstances()[tallIdx].worldBounds.getCenter(), tallU, tallV));
+        REQUIRE(projectWorldToNormalizedUV(vp, scene.getInstances()[shortIdx].worldBounds.getCenter(), shortU, shortV));
+
+        // Wireframe pick works via RT ray pick / CPU fallback
+        const auto wfPick = h.renderer.pickAtNormalizedSync(h.context, tallU, tallV);
+        REQUIRE(wfPick.hit);
+        REQUIRE(wfPick.sceneInstanceIndex == tallIdx);
+
+        // Wireframe marquee works via CPU bounds/vertex projection
+        const auto wfMarquee = h.renderer.pickMarqueeNormalizedSync(
+            h.context,
+            std::min(tallU, shortU) - 0.05f, std::min(tallV, shortV) - 0.05f,
+            std::max(tallU, shortU) + 0.05f, std::max(tallV, shortV) + 0.05f);
+        REQUIRE(wfMarquee.hit);
+        REQUIRE(std::find(wfMarquee.marqueeSceneInstances.begin(),
+                          wfMarquee.marqueeSceneInstances.end(), tallIdx) != wfMarquee.marqueeSceneInstances.end());
+
+        // Wireframe highlight paints selected mesh edges in primary orange (#FF7A1A)
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<uint8_t> wfBase, wfSel;
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, wfBase));
+
+        usd_vk::SelectionSet sel;
+        sel.setSingle("/World/Geometry/TallBox");
+        h.renderer.setSelection(sel);
+        h.renderFrames(2, 0.0f);
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, wfSel));
+
+        uint32_t orangePixels = 0u;
+        for (size_t i = 0; i + 3 < wfSel.size(); i += 4) {
+            const uint8_t r = wfSel[i + 0u];
+            const uint8_t g = wfSel[i + 1u];
+            const uint8_t b = wfSel[i + 2u];
+            if (r > 200u && g > 80u && g < 175u && b < 80u &&
+                (wfSel[i] != wfBase[i] || wfSel[i + 1] != wfBase[i + 1] || wfSel[i + 2] != wfBase[i + 2])) {
+                ++orangePixels;
+            }
+        }
+        SPDLOG_INFO("Wireframe selection highlight orange pixels: {}", orangePixels);
+        REQUIRE(orangePixels > 100u);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Timestamp Budgets & Resize/TAAU VMA Leak Safety",
+          "[lumen_gi][selection][highlight][timestamps][vma][VulkanGPUTests]") {
+    // --- Part A: Outline Visibility in captureCompositeRGBA8 vs Exact 0.0 Diff in captureLinearHDR ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+        h.renderer.setScene(&scene);
+        h.applySceneCamera(scene, 0);
+        // Albedo view is strictly deterministic -> enables exact 0.0 bit-for-bit HDR equality proof across frames!
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+        h.renderFrames(3, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> hdrUnselected, hdrSelected;
+        std::vector<uint8_t> compUnselected, compSelected, compDisabled;
+
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrUnselected));
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compUnselected));
+
+        // ShortBox = secondary cyan (#38BDF8), TallBox = primary orange (#FF7A1A)
+        usd_vk::SelectionSet sel;
+        sel.add("/World/Geometry/ShortBox");
+        sel.add("/World/Geometry/TallBox");
+        h.renderer.setSelection(sel);
+        h.renderFrames(2, 0.0f);
+
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrSelected));
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compSelected));
+
+        // 1. GUARANTEED 0.0 contamination of linear HDR output (--exr-out / captureLinearHDR)
+        REQUIRE(hdrSelected.size() == hdrUnselected.size());
+        float maxHdrDiff = 0.0f;
+        for (size_t i = 0; i < hdrSelected.size(); ++i) {
+            maxHdrDiff = std::max(maxHdrDiff, std::abs(hdrSelected[i] - hdrUnselected[i]));
+        }
+        REQUIRE(maxHdrDiff == 0.0f);
+
+        // 2. Crisp primary orange & secondary cyan outlines visible in captureCompositeRGBA8()
+        uint32_t orangeOutlinePx = 0u;
+        uint32_t cyanOutlinePx   = 0u;
+        for (size_t i = 0; i + 3 < compSelected.size(); i += 4) {
+            const uint8_t r = compSelected[i + 0u];
+            const uint8_t g = compSelected[i + 1u];
+            const uint8_t b = compSelected[i + 2u];
+            const bool changed = (r != compUnselected[i + 0u]) ||
+                                 (g != compUnselected[i + 1u]) ||
+                                 (b != compUnselected[i + 2u]);
+            if (!changed) continue;
+            if (r > 210u && g > 85u && g < 175u && b < 75u) {
+                ++orangeOutlinePx;
+            } else if (r < 110u && g > 150u && b > 210u) {
+                ++cyanOutlinePx;
+            }
+        }
+        SPDLOG_INFO("Post-tonemap selection outline pixels: primaryOrange={}, secondaryCyan={}",
+                    orangeOutlinePx, cyanOutlinePx);
+        REQUIRE(orangeOutlinePx > 250u);
+        REQUIRE(cyanOutlinePx > 150u);
+
+        // 3. Outline toggle OFF produces exact unselected composite
+        h.renderer.setSelectionOutlineEnabled(false);
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compDisabled));
+        REQUIRE(compDisabled == compUnselected);
+        h.renderer.setSelectionOutlineEnabled(true);
+
+        // 4. TAAU 0.67x & 0.50x jitter-compensated outline visibility + zero validation errors
+        for (float scale : {0.67f, 0.50f}) {
+            h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, scale, 0.25f, true});
+            h.renderFrames(4, 0.0f);
+            std::vector<uint8_t> compTaau;
+            REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compTaau));
+            uint32_t taauOrange = 0u;
+            for (size_t i = 0; i + 3 < compTaau.size(); i += 4) {
+                if (compTaau[i + 0u] > 210u && compTaau[i + 1u] > 85u &&
+                    compTaau[i + 1u] < 175u && compTaau[i + 2u] < 75u) {
+                    ++taauOrange;
+                }
+            }
+            SPDLOG_INFO("TAAU {:.2f}x selection outline orange pixels: {}", scale, taauOrange);
+            REQUIRE(taauOrange > 200u);
+        }
+
+        // 5. GPU Timestamp Budgets (< 0.1 ms PickCopy, < 0.25 ms SelectionHighlight, 0.0 ms idle skip)
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        if (h.renderer.isGpuProfilerSupported()) {
+            double bestHighlightMs = 1e9;
+            double bestPickMs      = 1e9;
+            bool sawHighlight = false;
+            bool sawPick      = false;
+            for (int iter = 0; iter < 6; ++iter) {
+                h.renderer.requestPointPick({0.5f, 0.5f, usd_vk::SelectionOp::Replace, false, false, {}, static_cast<uint64_t>(iter)});
+                h.renderer.render(h.context, 0.0f);
+                for (const auto& t : h.renderer.getGpuPassTimings()) {
+                    if (t.name == "SelectionHighlight") {
+                        sawHighlight = true;
+                        bestHighlightMs = std::min(bestHighlightMs, t.durationMs);
+                    }
+                    if (t.name == "PickCopy") {
+                        sawPick = true;
+                        bestPickMs = std::min(bestPickMs, t.durationMs);
+                    }
+                }
+            }
+            h.context.waitIdle();
+            SPDLOG_INFO("Issue #9 GPU Pass Timings: PickCopy={:.4f} ms (budget <0.10 ms), SelectionHighlight={:.4f} ms (budget <0.25 ms)",
+                        bestPickMs, bestHighlightMs);
+            REQUIRE(sawHighlight);
+            REQUIRE(sawPick);
+            CHECK(bestPickMs < 0.10);
+            CHECK(bestHighlightMs < 0.25);
+
+            // Idle skip check: clearing selection skips SelectionHighlight completely (0.00 ms)
+            h.renderer.setSelection(usd_vk::SelectionSet{});
+            for (int iter = 0; iter < 4; ++iter) {
+                h.renderer.render(h.context, 0.0f);
+            }
+            h.context.waitIdle();
+            bool sawIdleHighlight = false;
+            for (const auto& t : h.renderer.getGpuPassTimings()) {
+                if (t.name == "SelectionHighlight") {
+                    sawIdleHighlight = true;
+                }
+            }
+            REQUIRE_FALSE(sawIdleHighlight);
+        }
+
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: Zero VMA Leaks & Zero Validation Errors Across Resizes, TAAU Switches & Shader Hot-Reload ---
+    {
+        usd_vk::test::ScopedVulkanTestContext fx(640, 360, /*enableValidation=*/true, "SelectionVmaLeakTest");
+        SKIP_IF_NO_DISPLAY(fx);
+        REQUIRE(fx.ready());
+
+        const uint64_t vmaBefore = fx.context.getVmaAllocatedBytes();
+        {
+            Scene scene;
+            REQUIRE(scene.load(scenePath("01_cornell_box_gi.usda").string()));
+
+            Renderer renderer;
+            REQUIRE(renderer.initialize(fx.context));
+            Camera camera;
+            camera.frameBounds(scene.getMinBounds(), scene.getMaxBounds(), 45.0f);
+            renderer.setCamera(&camera);
+            renderer.setScene(&scene);
+
+            usd_vk::SelectionSet sel;
+            sel.setSingle("/World/Geometry/TallBox");
+            renderer.setSelection(sel);
+
+            // Render + pick + marquee across TAAU switches, resizes & shader hot-reload
+            renderer.render(fx.context, 0.0f);
+            renderer.render(fx.context, 0.0f);
+            (void)renderer.pickAtNormalizedSync(fx.context, 0.5f, 0.5f);
+            (void)renderer.pickMarqueeNormalizedSync(fx.context, 0.1f, 0.1f, 0.9f, 0.9f);
+
+            renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.50f, 0.25f, true});
+            renderer.render(fx.context, 0.0f);
+            renderer.render(fx.context, 0.0f);
+
+            renderer.notifyFramebufferResized(800u, 450u);
+            REQUIRE(renderer.handleResize(fx.context));
+            renderer.render(fx.context, 0.0f);
+            renderer.render(fx.context, 0.0f);
+
+            renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
+            renderer.render(fx.context, 0.0f);
+            REQUIRE(renderer.pollShaderHotReload(fx.context, /*forceImmediate=*/true));
+            renderer.render(fx.context, 0.0f);
+
+            renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.00f, 0.25f, true});
+            renderer.render(fx.context, 0.0f);
+            renderer.cleanup(fx.context);
+        }
+        fx.context.waitIdle();
+        const uint64_t vmaAfter = fx.context.getVmaAllocatedBytes();
+        REQUIRE(vmaAfter <= vmaBefore);
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
     }
 }

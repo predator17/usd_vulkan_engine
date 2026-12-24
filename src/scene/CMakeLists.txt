@@ -2,10 +2,12 @@
 
 set(SCENE_SOURCES
     scene.cpp
+    selection.cpp
 )
 
 set(SCENE_HEADERS
     light.hpp
+    selection.hpp
     volume.hpp
     scene.hpp
 )

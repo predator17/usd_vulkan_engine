@@ -78,6 +78,41 @@ function(add_usd_vk_usd_test test_name)
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
+function(add_usd_vk_command_test test_name)
+    add_executable(${test_name} ${ARGN})
+    target_link_libraries(${test_name}
+        PRIVATE
+            usd_vk_command
+            usd_vk_scene
+            usd_vk_core
+            usd_vk_camera
+            usd_vk_animation
+            usd_vk_material
+            usd_vk_compiler_options
+            Catch2::Catch2WithMain
+            Threads::Threads
+    )
+    target_include_directories(${test_name}
+        PRIVATE
+            "${PROJECT_SOURCE_DIR}/src"
+            "${PROJECT_SOURCE_DIR}/tests"
+    )
+    target_compile_definitions(${test_name} PRIVATE
+        TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_DATA_DIR="${TEST_DATA_DIR}"
+    )
+    target_compile_options(${test_name} PRIVATE
+        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
+    )
+    add_test(NAME ${test_name} COMMAND ${test_name}
+        WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+    set_tests_properties(${test_name} PROPERTIES
+        TIMEOUT 180
+        LABELS "command;unit;cpu"
+    )
+    set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
+endfunction()
+
 function(add_usd_vk_material_test test_name)
     add_executable(${test_name} ${ARGN})
     target_link_libraries(${test_name}
@@ -252,6 +287,7 @@ endfunction()
 
 file(GLOB CORE_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/core/*.cpp")
 file(GLOB USD_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/usd/*.cpp")
+file(GLOB COMMAND_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/command/*.cpp")
 file(GLOB MATERIAL_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/material/*.cpp")
 file(GLOB RENDER_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/render/*.cpp")
 file(GLOB GUI_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gui/*.cpp")
@@ -265,6 +301,10 @@ endif()
 
 if(USD_TEST_SOURCES)
     add_usd_vk_usd_test(usd_vk_usd_tests ${USD_TEST_SOURCES})
+endif()
+
+if(COMMAND_TEST_SOURCES)
+    add_usd_vk_command_test(usd_vk_command_tests ${COMMAND_TEST_SOURCES})
 endif()
 
 if(MATERIAL_TEST_SOURCES)
@@ -288,6 +328,7 @@ endif()
 message(STATUS "Registered test suites:")
 message(STATUS "  Core tests:     ${CORE_TEST_SOURCES}")
 message(STATUS "  USD tests:      ${USD_TEST_SOURCES}")
+message(STATUS "  Command tests:  ${COMMAND_TEST_SOURCES}")
 message(STATUS "  Material tests: ${MATERIAL_TEST_SOURCES}")
 message(STATUS "  Render tests:   ${RENDER_TEST_SOURCES}")
 message(STATUS "  Lumen GI tests: ${LUMEN_GI_TEST_SOURCE}")

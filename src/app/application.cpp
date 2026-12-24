@@ -16,6 +16,7 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -81,6 +82,147 @@ bool imguiWantsTextInput() {
 bool imguiWantsMouse() {
     return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
 }
+
+bool imguiBlocksViewportMousePress() {
+    if (ImGui::GetCurrentContext() == nullptr) {
+        return false;
+    }
+    return ImGui::GetIO().WantCaptureMouse ||
+           ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow |
+                                  ImGuiHoveredFlags_AllowWhenBlockedByPopup |
+                                  ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
+           ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+}
+
+class SelectionSetCommand final : public ICommand {
+public:
+    using ApplyItemsFn = std::function<void(std::span<const SelectionItem>, bool)>;
+    using ReadFn       = std::function<const SelectionSet&()>;
+
+    SelectionSetCommand(ReadFn readSelection,
+                        ApplyItemsFn applySelectionItems,
+                        std::vector<SelectionItem> items,
+                        std::string opStr,
+                        bool revealInOutliner)
+        : m_readSelection(std::move(readSelection))
+        , m_applySelectionItems(std::move(applySelectionItems))
+        , m_items(std::move(items))
+        , m_opStr(std::move(opStr))
+        , m_revealInOutliner(revealInOutliner) {}
+
+    [[nodiscard]] std::string_view id() const noexcept override { return "selection.set"; }
+    [[nodiscard]] std::string label() const override { return m_label; }
+    [[nodiscard]] RiskTier riskTier() const noexcept override { return RiskTier::ViewportOnly; }
+    [[nodiscard]] bool isUndoable() const noexcept override { return true; }
+
+    [[nodiscard]] CommandResult execute() override {
+        const auto parsedOp = selectionOpFromString(m_opStr);
+        if (!parsedOp.has_value()) {
+            return CommandResult::failure("Invalid selection op: " + m_opStr);
+        }
+
+        const SelectionSet& current = m_readSelection();
+        m_beforeItems = current.items();
+
+        SelectionSet preview = current;
+        const bool changed = preview.apply(*parsedOp, m_items);
+        if (!changed) {
+            // Re-clicking an already selected prim from the viewport should still expand/reveal it.
+            if (m_revealInOutliner && !preview.empty()) {
+                m_applySelectionItems(preview.items(), true);
+            }
+            return CommandResult::noOp("Selection unchanged");
+        }
+
+        m_afterItems = preview.items();
+        if (m_afterItems.empty()) {
+            m_label = "Clear Selection";
+        } else if (m_afterItems.size() == 1u) {
+            m_label = "Select " + m_afterItems.back().primPath;
+        } else {
+            m_label = "Select (" + std::to_string(m_afterItems.size()) + " items)";
+        }
+
+        m_applySelectionItems(m_afterItems, m_revealInOutliner);
+        m_executed = true;
+        return CommandResult::success("Selection updated", true);
+    }
+
+    [[nodiscard]] CommandResult undo() override {
+        if (!m_executed) {
+            return CommandResult::failure("selection.set has not been executed");
+        }
+        m_applySelectionItems(m_beforeItems, !m_beforeItems.empty());
+        return CommandResult::success("Selection undone", true);
+    }
+
+    [[nodiscard]] CommandResult redo() override {
+        if (!m_executed) {
+            return execute();
+        }
+        m_applySelectionItems(m_afterItems, !m_afterItems.empty());
+        return CommandResult::success("Selection redone", true);
+    }
+
+private:
+    ReadFn m_readSelection;
+    ApplyItemsFn m_applySelectionItems;
+    std::vector<SelectionItem> m_items;
+    std::string m_opStr;
+    bool m_revealInOutliner = false;
+    bool m_executed = false;
+    std::string m_label = "Set Selection";
+    std::vector<SelectionItem> m_beforeItems;
+    std::vector<SelectionItem> m_afterItems;
+};
+
+class SelectionClearCommand final : public ICommand {
+public:
+    using ApplyItemsFn = std::function<void(std::span<const SelectionItem>, bool)>;
+    using ReadFn       = std::function<const SelectionSet&()>;
+
+    SelectionClearCommand(ReadFn readSelection, ApplyItemsFn applySelectionItems)
+        : m_readSelection(std::move(readSelection))
+        , m_applySelectionItems(std::move(applySelectionItems)) {}
+
+    [[nodiscard]] std::string_view id() const noexcept override { return "selection.clear"; }
+    [[nodiscard]] std::string label() const override { return "Clear Selection"; }
+    [[nodiscard]] RiskTier riskTier() const noexcept override { return RiskTier::ViewportOnly; }
+    [[nodiscard]] bool isUndoable() const noexcept override { return true; }
+
+    [[nodiscard]] CommandResult execute() override {
+        const SelectionSet& current = m_readSelection();
+        if (current.empty()) {
+            return CommandResult::noOp("Selection already empty");
+        }
+        m_beforeItems = current.items();
+        m_applySelectionItems({}, false);
+        m_executed = true;
+        return CommandResult::success("Selection cleared", true);
+    }
+
+    [[nodiscard]] CommandResult undo() override {
+        if (!m_executed) {
+            return CommandResult::failure("selection.clear has not been executed");
+        }
+        m_applySelectionItems(m_beforeItems, !m_beforeItems.empty());
+        return CommandResult::success("Selection restored", true);
+    }
+
+    [[nodiscard]] CommandResult redo() override {
+        if (!m_executed) {
+            return execute();
+        }
+        m_applySelectionItems({}, false);
+        return CommandResult::success("Selection cleared", true);
+    }
+
+private:
+    ReadFn m_readSelection;
+    ApplyItemsFn m_applySelectionItems;
+    bool m_executed = false;
+    std::vector<SelectionItem> m_beforeItems;
+};
 
 bool isSrgbSwapchainFormat(vk::Format format) {
     return format == vk::Format::eB8G8R8A8Srgb ||
@@ -231,7 +373,7 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
     }
 
     if (action == GLFW_PRESS) {
-        if (imguiWantsMouse()) {
+        if (imguiBlocksViewportMousePress()) {
             return;
         }
         app->syncCursorPositionFromWindow();
@@ -260,6 +402,7 @@ Application::Application() {
     m_animPlayer.setTimeCodeRange(0.0, 100.0, 24.0);
     m_animPlayer.setLooping(true);
     m_animPlayer.play();
+    registerCommands();
 }
 
 Application::~Application() {
@@ -278,6 +421,7 @@ void Application::shutdown() {
     if (m_renderer) {
         m_renderer->setOverlayRenderCallback({});
         m_renderer->setSwapchainRecreatedCallback({});
+        m_renderer->setPickResultCallback({});
     }
 
     if (m_imguiRenderer) {
@@ -311,6 +455,10 @@ void Application::shutdown() {
     m_inFrameRender = false;
     m_simulatedMinimized = false;
     clearMouseDragState();
+    resetDepthCycleState();
+    m_pendingPickContexts.clear();
+    m_commandHistory.clear();
+    m_selection.clear();
 
     if (g_application == this) {
         g_application = nullptr;
@@ -416,8 +564,14 @@ bool Application::initialize(const std::string& windowTitle,
                 m_imguiRenderer->onSwapchainRecreated(renderPass, minImgCount, imgCount);
             }
         });
+    m_renderer->setSelectionOutlineEnabled(m_selectionOutlineEnabled);
+    m_renderer->setPickResultCallback([this](const GpuPickResult& result) {
+        handleGpuPickResult(result);
+    });
 
     m_imguiUI = std::make_unique<ImGuiUI>();
+    m_imguiUI->setLinearizeColorsForSrgb(srgbSwapchain);
+    m_imguiUI->setSelectionOutlineEnabled(m_selectionOutlineEnabled);
     m_imguiUI->setRayTracingSupported(m_context->supportsRayTracing());
     m_imguiUI->setGISettings(m_renderer->getGISettings());
     m_imguiUI->setUpscalerConfig(m_renderer->getUpscalerConfig());
@@ -438,9 +592,15 @@ bool Application::initialize(const std::string& windowTitle,
             m_imguiUI->setOutlinerAutoExpandDepth(2);
         }
     }
-    if (!m_initialSelectedPrimPath.empty()) {
-        m_selectedPrimPath = m_initialSelectedPrimPath;
-        m_imguiUI->setSelectedPrimPath(m_selectedPrimPath);
+    if (!m_initialSelectedPrimPath.empty() && m_selection.empty()) {
+        CommandArgs args;
+        args["items"] = std::vector<SelectionItem>{SelectionItem{m_initialSelectedPrimPath, -1}};
+        args["op"] = std::string("replace");
+        args["reveal"] = true;
+        (void)m_commandRegistry.invoke("selection.set", args, nullptr);
+    } else if (!m_selection.empty()) {
+        m_renderer->setSelection(m_selection);
+        m_imguiUI->setSelection(m_selection, true);
     }
     setupUICallbacks();
 
@@ -476,7 +636,9 @@ bool Application::loadScene(const std::string& filePath, const SceneLoadOptions&
     }
 
     m_scene->setGpuSkinningEnabled(m_gpuSkinningEnabled);
-    m_selectedPrimPath = m_initialSelectedPrimPath;
+    resetDepthCycleState();
+    m_pendingPickContexts.clear();
+    m_commandHistory.clear();
 
     // Synchronize AnimationPlayer range & FPS with loaded USD stage
     const double fps     = (m_scene->getFps() > 0.0) ? m_scene->getFps() : 24.0;
@@ -498,11 +660,23 @@ bool Application::loadScene(const std::string& filePath, const SceneLoadOptions&
         const auto uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
         m_imguiUI->setFrameRange(uiStart, std::max(uiEnd, uiStart + 1.0f));
         m_imguiUI->setCurrentFile(filePath);
-        m_imguiUI->setSelectedPrimPath(m_selectedPrimPath);
     }
 
     if (m_renderer) {
         m_renderer->setScene(m_scene.get());
+    }
+
+    // Route initial --select-prim (or clean empty selection on new scene) through CommandRegistry
+    if (!m_initialSelectedPrimPath.empty()) {
+        const std::string initialPrim = std::exchange(m_initialSelectedPrimPath, {});
+        m_selection.clear();
+        CommandArgs args;
+        args["items"] = std::vector<SelectionItem>{SelectionItem{initialPrim, -1}};
+        args["op"] = std::string("replace");
+        args["reveal"] = true;
+        (void)m_commandRegistry.invoke("selection.set", args, nullptr);
+    } else {
+        applySelectionItems({}, false);
     }
 
     if (!m_scene->getCameras().empty()) {
@@ -741,11 +915,194 @@ void Application::setInitialUiPanels(bool stats, bool gi, bool outliner, bool sk
 }
 
 void Application::setSelectedPrimPath(const std::string& primPath) {
-    m_initialSelectedPrimPath = primPath;
-    m_selectedPrimPath = primPath;
-    if (m_imguiUI) {
-        m_imguiUI->setSelectedPrimPath(primPath);
+    if (!m_initialized || !m_scene || !m_scene->isLoaded()) {
+        m_initialSelectedPrimPath = primPath;
+        if (primPath.empty()) {
+            (void)m_commandRegistry.invoke("selection.clear", {}, nullptr);
+        } else {
+            CommandArgs args;
+            args["items"] = std::vector<SelectionItem>{SelectionItem{primPath, -1}};
+            args["op"] = std::string("replace");
+            args["reveal"] = true;
+            (void)m_commandRegistry.invoke("selection.set", args, nullptr);
+        }
+        return;
     }
+
+    m_initialSelectedPrimPath.clear();
+    resetDepthCycleState();
+    if (primPath.empty()) {
+        (void)m_commandRegistry.invoke("selection.clear", {}, &m_commandHistory);
+    } else {
+        CommandArgs args;
+        args["items"] = std::vector<SelectionItem>{SelectionItem{primPath, -1}};
+        args["op"] = std::string("replace");
+        args["reveal"] = true;
+        (void)m_commandRegistry.invoke("selection.set", args, &m_commandHistory);
+    }
+}
+
+void Application::setSelection(const SelectionSet& selection, bool revealInOutliner) {
+    resetDepthCycleState();
+    CommandArgs args;
+    args["items"] = selection.items();
+    args["op"] = std::string("replace");
+    args["reveal"] = revealInOutliner;
+    CommandHistory* history = (m_initialized && m_scene && m_scene->isLoaded())
+                                  ? &m_commandHistory
+                                  : nullptr;
+    (void)m_commandRegistry.invoke("selection.set", args, history);
+}
+
+void Application::clearSelection() {
+    resetDepthCycleState();
+    (void)m_commandRegistry.invoke("selection.clear", {}, &m_commandHistory);
+}
+
+void Application::frameSelection() {
+    (void)m_commandRegistry.invoke("selection.frame", {}, &m_commandHistory);
+}
+
+bool Application::undo() {
+    resetDepthCycleState();
+    const CommandResult res = m_commandHistory.undo();
+    return res.ok && res.changed;
+}
+
+bool Application::redo() {
+    resetDepthCycleState();
+    const CommandResult res = m_commandHistory.redo();
+    return res.ok && res.changed;
+}
+
+void Application::setSelectionOutlineEnabled(bool enabled) {
+    m_selectionOutlineEnabled = enabled;
+    if (m_renderer) {
+        m_renderer->setSelectionOutlineEnabled(enabled);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setSelectionOutlineEnabled(enabled);
+    }
+}
+
+void Application::registerCommands() {
+    {
+        CommandDescriptor desc{};
+        desc.id = "selection.set";
+        desc.title = "Set Selection";
+        desc.description = "Replace, add, toggle, or remove items in the viewport selection";
+        desc.riskTier = RiskTier::ViewportOnly;
+        desc.undoable = true;
+        desc.params = {
+            CommandParamSchema{
+                .name = "items",
+                .type = CommandValueType::SelectionItems,
+                .required = false,
+                .description = "Canonical SelectionItem list",
+                .defaultValue = std::vector<SelectionItem>{}
+            },
+            CommandParamSchema{
+                .name = "op",
+                .type = CommandValueType::String,
+                .required = false,
+                .description = "Set operation: replace, add, toggle, or remove",
+                .defaultValue = std::string("replace")
+            },
+            CommandParamSchema{
+                .name = "reveal",
+                .type = CommandValueType::Bool,
+                .required = false,
+                .description = "Expand collapsed Outliner ancestors and scroll to primary item",
+                .defaultValue = false
+            }
+        };
+
+        m_commandRegistry.registerCommand(
+            std::move(desc),
+            [this](const CommandArgs& args) -> std::unique_ptr<ICommand> {
+                std::vector<SelectionItem> items;
+                if (const auto* argItems = getCommandArgSelectionItems(args, "items")) {
+                    items = *argItems;
+                }
+                const std::string opStr = getCommandArgString(args, "op", "replace");
+                const bool reveal = getCommandArgBool(args, "reveal", false);
+                return std::make_unique<SelectionSetCommand>(
+                    [this]() -> const SelectionSet& { return m_selection; },
+                    [this](std::span<const SelectionItem> nextItems, bool rev) {
+                        applySelectionItems(nextItems, rev);
+                    },
+                    std::move(items),
+                    opStr,
+                    reveal);
+            });
+    }
+
+    {
+        CommandDescriptor desc{};
+        desc.id = "selection.clear";
+        desc.title = "Clear Selection";
+        desc.description = "Clear all selected prims and PointInstancer sub-instances";
+        desc.riskTier = RiskTier::ViewportOnly;
+        desc.undoable = true;
+
+        m_commandRegistry.registerCommand(
+            std::move(desc),
+            [this](const CommandArgs&) -> std::unique_ptr<ICommand> {
+                return std::make_unique<SelectionClearCommand>(
+                    [this]() -> const SelectionSet& { return m_selection; },
+                    [this](std::span<const SelectionItem> nextItems, bool rev) {
+                        applySelectionItems(nextItems, rev);
+                    });
+            });
+    }
+
+    {
+        CommandDescriptor desc{};
+        desc.id = "selection.frame";
+        desc.title = "Frame Selection";
+        desc.description = "Frame viewport camera around union bounds of active selection";
+        desc.riskTier = RiskTier::ViewportOnly;
+        desc.undoable = false;
+
+        m_commandRegistry.registerCommand(
+            std::move(desc),
+            [this](const CommandArgs&) -> std::unique_ptr<ICommand> {
+                return std::make_unique<CallbackCommand>(
+                    "selection.frame",
+                    "Frame Selection",
+                    RiskTier::ViewportOnly,
+                    [this]() -> CommandResult {
+                        frameSelectionBoundsInternal();
+                        return CommandResult::success("Framed selection", true);
+                    });
+            });
+    }
+}
+
+void Application::applySelectionItems(std::span<const SelectionItem> items, bool revealInOutliner) {
+    // Mutate m_selection in-place so m_selection.revision() stays strictly monotonic across undo/redo!
+    if (items.empty()) {
+        m_selection.clear();
+    } else {
+        m_selection.setItems(items);
+    }
+    if (m_renderer) {
+        m_renderer->setSelection(m_selection);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setSelection(m_selection, revealInOutliner);
+    }
+}
+
+void Application::frameSelectionBoundsInternal() {
+    if (!m_selection.empty() && m_scene && m_scene->isLoaded()) {
+        const Bounds selBounds = m_scene->computeSelectionBounds(m_selection);
+        if (selBounds.isValid()) {
+            frameBounds(selBounds);
+            return;
+        }
+    }
+    frameSceneBounds();
 }
 
 void Application::setInputLockedForTesting(bool locked) {
@@ -1099,6 +1456,16 @@ void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
         return;
     }
 
+    if (action == GLFW_PRESS && key == GLFW_KEY_Q && (mods & GLFW_MOD_CONTROL) != 0) {
+        if (!imguiWantsTextInput()) {
+            requestShutdown();
+            if (m_window) {
+                glfwSetWindowShouldClose(m_window, GLFW_TRUE);
+            }
+        }
+        return;
+    }
+
     if (action == GLFW_PRESS && key == GLFW_KEY_O && (mods & GLFW_MOD_CONTROL) != 0) {
         if (!imguiWantsTextInput()) {
             openFileDialog();
@@ -1110,17 +1477,48 @@ void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
         return;
     }
 
+    if (action == GLFW_PRESS && (mods & GLFW_MOD_CONTROL) != 0) {
+        if (key == GLFW_KEY_Z) {
+            if ((mods & GLFW_MOD_SHIFT) != 0) {
+                redo();
+            } else {
+                undo();
+            }
+            return;
+        }
+        if (key == GLFW_KEY_Y) {
+            redo();
+            return;
+        }
+    }
+
+    const bool hasModifierChord = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT)) != 0;
+
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
         switch (key) {
             case GLFW_KEY_ESCAPE:
                 if (action == GLFW_PRESS) {
+                    // Non-quitting layered Esc (Maya / Houdini / Blender standard):
+                    // 1) Dismiss active popup/menu/dialog (popups already handled by ImGui above)
                     if (m_imguiUI && m_imguiUI->dismissActiveDialog()) {
                         break;
                     }
-                    requestShutdown();
-                    if (m_window) {
-                        glfwSetWindowShouldClose(m_window, GLFW_TRUE);
+                    // 2) Cancel active marquee drag without mutating selection
+                    if (m_marqueeActive || m_lmbSelectPending) {
+                        cancelActiveMarquee();
+                        break;
                     }
+                    // 3) Clear non-empty selection (undoable via CommandHistory)
+                    if (!m_selection.empty()) {
+                        clearSelection();
+                        break;
+                    }
+                    // Esc NEVER quits the application (use Ctrl+Q, Alt+F4, or File -> Exit)
+                }
+                break;
+            case GLFW_KEY_Q:
+                if (action == GLFW_PRESS && !hasModifierChord) {
+                    setActiveTool(ViewportTool::Select);
                 }
                 break;
             case GLFW_KEY_SPACE:
@@ -1129,24 +1527,12 @@ void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
                 }
                 break;
             case GLFW_KEY_F:
-                if (action == GLFW_PRESS) {
-                    bool framedSelected = false;
-                    if (!m_selectedPrimPath.empty() && m_scene && m_scene->isLoaded()) {
-                        for (const auto& node : m_scene->getHierarchy()) {
-                            if (node.primPath == m_selectedPrimPath && node.worldBounds.isValid()) {
-                                frameBounds(node.worldBounds);
-                                framedSelected = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!framedSelected) {
-                        frameSceneBounds();
-                    }
+                if (action == GLFW_PRESS && !hasModifierChord) {
+                    frameSelection();
                 }
                 break;
             case GLFW_KEY_A:
-                if (action == GLFW_PRESS) {
+                if (action == GLFW_PRESS && !hasModifierChord) {
                     frameSceneBounds();
                 }
                 break;
@@ -1292,6 +1678,20 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
         m_imguiUI->setCurrentFrame(static_cast<float>(m_animPlayer.getCurrentTimeCode()));
         m_imguiUI->setPlaybackSpeed(static_cast<float>(m_animPlayer.getSpeed()));
         m_imguiUI->setLoop(m_animPlayer.isLooping());
+        m_imguiUI->setSelectionOutlineEnabled(m_selectionOutlineEnabled);
+        m_imguiUI->setUndoRedoState(
+            m_commandHistory.canUndo(),
+            m_commandHistory.undoLabel(),
+            m_commandHistory.canRedo(),
+            m_commandHistory.redoLabel());
+        m_imguiUI->setMarqueeOverlay(MarqueeOverlayState{
+            .active = m_marqueeActive,
+            .x0 = static_cast<float>(m_lmbPressX),
+            .y0 = static_cast<float>(m_lmbPressY),
+            .x1 = static_cast<float>(m_lmbCurrentX),
+            .y1 = static_cast<float>(m_lmbCurrentY),
+            .op = m_pendingSelectOp
+        });
         if (m_renderer) {
             m_imguiUI->setGISettings(m_renderer->getGISettings());
             m_imguiUI->setGIStats(m_renderer->getGIStats());
@@ -1487,7 +1887,36 @@ void Application::setupUICallbacks() {
     });
 
     m_imguiUI->setPrimSelectCallback([this](const std::string& primPath) {
-        m_selectedPrimPath = primPath;
+        setSelectedPrimPath(primPath);
+    });
+
+    m_imguiUI->setSelectionSelectCallback([this](const SelectionItem& item, SelectionOp op) {
+        resetDepthCycleState();
+        CommandArgs args;
+        args["items"] = std::vector<SelectionItem>{item};
+        args["op"] = std::string(selectionOpToString(op));
+        args["reveal"] = false; // Already clicked directly inside the Outliner
+        (void)m_commandRegistry.invoke("selection.set", args, &m_commandHistory);
+    });
+
+    m_imguiUI->setClearSelectionCallback([this]() {
+        clearSelection();
+    });
+
+    m_imguiUI->setFrameSelectionCallback([this]() {
+        frameSelection();
+    });
+
+    m_imguiUI->setUndoCallback([this]() {
+        (void)undo();
+    });
+
+    m_imguiUI->setRedoCallback([this]() {
+        (void)redo();
+    });
+
+    m_imguiUI->setSelectionOutlineCallback([this](bool enabled) {
+        setSelectionOutlineEnabled(enabled);
     });
 
     m_imguiUI->setFrameBoundsCallback([this](const Bounds& bounds) {
@@ -1545,14 +1974,255 @@ void Application::syncCursorPositionFromWindow() {
 }
 
 void Application::updateActiveDragMode() {
-    if (m_mouseLeftPressed) {
-        m_activeDragMode = ViewportDragMode::Tumble;
-    } else if (m_mouseMiddlePressed) {
-        m_activeDragMode = ViewportDragMode::Track;
-    } else if (m_mouseRightPressed) {
-        m_activeDragMode = ViewportDragMode::Dolly;
+    if (m_marqueeActive) {
+        m_activeDragMode = ViewportDragMode::Marquee;
+    } else if (m_altCameraChordActive) {
+        if (m_mouseLeftPressed) {
+            m_activeDragMode = ViewportDragMode::Tumble;
+        } else if (m_mouseMiddlePressed) {
+            m_activeDragMode = ViewportDragMode::Track;
+        } else if (m_mouseRightPressed) {
+            m_activeDragMode = ViewportDragMode::Dolly;
+        } else {
+            m_altCameraChordActive = false;
+            m_activeDragMode = ViewportDragMode::None;
+        }
     } else {
         m_activeDragMode = ViewportDragMode::None;
+    }
+}
+
+void Application::cursorToNormalizedUV(double xpos, double ypos, float& outU, float& outV) const {
+    int winW = 0;
+    int winH = 0;
+    if (m_window && !m_simulatedMinimized) {
+        glfwGetWindowSize(m_window, &winW, &winH);
+    }
+    if (winW <= 0 || winH <= 0) {
+        winW = std::max(1, m_windowWidth);
+        winH = std::max(1, m_windowHeight);
+    }
+    outU = std::clamp(static_cast<float>(xpos / static_cast<double>(winW)), 0.0f, 1.0f);
+    outV = std::clamp(static_cast<float>(ypos / static_cast<double>(winH)), 0.0f, 1.0f);
+}
+
+Application::PickAnchorState Application::capturePickAnchor(double x, double y) const {
+    PickAnchorState state{};
+    state.x = x;
+    state.y = y;
+    if (m_camera) {
+        state.camPos    = m_camera->getPosition();
+        state.camTarget = m_camera->getTarget();
+        state.vpW       = m_camera->getViewportWidth();
+        state.vpH       = m_camera->getViewportHeight();
+    }
+    if (m_renderer) {
+        state.fovY = m_renderer->getCameraFovY();
+    }
+    if (m_scene) {
+        state.sceneRev     = m_scene->getRevision();
+        state.transformRev = m_scene->getTransformRevision();
+    }
+    return state;
+}
+
+bool Application::isSameDepthCycleAnchor(const PickAnchorState& a,
+                                         const PickAnchorState& b) noexcept {
+    const double pixelDist = std::hypot(a.x - b.x, a.y - b.y);
+    if (pixelDist > kDepthCyclePixelRadius) {
+        return false;
+    }
+    if (a.vpW != b.vpW || a.vpH != b.vpH ||
+        a.sceneRev != b.sceneRev || a.transformRev != b.transformRev) {
+        return false;
+    }
+    if (glm::length(a.camPos - b.camPos) > 1e-4f ||
+        glm::length(a.camTarget - b.camTarget) > 1e-4f ||
+        std::abs(a.fovY - b.fovY) > 1e-3f) {
+        return false;
+    }
+    return true;
+}
+
+void Application::resetDepthCycleState() {
+    m_hasLastPickAnchor = false;
+    m_depthCycleExcludedInstances.clear();
+}
+
+void Application::cancelActiveMarquee() {
+    m_lmbSelectPending = false;
+    m_marqueeActive = false;
+    m_mouseLeftPressed = false;
+    updateActiveDragMode();
+    if (m_imguiUI) {
+        m_imguiUI->setMarqueeOverlay(MarqueeOverlayState{});
+    }
+}
+
+void Application::submitViewportPointPick(double cursorX, double cursorY, SelectionOp op) {
+    if (!m_renderer || !m_scene || !m_scene->isLoaded()) {
+        return;
+    }
+
+    float normU = 0.5f;
+    float normV = 0.5f;
+    cursorToNormalizedUV(cursorX, cursorY, normU, normV);
+
+    const PickAnchorState curAnchor = capturePickAnchor(cursorX, cursorY);
+    const bool isDepthCycle =
+        (op == SelectionOp::Replace) &&
+        m_hasLastPickAnchor &&
+        !m_depthCycleExcludedInstances.empty() &&
+        isSameDepthCycleAnchor(curAnchor, m_lastPickAnchor);
+
+    GpuPickRequest req{};
+    req.normU = normU;
+    req.normV = normV;
+    req.op = op;
+    req.skipTransparentGlass = false;
+    if (isDepthCycle) {
+        req.forceRaycast = true;
+        req.excludeSceneInstances = m_depthCycleExcludedInstances;
+    } else {
+        req.forceRaycast = false;
+        if (op == SelectionOp::Replace) {
+            resetDepthCycleState();
+        }
+    }
+    req.userTag = ++m_nextPickTag;
+    m_pendingPickContexts[req.userTag] = PendingPickContext{
+        .anchor = curAnchor,
+        .normU = normU,
+        .normV = normV,
+        .isDepthCycle = isDepthCycle
+    };
+
+    m_renderer->requestPointPick(req);
+}
+
+void Application::submitViewportMarqueePick(double x0, double y0, double x1, double y1, SelectionOp op) {
+    if (!m_renderer || !m_scene || !m_scene->isLoaded()) {
+        return;
+    }
+
+    resetDepthCycleState();
+
+    float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+    cursorToNormalizedUV(x0, y0, u0, v0);
+    cursorToNormalizedUV(x1, y1, u1, v1);
+
+    GpuMarqueeRequest req{};
+    req.normU0 = std::min(u0, u1);
+    req.normV0 = std::min(v0, v1);
+    req.normU1 = std::max(u0, u1);
+    req.normV1 = std::max(v0, v1);
+    req.op = op;
+    req.userTag = ++m_nextPickTag;
+
+    m_renderer->requestMarqueePick(req);
+}
+
+void Application::handleGpuPickResult(const GpuPickResult& result) {
+    PendingPickContext pickCtx{};
+    bool hasPickCtx = false;
+    if (result.userTag != 0u) {
+        if (auto it = m_pendingPickContexts.find(result.userTag); it != m_pendingPickContexts.end()) {
+            pickCtx = it->second;
+            hasPickCtx = true;
+            m_pendingPickContexts.erase(it);
+        }
+    }
+
+    if (!m_scene || !m_scene->isLoaded()) {
+        resetDepthCycleState();
+        return;
+    }
+
+    if (result.isMarquee) {
+        resetDepthCycleState();
+        std::vector<SelectionItem> items;
+        items.reserve(result.marqueeSceneInstances.size());
+        for (uint32_t instIdx : result.marqueeSceneInstances) {
+            SelectionItem item = m_scene->selectionItemForInstance(instIdx);
+            if (item.isValid()) {
+                items.push_back(std::move(item));
+            }
+        }
+
+        if (items.empty()) {
+            if (result.op == SelectionOp::Replace) {
+                (void)m_commandRegistry.invoke("selection.clear", {}, &m_commandHistory);
+            }
+            return;
+        }
+
+        CommandArgs args;
+        args["items"] = std::move(items);
+        args["op"] = std::string(selectionOpToString(result.op));
+        args["reveal"] = true;
+        (void)m_commandRegistry.invoke("selection.set", args, &m_commandHistory);
+        return;
+    }
+
+    // Point pick result
+    if (result.hit) {
+        SelectionItem item = m_scene->selectionItemForInstance(result.sceneInstanceIndex);
+        if (!item.isValid()) {
+            if (result.op == SelectionOp::Replace) {
+                resetDepthCycleState();
+                (void)m_commandRegistry.invoke("selection.clear", {}, &m_commandHistory);
+            }
+            return;
+        }
+
+        CommandArgs args;
+        args["items"] = std::vector<SelectionItem>{std::move(item)};
+        args["op"] = std::string(selectionOpToString(result.op));
+        args["reveal"] = true;
+        (void)m_commandRegistry.invoke("selection.set", args, &m_commandHistory);
+
+        if (result.op == SelectionOp::Replace && hasPickCtx) {
+            m_hasLastPickAnchor = true;
+            m_lastPickAnchor = pickCtx.anchor;
+            if (!pickCtx.isDepthCycle) {
+                m_depthCycleExcludedInstances.clear();
+                m_depthCycleExcludedInstances.push_back(result.sceneInstanceIndex);
+            } else if (std::find(m_depthCycleExcludedInstances.begin(),
+                                 m_depthCycleExcludedInstances.end(),
+                                 result.sceneInstanceIndex) == m_depthCycleExcludedInstances.end()) {
+                m_depthCycleExcludedInstances.push_back(result.sceneInstanceIndex);
+            }
+        } else {
+            resetDepthCycleState();
+        }
+        return;
+    }
+
+    // Point pick missed:
+    // If this was a depth-layer cycle step and no deeper hit exists, wrap back to the front-most surface!
+    if (hasPickCtx && pickCtx.isDepthCycle && !m_depthCycleExcludedInstances.empty()) {
+        const uint32_t frontIdx = m_depthCycleExcludedInstances.front();
+        const auto& instances = m_scene->getInstances();
+        if (frontIdx < instances.size() && instances[frontIdx].visible) {
+            SelectionItem frontItem = m_scene->selectionItemForInstance(frontIdx);
+            if (frontItem.isValid()) {
+                m_hasLastPickAnchor = true;
+                m_lastPickAnchor = pickCtx.anchor;
+                m_depthCycleExcludedInstances.assign(1u, frontIdx);
+
+                CommandArgs args;
+                args["items"] = std::vector<SelectionItem>{std::move(frontItem)};
+                args["op"] = std::string("replace");
+                args["reveal"] = true;
+                (void)m_commandRegistry.invoke("selection.set", args, &m_commandHistory);
+                return;
+            }
+        }
+    }
+
+    resetDepthCycleState();
+    if (result.op == SelectionOp::Replace) {
+        (void)m_commandRegistry.invoke("selection.clear", {}, &m_commandHistory);
     }
 }
 
@@ -1568,7 +2238,7 @@ float Application::getViewportHeightForTrack() const {
     return static_cast<float>(std::max(1, m_windowHeight));
 }
 
-void Application::handleMouseButton(int button, int action, int /*mods*/) {
+void Application::handleMouseButton(int button, int action, int mods) {
     const bool isPress = (action == GLFW_PRESS);
     const bool isRelease = (action == GLFW_RELEASE);
     if (!isPress && !isRelease) {
@@ -1579,16 +2249,86 @@ void Application::handleMouseButton(int button, int action, int /*mods*/) {
         syncCursorPositionFromWindow();
     }
 
+    const bool altHeld = (mods & GLFW_MOD_ALT) != 0;
+
+    if (isPress) {
+        if (altHeld || m_altCameraChordActive) {
+            // Strict Maya/Houdini camera navigation (Alt+LMB Tumble, Alt+MMB Track, Alt+RMB Dolly)
+            if (m_lmbSelectPending || m_marqueeActive) {
+                cancelActiveMarquee();
+            }
+            m_altCameraChordActive = true;
+            if (button == GLFW_MOUSE_BUTTON_LEFT) {
+                m_mouseLeftPressed = true;
+            } else if (button == GLFW_MOUSE_BUTTON_MIDDLE) {
+                m_mouseMiddlePressed = true;
+            } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+                m_mouseRightPressed = true;
+            } else {
+                return;
+            }
+            updateActiveDragMode();
+            return;
+        }
+
+        // Without Alt: plain/Shift/Ctrl LMB initiates Pick or Marquee; plain MMB/RMB reserved (no camera move)
+        if (button == GLFW_MOUSE_BUTTON_LEFT) {
+            m_mouseLeftPressed = true;
+            m_lmbSelectPending = true;
+            m_marqueeActive = false;
+            m_lmbPressX = m_lastMouseX;
+            m_lmbPressY = m_lastMouseY;
+            m_lmbCurrentX = m_lastMouseX;
+            m_lmbCurrentY = m_lastMouseY;
+            if ((mods & GLFW_MOD_CONTROL) != 0) {
+                m_pendingSelectOp = SelectionOp::Toggle;
+            } else if ((mods & GLFW_MOD_SHIFT) != 0) {
+                m_pendingSelectOp = SelectionOp::Add;
+            } else {
+                m_pendingSelectOp = SelectionOp::Replace;
+            }
+            updateActiveDragMode();
+        }
+        return;
+    }
+
+    // Release
     if (button == GLFW_MOUSE_BUTTON_LEFT) {
-        m_mouseLeftPressed = isPress;
+        if (m_lmbSelectPending) {
+            const bool wasMarquee = m_marqueeActive;
+            const SelectionOp op = m_pendingSelectOp;
+            const double x0 = m_lmbPressX;
+            const double y0 = m_lmbPressY;
+            const double x1 = m_lmbCurrentX;
+            const double y1 = m_lmbCurrentY;
+
+            m_mouseLeftPressed = false;
+            m_lmbSelectPending = false;
+            m_marqueeActive = false;
+            updateActiveDragMode();
+            if (m_imguiUI) {
+                m_imguiUI->setMarqueeOverlay(MarqueeOverlayState{});
+            }
+
+            if (wasMarquee) {
+                submitViewportMarqueePick(x0, y0, x1, y1, op);
+            } else if (!(ImGui::GetCurrentContext() != nullptr && ImGui::IsAnyItemActive())) {
+                submitViewportPointPick(x1, y1, op);
+            }
+            return;
+        }
+        m_mouseLeftPressed = false;
     } else if (button == GLFW_MOUSE_BUTTON_MIDDLE) {
-        m_mouseMiddlePressed = isPress;
+        m_mouseMiddlePressed = false;
     } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
-        m_mouseRightPressed = isPress;
+        m_mouseRightPressed = false;
     } else {
         return;
     }
 
+    if (!m_mouseLeftPressed && !m_mouseMiddlePressed && !m_mouseRightPressed) {
+        m_altCameraChordActive = false;
+    }
     updateActiveDragMode();
 }
 
@@ -1605,6 +2345,17 @@ void Application::handleMouseMotion(double xpos, double ypos) {
 
     m_lastMouseX = xpos;
     m_lastMouseY = ypos;
+
+    if (m_lmbSelectPending) {
+        m_lmbCurrentX = xpos;
+        m_lmbCurrentY = ypos;
+        const double travelPx = std::hypot(xpos - m_lmbPressX, ypos - m_lmbPressY);
+        if (!m_marqueeActive && travelPx > kMarqueeDragThresholdPx) {
+            m_marqueeActive = true;
+            updateActiveDragMode();
+        }
+        return;
+    }
 
     if (!m_camera || m_activeDragMode == ViewportDragMode::None) {
         return;
@@ -1629,6 +2380,7 @@ void Application::handleMouseMotion(double xpos, double ypos) {
         case ViewportDragMode::Dolly:
             m_camera->dolly(dx, dy);
             break;
+        case ViewportDragMode::Marquee:
         case ViewportDragMode::None:
             break;
     }
@@ -1643,7 +2395,7 @@ void Application::handleMouseScroll(double yoffset) {
 }
 
 void Application::handleCursorEnter(bool entered) {
-    if (!entered && !isMouseDragging()) {
+    if (!entered && !isMouseDragging() && !m_lmbSelectPending) {
         m_hasLastMousePos = false;
     }
 }
@@ -1652,14 +2404,20 @@ void Application::clearMouseDragState() {
     m_mouseLeftPressed = false;
     m_mouseMiddlePressed = false;
     m_mouseRightPressed = false;
+    m_altCameraChordActive = false;
+    m_lmbSelectPending = false;
+    m_marqueeActive = false;
     m_activeDragMode = ViewportDragMode::None;
     m_hasLastMousePos = false;
+    if (m_imguiUI) {
+        m_imguiUI->setMarqueeOverlay(MarqueeOverlayState{});
+    }
 }
 
 void Application::simulateMouseButton(int button, int action, int mods) {
     // Match real GLFW callback chaining order (ImGui_ImplGlfw_MouseButtonCallback invokes
     // PrevUserCallbackMousebutton before io.AddMouseButtonEvent).
-    const bool blockedByImGui = (action == GLFW_PRESS && imguiWantsMouse());
+    const bool blockedByImGui = (action == GLFW_PRESS && imguiBlocksViewportMousePress());
     if (!blockedByImGui) {
         handleMouseButton(button, action, mods);
     }

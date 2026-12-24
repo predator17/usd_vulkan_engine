@@ -30,7 +30,7 @@ layout(push_constant) uniform GBufferPush {
     uint instanceId;
     uint materialId;
     uint useIndirectDraw; // 0 = push constant mode, 1 = vkCmdDrawIndexedIndirectCount via gl_InstanceIndex
-    uint pad1;
+    uint triBase;         // prototype-global triangle offset = indexOffset / 3 (direct-draw mode)
 } push;
 
 layout(location = 0) out vec3 outWorldPos;
@@ -43,14 +43,18 @@ layout(location = 6) out vec4 outPrevClip;
 layout(location = 7) out flat uint outMaterialId;
 layout(location = 8) out flat float outDetSign;
 layout(location = 9) out flat uint outIsCurve;
+layout(location = 10) out flat uint outInstanceId;
+layout(location = 11) out flat uint outTriBase;
 
 void main() {
     uint instIdx = push.instanceId;
     uint matIdx  = push.materialId;
+    uint triBase = push.triBase;
     if (push.useIndirectDraw != 0u) {
         GpuSubMeshRef subRef = subMeshRefs[gl_InstanceIndex];
         instIdx = subRef.flags >> 1u;
         matIdx  = subRef.materialIndex;
+        triBase = subRef.indexOffset / 3u;
     }
 
     GpuInstanceData inst = instances[instIdx];
@@ -185,4 +189,6 @@ void main() {
     outMaterialId   = matIdx;
     outDetSign      = detSign;
     outIsCurve      = (isCurveInst ? 1u : 0u) | (isRibbonCurve ? 2u : 0u);
+    outInstanceId   = instIdx;
+    outTriBase      = triBase;
 }

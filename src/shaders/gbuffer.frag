@@ -16,6 +16,8 @@ layout(location = 6) in vec4 inPrevClip;
 layout(location = 7) in flat uint inMaterialId;
 layout(location = 8) in flat float inDetSign;
 layout(location = 9) in flat uint inIsCurve;
+layout(location = 10) in flat uint inInstanceId;
+layout(location = 11) in flat uint inTriBase;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     GpuFrameUniforms ubo;
@@ -31,6 +33,7 @@ layout(location = 1) out vec4 outNormalRough;   // xyz = shadingNormal, w = roug
 layout(location = 2) out vec4 outAlbedoMetal;   // rgb = baseColor (linear), a = metalness
 layout(location = 3) out vec4 outEmissiveMatId; // rgb = linear scene emission, a = packMatIdCurve(matId + 1, isCurve)
 layout(location = 4) out vec4 outMotionGeoNorm; // xy = motionUV (curr - prev), zw = octEncode(geoNormal)
+layout(location = 5) out uvec2 outObjectId;     // r = gpuInstId + 1 (0=sky), g = prototype-global triangle index
 
 void main() {
     // Compute UV screen-space gradients in uniform control flow BEFORE any branches,
@@ -235,4 +238,5 @@ void main() {
     outAlbedoMetal   = vec4(sanitizeColor(baseColor), packedMetalOrTrans);
     outEmissiveMatId = vec4(emissive, packMatIdCurve(matIdx + 1u, isCurve));
     outMotionGeoNorm = vec4(motion, octEncodeNormal(geoN));
+    outObjectId      = uvec2(inInstanceId + 1u, inTriBase + uint(gl_PrimitiveID));
 }

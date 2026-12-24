@@ -171,6 +171,111 @@ public:
                            uint32_t frameSlot = 0u);
 
     /**
+     * @brief Update the 2-bit-per-instance selection state bitmask (`0=none, 1=secondary, 2=primary`).
+     *        Safe to call before command recording; grows device buffers only if capacity increases.
+     */
+    void updateSelectionMask(VulkanContext& context,
+                             const std::vector<uint32_t>& words,
+                             uint32_t instanceCount,
+                             bool hasAnySelected);
+
+    /**
+     * @brief Record Pass 6b (Post-Tonemap Jitter-Compensated Selection Outline & Fill Overlay)
+     *        inside the active swapchain render pass immediately after `recordTonemapPass()`.
+     *        Zero GPU cost (skipped completely) when selection is empty or disabled.
+     */
+    void recordSelectionHighlightPass(vk::CommandBuffer cmd,
+                                      VulkanContext& context,
+                                      vk::Extent2D swapchainExtent,
+                                      uint32_t frameSlot,
+                                      bool enabled,
+                                      GpuProfiler* profiler = nullptr);
+
+    // ========================================================================
+    // GPU Picking (1x1 ObjectID Copy, Bitset Marquee, Hardware-RT Ray Pick)
+    // ========================================================================
+
+    bool ensureMarqueeCapacity(VulkanContext& context, uint32_t instanceCount);
+
+    bool recordPointPickCopy(vk::CommandBuffer cmd,
+                             uint32_t frameSlot,
+                             float normU,
+                             float normV,
+                             GpuProfiler* profiler = nullptr);
+
+    bool collectPointPickResult(VulkanContext& context,
+                                uint32_t frameSlot,
+                                uint32_t& outGpuInstIdPlusOne,
+                                uint32_t& outTriangleIndex) const;
+
+    bool readPointPickSync(VulkanContext& context,
+                           float normU,
+                           float normV,
+                           uint32_t& outGpuInstIdPlusOne,
+                           uint32_t& outTriangleIndex);
+
+    bool recordMarqueePick(vk::CommandBuffer cmd,
+                           uint32_t frameSlot,
+                           float normU0,
+                           float normV0,
+                           float normU1,
+                           float normV1,
+                           uint32_t instanceCount,
+                           uint32_t& outWordCount,
+                           GpuProfiler* profiler = nullptr);
+
+    void collectMarqueePickResult(VulkanContext& context,
+                                  uint32_t frameSlot,
+                                  uint32_t instanceCount,
+                                  uint32_t wordCount,
+                                  std::vector<uint32_t>& outGpuInstIds) const;
+
+    bool executeMarqueePickSync(VulkanContext& context,
+                                float normU0,
+                                float normV0,
+                                float normU1,
+                                float normV1,
+                                uint32_t instanceCount,
+                                std::vector<uint32_t>& outGpuInstIds);
+
+    bool canDispatchRayPick(const SceneGpuBridge& bridge, bool forceDisableRT) const;
+
+    bool recordRayPick(vk::CommandBuffer cmd,
+                       uint32_t frameSlot,
+                       const glm::vec3& rayOrigin,
+                       const glm::vec3& rayDir,
+                       float tMin,
+                       float tMax,
+                       bool skipTransparentGlass,
+                       const std::vector<uint32_t>& excludeGpuInstIds,
+                       uint32_t instanceCount,
+                       uint32_t materialCount,
+                       GpuProfiler* profiler = nullptr);
+
+    bool collectRayPickResult(VulkanContext& context,
+                              uint32_t frameSlot,
+                              uint32_t& outGpuInstIdPlusOne,
+                              uint32_t& outTriangleIndex,
+                              float& outHitT) const;
+
+    bool executeRayPickSync(VulkanContext& context,
+                            const glm::vec3& rayOrigin,
+                            const glm::vec3& rayDir,
+                            float tMin,
+                            float tMax,
+                            bool skipTransparentGlass,
+                            const std::vector<uint32_t>& excludeGpuInstIds,
+                            uint32_t instanceCount,
+                            uint32_t materialCount,
+                            uint32_t& outGpuInstIdPlusOne,
+                            uint32_t& outTriangleIndex,
+                            float& outHitT);
+
+    bool hasValidCaptureFrame() const { return m_hasValidCaptureFrame; }
+    glm::vec2 getLastJitterUV() const { return m_lastJitterUV; }
+    uint32_t getLastInstanceCount() const { return m_lastInstanceCount; }
+
+    /**
      * @brief Read back the latest linear HDR display image (RGBA32F, pre-tonemap, zero ImGui overlay).
      */
     bool captureLinearHDR(VulkanContext& context,
@@ -207,15 +312,25 @@ private:
     bool createSurfaceCacheBuffers(VulkanContext& context);
     bool createFrameUniformBuffers(VulkanContext& context);
     bool createCullReadbackBuffers(VulkanContext& context);
+    bool createSelectionAndPickBuffers(VulkanContext& context);
     bool createDescriptorLayoutsAndPool(VulkanContext& context);
     bool createScreenSizedResources(VulkanContext& context, vk::Extent2D extent);
     void destroyScreenSizedResources(vk::Device device, VmaAllocator allocator, bool destroyRenderPass = false);
     bool createGBufferRenderPassAndFramebuffer(VulkanContext& context);
     bool createPipelines(VulkanContext& context, vk::RenderPass swapchainRenderPass);
     bool createTonemapPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass);
+    bool createSelectionHighlightPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass);
     void destroyPipelines(vk::Device device);
     void destroyOwnedResources(vk::Device dev, VmaAllocator alloc) noexcept;
     void updateScreenDescriptorSets(vk::Device device);
+    void updateSelectionMaskDescriptors(vk::Device device);
+    void updateMarqueeDescriptors(vk::Device device);
+    void updateRayPickResultDescriptors(vk::Device device);
+    void syncSelectionMaskForSlot(VulkanContext& context, uint32_t slot);
+    bool computeGbufferPixelCoord(float normU, float normV, uint32_t& outPx, uint32_t& outPy) const;
+    bool computeGbufferRectCoords(float normU0, float normV0, float normU1, float normV1,
+                                  uint32_t& outX0, uint32_t& outY0,
+                                  uint32_t& outX1, uint32_t& outY1) const;
 
     bool createImage2D(VulkanContext& context,
                        uint32_t width, uint32_t height, uint32_t mipLevels,
@@ -242,12 +357,13 @@ private:
     vk::Sampler m_nearestSampler;
     vk::Sampler m_linearSampler;
 
-    // G-Buffer (5 color + 1 depth) at m_renderExtent
+    // G-Buffer (6 color incl. R32G32_UINT Object/Prim ID + 1 depth) at m_renderExtent
     GpuImage        m_gWorldPosDepth;
     GpuImage        m_gNormalRough;
     GpuImage        m_gAlbedoMetal;
     GpuImage        m_gEmissiveMatId;
     GpuImage        m_gMotionGeoNorm;
+    GpuImage        m_gObjectId;
     GpuImage        m_gDepth;
     vk::RenderPass  m_gbufferRenderPass;
     vk::Framebuffer m_gbufferFramebuffer;
@@ -283,6 +399,30 @@ private:
     std::array<uint32_t, kMaxFramesInFlight>      m_cullSlotExtraVisible{};
     std::array<bool, kMaxFramesInFlight>          m_cullSlotRecorded{};
 
+    // Selection Mask & Async/Sync Picking Buffers (ring-buffered per frame-in-flight)
+    std::array<VulkanBuffer, kMaxFramesInFlight>  m_selectionMaskBuffers;
+    std::array<void*, kMaxFramesInFlight>         m_selectionMaskMapped{};
+    std::array<uint64_t, kMaxFramesInFlight>      m_selectionMaskSlotRev{};
+    std::vector<uint32_t>                         m_selectionMaskCpuWords;
+    uint64_t                                      m_selectionMaskCpuRev        = 0u;
+    uint32_t                                      m_selectionMaskWordCapacity  = 0u;
+    uint32_t                                      m_selectionMaskInstanceCount = 0u;
+    bool                                          m_selectionHasAny            = false;
+
+    std::array<VulkanBuffer, kMaxFramesInFlight>  m_pointPickReadback;
+    std::array<void*, kMaxFramesInFlight>         m_pointPickMapped{};
+    VulkanBuffer                                  m_pointPickSyncReadback;
+    void*                                         m_pointPickSyncMapped = nullptr;
+
+    std::array<VulkanBuffer, kMaxFramesInFlight>  m_marqueeGpuBitset;
+    std::array<VulkanBuffer, kMaxFramesInFlight>  m_marqueeReadback;
+    std::array<void*, kMaxFramesInFlight>         m_marqueeReadbackMapped{};
+    uint32_t                                      m_marqueeWordCapacity = 0u;
+
+    std::array<VulkanBuffer, kMaxFramesInFlight>  m_rayPickGpuResult;
+    std::array<VulkanBuffer, kMaxFramesInFlight>  m_rayPickReadback;
+    std::array<void*, kMaxFramesInFlight>         m_rayPickReadbackMapped{};
+
     // Wave 2 GPU Subsystems
     GpuFrustumCuller        m_frustumCuller;
     TemporalUpscaler        m_temporalUpscaler;
@@ -301,6 +441,9 @@ private:
     vk::DescriptorSetLayout m_denoiseSetLayout;
     vk::DescriptorSetLayout m_atrousSetLayout;
     vk::DescriptorSetLayout m_tonemapSetLayout;
+    vk::DescriptorSetLayout m_selectionHighlightSetLayout;
+    vk::DescriptorSetLayout m_marqueeSetLayout;
+    vk::DescriptorSetLayout m_rayPickSetLayout;
 
     // Descriptor Sets
     std::array<vk::DescriptorSet, kMaxFramesInFlight> m_sceneSets;
@@ -312,6 +455,9 @@ private:
     std::array<std::array<vk::DescriptorSet, 4>, 2>   m_atrousSets;
     std::array<vk::DescriptorSet, 2>                  m_tonemapSets;
     std::array<vk::DescriptorSet, kMaxFramesInFlight> m_tonemapUpscaledSets;
+    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_selectionHighlightSets;
+    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_marqueeSets;
+    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_rayPickSets;
 
     // Pipeline Layouts & Pipelines
     vk::PipelineLayout m_gbufferPipelineLayout;
@@ -338,7 +484,18 @@ private:
     vk::PipelineLayout m_tonemapPipelineLayout;
     vk::Pipeline       m_tonemapPipeline;
 
+    vk::PipelineLayout m_selectionHighlightPipelineLayout;
+    vk::Pipeline       m_selectionHighlightPipeline;
+
+    vk::PipelineLayout m_marqueePipelineLayout;
+    vk::Pipeline       m_marqueePipeline;
+
+    vk::PipelineLayout m_rayPickPipelineLayout;
+    vk::Pipeline       m_rayPickPipeline;
+
     // State
+    glm::vec2 m_lastJitterUV{0.0f, 0.0f};
+    uint32_t  m_lastInstanceCount = 0u;
     uint32_t m_maxBindlessTextures      = kMaxBindlessTextures;
     uint32_t m_lastWrittenBindlessCount = 0u;
     uint32_t m_frameCounter             = 0u;

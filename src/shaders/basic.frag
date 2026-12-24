@@ -4,6 +4,7 @@
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec3 fragNormal;
 layout(location = 2) in vec3 fragWorldPos;
+layout(location = 3) in flat vec4 fragHighlightColor;
 
 // Per-frame uniforms (set 0, binding 0)
 layout(set = 0, binding = 0) uniform FrameUBO {
@@ -112,6 +113,12 @@ void main() {
     vec3 ambient = hemi * albedo * (1.0 - metallic) + hemi * viewFresnel * 0.6;
 
     vec3 linearColor = tonemapACES(ambient + Lo);
+
+    // Optional wireframe / legacy viewport selection highlight (rgb = linear sRGB color, a = weight)
+    float hlAlpha = clamp(fragHighlightColor.a, 0.0, 1.0);
+    if (hlAlpha > 0.001) {
+        linearColor = mix(linearColor, fragHighlightColor.rgb, hlAlpha);
+    }
 
     // Output linear color directly — NO manual pow(1/2.2) (swapchain is B8G8R8A8_SRGB)
     outColor = vec4(linearColor, 1.0);

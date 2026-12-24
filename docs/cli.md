@@ -28,9 +28,9 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 | `--height <px>` | int in `[1, 16384]` *(default `720`)* | Initial window / framebuffer height in pixels. |
 | `--headless` | flag | Create a hidden window for automated/batch rendering (disables `imgui.ini` persistence). |
 | `--frames <N>` | uint64 *(default `0` = unlimited; alias `--max-frames`)* | Exit cleanly after rendering `N` frames. **Headless capture default:** when `--headless` is combined with `--screenshot`, `--screenshot-ui`, or `--exr-out` and `--frames` is omitted, defaults to **`24`** frames so temporal GI and TAAU converge cleanly. |
-| `--screenshot <out.png>` | file path | Capture a **pre-ImGui** tonemapped sRGB PNG (`Renderer::saveScreenshotPNG`) after the final rendered frame. |
-| `--screenshot-ui <out.png>` | file path | Capture a **full-window composite PNG including floating Dear ImGui panels** (`Renderer::saveCompositeScreenshotPNG` via a Vulkan §8.2-compatible offscreen capture pass) after the final rendered frame. |
-| `--exr-out <out.exr>` | file path | Capture the **pre-ImGui** linear HDR `R16G16B16A16_SFLOAT` buffer as an OpenEXR file (`Renderer::saveScreenshotEXR`) after the final frame. |
+| `--screenshot <out.png>` | file path | Capture a **pre-ImGui, pre-selection-outline** tonemapped sRGB PNG (`Renderer::saveScreenshotPNG`) after the final rendered frame. |
+| `--screenshot-ui <out.png>` | file path | Capture a **full-window composite PNG including post-tonemap selection outline and floating Dear ImGui panels** (`Renderer::saveCompositeScreenshotPNG` via a Vulkan §8.2-compatible offscreen capture pass) after the final rendered frame. |
+| `--exr-out <out.exr>` | file path | Capture the **pre-ImGui, pre-selection-outline** linear HDR `R16G16B16A16_SFLOAT` buffer as an OpenEXR file (`Renderer::saveScreenshotEXR`) after the final frame (guaranteed zero outline contamination). |
 | `--no-validation` | flag | Disable `VK_LAYER_KHRONOS_validation` and `VkDebugUtilsMessengerEXT` at runtime (in builds configured with `USD_VULKAN_ENGINE_VALIDATION=ON`). |
 
 ### Rendering, GI, Upscaling & Concurrency
@@ -72,7 +72,7 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 | Flag | Values / Default | Description |
 | --- | --- | --- |
 | `--ui-panels <csv>` | comma-separated subset of `none`, `stats`, `gi`, `outliner`, `skeleton`, `profiler`, `all` *(default: `stats`)* | Override initial visibility of floating Dear ImGui panels (aliases: `lumen`/`lumen_gi`/`lumen-gi` for `gi`, `hierarchy` for `outliner`, `skel` for `skeleton`, `telemetry` for `profiler`). Including `outliner` auto-expands the root hierarchy two levels. |
-| `--select-prim <path>` | USD prim path | Pre-select a USD prim in the **Scene Outliner** on startup and auto-expand its ancestor tree (e.g., `/root/alab_set01/lab_workbench01_0001/workbench01/benchtop03/electronics_oscilloscope01_0001`). |
+| `--select-prim <path>` | USD prim path | Pre-select a USD prim via `selection.set` on startup (highlighting it in the viewport, auto-expanding its ancestor tree, and scrolling to it in the **Scene Outliner**, e.g., `/World/Geometry/TallBox`). |
 
 ---
 
@@ -99,7 +99,7 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 # Headless composite UI screenshot with explicit floating panels & prim highlight
 ./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 32 \
   --width 1920 --height 1080 --upscaler taau --upscale-scale 0.67 \
-  --ui-panels stats,gi,outliner --select-prim /World/TallBox \
+  --ui-panels stats,gi,outliner --select-prim /World/Geometry/TallBox \
   --screenshot-ui /tmp/cornell_ui.png data/scenes/01_cornell_box_gi.usda
 
 # Non-RT screen-space + analytical OpenPBR fallback
@@ -117,22 +117,29 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 
 ## 4. Viewport Navigation & Keyboard Shortcuts
 
-Viewport navigation follows **Autodesk Maya** conventions with strict Dear ImGui input isolation: drags started inside floating ImGui panels never rotate the camera, drags started in the viewport continue smoothly across panels and release cleanly, and viewport hotkeys are suppressed whenever an ImGui popup, menu, combo, or text-input widget is active.
+Viewport navigation follows **Strict Maya/Houdini** conventions with Dear ImGui input isolation: camera navigation requires `Alt` with mouse buttons (freeing plain `LMB` for picking & marquee selection and reserving plain `MMB`/`RMB`), drags started inside floating ImGui panels never affect the viewport, drags started in the viewport continue smoothly across panels and release cleanly, and viewport hotkeys are suppressed whenever an ImGui popup, menu, combo, or text-input widget is active.
 
 | Input | Action |
 | --- | --- |
-| `Alt + LMB` drag *(or plain `LMB` drag)* | **Tumble / Orbit** around target (world `+Y` horizon, gimbal-safe `±89.5°` pole clamp) |
-| `Alt + MMB` drag *(or plain `MMB` drag)* | **Track / Pan** camera (exact 1:1 Maya screen-space pixel tracking) |
-| `Alt + RMB` drag *(or plain `RMB` drag)* | **Dolly / Zoom** exponentially (drag right/down = in, left/up = out) |
-| Mouse wheel | **Dolly / Zoom** exponentially (scroll up = in, scroll down = out) |
-| `F` | **Frame Selected Prim** (fits the currently selected Scene Outliner prim; falls back to **Frame All** if none is selected or bounds are invalid) |
+| `Alt + LMB` drag | **Tumble / Orbit** around target (strict Maya/Houdini; world `+Y` horizon, gimbal-safe `±89.5°` pole clamp) |
+| `Alt + MMB` drag | **Track / Pan** camera (exact 1:1 Maya screen-space pixel tracking) |
+| `Alt + RMB` drag | **Dolly / Zoom** exponentially (drag right/down = in, left/up = out) |
+| Mouse wheel | **Dolly / Zoom** exponentially without `Alt` (scroll up = in, scroll down = out) |
+| `LMB` click (`<= 4 px`, no `Alt`) | **Pick Replace** via 6th G-Buffer ID MRT (`m_gObjectId`); empty sky clears selection. Repeated plain `LMB` clicks within `<= 2 px` (same camera/scene) cycle deeper through transparent glass / overlapping meshes and wrap back to front-most on miss. |
+| `LMB` drag (`> 4 px`, no `Alt`) | **Marquee Box-Select Replace** with live rubber-band overlay |
+| `Shift + LMB` click / drag *(no `Alt`)* | **Pick / Marquee Add** to active selection |
+| `Ctrl + LMB` click / drag *(no `Alt`)* | **Pick / Marquee Toggle** in active selection |
+| `Q` | **Select Tool** (`ViewportTool::Select`) |
+| `F` | **Frame Selection Union** (fits union bounds of selected prims and/or `PointInstancer` sub-instances via `Scene::computeSelectionBounds()`; falls back to **Frame All** if empty or bounds are invalid) |
 | `A` | **Frame All** (fits the entire scene bounding sphere in the viewport) |
 | `Home` | **Reset Camera** to the active authored `UsdGeomCamera` (restoring exact authored `fovY` and camera roll) or default framing |
+| `Ctrl + Z` | **Undo** (`CommandHistory`) |
+| `Ctrl + Shift + Z` / `Ctrl + Y` | **Redo** (`CommandHistory`) |
 | `Space` | **Play / Pause** timeline animation (`usd_vk::AnimationPlayer`) |
 | `Left` / `Right` | **Step Previous / Next Frame** (supports key repeat) |
 | `Ctrl + O` | **Open File Loader** (`.usd`, `.usda`, `.usdc`, `.usdz`, `.mtlx`) |
-| `Esc` | **Dismiss Active Popup / Menu / Dialog** (File Loader, `ImGuiFileDialog`, or About); exits cleanly when no popup or dialog is open |
-| `Alt + F4` | **Exit** application immediately |
+| `Esc` | **Non-Quitting Layered Dismiss:** 1) Dismiss active popup/menu/dialog (File Loader, `ImGuiFileDialog`, or About) → 2) Cancel active marquee drag without changing selection → 3) Clear non-empty selection (`selection.clear`). **`Esc` never quits.** |
+| `Ctrl + Q` / `Alt + F4` | **Exit** application immediately (also `File → Exit`) |
 
 ---
 
@@ -147,18 +154,19 @@ Dear ImGui `v1.93.1` is configured with **floating** panels (non-docking release
 
 ### Main Menu Bar
 
-- **`File`:** `Open USD / MaterialX...` (`Ctrl+O`), `Exit` (`Esc`).
-- **`View`:** Panel visibility toggles (`Stats`, `Lumen GI Controls`, `Scene Outliner`, `Skeleton Inspector`, `GPU Profiler & Telemetry`), `Wireframe Mode`, `Reset / Frame Camera` (`Home`), `Render Mode` (`Lumen GI`, `OpenPBR`, `Solid`, `Wireframe`), `GI / Material Debug` (all 9 debug views), `Tonemapper` (`ACES`, `AgX`, `None`), `Scene Cameras` (when authored cameras exist), and `USD Variants` (when `VariantSet`s exist).
+- **`File`:** `Open USD / MaterialX...` (`Ctrl+O`), `Exit` (`Ctrl+Q`).
+- **`Edit`:** `Undo` (`Ctrl+Z`), `Redo` (`Ctrl+Shift+Z`), `Clear Selection` (`Esc`), `Frame Selected` (`F`).
+- **`View`:** Panel visibility toggles (`Show Stats`, `Lumen GI & Render Controls`, `Scene Outliner`, `Skeleton Inspector`, `GPU Profiler & Telemetry`), `Reset / Frame Camera` (`Home`), `Selection Outline`, `Wireframe Mode`, `Render Mode` (`Lumen GI`, `OpenPBR`, `Solid`, `Wireframe`), `GI / Material Debug` (all 9 debug views), `Tonemapper` (`ACES`, `AgX`, `None`), `Scene Cameras` (when authored cameras exist), and `USD Variants` (when `VariantSet`s exist).
 - **`Help`:** `About`.
 
 ### Floating Windows (Non-Overlapping 1920×1080 Defaults)
 
 | Window Title | `--ui-panels` Token | Purpose |
 | --- | --- | --- |
-| **`Stats`** | `stats` | Live FPS, frame time, swapchain/internal resolution, active render/tonemap/RT/upscaler status, scene prototype/instance/triangle counts, and VMA VRAM summary. |
-| **`Scene Outliner`** | `outliner` | Collapsible USD prim hierarchy tree with prim type tags, selection highlight, double-click / `Frame (F)` focus, and per-prim cascading `##vis` visibility toggles. |
+| **`Stats`** | `stats` | Live FPS, frame time, swapchain/internal resolution, active render/tonemap/RT/upscaler status, active selection summary, scene prototype/instance/triangle counts, and VMA VRAM summary. |
+| **`Scene Outliner`** | `outliner` | Collapsible USD prim hierarchy tree with prim type tags, bidirectional multi-select highlights (primary orange / secondary cyan) with `LMB`/`Shift+LMB`/`Ctrl+LMB`, auto-expand & scroll-to-prim reveal on viewport picks, inline `[#idx]` / `[#idx +N]` `PointInstancer` badges, selection header summary with `Frame (F)` & `Clear` buttons, double-click select+frame, and per-prim cascading `##vis` visibility toggles. |
 | **`Lumen GI Controls`** | `gi` | Interactive GI intensity, ray count, bounce/surface-cache controls, denoiser tuning, exposure, upscaler backend & render scale, RCAS sharpness, GPU culling/skinning, live MaterialX shaders, async compute, MT recording, and Shader Hot-Reload (`Reload Shaders Now`). |
-| **`GPU Profiler & Telemetry`** | `profiler` | Per-pass Vulkan hardware timestamp bars across all 11 GPU passes, GPU culling draw counts, and `TextureManager` VRAM residency stats. |
+| **`GPU Profiler & Telemetry`** | `profiler` | Per-pass Vulkan hardware timestamp bars across the 11 baseline GPU passes (+4 on-demand selection/picking scopes), GPU culling draw counts, and `TextureManager` VRAM residency stats. |
 | **`Skeleton Inspector`** | `skeleton` | `UsdSkel` joint hierarchy tree, animated joint world transforms, and CPU/GPU compute skinning toggle. |
 | **`PlaybackControls`** | *(always shown when animated or paused)* | Play/Pause, step previous/next, frame slider, speed control (`-10×..10×`), and Loop toggle anchored at bottom-center. |
 | **`Open USD / MaterialX File`** | *(opened via `Ctrl+O`)* | Direct path entry, recent files list, and `ImGuiFileDialog v0.6.8` browser. |
@@ -168,25 +176,22 @@ Dear ImGui `v1.93.1` is configured with **floating** panels (non-docking release
 ## 6. `[TO-DO]` Planned CLI, Hotkey & Workspace Extensions
 
 > [!NOTE]
-> **Not yet implemented in code:** Every flag, hotkey, input behavior, and panel listed in this section is a **`[TO-DO]` planned RFC capability** tracked in [`docs/roadmap.md`](roadmap.md). Passing any flag below to `usd_vulkan_engine` today exits with an unknown-flag error.
+> **Not yet implemented in code:** Every flag, hotkey, and panel listed in this section is a **`[TO-DO]` planned RFC capability** tracked in [`docs/roadmap.md`](roadmap.md). Passing any flag below to `usd_vulkan_engine` today exits with an unknown-flag error. *(Viewport 3D picking, marquee selection, Strict Maya/Houdini controls, non-quitting layered `Esc`, `Q` Select tool, and `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` Undo/Redo landed in [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9) and are documented in Sections 4–5 above.)*
 
 ### `[TO-DO]` Planned CLI Flags
 
 | Planned Flag | Phase & Issue | Planned Behavior |
 | --- | --- | --- |
-| `--exr-passes <csv\|all>` | Phase 1 ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)) | Select multi-pass AOV layers (`Beauty`, `DirectDiffuse`, `DirectSpecular`, `IndirectDiffuse`, `IndirectSpecular`, `Emission`, `Albedo`, `ShadingNormal`, `GeoNormal`, `Roughness`, `Metallic`, `DepthZ`, `MotionVectors`, `ObjectID`, `MaterialID`, `Cryptomatte`, `AO`, `ShadowTransmittance`) for OpenEXR export. |
-| `--exr-compression <codec>`, `--exr-multipart`, `--exr-colorspace <linear_srgb\|acescg>` | Phase 1 ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)) | Control single-part vs. multi-part EXR layout, FP16 color / FP32 data precision, linear Rec.709 vs. ACEScg chromaticities, and compression (`tinyexr v1.0.13` supports multi-channel/multi-part `ZIP`/`PIZ`/`ZIPS`/`PXR24`/`NONE` today; `DWAA`/`DWAB` is an open choice against adding `ASWF/OpenEXR v3.x`). |
+| `--exr-passes <csv\|all>` | Phase 1B ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)) | Select multi-pass AOV layers (`Beauty`, `DirectDiffuse`, `DirectSpecular`, `IndirectDiffuse`, `IndirectSpecular`, `Emission`, `Albedo`, `ShadingNormal`, `GeoNormal`, `Roughness`, `Metallic`, `DepthZ`, `MotionVectors`, `ObjectID`, `MaterialID`, `Cryptomatte`, `AO`, `ShadowTransmittance`) for OpenEXR export. |
+| `--exr-compression <codec>`, `--exr-multipart`, `--exr-colorspace <linear_srgb\|acescg>` | Phase 1B ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)) | Control single-part vs. multi-part EXR layout, FP16 color / FP32 data precision, linear Rec.709 vs. ACEScg chromaticities, and compression (`tinyexr v1.0.13` supports multi-channel/multi-part `ZIP`/`PIZ`/`ZIPS`/`PXR24`/`NONE` today; `DWAA`/`DWAB` is an open choice against adding `ASWF/OpenEXR v3.x`). |
 | `--mcp-server <stdio\|http-local>` | Phase 3 ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)) | Expose the unified `CommandRegistry` over Model Context Protocol (JSON-RPC 2.0, loopback-only bearer auth for local HTTP) so external coding/3D agents can inspect and author live stages with identical undo and guardrail protection. |
 | `--agent-replay <session.jsonl>` | Phase 3 ([`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)) | Deterministically replay recorded agent command sessions offline for regression testing and CI verification without live API keys. |
 | `--vdb-cache-mb <MB>` | Phase 4 ([`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14)) | Configure the CPU/GPU LRU frame-cache budget for `VdbSequenceCache` during sparse OpenVDB/NanoVDB sequence playback. |
 
-### `[TO-DO]` Planned Viewport Hotkeys & Input-Contract RFCs
+### `[TO-DO]` Planned Viewport Hotkeys
 
-- **Viewport 3D Selection & `Esc` Deselect RFC (Phase 1 — [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9)):**
-  - `LMB` click (`<= 4 px` drag) to pick prims and `PointInstancer` sub-instances via the shared 6th G-Buffer ID MRT (`m_gObjectId` + `m_gpuToSceneInstanceIdx` in `src/render/gi/scene_gpu_bridge.{hpp,cpp}`), `Shift+LMB` / `Ctrl+LMB` multi-select, marquee box-select (`Q` Select tool or `Shift+LMB` drag), and union-bounds `F` framing with bidirectional Outliner auto-scroll.
-  - Layered `Esc` priority (dismiss popup/dialog → cancel active gizmo/marquee → exit sub-object mode → clear active selection → exit only when empty) vs. strict Maya `Alt`-only camera navigation is tracked as an open input-contract decision in [`docs/roadmap.md`](roadmap.md).
-- **Interactive 3D Transform Gizmos & Undo/Redo (Phase 2 — [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11)):**
-  - `Q` (Select), `W` (Translate), `E` (Rotate), `R` (Scale), `Ctrl` snap hold/toggle, Local/World & Pivot toggles, and `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` transactional Undo/Redo over the unified `CommandHistory`.
+- **Interactive 3D Transform Gizmos (Phase 2 — [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11)):**
+  - `W` (Translate), `E` (Rotate), `R` (Scale) complementing implemented `Q` (Select), `Ctrl` snap hold/toggle, and Local/World & Pivot toggles over the unified `CommandHistory`.
 - **Keyframe Animation Authoring (Phase 2 — [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13)):**
   - `S` / `K` (Set Keyframe for selected prim TRS + visibility), `Shift+W` / `Shift+E` / `Shift+R` (channel-specific keying), `,` / `.` (Jump Previous / Next Keyframe), and `Del` (Delete selected timeline keys).
 - **Sub-Object Mesh Editing (Phase 5 — [`#12`](https://github.com/predator17/usd_vulkan_engine/issues/12)):**

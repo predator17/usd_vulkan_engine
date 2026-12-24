@@ -342,10 +342,27 @@ TEST_CASE("GUI Dialogs 2: View/Help Menus, Window Drag & Close X, Profiler Telem
         REQUIRE_FALSE(ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId));
     }
 
-    // 9. Pressing Esc with NO open popups/dialogs cleanly requests shutdown!
+    // 9. Non-quitting layered Esc: clears selection first, then empty Esc NEVER quits!
     driver.moveCursorToOpenViewport();
-    app.simulateKey(GLFW_KEY_ESCAPE, GLFW_PRESS, 0);
-    app.simulateKey(GLFW_KEY_ESCAPE, GLFW_RELEASE, 0);
+    app.setSelectedPrimPath("/World/Geometry/TallBox");
+    driver.step(1);
+    REQUIRE_FALSE(app.getSelection().empty());
+
+    // Esc with non-empty selection clears selection without quitting!
+    driver.pressKey(GLFW_KEY_ESCAPE);
+    REQUIRE(app.getSelection().empty());
+    REQUIRE(app.isRunning());
+    REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_FALSE);
+
+    // Esc with empty selection and no open popups/dialogs/marquee MUST NOT quit!
+    driver.pressKey(GLFW_KEY_ESCAPE);
+    REQUIRE(app.isRunning());
+    REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_FALSE);
+    REQUIRE(app.stepSingleFrame(1.0f / 60.0f));
+
+    // Ctrl+Q cleanly requests shutdown!
+    app.simulateKey(GLFW_KEY_Q, GLFW_PRESS, GLFW_MOD_CONTROL);
+    app.simulateKey(GLFW_KEY_Q, GLFW_RELEASE, 0);
     REQUIRE_FALSE(app.isRunning());
     REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_TRUE);
     REQUIRE_FALSE(app.stepSingleFrame(1.0f / 60.0f));
@@ -356,10 +373,10 @@ TEST_CASE("GUI Dialogs 2: View/Help Menus, Window Drag & Close X, Profiler Telem
 }
 
 // ============================================================================
-// File -> Exit & Alt+F4 Shutdown Verification
+// File -> Exit, Ctrl+Q & Alt+F4 Shutdown Verification
 // ============================================================================
 
-TEST_CASE("GUI Dialogs 3: File -> Exit Menu & Alt+F4 Clean Shutdown",
+TEST_CASE("GUI Dialogs 3: File -> Exit Menu, Ctrl+Q & Alt+F4 Clean Shutdown",
           "[gui][menus][exit]") {
     // 1. File -> Exit via Main Menu Bar
     {
@@ -378,7 +395,27 @@ TEST_CASE("GUI Dialogs 3: File -> Exit Menu & Alt+F4 Clean Shutdown",
         app.shutdown();
     }
 
-    // 2. Alt+F4 shortcut cleanly shuts down engine
+    // 2. Ctrl+Q shortcut cleanly shuts down engine (while Esc never quits)
+    {
+        Application app;
+        INIT_APP_OR_SKIP(app, "GUI_Test_CtrlQ", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
+        GuiHumanDriver driver(app);
+        driver.step(2);
+
+        driver.pressKey(GLFW_KEY_ESCAPE);
+        REQUIRE(app.isRunning());
+        REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_FALSE);
+
+        app.simulateKey(GLFW_KEY_Q, GLFW_PRESS, GLFW_MOD_CONTROL);
+        app.simulateKey(GLFW_KEY_Q, GLFW_RELEASE, 0);
+        REQUIRE_FALSE(app.isRunning());
+        REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_TRUE);
+        REQUIRE(app.getVulkanContext()->getValidationErrorCount() == 0u);
+        driver.detachTracker();
+        app.shutdown();
+    }
+
+    // 3. Alt+F4 shortcut cleanly shuts down engine
     {
         Application app;
         INIT_APP_OR_SKIP(app, "GUI_Test_AltF4", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);

@@ -155,7 +155,7 @@ TEST_CASE("VulkanPipeline: Shader object integration with basic.vert and basic.f
         REQUIRE_FALSE(pipeline.attachFragmentShader(fx.context, fragShader));
     }
 
-    SECTION("Build fill and wireframe pipelines from GLSL basic shaders with 64B push constants + UBO") {
+    SECTION("Build fill and wireframe pipelines from GLSL basic shaders with 80B push constants + UBO") {
         REQUIRE(vertShader.loadFromGLSL(fx.context, "src/shaders/basic.vert", Shader::Stage::Vertex));
         REQUIRE(fragShader.loadFromGLSL(fx.context, "src/shaders/basic.frag", Shader::Stage::Fragment));
 
@@ -181,7 +181,7 @@ TEST_CASE("VulkanPipeline: Shader object integration with basic.vert and basic.f
                   .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
         REQUIRE(fillPipeline.createDescriptorSetLayout(fx.context, {uboBinding}));
 
-        vk::PushConstantRange pushRange{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)};
+        vk::PushConstantRange pushRange{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4) + sizeof(glm::vec4)};
         REQUIRE(fillPipeline.createPipelineLayout(fx.context, {pushRange}));
 
         PipelineConfig fillCfg = makeBasicPipelineConfig(fx.context, vk::PolygonMode::eFill);

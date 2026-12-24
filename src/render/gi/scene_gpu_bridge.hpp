@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -24,6 +25,7 @@
 namespace usd_vk {
 
 class VulkanContext;
+class SelectionSet;
 
 struct GpuPrototypeMesh {
     VulkanBuffer         vertexBuffer; // Allocated ONLY for dynamic GPU-skinned prototypes (empty for static!)
@@ -175,6 +177,15 @@ public:
     float getSurfaceCacheCellSize() const { return m_surfaceCacheCellSize; }
     int32_t getDomeLightEnvTexSlot() const { return m_domeEnvTexSlot; }
 
+    // Dense GPU Instance <-> Scene Instance Reverse Index Mapping & Selection Bitmask Packing
+    [[nodiscard]] std::optional<uint32_t> mapGpuInstanceToSceneIndex(uint32_t gpuInstId) const;
+    [[nodiscard]] std::optional<uint32_t> mapSceneIndexToGpuInstance(uint32_t sceneInstanceIndex) const;
+    [[nodiscard]] uint64_t getInstanceMappingRevision() const { return m_instanceMappingRevision; }
+    void buildSelectionMaskWords(const Scene& scene,
+                                 const SelectionSet& selection,
+                                 std::vector<uint32_t>& outWords,
+                                 bool& outHasAnySelected) const;
+
     bool isInitialized() const { return m_initialized; }
 
 private:
@@ -228,6 +239,9 @@ private:
 
     std::vector<GpuPrototypeMesh>           m_prototypes;
     std::vector<DrawSubMeshCommand>         m_drawCommands;
+    std::vector<uint32_t>                   m_gpuToSceneInstanceIdx;
+    std::vector<uint32_t>                   m_sceneToGpuInstanceIdx;
+    uint64_t                                m_instanceMappingRevision = 0u;
     std::vector<MaterialGBufferShaderEntry> m_materialGBufferShaders;
     std::vector<GpuVolumeEntry>             m_volumes;
 

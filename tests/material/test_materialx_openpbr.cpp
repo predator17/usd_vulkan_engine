@@ -1451,17 +1451,18 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
 
     vk::Device dev = vkFixture.context.getDevice();
 
-    // Build exact 5-MRT + D32 G-Buffer RenderPass matching LumenGIPipeline
-    const std::array<vk::Format, 5> colorFormats = {
+    // Build exact 6-MRT (incl. R32G32_UINT Object/Prim ID) + D32 G-Buffer RenderPass matching LumenGIPipeline
+    const std::array<vk::Format, 6> colorFormats = {
         vk::Format::eR32G32B32A32Sfloat,
         vk::Format::eR16G16B16A16Sfloat,
         vk::Format::eR16G16B16A16Sfloat,
         vk::Format::eR32G32B32A32Sfloat,
         vk::Format::eR16G16B16A16Sfloat,
+        vk::Format::eR32G32Uint,
     };
-    std::array<vk::AttachmentDescription, 6> attachments{};
-    std::array<vk::AttachmentReference, 5> colorRefs{};
-    for (uint32_t i = 0; i < 5u; ++i) {
+    std::array<vk::AttachmentDescription, 7> attachments{};
+    std::array<vk::AttachmentReference, 6> colorRefs{};
+    for (uint32_t i = 0; i < 6u; ++i) {
         attachments[i].setFormat(colorFormats[i])
             .setSamples(vk::SampleCountFlagBits::e1)
             .setLoadOp(vk::AttachmentLoadOp::eClear)
@@ -1472,7 +1473,7 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
             .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
         colorRefs[i] = vk::AttachmentReference{i, vk::ImageLayout::eColorAttachmentOptimal};
     }
-    attachments[5].setFormat(vk::Format::eD32Sfloat)
+    attachments[6].setFormat(vk::Format::eD32Sfloat)
         .setSamples(vk::SampleCountFlagBits::e1)
         .setLoadOp(vk::AttachmentLoadOp::eClear)
         .setStoreOp(vk::AttachmentStoreOp::eStore)
@@ -1480,7 +1481,7 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
         .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare)
         .setInitialLayout(vk::ImageLayout::eUndefined)
         .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
-    vk::AttachmentReference depthRef{5, vk::ImageLayout::eDepthStencilAttachmentOptimal};
+    vk::AttachmentReference depthRef{6, vk::ImageLayout::eDepthStencilAttachmentOptimal};
 
     vk::SubpassDescription subpass{};
     subpass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
@@ -1568,6 +1569,8 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
             REQUIRE(art.fragmentGlsl.find("#version 460") != std::string::npos);
             REQUIRE(art.fragmentGlsl.find("outWorldPosDepth") != std::string::npos);
             REQUIRE(art.fragmentGlsl.find("outMotionGeoNorm") != std::string::npos);
+            REQUIRE(art.fragmentGlsl.find("outObjectId") != std::string::npos);
+            REQUIRE(art.vertexGlsl.find("outTriBase") != std::string::npos);
 
             // Live vkCreateGraphicsPipelines on RTX 3080 via MaterialPipelineCache
             vk::Pipeline pipe1 = cache.getOrCreateGBufferPipeline(

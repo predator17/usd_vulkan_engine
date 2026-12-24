@@ -38,19 +38,19 @@ A **C++23 / Vulkan 1.3–1.4** real-time rendering engine pairing native **Pixar
 - **8192-Slot Bindless `TextureManager`:** Sampler deduplication, hardware BC7/BC4/BC6H DDS DX10 & KTX2 streaming, tiled/mipmapped OpenEXR (`R16_SFLOAT` 1-channel, `--acescg-exr` AP1 → Rec.709), true GPU multi-UDIM (`1001..1120`), and fair VRAM budget management.
 
 ### 3. Hybrid Hardware-RT Lumen-Style GI & GPU Scalability (`src/render/gi/`)
-- **GPU-Driven Geometry & Acceleration Structures:** GPU frustum culling (`vkCmdDrawIndexedIndirectCount`), unified merged VB/IB with direct BDA BLAS offsets, and in-place `UPDATE_KHR` BLAS refit for GPU skinning (`--gpu-skinning`) and animated geocaches/fur.
-- **Multi-Pass Lighting, Denoising & Upscaling:** 5-MRT G-Buffer, Hi-Z pyramid, adaptive voxel Surface Cache, full-sweep local RIS + 8-bounce Snell refractive glass + backlit translucent skylights (`VK_KHR_ray_query` with automatic `--no-rt` fallback), jitter-compensated spatiotemporal + 4-pass À-Trous denoiser, 3D volumetric raymarching, `BuiltinTAAU` + FidelityFX RCAS (`DLSS`/`FSR`/`XeSS` hooks), and ACES/AgX/None tonemapping.
-- **Concurrency & Diagnostics:** Dedicated async compute (`--async-compute`), multi-threaded secondary command recording (`--mt-recording`), live GLSL shader hot-reload (`--shader-hot-reload`), and 11-pass Vulkan hardware timestamp profiling.
+- **GPU-Driven Geometry & Acceleration Structures:** GPU frustum culling (`vkCmdDrawIndexedIndirectCount`), unified merged VB/IB with direct BDA BLAS offsets, dense `m_gpuToSceneInstanceIdx` reverse instance mapping, and in-place `UPDATE_KHR` BLAS refit for GPU skinning (`--gpu-skinning`) and animated geocaches/fur.
+- **Multi-Pass Lighting, Picking, Denoising & Upscaling:** 6-MRT G-Buffer (adding shared `m_gObjectId` `eR32G32Uint` for `.r = gpuInstId + 1` and `.g = prototype-global triIdx`), Hi-Z pyramid, adaptive voxel Surface Cache, full-sweep local RIS + 8-bounce Snell refractive glass + backlit translucent skylights (`VK_KHR_ray_query` with automatic `--no-rt` fallback), jitter-compensated spatiotemporal + 4-pass À-Trous denoiser, 3D volumetric raymarching, `BuiltinTAAU` + FidelityFX RCAS (`DLSS`/`FSR`/`XeSS` hooks), ACES/AgX/None tonemapping, async GPU picking / lock-free bitset marquee (`selection_marquee.comp`) / RT+CPU ray pick (`selection_ray_pick.comp`), post-tonemap jitter-compensated selection outline (`selection_highlight.frag`, zero HDR/`--exr-out` leak), and Wireframe selection highlighting.
+- **Concurrency & Diagnostics:** Dedicated async compute (`--async-compute`), multi-threaded secondary command recording (`--mt-recording`), live GLSL shader hot-reload (`--shader-hot-reload`), and Vulkan hardware timestamp profiling (11 baseline passes + 4 on-demand selection/picking scopes).
 
-### 4. `usdview`-Class Interactive Viewport (`src/camera/`, `src/ui/`, `src/app/`)
-- **Maya Viewport & Live Resize:** Exact Autodesk Maya navigation with Dear ImGui input isolation, real-time border-drag redraw (`0×0` minimize/restore, zero VMA leaks), and pre-UI PNG/EXR (`--screenshot`, `--exr-out`) or full composite UI PNG (`--screenshot-ui`) capture.
-- **Floating Dear ImGui `v1.93.1` Workspace:** Non-overlapping **Stats**, **Scene Outliner**, **Lumen GI Controls**, **GPU Profiler & Telemetry**, **Skeleton Inspector**, **PlaybackControls**, and **File Loader** panels persisting layout in OS user-config directories (zero stray `./imgui.ini`).
+### 4. `usdview`-Class Interactive Viewport & Command Bus (`src/camera/`, `src/command/`, `src/ui/`, `src/app/`)
+- **Strict Maya/Houdini Viewport, 3D Picking & Undo/Redo:** Strict `Alt`-chorded Maya/Houdini navigation with Dear ImGui input isolation, plain/`Shift`/`Ctrl` `LMB` click picking & rubber-band marquee selection, repeated-click (`<= 2 px`) glass/depth-layer cycling, union-bounds `F` focus, non-quitting layered `Esc` (`Ctrl+Q`/`Alt+F4` exit), pure-C++23 transactional `src/command/` (`CommandRegistry`, `CommandHistory` `Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y`), real-time border-drag redraw (`0×0` minimize/restore, zero VMA leaks), and pre-UI PNG/EXR (`--screenshot`, `--exr-out`) or full composite UI PNG (`--screenshot-ui`) capture.
+- **Floating Dear ImGui `v1.93.1` Workspace:** Non-overlapping **Stats**, bidirectional multi-select **Scene Outliner** (auto-expand/scroll reveal & `[#idx]` `PointInstancer` badges), **Lumen GI Controls**, **GPU Profiler & Telemetry**, **Skeleton Inspector**, **PlaybackControls**, **Edit** menu, and **File Loader** panels persisting layout in OS user-config directories (zero stray `./imgui.ini`).
 
 ---
 
 ## Quick Start
 
-Install platform prerequisites (see [`docs/building.md`](docs/building.md) for Rocky Linux, Ubuntu, Windows, and macOS), build the 100% `$ORIGIN`-relocatable native OpenUSD stack into `third_party/openusd/`, then configure, build, and run all 6 CTest suites:
+Install platform prerequisites (see [`docs/building.md`](docs/building.md) for Rocky Linux, Ubuntu, Windows, and macOS), build the 100% `$ORIGIN`-relocatable native OpenUSD stack into `third_party/openusd/`, then configure, build, and run all 7 CTest suites:
 
 ```bash
 # 1. Build the local relocatable OpenUSD + MaterialX + oneTBB stack (one-time)
@@ -102,15 +102,21 @@ See [`docs/cli.md`](docs/cli.md) for all CLI flags, aliases, defaults, and float
 
 | Input | Action |
 | --- | --- |
-| `Alt + LMB` *(or `LMB`)* drag | **Tumble / Orbit** around target (level `+Y` horizon, `±89.5°` pole clamp) |
-| `Alt + MMB` *(or `MMB`)* drag | **Track / Pan** camera (1:1 Maya screen-space pixel tracking) |
-| `Alt + RMB` *(or `RMB`)* drag / Wheel | **Dolly / Zoom** exponentially (right/down/scroll-up = in) |
-| `F` | **Frame Selected Prim** (falls back to **Frame All** if none selected) |
+| `Alt + LMB` drag | **Tumble / Orbit** around target (strict Maya/Houdini; level `+Y` horizon, `±89.5°` pole clamp) |
+| `Alt + MMB` drag | **Track / Pan** camera (1:1 Maya screen-space pixel tracking) |
+| `Alt + RMB` drag / Mouse Wheel | **Dolly / Zoom** exponentially (right/down/scroll-up = in; Wheel works without `Alt`) |
+| `LMB` click (`<= 4 px`) / drag (`> 4 px`) | **Pick Replace** (empty sky clears; repeated click `<= 2 px` cycles depth layers through glass/occluders) / **Marquee Replace** |
+| `Shift + LMB` click / drag | **Add** to Selection (Pick / Marquee) |
+| `Ctrl + LMB` click / drag | **Toggle** in Selection (Pick / Marquee) |
+| `Q` | **Select Tool** (active viewport tool hook) |
+| `F` | **Frame Selection Union** (fits union bounds of selected prims / `PointInstancer` items; falls back to **Frame All**) |
 | `A` | **Frame All** scene geometry |
 | `Home` | **Reset Camera** to active authored `UsdGeomCamera` (`fovY` & roll preserved) |
+| `Ctrl + Z` / `Ctrl + Shift + Z` *(or `Ctrl + Y`)* | **Undo / Redo** (`CommandHistory`) |
 | `Space` / `Left` / `Right` | **Play / Pause** and **Step Previous / Next Frame** |
 | `Ctrl + O` | **Open USD / MaterialX** file loader (`.usd`, `.usda`, `.usdc`, `.usdz`, `.mtlx`) |
-| `Esc` / `Alt + F4` | **Dismiss Popup / Menu / Dialog** (`Esc` exits when none open) / **Exit** (`Alt+F4`) |
+| `Esc` | **Layered Dismiss** (dismiss popup/menu/dialog → cancel active marquee → clear selection; **never quits**) |
+| `Ctrl + Q` / `Alt + F4` | **Exit** application immediately (also `File → Exit`) |
 
 ---
 
@@ -129,7 +135,7 @@ See [`docs/cli.md`](docs/cli.md) for all CLI flags, aliases, defaults, and float
 
 ## Verification & Included Sample Scenes
 
-- **6 Automated CTest Suites (`Catch2 v3.16.1`):** `usd_vk_core_tests`, `usd_vk_usd_tests`, `usd_vk_material_tests`, `usd_vk_render_tests`, `usd_vk_lumen_gi_tests`, and the 4-file 100%-widget human-operation **`usd_vk_gui_tests`** (`IMGUI_ENABLE_TEST_ENGINE` + `WidgetRectTracker` + `GuiHumanDriver`).
+- **7 Automated CTest Suites (`Catch2 v3.16.1`):** `usd_vk_core_tests`, `usd_vk_usd_tests`, `usd_vk_command_tests`, `usd_vk_material_tests`, `usd_vk_render_tests`, `usd_vk_lumen_gi_tests`, and the 5-file 100%-widget human-operation **`usd_vk_gui_tests`** (`IMGUI_ENABLE_TEST_ENGINE` + `WidgetRectTracker` + `GuiHumanDriver`).
 - **Tier-1 Committed USD/MaterialX Suite (`461.58 KiB`, 100% `usdchecker --strict` clean):**
   - [`01_cornell_box_gi.usda`](data/scenes/01_cornell_box_gi.usda) — Cornell Box color bleed, chrome reflection & 2nd-bounce GI.
   - [`02_openpbr_calibration_matrix.usda`](data/scenes/02_openpbr_calibration_matrix.usda) — 8×6 OpenPBR `v1.1.2` calibration matrix across all 8 lobes.
@@ -141,26 +147,28 @@ See [`docs/cli.md`](docs/cli.md) for all CLI flags, aliases, defaults, and float
 
 ---
 
-## Roadmap: USD-Native 3D Authoring Agent `[TO-DO]`
+## Roadmap: USD-Native 3D Authoring Agent
 
 > [!NOTE]
-> Everything in this section is a **`[TO-DO]` planned RFC capability** tracked on GitHub and is **not yet implemented in code** on `main`. See [`docs/roadmap.md`](docs/roadmap.md) for the full dependency DAG, target module graph, verified engineering constraints, and open architectural design questions.
+> **Phase 1A ([`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9))**, the core **`src/command/`** transactional bus (Rail 2 core), and the shared 6th G-Buffer ID MRT **`m_gObjectId`** (Rail 3 ID half) are **implemented on `main`**. All rows and items tagged **`[TO-DO]`** below are planned RFC capabilities tracked on GitHub and are **not yet implemented in code**. See [`docs/roadmap.md`](docs/roadmap.md) for the full dependency DAG, target module graph, verified engineering constraints, and open architectural design questions.
 
-Three **`[TO-DO]`** shared architectural rails underpin all authoring milestones without breaking the engine's Hydra-clean module boundaries:
+Three shared architectural rails underpin all authoring milestones without breaking the engine's Hydra-clean module boundaries:
 1. **Non-Destructive USD Edit-Layer Manager & Validation Gate (`[TO-DO]`):** Session/override `SdfLayer` authoring in `USDStage`, `UsdNotice::ObjectsChanged` incremental sync, and linking OpenUSD `v26.11.1`'s already-built `libusd_usdValidation.so` (`usdchecker --strict` parity).
-2. **Unified Transactional Command Bus (`[TO-DO]` `src/command/`):** Shared `CommandRegistry` (JSON Schema + `RiskTier`) and `CommandHistory` (Undo/Redo + `CompoundCommand`) giving human UI, gizmos, AI agent tool calls, optional MCP clients, and CTest replay one deterministic path.
-3. **Shared 6th G-Buffer ID MRT & Async Vision Readback (`[TO-DO]`):** `m_gObjectId` (`eR32G32Uint`) + `m_gpuToSceneInstanceIdx` in `src/render/gi/scene_gpu_bridge.{hpp,cpp}` plus non-blocking `Renderer::requestAsyncVisionSnapshot()` for picking, Cryptomatte AOVs, and AI visual self-verification.
+2. **Unified Transactional Command Bus (Core Implemented in `src/command/`; Authoring Commands `[TO-DO]`):** Pure-C++23 `ICommand`, `CommandRegistry` (typed schema + `RiskTier`), `CommandHistory` (Undo/Redo + coalescing), and `CompoundCommand` are live for selection & framing (`#9`), with USD authoring, gizmo, AI agent, and optional MCP commands planned in Phases 2–3.
+3. **Shared 6th G-Buffer ID MRT & Async Vision Readback (`m_gObjectId` Implemented; Vision Snapshot `[TO-DO]`):** `m_gObjectId` (`eR32G32Uint`) + `m_gpuToSceneInstanceIdx` in `src/render/gi/scene_gpu_bridge.{hpp,cpp}` now drive `#9` picking/highlighting (ready to share with `#10` Cryptomatte and `#12` face picking), while non-blocking `Renderer::requestAsyncVisionSnapshot()` remains `[TO-DO]` for `#10`/`#15`.
 
-| Phase | Status | GitHub Issues | Planned Milestone Summary (`[TO-DO]`) |
+| Phase | Status | GitHub Issues | Milestone Summary |
 | :--- | :---: | :--- | :--- |
-| **Phase 0** | `[TO-DO]` | [`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2), [`#3`](https://github.com/predator17/usd_vulkan_engine/issues/3), [`#4`](https://github.com/predator17/usd_vulkan_engine/issues/4), [`#5`](https://github.com/predator17/usd_vulkan_engine/issues/5), [`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6) | **Stabilization & Shared Rails:** Fix animated ALab TLAS/BDA lockup (`#2`) & pause/scrub temporal boiling (`#3`), Stoat look-dev polish (`#4`–`#6`), USD Edit-Layer Manager, `libusd_usdValidation.so` gate, and `src/command/`. |
-| **Phase 1** | `[TO-DO]` | [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9), [`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10) | **Picking, AOVs, Multi-Pass EXR & Vision Capture:** 3D object picking, post-tonemap outline, Outliner sync & `F` focus (`#9`); rich AOVs, split-compare, multi-pass EXR & async vision snapshot (`#10`). |
-| **Phase 2** | `[TO-DO]` | [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13) | **Interactive Authoring & Keyframe Animation:** `Q`/`W`/`E`/`R` TRS gizmos, zero-stall GPU transform sync & USD `xformOp` authoring (`#11`); hybrid `timeSamples` + scalar `TsSpline` (`libusd_ts.so`) keyframing & Curve Editor (`#13`). |
+| **Phase 0A** | `[TO-DO]` | [`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2), [`#3`](https://github.com/predator17/usd_vulkan_engine/issues/3), [`#4`](https://github.com/predator17/usd_vulkan_engine/issues/4), [`#5`](https://github.com/predator17/usd_vulkan_engine/issues/5), [`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6) | **Stabilization & Look-Dev Polish:** Fix animated ALab TLAS/BDA lockup (`#2`) & pause/scrub temporal boiling (`#3`), plus Stoat look-dev & compact-viewport polish (`#4`–`#6`). |
+| **Phase 0B–0C** | Rail 2 Core Implemented / Rail 1 `[TO-DO]` | Shared Rails ([`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9), [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)) | **Foundational Authoring Rails:** Pure-C++23 `src/command/` core (`CommandRegistry`, `CommandHistory`, `CompoundCommand`) **implemented**; USD Edit-Layer Manager, `UsdNotice` sync, and `libusd_usdValidation.so` gate `[TO-DO]`. |
+| **Phase 1A** | **Implemented** | [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9) | **3D Picking, Highlighting, Outliner Sync & `F` Focus:** Shared 6th G-Buffer ID MRT (`m_gObjectId`), `m_gpuToSceneInstanceIdx`, async click/bitset marquee/RT+CPU ray pick, post-tonemap jitter-compensated outline (zero EXR leak), Wireframe highlight, Strict Maya/Houdini controls, non-quitting `Esc`, bidirectional multi-select Outliner sync & `CommandHistory` Undo/Redo. |
+| **Phase 1B** | `[TO-DO]` | [`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10) | **Rich AOVs, Multi-Pass EXR & Vision Capture:** Rich AOVs (reusing `m_gObjectId` for ObjectID/Cryptomatte), split-compare, multi-pass EXR & async vision snapshot (`#10`). |
+| **Phase 2** | `[TO-DO]` | [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13) | **Interactive Authoring & Keyframe Animation:** `W`/`E`/`R` TRS gizmos, zero-stall GPU transform sync & USD `xformOp` authoring (`#11`); hybrid `timeSamples` + scalar `TsSpline` (`libusd_ts.so`) keyframing & Curve Editor (`#13`). |
 | **Phase 3** | `[TO-DO]` | [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16) *(A)* | **Native 3D AI Authoring Agent & Procedural Creation:** `src/agent/` BYOK LLMs, OS keychain, SSE, vision self-verification, guardrails & optional MCP (`#15`); `src/creation/` procedural USD kits, MaterialX library, procedural anim & `UsdGeomPoints` VFX (`#16` Part A). |
 | **Phase 4** | `[TO-DO]` | [`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14), [`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16) *(B)* | **Native OpenVDB/NanoVDB & Sim/Gen Creation:** Sparse GPU HDDA `VolumetricRenderer`, `Scene::m_volumeRevision` & async `VdbSequenceCache` (`#14`); OpenVDB fluid VFX, BYOK/local Text/Image-to-3D `AssetNormalizer` & `UsdSkel` retargeting (`#16` Part B). |
 | **Phase 5** | `[TO-DO]` | [`#12`](https://github.com/predator17/usd_vulkan_engine/issues/12) *(5A → 5B)* | **Sub-Object Mesh Manipulation:** Phase 5A topology-preserving Vertex/Edge/Face picking + TRS + soft selection (`BLAS` refit); Phase 5B (optional) half-edge Extrude / Bevel / Delete / Weld. |
 
-> See [`docs/roadmap.md`](docs/roadmap.md) for the complete Phase 0–5 Mermaid execution DAG, target module graph (`src/command/`, `src/agent/`, `src/creation/`), verified engineering constraints (`TsSpline` scalar-only authoring, `tinyexr v1.0.13` `DWAA`/`DWAB` gap, `AssetNormalizer`), and the **7 Open Architectural Design Questions** open for community feedback.
+> See [`docs/roadmap.md`](docs/roadmap.md) for the complete Phase 0–5 Mermaid execution DAG, target module graph (`src/command/` implemented; `src/agent/` & `src/creation/` `[TO-DO]`), verified engineering constraints (`TsSpline` scalar-only authoring, `tinyexr v1.0.13` `DWAA`/`DWAB` gap, `AssetNormalizer`), and the **Open Architectural Design Questions** open for community feedback.
 
 ---
 
@@ -173,7 +181,7 @@ Three **`[TO-DO]`** shared architectural rails underpin all authoring milestones
 | [`docs/building.md`](docs/building.md) | Prerequisites, relocatable `third_party/openusd/`, all 9 `CMakePresets.json` presets, compiler warnings, proxy handling, CI |
 | [`docs/cli.md`](docs/cli.md) | Exhaustive CLI flag reference (`--screenshot-ui`, `--ui-panels`, `--select-prim`, GI/USD budgets), Maya controls & panels |
 | [`docs/usd_and_materials.md`](docs/usd_and_materials.md) | OpenUSD extraction, procedural `VolumeExtractor` scope, MaterialX ShaderGen, 8-lobe OpenPBR BSDF, bindless `TextureManager` |
-| [`docs/testing.md`](docs/testing.md) | All 6 CTest suites (incl. 4-file 100%-widget `usd_vk_gui_tests`), `usdchecker --strict`, radiometric & ALab verification |
+| [`docs/testing.md`](docs/testing.md) | All 7 CTest suites (incl. `usd_vk_command_tests` and 5-file 100%-widget `usd_vk_gui_tests`), `usdchecker --strict`, radiometric & ALab verification |
 | [`docs/usd_test_datasets.md`](docs/usd_test_datasets.md) | Tier-1 (`data/scenes/`) & Tier-2 (`scripts/download_usd_test_assets.sh`) catalog + `tools/alab_tailor/` GPU tailoring guide |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history and architecture / tooling milestones |
 | [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) | Software pins (commit SHAs vs. release tags), licenses, and external dataset attributions |

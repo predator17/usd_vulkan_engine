@@ -1,0 +1,55 @@
+#version 460
+
+// ============================================================================
+// Lock-Free GPU Bitset Marquee Box-Selection Compute Pass (GLSL 460)
+//  - Scans projected G-Buffer ID rectangle [rectMin .. rectMax] inclusive
+//  - Marks hit gpuInstId into a compact per-instance bitset (ceil(N/32) uint32s)
+//  - Pre-read guard before atomicOr eliminates L2 atomic contention
+//  - Zero fixed hit-list overflow even on 38K-prim production scenes
+// ============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform usampler2D gObjectId;
+layout(std430, set = 0, binding = 1) buffer HitBitsetBuffer {
+    uint hitBits[];
+};
+
+layout(push_constant) uniform MarqueePush {
+    uvec2 rectMin;       // Inclusive minimum render-res pixel
+    uvec2 rectMax;       // Inclusive maximum render-res pixel
+    uint  instanceCount; // Valid GPU instance count
+    uint  wordCount;     // Allocated uint32 bitset word count
+} push;
+
+void main() {
+    uvec2 px = push.rectMin + gl_GlobalInvocationID.xy;
+    if (px.x > push.rectMax.x || px.y > push.rectMax.y) {
+        return;
+    }
+
+    ivec2 texSize = textureSize(gObjectId, 0);
+    if (int(px.x) >= texSize.x || int(px.y) >= texSize.y) {
+        return;
+    }
+
+    uint objIdPlusOne = texelFetch(gObjectId, ivec2(px), 0).r;
+    if (objIdPlusOne == 0u) {
+        return;
+    }
+
+    uint instId = objIdPlusOne - 1u;
+    if (instId >= push.instanceCount) {
+        return;
+    }
+
+    uint wordIdx = instId >> 5u;
+    if (wordIdx >= push.wordCount) {
+        return;
+    }
+
+    uint bitMask = 1u << (instId & 31u);
+    if ((hitBits[wordIdx] & bitMask) == 0u) {
+        atomicOr(hitBits[wordIdx], bitMask);
+    }
+}

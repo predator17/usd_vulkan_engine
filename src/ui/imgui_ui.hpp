@@ -7,10 +7,12 @@
 #include "render/gi/temporal_upscaler.hpp"
 #include "render/texture_manager.hpp"
 #include "scene/scene.hpp"
+#include "scene/selection.hpp"
 
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace usd_vk {
@@ -37,6 +39,15 @@ struct GpuTelemetryUIInfo {
     uint32_t                   volumeCount           = 0u;
     uint32_t                   shaderReloadCount     = 0u;
     std::string                shaderReloadStatus    = "Idle";
+};
+
+struct MarqueeOverlayState {
+    bool active = false;
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    SelectionOp op = SelectionOp::Replace;
 };
 
 /**
@@ -66,6 +77,12 @@ public:
     using ResetCameraCallback            = std::function<void()>;
     using PrimVisibilityCallback         = std::function<void(const std::string&, bool)>;
     using PrimSelectCallback             = std::function<void(const std::string&)>;
+    using SelectionSelectCallback        = std::function<void(const SelectionItem&, SelectionOp)>;
+    using ClearSelectionCallback         = std::function<void()>;
+    using FrameSelectionCallback         = std::function<void()>;
+    using UndoCallback                   = std::function<void()>;
+    using RedoCallback                   = std::function<void()>;
+    using SelectionOutlineCallback       = std::function<void(bool)>;
     using FrameBoundsCallback            = std::function<void(const Bounds&)>;
     using GpuSkinningCallback            = std::function<void(bool)>;
     using GpuCullingCallback             = std::function<void(bool)>;
@@ -104,6 +121,12 @@ public:
     void setResetCameraCallback(ResetCameraCallback cb) { m_resetCameraCallback = std::move(cb); }
     void setPrimVisibilityCallback(PrimVisibilityCallback cb) { m_primVisibilityCallback = std::move(cb); }
     void setPrimSelectCallback(PrimSelectCallback cb) { m_primSelectCallback = std::move(cb); }
+    void setSelectionSelectCallback(SelectionSelectCallback cb) { m_selectionSelectCallback = std::move(cb); }
+    void setClearSelectionCallback(ClearSelectionCallback cb) { m_clearSelectionCallback = std::move(cb); }
+    void setFrameSelectionCallback(FrameSelectionCallback cb) { m_frameSelectionCallback = std::move(cb); }
+    void setUndoCallback(UndoCallback cb) { m_undoCallback = std::move(cb); }
+    void setRedoCallback(RedoCallback cb) { m_redoCallback = std::move(cb); }
+    void setSelectionOutlineCallback(SelectionOutlineCallback cb) { m_selectionOutlineCallback = std::move(cb); }
     void setFrameBoundsCallback(FrameBoundsCallback cb) { m_frameBoundsCallback = std::move(cb); }
     void setGpuSkinningCallback(GpuSkinningCallback cb) { m_gpuSkinningCallback = std::move(cb); }
     void setGpuCullingCallback(GpuCullingCallback cb) { m_gpuCullingCallback = std::move(cb); }
@@ -163,13 +186,31 @@ public:
     void setShaderHotReloadEnabled(bool enabled) { m_shaderHotReloadEnabled = enabled; }
     bool isShaderHotReloadEnabled() const { return m_shaderHotReloadEnabled; }
 
+    void setLinearizeColorsForSrgb(bool enabled) noexcept { m_linearizeColors = enabled; }
+    [[nodiscard]] bool isLinearizeColorsForSrgb() const noexcept { return m_linearizeColors; }
+
+    void setSelectionOutlineEnabled(bool enabled) noexcept { m_selectionOutlineEnabled = enabled; }
+    [[nodiscard]] bool isSelectionOutlineEnabled() const noexcept { return m_selectionOutlineEnabled; }
+
+    void setUndoRedoState(bool canUndo,
+                          std::string undoLabel,
+                          bool canRedo,
+                          std::string redoLabel);
+
+    void setMarqueeOverlay(const MarqueeOverlayState& state) noexcept { m_marquee = state; }
+    [[nodiscard]] const MarqueeOverlayState& getMarqueeOverlay() const noexcept { return m_marquee; }
+
     // Scene cameras, USD variants, Hierarchy Outliner & Skeleton Inspector
     void setSceneCameras(const std::vector<std::string>& cameraNames, int activeIndex);
     void setVariantSets(const std::vector<VariantSetUIInfo>& variantSets);
     void setHierarchy(const std::vector<SceneHierarchyNode>& hierarchy);
     void setSkeletonInspectors(const std::vector<SkeletonInspectorData>& skeletons);
-    void setSelectedPrimPath(const std::string& primPath) { m_selectedPrimPath = primPath; }
-    [[nodiscard]] const std::string& getSelectedPrimPath() const noexcept { return m_selectedPrimPath; }
+    void setSelection(const SelectionSet& selection, bool revealInOutliner = false);
+    [[nodiscard]] const SelectionSet& getSelection() const noexcept { return m_selection; }
+    void setSelectedPrimPath(const std::string& primPath);
+    [[nodiscard]] const std::string& getSelectedPrimPath() const noexcept { return m_selection.primaryPrimPath(); }
+    [[nodiscard]] static std::string formatPrimBadge(const PrimSelectionSummary& summary);
+    [[nodiscard]] std::string formatSelectionSummary() const;
     void setOutlinerAutoExpandDepth(int depth) noexcept { m_outlinerDefaultExpandDepth = depth > 1 ? depth : 1; }
     [[nodiscard]] int getOutlinerAutoExpandDepth() const noexcept { return m_outlinerDefaultExpandDepth; }
 
@@ -199,6 +240,7 @@ public:
     void render();
 
     void renderMainMenuBar();
+    void renderMarqueeOverlay();
     void renderFileLoader();
     void renderPlaybackControls();
     void renderGIControls();
@@ -243,7 +285,11 @@ private:
         bool visibilityValue = true;
 
         bool hasSelect = false;
-        std::string selectPrimPath;
+        SelectionItem selectItem{};
+        SelectionOp selectOp = SelectionOp::Replace;
+
+        bool hasClearSelection = false;
+        bool hasFrameSelection = false;
 
         bool hasFrameBounds = false;
         Bounds frameBounds{};
@@ -276,6 +322,12 @@ private:
     ResetCameraCallback            m_resetCameraCallback;
     PrimVisibilityCallback         m_primVisibilityCallback;
     PrimSelectCallback             m_primSelectCallback;
+    SelectionSelectCallback        m_selectionSelectCallback;
+    ClearSelectionCallback         m_clearSelectionCallback;
+    FrameSelectionCallback         m_frameSelectionCallback;
+    UndoCallback                   m_undoCallback;
+    RedoCallback                   m_redoCallback;
+    SelectionOutlineCallback       m_selectionOutlineCallback;
     FrameBoundsCallback            m_frameBoundsCallback;
     GpuSkinningCallback            m_gpuSkinningCallback;
     GpuCullingCallback             m_gpuCullingCallback;
@@ -321,7 +373,15 @@ private:
     std::vector<SceneHierarchyNode>    m_hierarchy;
     std::vector<SkeletonInspectorData> m_skeletons;
     std::vector<CachedSkeletonTree>    m_cachedSkeletonTrees;
-    std::string                        m_selectedPrimPath;
+    SelectionSet                       m_selection;
+    bool                               m_pendingOutlinerReveal = false;
+    bool                               m_selectionOutlineEnabled = true;
+    bool                               m_linearizeColors = false;
+    bool                               m_canUndo = false;
+    bool                               m_canRedo = false;
+    std::string                        m_undoLabel;
+    std::string                        m_redoLabel;
+    MarqueeOverlayState                m_marquee{};
     int                                m_outlinerDefaultExpandDepth = 1;
 
     // Window visibility

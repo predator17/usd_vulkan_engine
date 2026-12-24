@@ -63,6 +63,7 @@
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
@@ -3958,6 +3959,359 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
         return true;
     }
     return false;
+}
+
+std::string Scene::canonicalPrimPath(const SceneInstance& inst) {
+    if (!inst.isPointInstance) {
+        return inst.primPath;
+    }
+    const size_t bracketPos = inst.primPath.find('[');
+    if (bracketPos != std::string::npos) {
+        return inst.primPath.substr(0, bracketPos);
+    }
+    return inst.primPath;
+}
+
+SelectionItem Scene::selectionItemForInstance(uint32_t sceneInstanceIndex) const {
+    if (sceneInstanceIndex >= m_instances.size()) {
+        return {};
+    }
+    const SceneInstance& inst = m_instances[sceneInstanceIndex];
+    return SelectionItem{
+        canonicalPrimPath(inst),
+        inst.isPointInstance ? inst.instanceIndex : -1
+    };
+}
+
+Bounds Scene::computeSelectionBounds(const SelectionSet& selection) const {
+    Bounds result;
+    if (selection.empty()) {
+        return result;
+    }
+
+    for (const SelectionItem& item : selection.items()) {
+        if (!item.isValid()) {
+            continue;
+        }
+
+        Bounds itemVisibleBounds;
+        Bounds itemAnyBounds;
+
+        if (item.isPointInstance()) {
+            for (const SceneInstance& inst : m_instances) {
+                if (!inst.isPointInstance ||
+                    inst.instanceIndex != item.pointInstanceIndex ||
+                    !inst.worldBounds.isValid()) {
+                    continue;
+                }
+                if (canonicalPrimPath(inst) == item.primPath) {
+                    itemAnyBounds.expand(inst.worldBounds);
+                    if (inst.visible) {
+                        itemVisibleBounds.expand(inst.worldBounds);
+                    }
+                }
+            }
+        } else {
+            for (const SceneInstance& inst : m_instances) {
+                if (!inst.worldBounds.isValid()) {
+                    continue;
+                }
+                const std::string canonPath = canonicalPrimPath(inst);
+                if (isSameOrDescendantPath(canonPath, item.primPath)) {
+                    itemAnyBounds.expand(inst.worldBounds);
+                    if (inst.visible) {
+                        itemVisibleBounds.expand(inst.worldBounds);
+                    }
+                }
+            }
+
+            for (const SceneVolume& vol : m_volumes) {
+                if (!vol.worldBounds.isValid()) {
+                    continue;
+                }
+                if (isSameOrDescendantPath(vol.primPath, item.primPath)) {
+                    itemAnyBounds.expand(vol.worldBounds);
+                    if (vol.visible) {
+                        itemVisibleBounds.expand(vol.worldBounds);
+                    }
+                }
+            }
+        }
+
+        if (itemVisibleBounds.isValid()) {
+            result.expand(itemVisibleBounds);
+            continue;
+        }
+        if (itemAnyBounds.isValid()) {
+            result.expand(itemAnyBounds);
+            continue;
+        }
+
+        // Fallback to SceneHierarchyNode worldBounds for non-mesh / aggregate prims
+        if (!item.isPointInstance()) {
+            if (m_impl) {
+                const auto it = m_impl->hierarchyPathToIndex.find(item.primPath);
+                if (it != m_impl->hierarchyPathToIndex.end() &&
+                    it->second >= 0 &&
+                    static_cast<size_t>(it->second) < m_hierarchy.size()) {
+                    const Bounds& hb = m_hierarchy[static_cast<size_t>(it->second)].worldBounds;
+                    if (hb.isValid()) {
+                        result.expand(hb);
+                        continue;
+                    }
+                }
+            } else {
+                for (const SceneHierarchyNode& node : m_hierarchy) {
+                    if (node.primPath == item.primPath && node.worldBounds.isValid()) {
+                        result.expand(node.worldBounds);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return result;
+}
+
+std::optional<RaycastPickHit> Scene::raycastPickCPU(const glm::vec3& rayOrigin,
+                                                    const glm::vec3& rayDir,
+                                                    const RaycastPickFilter& filter) const {
+    if (!std::isfinite(rayOrigin.x) || !std::isfinite(rayOrigin.y) || !std::isfinite(rayOrigin.z) ||
+        !std::isfinite(rayDir.x) || !std::isfinite(rayDir.y) || !std::isfinite(rayDir.z)) {
+        return std::nullopt;
+    }
+
+    const float dirLen = glm::length(rayDir);
+    if (!std::isfinite(dirLen) || dirLen <= 1e-8f) {
+        return std::nullopt;
+    }
+    const glm::vec3 dir = rayDir / dirLen;
+
+    std::unordered_set<uint32_t> excludeSet;
+    const bool useExcludeSet = filter.excludeSceneInstances.size() > 16u;
+    if (useExcludeSet) {
+        excludeSet.reserve(filter.excludeSceneInstances.size());
+        for (uint32_t idx : filter.excludeSceneInstances) {
+            excludeSet.insert(idx);
+        }
+    }
+
+    auto isExcluded = [&](uint32_t sceneInstIdx) noexcept -> bool {
+        if (filter.excludeSceneInstances.empty()) {
+            return false;
+        }
+        if (useExcludeSet) {
+            return excludeSet.contains(sceneInstIdx);
+        }
+        return std::find(filter.excludeSceneInstances.begin(),
+                         filter.excludeSceneInstances.end(),
+                         sceneInstIdx) != filter.excludeSceneInstances.end();
+    };
+
+    auto isTransparentGlassMat = [this](int32_t matIdx) noexcept -> bool {
+        if (matIdx < 0 || static_cast<size_t>(matIdx) >= m_materials.size()) {
+            return false;
+        }
+        const UsdMaterialData& mat = m_materials[static_cast<size_t>(matIdx)];
+        return mat.isDielectricGlass || mat.isBacklitTranslucent || mat.transmissionWeight > 0.05f;
+    };
+
+    auto rayIntersectsAABB = [](const glm::vec3& origin,
+                                const glm::vec3& unitDir,
+                                const glm::vec3& boxMin,
+                                const glm::vec3& boxMax,
+                                float maxT) noexcept -> bool {
+        constexpr float kPad = 1e-4f;
+        float tNear = -std::numeric_limits<float>::infinity();
+        float tFar = maxT;
+
+        for (int axis = 0; axis < 3; ++axis) {
+            const float o = origin[axis];
+            const float d = unitDir[axis];
+            const float mn = boxMin[axis] - kPad;
+            const float mx = boxMax[axis] + kPad;
+            if (std::abs(d) <= 1e-12f) {
+                if (o < mn || o > mx) {
+                    return false;
+                }
+            } else {
+                const float invD = 1.0f / d;
+                float t0 = (mn - o) * invD;
+                float t1 = (mx - o) * invD;
+                if (t0 > t1) {
+                    std::swap(t0, t1);
+                }
+                tNear = std::max(tNear, t0);
+                tFar = std::min(tFar, t1);
+                if (tNear > tFar || tFar < 0.0f) {
+                    return false;
+                }
+            }
+        }
+        return tFar >= 0.0f && tNear <= maxT;
+    };
+
+    auto rayIntersectsTriangle = [](const glm::vec3& origin,
+                                    const glm::vec3& unitDir,
+                                    const glm::vec3& v0,
+                                    const glm::vec3& v1,
+                                    const glm::vec3& v2,
+                                    float& outT) noexcept -> bool {
+        constexpr float kDetEps = 1e-9f;
+        const glm::vec3 edge1 = v1 - v0;
+        const glm::vec3 edge2 = v2 - v0;
+        const glm::vec3 pvec = glm::cross(unitDir, edge2);
+        const float det = glm::dot(edge1, pvec);
+        if (std::abs(det) <= kDetEps) {
+            return false;
+        }
+        const float invDet = 1.0f / det;
+        const glm::vec3 tvec = origin - v0;
+        const float u = glm::dot(tvec, pvec) * invDet;
+        if (u < 0.0f || u > 1.0f) {
+            return false;
+        }
+        const glm::vec3 qvec = glm::cross(tvec, edge1);
+        const float v = glm::dot(unitDir, qvec) * invDet;
+        if (v < 0.0f || (u + v) > 1.0f) {
+            return false;
+        }
+        const float t = glm::dot(edge2, qvec) * invDet;
+        if (!std::isfinite(t) || t <= 0.0f) {
+            return false;
+        }
+        outT = t;
+        return true;
+    };
+
+    constexpr float kMinRayDistance = 1e-5f;
+    float bestDistance = std::numeric_limits<float>::infinity();
+    std::optional<RaycastPickHit> bestHit;
+
+    for (uint32_t instIdx = 0; instIdx < static_cast<uint32_t>(m_instances.size()); ++instIdx) {
+        const SceneInstance& inst = m_instances[instIdx];
+        if (!inst.visible || isExcluded(instIdx)) {
+            continue;
+        }
+        if (inst.prototypeId < 0 || static_cast<size_t>(inst.prototypeId) >= m_prototypes.size()) {
+            continue;
+        }
+
+        if (inst.worldBounds.isValid() &&
+            !rayIntersectsAABB(rayOrigin, dir, inst.worldBounds.getMin(), inst.worldBounds.getMax(), bestDistance)) {
+            continue;
+        }
+
+        const Mesh& proto = m_prototypes[static_cast<size_t>(inst.prototypeId)];
+        const MeshData* meshDataPtr = (inst.meshIndex < m_meshes.size()) ? &m_meshes[inst.meshIndex] : nullptr;
+        const std::vector<glm::vec3>& verts =
+            (meshDataPtr != nullptr && !meshDataPtr->getVertices().empty())
+                ? meshDataPtr->getVertices()
+                : proto.getVertices();
+        const std::vector<uint32_t>& indices =
+            (meshDataPtr != nullptr && !meshDataPtr->getIndices().empty())
+                ? meshDataPtr->getIndices()
+                : proto.getIndices();
+        if (verts.empty() || indices.size() < 3u) {
+            continue;
+        }
+
+        const std::vector<SubMesh>& subMeshes =
+            (meshDataPtr != nullptr && !meshDataPtr->subMeshes.empty())
+                ? meshDataPtr->subMeshes
+                : proto.getSubMeshes();
+
+        bool filterPerSubMesh = false;
+        if (filter.skipTransparentGlass) {
+            if (subMeshes.size() <= 1u) {
+                const int32_t matIdx =
+                    (!subMeshes.empty() && subMeshes[0].materialIndex >= 0)
+                        ? subMeshes[0].materialIndex
+                        : inst.materialIndex;
+                if (isTransparentGlassMat(matIdx)) {
+                    continue;
+                }
+            } else {
+                bool anyOpaqueSubMesh = false;
+                bool anyGlassSubMesh = false;
+                for (const SubMesh& sm : subMeshes) {
+                    const int32_t matIdx = (sm.materialIndex >= 0) ? sm.materialIndex : inst.materialIndex;
+                    if (isTransparentGlassMat(matIdx)) {
+                        anyGlassSubMesh = true;
+                    } else {
+                        anyOpaqueSubMesh = true;
+                    }
+                }
+                if (!anyOpaqueSubMesh) {
+                    continue;
+                }
+                filterPerSubMesh = anyGlassSubMesh;
+            }
+        }
+
+        const float detXf = glm::determinant(inst.transform);
+        if (!std::isfinite(detXf) || std::abs(detXf) <= 1e-12f) {
+            continue;
+        }
+        const glm::mat4 invXf = glm::inverse(inst.transform);
+        const glm::vec3 localOrigin = glm::vec3(invXf * glm::vec4(rayOrigin, 1.0f));
+        const glm::vec3 localDirRaw = glm::vec3(invXf * glm::vec4(dir, 0.0f));
+        const float localDirLen = glm::length(localDirRaw);
+        if (!std::isfinite(localDirLen) || localDirLen <= 1e-12f) {
+            continue;
+        }
+        const glm::vec3 localDirUnit = localDirRaw / localDirLen;
+
+        auto testIndexRange = [&](size_t startIndex, size_t endIndex) {
+            const size_t clampedEnd = std::min(endIndex, indices.size());
+            for (size_t i = startIndex; i + 2u < clampedEnd; i += 3u) {
+                const uint32_t i0 = indices[i];
+                const uint32_t i1 = indices[i + 1u];
+                const uint32_t i2 = indices[i + 2u];
+                if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) {
+                    continue;
+                }
+
+                float tLocal = 0.0f;
+                if (!rayIntersectsTriangle(localOrigin, localDirUnit, verts[i0], verts[i1], verts[i2], tLocal)) {
+                    continue;
+                }
+
+                const float worldDist = tLocal / localDirLen;
+                if (!std::isfinite(worldDist) || worldDist <= kMinRayDistance || worldDist >= bestDistance) {
+                    continue;
+                }
+
+                const glm::vec3 localHitPos = localOrigin + tLocal * localDirUnit;
+                const glm::vec3 worldHitPos = glm::vec3(inst.transform * glm::vec4(localHitPos, 1.0f));
+
+                bestDistance = worldDist;
+                bestHit = RaycastPickHit{
+                    instIdx,
+                    static_cast<uint32_t>(i / 3u),
+                    worldDist,
+                    worldHitPos,
+                    selectionItemForInstance(instIdx)
+                };
+            }
+        };
+
+        if (filterPerSubMesh) {
+            for (const SubMesh& sm : subMeshes) {
+                const int32_t matIdx = (sm.materialIndex >= 0) ? sm.materialIndex : inst.materialIndex;
+                if (isTransparentGlassMat(matIdx)) {
+                    continue;
+                }
+                testIndexRange(static_cast<size_t>(sm.indexOffset),
+                               static_cast<size_t>(sm.indexOffset) + static_cast<size_t>(sm.indexCount));
+            }
+        } else {
+            testIndexRange(0u, indices.size());
+        }
+    }
+
+    return bestHit;
 }
 
 } // namespace usd_vk

@@ -5,10 +5,10 @@ using namespace usd_vk;
 using namespace usd_vk::gui_test;
 
 // ============================================================================
-// Maya Tumble (Alt+LMB & plain LMB), 360-deg wrap, pole clamps & pixel delta
+// Strict Maya Tumble (Alt+LMB ONLY), Plain LMB Marquee Non-Tumble, 360-deg Orbit & Pole Clamps
 // ============================================================================
 
-TEST_CASE("GUI Maya 1: Alt+LMB & LMB Tumble, 360-deg Orbit, Pole Clamps & Live Pixel Delta",
+TEST_CASE("GUI Maya 1: Strict Maya Alt+LMB Tumble, Plain LMB Marquee Non-Tumble, 360-deg Orbit & Pole Clamps",
           "[gui][maya][tumble]") {
     Application app;
     INIT_APP_OR_SKIP(app, "GUI_Test_Tumble", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
@@ -48,21 +48,28 @@ TEST_CASE("GUI Maya 1: Alt+LMB & LMB Tumble, 360-deg Orbit, Pole Clamps & Live P
     SPDLOG_INFO("GUI Maya 1: Alt+LMB tumble right pixel diff = {:.4f}", diffRight);
     REQUIRE(diffRight > 0.015f);
 
-    // 2. Plain LMB multi-step drag LEFT -> azimuth returns
+    // 2. Plain LMB drag (NO Alt) activates ViewportDragMode::Marquee without tumbling camera!
     const float azMid = cam->getAzimuth();
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, 0,
+    const float elMid = cam->getElevation();
+    driver.marqueeViewportDrag(static_cast<float>(cx + 120.0), static_cast<float>(cy),
+                               static_cast<float>(cx), static_cast<float>(cy + 40.0), 0, 6, 3);
+    REQUIRE(cam->getAzimuth() == Approx(azMid).margin(1e-5f));
+    REQUIRE(cam->getElevation() == Approx(elMid).margin(1e-5f));
+
+    // Alt+LMB multi-step drag LEFT -> azimuth returns cleanly to azBefore
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
                                cx + 120.0, cy, -120.0, 0.0, 6, ViewportDragMode::Tumble);
     REQUIRE(cam->getAzimuth() == Approx(azMid + 120.0f * Camera::kDefaultTumbleSensitivity).margin(1e-4f));
     REQUIRE(cam->getAzimuth() == Approx(azBefore).margin(1e-3f));
 
-    // 3. Elevation drag down & up
+    // 3. Elevation drag down & up (strict Alt+LMB)
     const float elBefore = cam->getElevation();
     driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
                                cx, cy, 0.0, +80.0, 4, ViewportDragMode::Tumble);
     REQUIRE(cam->getElevation() > elBefore + 0.1f);
 
     const float elAfterDown = cam->getElevation();
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, 0,
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
                                cx, cy + 80.0, 0.0, -140.0, 4, ViewportDragMode::Tumble);
     REQUIRE(cam->getElevation() < elAfterDown - 0.2f);
 
@@ -123,7 +130,7 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
     driver.moveCursor(static_cast<float>(cx), static_cast<float>(cy), 2);
     REQUIRE_FALSE(ImGui::GetIO().WantCaptureMouse);
 
-    // 1. Alt+MMB Track (+100, +60): 1:1 Maya screen-space pan + reverse plain MMB pan
+    // 1. Strict Maya Alt+MMB Track (+100, +60): 1:1 pan + verify plain MMB does NOT move camera
     {
         const glm::vec3 targetBefore = cam->getTarget();
         const glm::vec3 camRight     = cam->getRight();
@@ -151,14 +158,25 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
         REQUIRE(ren->captureTonemappedRGBA8(*ctx, w, h, imgAfter));
         REQUIRE(meanAbsDiffRGBA8(imgBefore, imgAfter) > 0.01f);
 
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, 0,
+        // Plain MMB without Alt must NOT move camera!
+        const glm::vec3 targetBeforePlainMmb = cam->getTarget();
+        driver.dragMouse(GLFW_MOUSE_BUTTON_MIDDLE, 0,
+                         static_cast<float>(cx + 100.0), static_cast<float>(cy + 60.0),
+                         -100.0f, -60.0f, 5);
+        REQUIRE(app.getActiveDragMode() == ViewportDragMode::None);
+        REQUIRE(cam->getTarget().x == Approx(targetBeforePlainMmb.x).margin(1e-5f));
+        REQUIRE(cam->getTarget().y == Approx(targetBeforePlainMmb.y).margin(1e-5f));
+        REQUIRE(cam->getTarget().z == Approx(targetBeforePlainMmb.z).margin(1e-5f));
+
+        // Alt+MMB reverse pan returns target cleanly to targetBefore
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
                                    cx + 100.0, cy + 60.0, -100.0, -60.0, 5, ViewportDragMode::Track);
         REQUIRE(cam->getTarget().x == Approx(targetBefore.x).margin(5e-3f));
         REQUIRE(cam->getTarget().y == Approx(targetBefore.y).margin(5e-3f));
         REQUIRE(cam->getTarget().z == Approx(targetBefore.z).margin(5e-3f));
     }
 
-    // 2. Alt+RMB Dolly IN / plain RMB Dolly OUT & Mouse Wheel Zoom IN / OUT
+    // 2. Strict Maya Alt+RMB Dolly IN/OUT + verify plain RMB does NOT move camera + Wheel Zoom without Alt
     {
         const float r0 = cam->getRadius();
         driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOD_ALT,
@@ -167,10 +185,20 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
         REQUIRE(cam->getRadius() == Approx(expectedIn).margin(1e-3f));
         REQUIRE(cam->getRadius() < r0);
 
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, 0,
+        // Plain RMB without Alt must NOT move camera!
+        const float rLocked = cam->getRadius();
+        driver.dragMouse(GLFW_MOUSE_BUTTON_RIGHT, 0,
+                         static_cast<float>(cx + 120.0), static_cast<float>(cy),
+                         -120.0f, 0.0f, 4);
+        REQUIRE(app.getActiveDragMode() == ViewportDragMode::None);
+        REQUIRE(cam->getRadius() == Approx(rLocked).margin(1e-5f));
+
+        // Alt+RMB Dolly OUT returns radius to r0
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOD_ALT,
                                    cx + 120.0, cy, -120.0, 0.0, 4, ViewportDragMode::Dolly);
         REQUIRE(cam->getRadius() == Approx(r0).margin(1e-3f));
 
+        // Mouse wheel continues to Dolly without Alt
         driver.moveCursor(static_cast<float>(cx), static_cast<float>(cy), 1);
         app.simulateScroll(+3.0);
         REQUIRE(cam->getRadius() < r0);
@@ -278,7 +306,7 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
 
         // Clear prim selection, move away, press 'F' -> falls back to framing whole scene
         app.setSelectedPrimPath({});
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, 0,
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
                                    cx, cy, -220.0, -120.0, 3, ViewportDragMode::Track);
         driver.pressKey(GLFW_KEY_F);
         REQUIRE(cam->getTarget().x == Approx(sceneCenter.x).margin(5e-3f));

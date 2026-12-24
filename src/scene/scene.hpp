@@ -2,6 +2,7 @@
 
 #include "core/bounds.hpp"
 #include "scene/light.hpp"
+#include "scene/selection.hpp"
 #include "scene/volume.hpp"
 #include "usd/mesh.hpp"
 #include "usd/usd_material_data.hpp"
@@ -373,6 +374,15 @@ public:
     const SceneCamera* findCameraByPath(const std::string& primPath) const;
     const SceneCamera* findCameraByPathOrName(const std::string& pathOrName) const;
     const SceneVolume* findVolumeByPath(const std::string& primPath) const;
+
+    // Selection & CPU raycast helpers
+    [[nodiscard]] static std::string canonicalPrimPath(const SceneInstance& inst);
+    [[nodiscard]] SelectionItem selectionItemForInstance(uint32_t sceneInstanceIndex) const;
+    [[nodiscard]] Bounds computeSelectionBounds(const SelectionSet& selection) const;
+    [[nodiscard]] std::optional<RaycastPickHit> raycastPickCPU(
+        const glm::vec3& rayOrigin,
+        const glm::vec3& rayDir,
+        const RaycastPickFilter& filter = {}) const;
 
     // Composition controls (automatically re-extract scene and bump revision counters)
     bool setVariantSelection(const std::string& primPath,

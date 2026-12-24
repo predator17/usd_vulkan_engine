@@ -56,6 +56,32 @@ constexpr const char* kUsdFileDialogKey = "ChooseUSDFile";
 constexpr const char* kUsdFileFilter =
     "USD & MaterialX{.usda,.usdc,.usd,.usdz,.mtlx},.usda,.usdc,.usd,.usdz,.mtlx";
 
+float srgbToLinearChannel(float c) {
+    c = std::clamp(c, 0.0f, 1.0f);
+    if (c <= 0.04045f) {
+        return c / 12.92f;
+    }
+    return std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+ImVec4 makeUiColorVec4(float r, float g, float b, float a, bool linearize) {
+    if (linearize) {
+        return ImVec4(srgbToLinearChannel(r), srgbToLinearChannel(g), srgbToLinearChannel(b), a);
+    }
+    return ImVec4(r, g, b, a);
+}
+
+ImU32 makeUiColorU32(float r, float g, float b, float a, bool linearize) {
+    return ImGui::ColorConvertFloat4ToU32(makeUiColorVec4(r, g, b, a, linearize));
+}
+
+std::string truncateLeftPath(const std::string& path, size_t maxLen) {
+    if (path.size() <= maxLen || maxLen < 4u) {
+        return path;
+    }
+    return "..." + path.substr(path.size() - (maxLen - 3u));
+}
+
 } // namespace
 
 ImGuiUI::ImGuiUI() {
@@ -157,6 +183,65 @@ void ImGuiUI::setHierarchy(const std::vector<SceneHierarchyNode>& hierarchy) {
     m_hierarchy = hierarchy;
 }
 
+void ImGuiUI::setUndoRedoState(bool canUndo,
+                               std::string undoLabel,
+                               bool canRedo,
+                               std::string redoLabel) {
+    m_canUndo   = canUndo;
+    m_undoLabel = std::move(undoLabel);
+    m_canRedo   = canRedo;
+    m_redoLabel = std::move(redoLabel);
+}
+
+void ImGuiUI::setSelection(const SelectionSet& selection, bool revealInOutliner) {
+    m_selection = selection;
+    if (revealInOutliner && !m_selection.empty()) {
+        m_pendingOutlinerReveal = true;
+    } else if (m_selection.empty()) {
+        m_pendingOutlinerReveal = false;
+    }
+}
+
+void ImGuiUI::setSelectedPrimPath(const std::string& primPath) {
+    if (primPath.empty()) {
+        m_selection.clear();
+        m_pendingOutlinerReveal = false;
+    } else {
+        m_selection.setSingle(primPath);
+        m_pendingOutlinerReveal = true;
+    }
+}
+
+std::string ImGuiUI::formatPrimBadge(const PrimSelectionSummary& summary) {
+    if (summary.pointInstanceCount == 0u) {
+        return {};
+    }
+    const int32_t displayIdx = (summary.primaryPointInstanceIndex >= 0)
+                                   ? summary.primaryPointInstanceIndex
+                                   : summary.firstPointInstanceIndex;
+    if (summary.pointInstanceCount == 1u) {
+        return "[#" + std::to_string(displayIdx) + "]";
+    }
+    return "[#" + std::to_string(displayIdx) + " +" +
+           std::to_string(summary.pointInstanceCount - 1u) + "]";
+}
+
+std::string ImGuiUI::formatSelectionSummary() const {
+    if (m_selection.empty()) {
+        return "Selected: None";
+    }
+    const SelectionItem* primary = m_selection.primary();
+    std::string out = "Selected: " + std::to_string(m_selection.size()) +
+                      (m_selection.size() == 1u ? " item" : " items");
+    if (primary && primary->isValid()) {
+        out += " | Active: " + primary->primPath;
+        if (primary->isPointInstance()) {
+            out += " [#" + std::to_string(primary->pointInstanceIndex) + "]";
+        }
+    }
+    return out;
+}
+
 void ImGuiUI::setSkeletonInspectors(const std::vector<SkeletonInspectorData>& skeletons) {
     m_skeletons = skeletons;
 
@@ -222,6 +307,7 @@ void ImGuiUI::copyPathToBuffer(const std::string& path) {
 }
 
 void ImGuiUI::render() {
+    renderMarqueeOverlay();
     renderMainMenuBar();
     renderPlaybackControls();
     if (m_showGIControls) {
@@ -246,6 +332,38 @@ void ImGuiUI::render() {
     }
 }
 
+void ImGuiUI::renderMarqueeOverlay() {
+    if (!m_marquee.active) {
+        return;
+    }
+    ImDrawList* drawList = ImGui::GetBackgroundDrawList();
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    if (!drawList || !viewport) {
+        return;
+    }
+
+    const float minX = viewport->Pos.x + std::min(m_marquee.x0, m_marquee.x1);
+    const float minY = viewport->Pos.y + std::min(m_marquee.y0, m_marquee.y1);
+    const float maxX = viewport->Pos.x + std::max(m_marquee.x0, m_marquee.x1);
+    const float maxY = viewport->Pos.y + std::max(m_marquee.y0, m_marquee.y1);
+    if (maxX - minX < 1.0f && maxY - minY < 1.0f) {
+        return;
+    }
+
+    // Color-code marquee box by selection set operation (orange Replace, cyan Add, violet Toggle).
+    float r = 1.0f, g = 0.478f, b = 0.102f; // #FF7A1A
+    if (m_marquee.op == SelectionOp::Add) {
+        r = 0.220f; g = 0.741f; b = 0.973f; // #38BDF8
+    } else if (m_marquee.op == SelectionOp::Toggle) {
+        r = 0.753f; g = 0.518f; b = 0.988f; // #C084FC
+    }
+
+    const ImU32 fillCol   = makeUiColorU32(r, g, b, 0.14f, m_linearizeColors);
+    const ImU32 borderCol = makeUiColorU32(r, g, b, 0.92f, m_linearizeColors);
+    drawList->AddRectFilled(ImVec2(minX, minY), ImVec2(maxX, maxY), fillCol, 1.0f);
+    drawList->AddRect(ImVec2(minX, minY), ImVec2(maxX, maxY), borderCol, 1.0f, 0, 1.5f);
+}
+
 void ImGuiUI::renderMainMenuBar() {
     if (!ImGui::BeginMainMenuBar()) {
         return;
@@ -259,6 +377,10 @@ void ImGuiUI::renderMainMenuBar() {
     };
 
     bool pendingExit = false;
+    bool pendingUndo = false;
+    bool pendingRedo = false;
+    bool pendingClearSelection = false;
+    bool pendingFrameSelection = false;
     bool pendingResetCamera = false;
     std::optional<int> pendingCameraSelect;
     std::optional<PendingVariantSelection> pendingVariant;
@@ -268,8 +390,36 @@ void ImGuiUI::renderMainMenuBar() {
             m_showFileLoader = true;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Exit", "Esc")) {
+        if (ImGui::MenuItem("Exit", "Ctrl+Q")) {
             pendingExit = true;
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Edit")) {
+        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, m_canUndo)) {
+            pendingUndo = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+            m_canUndo && !m_undoLabel.empty()) {
+            ImGui::SetTooltip("Undo: %s", m_undoLabel.c_str());
+        }
+
+        if (ImGui::MenuItem("Redo", "Ctrl+Shift+Z", false, m_canRedo)) {
+            pendingRedo = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+            m_canRedo && !m_redoLabel.empty()) {
+            ImGui::SetTooltip("Redo: %s", m_redoLabel.c_str());
+        }
+
+        ImGui::Separator();
+
+        if (ImGui::MenuItem("Clear Selection", "Esc", false, !m_selection.empty())) {
+            pendingClearSelection = true;
+        }
+        if (ImGui::MenuItem("Frame Selected", "F")) {
+            pendingFrameSelection = true;
         }
         ImGui::EndMenu();
     }
@@ -285,6 +435,14 @@ void ImGuiUI::renderMainMenuBar() {
             pendingResetCamera = true;
         }
         ImGui::Separator();
+
+        bool selectionOutline = m_selectionOutlineEnabled;
+        if (ImGui::Checkbox("Selection Outline", &selectionOutline)) {
+            m_selectionOutlineEnabled = selectionOutline;
+            if (m_selectionOutlineCallback) {
+                m_selectionOutlineCallback(m_selectionOutlineEnabled);
+            }
+        }
 
         bool wireframe = m_wireframeMode;
         if (ImGui::Checkbox("Wireframe Mode", &wireframe)) {
@@ -414,6 +572,22 @@ void ImGuiUI::renderMainMenuBar() {
     // updates (setVariantSets / setSceneCameras / setHierarchy) never invalidate iterators.
     if (pendingExit && m_exitCallback) {
         m_exitCallback();
+    }
+    if (pendingUndo && m_undoCallback) {
+        m_undoCallback();
+    }
+    if (pendingRedo && m_redoCallback) {
+        m_redoCallback();
+    }
+    if (pendingClearSelection && m_clearSelectionCallback) {
+        m_clearSelectionCallback();
+    }
+    if (pendingFrameSelection) {
+        if (m_frameSelectionCallback) {
+            m_frameSelectionCallback();
+        } else if (m_resetCameraCallback) {
+            m_resetCameraCallback();
+        }
     }
     if (pendingResetCamera && m_resetCameraCallback) {
         m_resetCameraCallback();
@@ -666,6 +840,7 @@ void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx, int depth, PendingOu
     }
 
     const SceneHierarchyNode& node = m_hierarchy[static_cast<size_t>(nodeIdx)];
+    const PrimSelectionSummary summary = m_selection.getPrimSummary(node.primPath);
     ImGui::PushID(nodeIdx);
 
     bool vis = node.visible;
@@ -682,39 +857,80 @@ void ImGuiUI::renderHierarchyNodeRecursive(int32_t nodeIdx, int depth, PendingOu
     if (node.childrenIndices.empty()) {
         flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     }
-    if (node.primPath == m_selectedPrimPath) {
+    if (summary.isAnySelected()) {
         flags |= ImGuiTreeNodeFlags_Selected;
     }
-    const bool isAncestorOfSelected =
-        !m_selectedPrimPath.empty() &&
-        m_selectedPrimPath.size() > node.primPath.size() &&
-        m_selectedPrimPath.starts_with(node.primPath) &&
-        (node.primPath == "/" || m_selectedPrimPath[node.primPath.size()] == '/');
-    if (depth < m_outlinerDefaultExpandDepth || isAncestorOfSelected) {
+    if (depth < m_outlinerDefaultExpandDepth) {
         flags |= ImGuiTreeNodeFlags_DefaultOpen;
+    }
+
+    // One-shot expand of collapsed ancestors when selection is driven from viewport / CLI / undo.
+    // Uses ImGuiCond_Always so previously user-collapsed branches cleanly re-open!
+    if (m_pendingOutlinerReveal && m_selection.isAncestorOfPrimary(node.primPath)) {
+        ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+    }
+
+    int pushedHeaderColors = 0;
+    if (summary.containsPrimary) {
+        ImGui::PushStyleColor(ImGuiCol_Header,
+                              makeUiColorVec4(0.95f, 0.45f, 0.12f, 0.42f, m_linearizeColors));
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
+                              makeUiColorVec4(0.98f, 0.50f, 0.16f, 0.56f, m_linearizeColors));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive,
+                              makeUiColorVec4(1.00f, 0.54f, 0.18f, 0.68f, m_linearizeColors));
+        pushedHeaderColors = 3;
+    } else if (summary.isAnySelected()) {
+        ImGui::PushStyleColor(ImGuiCol_Header,
+                              makeUiColorVec4(0.22f, 0.74f, 0.97f, 0.34f, m_linearizeColors));
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
+                              makeUiColorVec4(0.26f, 0.78f, 0.99f, 0.48f, m_linearizeColors));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive,
+                              makeUiColorVec4(0.30f, 0.82f, 1.00f, 0.60f, m_linearizeColors));
+        pushedHeaderColors = 3;
     }
 
     const char* label = node.name.empty() ? node.primPath.c_str() : node.name.c_str();
     const bool opened = ImGui::TreeNodeEx("##node", flags, "%s", label);
 
-    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+    if (pushedHeaderColors > 0) {
+        ImGui::PopStyleColor(pushedHeaderColors);
+    }
+
+    if (m_pendingOutlinerReveal && node.primPath == m_selection.primaryPrimPath()) {
+        ImGui::SetScrollHereY(0.5f);
+    }
+
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) {
+        const ImGuiIO& io = ImGui::GetIO();
         pending.hasSelect = true;
-        pending.selectPrimPath = node.primPath;
+        pending.selectItem = SelectionItem{node.primPath, -1};
+        if (io.KeyCtrl) {
+            pending.selectOp = SelectionOp::Toggle;
+        } else if (io.KeyShift) {
+            pending.selectOp = SelectionOp::Add;
+        } else {
+            pending.selectOp = SelectionOp::Replace;
+        }
     }
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         pending.hasSelect = true;
-        pending.selectPrimPath = node.primPath;
-        if (node.worldBounds.isValid()) {
-            pending.hasFrameBounds = true;
-            pending.frameBounds = node.worldBounds;
-        } else {
-            pending.hasResetCamera = true;
-        }
+        pending.selectItem = SelectionItem{node.primPath, -1};
+        pending.selectOp = SelectionOp::Replace;
+        pending.hasFrameSelection = true;
     }
 
     if (!node.typeName.empty()) {
         ImGui::SameLine();
         ImGui::TextDisabled("[%s]", node.typeName.c_str());
+    }
+
+    if (summary.pointInstanceCount > 0u) {
+        const std::string badge = formatPrimBadge(summary);
+        ImGui::SameLine();
+        const ImVec4 badgeColor = summary.containsPrimary
+            ? makeUiColorVec4(1.00f, 0.56f, 0.18f, 1.0f, m_linearizeColors)
+            : makeUiColorVec4(0.32f, 0.80f, 0.99f, 1.0f, m_linearizeColors);
+        ImGui::TextColored(badgeColor, "%s", badge.c_str());
     }
 
     if (opened && !node.childrenIndices.empty()) {
@@ -739,49 +955,74 @@ void ImGuiUI::renderSceneOutliner() {
 
     if (ImGui::Begin("Scene Outliner", &m_showOutliner)) {
         ImGui::Text("Prims: %zu", m_hierarchy.size());
-        if (!m_selectedPrimPath.empty()) {
+        if (!m_selection.empty()) {
             ImGui::SameLine();
             if (ImGui::SmallButton("Frame (F)")) {
-                for (const auto& node : m_hierarchy) {
-                    if (node.primPath == m_selectedPrimPath) {
-                        if (node.worldBounds.isValid()) {
-                            pending.hasFrameBounds = true;
-                            pending.frameBounds = node.worldBounds;
-                        } else {
-                            pending.hasResetCamera = true;
-                        }
-                        break;
-                    }
-                }
+                pending.hasFrameSelection = true;
             }
-            ImGui::TextDisabled("Selected: %s", m_selectedPrimPath.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Clear")) {
+                pending.hasClearSelection = true;
+            }
+            const std::string summaryLine = formatSelectionSummary();
+            ImGui::TextDisabled("%s", summaryLine.c_str());
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", summaryLine.c_str());
+            }
         }
         ImGui::Separator();
 
-        if (m_hierarchy.empty()) {
-            ImGui::TextDisabled("No USD hierarchy loaded.");
-        } else {
-            for (size_t i = 0; i < m_hierarchy.size(); ++i) {
-                if (m_hierarchy[i].parentIndex < 0) {
-                    renderHierarchyNodeRecursive(static_cast<int32_t>(i), 0, pending);
+        if (ImGui::BeginChild("##OutlinerTree", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None)) {
+            if (m_hierarchy.empty()) {
+                ImGui::TextDisabled("No USD hierarchy loaded.");
+            } else {
+                for (size_t i = 0; i < m_hierarchy.size(); ++i) {
+                    if (m_hierarchy[i].parentIndex < 0) {
+                        renderHierarchyNodeRecursive(static_cast<int32_t>(i), 0, pending);
+                    }
                 }
+                m_pendingOutlinerReveal = false;
             }
         }
+        ImGui::EndChild();
     }
     ImGui::End();
 
     // Dispatch deferred outliner callbacks strictly AFTER m_hierarchy traversal completes
     // so re-entrant refreshSceneUIState() -> setHierarchy() cannot invalidate references.
-    if (pending.hasSelect) {
-        m_selectedPrimPath = pending.selectPrimPath;
-        if (m_primSelectCallback) {
-            m_primSelectCallback(pending.selectPrimPath);
+    if (pending.hasClearSelection) {
+        if (m_clearSelectionCallback) {
+            m_clearSelectionCallback();
+        } else {
+            m_selection.clear();
+            if (m_primSelectCallback) {
+                m_primSelectCallback({});
+            }
+        }
+    } else if (pending.hasSelect) {
+        if (m_selectionSelectCallback) {
+            m_selectionSelectCallback(pending.selectItem, pending.selectOp);
+        } else {
+            m_selection.apply(pending.selectOp, pending.selectItem);
+            if (m_primSelectCallback) {
+                m_primSelectCallback(m_selection.primaryPrimPath());
+            }
         }
     }
+
     if (pending.hasVisibilityToggle && m_primVisibilityCallback) {
         m_primVisibilityCallback(pending.visibilityPrimPath, pending.visibilityValue);
     }
-    if (pending.hasFrameBounds) {
+
+    if (pending.hasFrameSelection) {
+        if (m_frameSelectionCallback) {
+            m_frameSelectionCallback();
+        } else if (pending.hasFrameBounds && m_frameBoundsCallback) {
+            m_frameBoundsCallback(pending.frameBounds);
+        } else if (m_resetCameraCallback) {
+            m_resetCameraCallback();
+        }
+    } else if (pending.hasFrameBounds) {
         if (m_frameBoundsCallback) {
             m_frameBoundsCallback(pending.frameBounds);
         }
@@ -1161,7 +1402,7 @@ void ImGuiUI::renderStats() {
         ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 32.0f),
         ImGuiCond_FirstUseEver
     );
-    ImGui::SetNextWindowSize(ImVec2(320.0f, 275.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 280.0f), ImGuiCond_FirstUseEver);
 
     const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoResize |
                                          ImGuiWindowFlags_NoScrollbar |
@@ -1194,6 +1435,17 @@ void ImGuiUI::renderStats() {
         const double vramMiB = static_cast<double>(m_telemetry.textureResidency.vramUsageBytes) / (1024.0 * 1024.0);
         ImGui::Text("BLAS: %u | VRAM: %.1f MiB (%u tex)",
                     m_giStats.blasCount, vramMiB, m_telemetry.textureResidency.residentTextureCount);
+
+        if (m_selection.empty()) {
+            ImGui::TextDisabled("Selection: None");
+        } else {
+            const SelectionItem* primary = m_selection.primary();
+            std::string label = primary ? truncateLeftPath(primary->primPath, 24u) : std::string{};
+            if (primary && primary->isPointInstance()) {
+                label += " [#" + std::to_string(primary->pointInstanceIndex) + "]";
+            }
+            ImGui::Text("Selection: %zu (%s)", m_selection.size(), label.c_str());
+        }
 
         if (!m_shortCurrentFile.empty()) {
             ImGui::Separator();

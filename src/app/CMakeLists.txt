@@ -17,6 +17,7 @@ target_link_libraries(usd_vk_app
     PUBLIC
         usd_vk_core
         usd_vk_animation
+        usd_vk_command
         usd_vk_render
         usd_vk_scene
         usd_vk_material

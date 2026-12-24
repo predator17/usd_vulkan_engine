@@ -310,7 +310,7 @@ public:
     [[nodiscard]] std::optional<RecordedWidget> find(const std::string& windowName,
                                                      const std::string& labelOrSubstring,
                                                      int occurrence = 0,
-                                                     bool allowRootWindowMatch = false) const {
+                                                     bool allowRootWindowMatch = true) const {
         auto windowMatches = [&](const RecordedWidget& w) {
             if (windowName.empty()) {
                 return true;
@@ -369,7 +369,7 @@ public:
      * @brief Find the "##vis" visibility checkbox paired with a Scene Outliner tree node.
      */
     [[nodiscard]] std::optional<RecordedWidget> findOutlinerVisCheckbox(const std::string& primLabel) const {
-        const auto tree = find("Scene Outliner", primLabel, 0, false);
+        const auto tree = find("Scene Outliner", primLabel, 0, true);
         if (!tree.has_value()) {
             return std::nullopt;
         }
@@ -377,7 +377,7 @@ public:
         // "##vis" is emitted immediately before TreeNodeEx("##node", ..., primLabel) on the same row.
         for (int i = tree->orderIndex - 1; i >= 0; --i) {
             const auto& prev = m_widgets[static_cast<size_t>(i)];
-            if (prev.windowName != "Scene Outliner") {
+            if (prev.windowName != tree->windowName && prev.rootWindowName != "Scene Outliner") {
                 continue;
             }
             if (prev.label == "##vis" && std::abs(prev.rectNav.GetCenter().y - targetY) < 12.0f) {
@@ -626,7 +626,7 @@ public:
     [[nodiscard]] std::optional<RecordedWidget> findWidget(const std::string& windowName,
                                                            const std::string& labelOrSubstring,
                                                            int occurrence = 0,
-                                                           bool allowRootWindowMatch = false) const {
+                                                           bool allowRootWindowMatch = true) const {
         return m_tracker.find(windowName, labelOrSubstring, occurrence, allowRootWindowMatch);
     }
 
@@ -636,7 +636,7 @@ public:
     RecordedWidget ensureWidgetVisible(const std::string& windowName,
                                        const std::string& labelOrSubstring,
                                        int occurrence = 0,
-                                       bool allowRootWindowMatch = false,
+                                       bool allowRootWindowMatch = true,
                                        float dt = 1.0f / 60.0f) {
         auto maybe = findWidget(windowName, labelOrSubstring, occurrence, allowRootWindowMatch);
         REQUIRE(maybe.has_value());
@@ -740,7 +740,7 @@ public:
                                   const std::string& labelOrSubstring,
                                   int occurrence = 0,
                                   float dt = 1.0f / 60.0f) {
-        const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, false, dt);
+        const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, true, dt);
         const ImGuiStyle& style = ImGui::GetStyle();
         const float arrowSpan = ImGui::GetFontSize() + style.FramePadding.x * 2.0f;
         const float arrowX = w.rectNav.Min.x + arrowSpan * 0.5f;
@@ -758,7 +758,15 @@ public:
                                   const std::string& labelOrSubstring,
                                   int occurrence = 0,
                                   float dt = 1.0f / 60.0f) {
-        const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, false, dt);
+        return clickTreeLabelWithMods(windowName, labelOrSubstring, 0, occurrence, dt);
+    }
+
+    RecordedWidget clickTreeLabelWithMods(const std::string& windowName,
+                                          const std::string& labelOrSubstring,
+                                          int mods,
+                                          int occurrence = 0,
+                                          float dt = 1.0f / 60.0f) {
+        const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, true, dt);
         const ImGuiStyle& style = ImGui::GetStyle();
         const float arrowSpan = ImGui::GetFontSize() + style.FramePadding.x * 2.0f;
         const float maxX = std::min(w.rectNav.Max.x, w.windowInnerClipRect.Max.x) - 6.0f;
@@ -768,15 +776,106 @@ public:
         const float cy = std::clamp(w.rectNav.GetCenter().y,
                                     w.windowInnerClipRect.Min.y + 4.0f,
                                     w.windowInnerClipRect.Max.y - 4.0f);
-        clickAt(labelX, cy, 0, dt);
+        clickAt(labelX, cy, mods, dt);
         return w;
+    }
+
+    /**
+     * @brief Project a 3D world-space position into GLFW logical window coordinates (pixels).
+     * @return true if the point lies in front of the camera and inside the window bounds.
+     */
+    [[nodiscard]] bool projectWorldToScreen(const glm::vec3& worldPos,
+                                            float& outX,
+                                            float& outY) const {
+        const Camera* cam = m_app.getCamera();
+        const Renderer* ren = m_app.getRenderer();
+        if (!cam || !ren) {
+            return false;
+        }
+        int winW = 0;
+        int winH = 0;
+        if (GLFWwindow* win = m_app.getWindow()) {
+            glfwGetWindowSize(win, &winW, &winH);
+        }
+        if (winW <= 0 || winH <= 0) {
+            winW = std::max(1, m_app.getWindowWidth());
+            winH = std::max(1, m_app.getWindowHeight());
+        }
+        const float aspect = static_cast<float>(winW) / static_cast<float>(winH);
+        const glm::mat4 view = cam->getViewMatrix();
+        const glm::mat4 proj = cam->getProjectionMatrix(
+            aspect, ren->getCameraFovY(), ren->getCameraNearClip(), ren->getCameraFarClip());
+        const glm::vec4 clip = proj * view * glm::vec4(worldPos, 1.0f);
+        if (clip.w <= 1e-5f) {
+            return false;
+        }
+        const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+        if (ndc.z < 0.0f || ndc.z > 1.0f) {
+            return false;
+        }
+        const float normU = (ndc.x + 1.0f) * 0.5f;
+        const float normV = (ndc.y + 1.0f) * 0.5f;
+        if (normU < 0.0f || normU > 1.0f || normV < 0.0f || normV > 1.0f) {
+            return false;
+        }
+        outX = normU * static_cast<float>(winW);
+        outY = normV * static_cast<float>(winH);
+        return true;
+    }
+
+    /**
+     * @brief Perform a real viewport LMB click (with optional Shift/Ctrl mods) and step frames
+     *        so async GPU picking resolves cleanly.
+     */
+    void clickViewportAt(float x,
+                         float y,
+                         int mods = 0,
+                         int resolveFrames = 4,
+                         float dt = 1.0f / 60.0f) {
+        clickAt(x, y, mods, dt);
+        if (resolveFrames > 0) {
+            step(resolveFrames, dt);
+        }
+    }
+
+    /**
+     * @brief Perform a real viewport LMB marquee drag, verifying active rubber-band state mid-drag,
+     *        and step frames after release so async GPU marquee pick resolves cleanly.
+     */
+    void marqueeViewportDrag(float x0,
+                             float y0,
+                             float x1,
+                             float y1,
+                             int mods = 0,
+                             int steps = 6,
+                             int resolveFrames = 4,
+                             float dt = 1.0f / 60.0f) {
+        m_app.simulateCursorPos(static_cast<double>(x0), static_cast<double>(y0));
+        step(1, dt);
+        m_app.simulateMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, mods);
+        step(1, dt);
+        const int clampedSteps = std::max(2, steps);
+        for (int i = 1; i <= clampedSteps; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(clampedSteps);
+            m_app.simulateCursorPos(static_cast<double>(x0 + (x1 - x0) * t),
+                                    static_cast<double>(y0 + (y1 - y0) * t));
+            step(1, dt);
+        }
+        REQUIRE(m_app.isMarqueeActive());
+        REQUIRE(m_app.getActiveDragMode() == ViewportDragMode::Marquee);
+        m_app.simulateMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+        REQUIRE_FALSE(m_app.isMarqueeActive());
+        REQUIRE(m_app.getActiveDragMode() == ViewportDragMode::None);
+        if (resolveFrames > 0) {
+            step(resolveFrames, dt);
+        }
     }
 
     RecordedWidget doubleClickTreeLabel(const std::string& windowName,
                                         const std::string& labelOrSubstring,
                                         int occurrence = 0,
                                         float dt = 1.0f / 60.0f) {
-        const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, false, dt);
+        const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, true, dt);
         const ImGuiStyle& style = ImGui::GetStyle();
         const float arrowSpan = ImGui::GetFontSize() + style.FramePadding.x * 2.0f;
         const float maxX = std::min(w.rectNav.Max.x, w.windowInnerClipRect.Max.x) - 6.0f;
@@ -795,7 +894,7 @@ public:
      */
     void clickOutlinerVisibilityCheckbox(const std::string& primLabel, float dt = 1.0f / 60.0f) {
         // First scroll the node row into view cleanly.
-        ensureWidgetVisible("Scene Outliner", primLabel, 0, false, dt);
+        ensureWidgetVisible("Scene Outliner", primLabel, 0, true, dt);
         const auto vis = m_tracker.findOutlinerVisCheckbox(primLabel);
         REQUIRE(vis.has_value());
         const ImVec2 pt = vis->safeClickCenter();
