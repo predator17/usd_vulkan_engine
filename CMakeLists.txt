@@ -712,7 +712,8 @@ else()
                 TEST_SHADER_DIR="${PROJECT_BINARY_DIR}/shaders"
                 TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/data"
             )
-            add_test(NAME usd_vk_core_tests COMMAND usd_vk_core_tests
+            add_test(NAME usd_vk_core_tests
+                COMMAND usd_vk_core_tests --warn NoAssertions --warn UnmatchedTestSpec
                 WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
             set_target_properties(usd_vk_core_tests PROPERTIES FOLDER "Tests")
             message(STATUS "Registered core-only test suite: usd_vk_core_tests")

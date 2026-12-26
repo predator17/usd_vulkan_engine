@@ -38,7 +38,8 @@ function(add_usd_vk_core_test test_name)
     target_compile_options(${test_name} PRIVATE
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
-    add_test(NAME ${test_name} COMMAND ${test_name}
+    add_test(NAME ${test_name}
+        COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 60
@@ -69,7 +70,8 @@ function(add_usd_vk_usd_test test_name)
     target_compile_options(${test_name} PRIVATE
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
-    add_test(NAME ${test_name} COMMAND ${test_name}
+    add_test(NAME ${test_name}
+        COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 180
@@ -104,7 +106,8 @@ function(add_usd_vk_command_test test_name)
     target_compile_options(${test_name} PRIVATE
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
-    add_test(NAME ${test_name} COMMAND ${test_name}
+    add_test(NAME ${test_name}
+        COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 180
@@ -125,6 +128,7 @@ function(add_usd_vk_material_test test_name)
             tinyexr::tinyexr
             Catch2::Catch2WithMain
             Threads::Threads
+            glfw
     )
     target_include_directories(${test_name}
         PRIVATE
@@ -141,7 +145,8 @@ function(add_usd_vk_material_test test_name)
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
-    add_test(NAME ${test_name} COMMAND ${test_name}
+    add_test(NAME ${test_name}
+        COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 240
@@ -179,7 +184,8 @@ function(add_usd_vk_render_test test_name)
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
-    add_test(NAME ${test_name} COMMAND ${test_name}
+    add_test(NAME ${test_name}
+        COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 240
@@ -224,7 +230,8 @@ function(add_usd_vk_lumen_gi_test test_name)
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
-    add_test(NAME ${test_name} COMMAND ${test_name}
+    add_test(NAME ${test_name}
+        COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 600
@@ -272,7 +279,8 @@ function(add_usd_vk_gui_test test_name)
         "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
-    add_test(NAME ${test_name} COMMAND ${test_name}
+    add_test(NAME ${test_name}
+        COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
         TIMEOUT 420
