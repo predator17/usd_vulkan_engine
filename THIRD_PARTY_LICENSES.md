@@ -84,7 +84,15 @@ When Tier-2 datasets are installed locally, `scripts/download_usd_test_assets.sh
 
 ---
 
-## 5. System & Runtime Components (Not Bundled)
+## 5. Vendored CI Tooling (`.github/actions/`)
+
+| Component | Version / Ref | Pin Type | Upstream Repository | License | Notes |
+| --- | --- | --- | --- | --- | --- |
+| **install-vulkan-sdk** | `e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8` | **Commit SHA pin** | [humbletim/install-vulkan-sdk](https://github.com/humbletim/install-vulkan-sdk) | **MIT License** | Vendored under `.github/actions/install-vulkan-sdk/` (license at [`.github/actions/install-vulkan-sdk/LICENSE`](.github/actions/install-vulkan-sdk/LICENSE)) with internal `actions/cache` pinned to a 40-char commit SHA for `sha_pinning_required` compliance. |
+
+---
+
+## 6. System & Runtime Components (Not Bundled)
 
 - **GPU Vulkan ICD Driver:** Provided by the host graphics driver (Vulkan 1.3+ required; hardware ray tracing uses `VK_KHR_deferred_host_operations`, `VK_KHR_acceleration_structure`, and `VK_KHR_ray_query`, with automatic non-RT fallback on devices without ray-query support).
 - **Vulkan Validation Layers (`VK_LAYER_KHRONOS_validation`):** Provided by the host LunarG Vulkan SDK / `vulkan-validation-layers` package (**Apache License 2.0**).

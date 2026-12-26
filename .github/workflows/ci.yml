@@ -56,7 +56,7 @@ jobs:
             xvfb
 
       - name: Install LunarG Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8 # v1.2 (macOS 15 fix #20)
+        uses: ./.github/actions/install-vulkan-sdk
         with:
           version: 1.4.370.0
           cache: true
@@ -232,7 +232,7 @@ jobs:
           cmake --version
 
       - name: Install LunarG Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8 # v1.2 (macOS 15 fix #20)
+        uses: ./.github/actions/install-vulkan-sdk
         with:
           version: 1.4.370.0
           cache: true
@@ -285,7 +285,7 @@ jobs:
           clang++ --version
 
       - name: Install LunarG Vulkan SDK (with MoltenVK)
-        uses: humbletim/install-vulkan-sdk@e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8 # v1.2 (macOS 15 fix #20)
+        uses: ./.github/actions/install-vulkan-sdk
         with:
           version: 1.4.370.0
           cache: true
@@ -413,10 +413,54 @@ jobs:
 
       - name: Validate shell scripts syntax (bash -n)
         run: |
-          for script in scripts/*.sh; do
+          for script in scripts/*.sh .github/actions/install-vulkan-sdk/vulkan_prebuilt_helpers.sh; do
             echo "Checking syntax: ${script}"
             bash -n "${script}"
           done
+
+      - name: Verify all remote GitHub Actions uses are 40-char SHA-pinned
+        run: |
+          python3 - <<'PY'
+          import glob, re, sys
+
+          files = sorted(
+              glob.glob(".github/workflows/*.yml")
+              + glob.glob(".github/workflows/*.yaml")
+              + glob.glob(".github/actions/**/action.yml", recursive=True)
+              + glob.glob(".github/actions/**/action.yaml", recursive=True)
+          )
+          assert files, "No GitHub Actions workflow/action YAML files discovered"
+
+          uses_re = re.compile(r'^\s*(?:-\s*)?uses:\s*([^\s#]+)')
+          sha_re = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$')
+
+          unpinned = []
+          remote_count = 0
+          local_count = 0
+          for path in files:
+              for lineno, line in enumerate(open(path, encoding="utf-8"), 1):
+                  m = uses_re.match(line)
+                  if not m:
+                      continue
+                  ref = m.group(1).strip().strip("\"'")
+                  if ref.startswith("./"):
+                      local_count += 1
+                      continue
+                  remote_count += 1
+                  if not sha_re.match(ref):
+                      unpinned.append((path, lineno, ref))
+
+          assert remote_count > 0, "Expected at least one remote GitHub Action reference"
+          if unpinned:
+              for path, lineno, ref in unpinned:
+                  print(f"UNPINNED ACTION in {path}:{lineno}: {ref}", file=sys.stderr)
+              sys.exit(1)
+
+          print(
+              f"Verified {remote_count} remote uses: references (100% 40-char SHA-pinned) "
+              f"+ {local_count} local action references across {len(files)} YAML files."
+          )
+          PY
 
       - name: Check C++ formatting (clang-format advisory gate)
         # Advisory until Wave 3 repo-wide clang-format pass lands; flip continue-on-error to false once formatted.
