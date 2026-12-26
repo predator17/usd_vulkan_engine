@@ -124,11 +124,11 @@ TEST_CASE("GUI Render 1: All 4 Render Modes, Wireframe Toggle, 9 Debug Views & 3
 }
 
 // ============================================================================
-// ALL 23+ Interactive Controls in Lumen GI Controls (Click, Drag, Ctrl+Click,
+// ALL 24 Interactive Controls in Lumen GI Controls (Click, Drag, Ctrl+Click,
 // Combo Popups, Real Mouse Wheel Scrolling) + Composite ImGui Pixel Verification
 // ============================================================================
 
-TEST_CASE("GUI Render 2: All 23 Controls in Lumen GI Controls (with Real Wheel Scroll) & Composite Screenshot Verification",
+TEST_CASE("GUI Render 2: All 24 Controls in Lumen GI Controls (with Real Wheel Scroll) & Composite Screenshot Verification",
           "[gui][lumen][controls][composite][widgets]") {
     Application app;
     INIT_APP_OR_SKIP(app, "GUI_Test_AllGIControls", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);

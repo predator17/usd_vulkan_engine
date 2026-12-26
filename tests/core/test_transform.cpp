@@ -277,15 +277,25 @@ TEST_CASE("Transform: Non-finite input guards and thread-safe cached world matri
 
         std::vector<std::thread> workers;
         workers.reserve(4);
+        struct ThreadJoinGuard {
+            std::vector<std::thread>& threads;
+            ~ThreadJoinGuard() {
+                for (auto& worker : threads) {
+                    if (worker.joinable()) {
+                        worker.join();
+                    }
+                }
+            }
+        };
         std::vector<glm::vec3> translations(4, glm::vec3(0.0f));
-        for (size_t i = 0; i < translations.size(); ++i) {
-            workers.emplace_back([&child, &translations, i]() {
-                const glm::mat4 m = child.getWorldMatrix();
-                translations[i] = glm::vec3(m[3]);
-            });
-        }
-        for (auto& worker : workers) {
-            worker.join();
+        {
+            ThreadJoinGuard joinGuard{workers};
+            for (size_t i = 0; i < translations.size(); ++i) {
+                workers.emplace_back([&child, &translations, i]() {
+                    const glm::mat4 m = child.getWorldMatrix();
+                    translations[i] = glm::vec3(m[3]);
+                });
+            }
         }
         for (const auto& tr : translations) {
             REQUIRE(tr.x == Approx(12.0f));

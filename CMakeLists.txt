@@ -715,6 +715,10 @@ else()
             add_test(NAME usd_vk_core_tests
                 COMMAND usd_vk_core_tests --warn NoAssertions --warn UnmatchedTestSpec
                 WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+            set_tests_properties(usd_vk_core_tests PROPERTIES
+                TIMEOUT 60
+                LABELS "core;unit;cpu"
+            )
             set_target_properties(usd_vk_core_tests PROPERTIES FOLDER "Tests")
             message(STATUS "Registered core-only test suite: usd_vk_core_tests")
         endif()

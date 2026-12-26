@@ -24,14 +24,12 @@ Real-time **C++23 / Vulkan 1.3–1.4 / OpenUSD `v26.11.1` / MaterialX `v1.39.6` 
 /usr/bin/ctest --preset gcc15-release --output-on-failure
 
 # Strict OpenUSD validation on all 10 Tier-1 .usda scenes (0 errors, 0 warnings)
-for f in data/scenes/*.usda data/scenes/lib/*.usda; do
-  ./third_party/openusd/install/26.11.1/bin/usdchecker --strict "$f"
-done
+( set -euo pipefail; shopt -s nullglob; files=(data/scenes/*.usda data/scenes/lib/*.usda); test "${#files[@]}" -eq 10; \
+  for f in "${files[@]}"; do ./third_party/openusd/install/26.11.1/bin/usdchecker --strict "$f"; done )
 
 # SPIR-V validation on all 20 compiled .spv binaries
-for f in $(find build/gcc15-release/shaders -name '*.spv' | sort); do
-  spirv-val --target-env vulkan1.3 "$f"
-done
+( set -euo pipefail; mapfile -d '' -t files < <(find build/gcc15-release/shaders -name '*.spv' -print0 | sort -z); test "${#files[@]}" -gt 0; \
+  for f in "${files[@]}"; do spirv-val --target-env vulkan1.3 "$f"; done )
 ```
 
 ## 3. Hard Module Boundaries & Invariants
@@ -40,7 +38,7 @@ done
 - **Zero `<pxr/...>` header leaks:** `<pxr/...>` compiles ONLY in `src/usd/` (`src/usd/stage_internal.hpp` keeps `<pxr/usd/usd/stage.h>` out of public `src/usd/stage.hpp`) and `src/scene/scene.cpp` — NEVER in `src/scene/*.hpp`, `src/command/`, `src/render/`, `src/ui/`, or `src/app/`.
 - **Zero `<MaterialX*>` header leaks:** `<MaterialX*>` compiles ONLY inside `src/material/materialx_compiler.cpp`.
 - **Decoupled `render` ↔ `ui` & acyclic layering:** `src/render/` NEVER includes `ui/...` (use `OverlayRenderCallback` / `SwapchainRecreatedCallback`); `src/command/` (`usd_vk_command`) has zero `ui`, `render`, `<pxr>`, or `<MaterialX*>` deps; `src/usd/volume_data.hpp` owns `SceneVolume`.
-- **Vulkan / VMA / cross-platform safety:** Allocate GPU resources via VMA (`0` leaked allocations across resizes/`0×0` minimize); use `SingleTimeCommandScope` for transient uploads; preserve both Hardware-RT and non-RT (`--no-rt` / `eCpu` llvmpipe) paths; avoid `std::jthread` in macOS-compiled core targets (`src/core`, `src/camera`, `src/animation`, `tests/core`); never write stray `./imgui.ini` or hardcoded `/tmp/` paths.
+- **Vulkan / VMA / cross-platform safety:** Allocate GPU resources via VMA (`0` leaked allocations across resizes/`0×0` minimize); use `SingleTimeCommandScope` for transient uploads; preserve both Hardware-RT and non-RT (`--no-rt` / `eCpu` llvmpipe) paths; avoid `std::jthread` in macOS-compiled core targets (`src/core`, `src/camera`, `src/animation`, `tests/core`); never write stray `./imgui.ini` or hardcode `/tmp/` paths in C++ source/tests.
 - **Hermetic dependencies:** Native stack lives in gitignored `third_party/openusd/` ([`scripts/setup_usd.sh`](scripts/setup_usd.sh)) and `.cpm-cache/` ([`scripts/download_dependencies.sh`](scripts/download_dependencies.sh)). Use `/bootstrap-deps` before adding any new native dependency.
 
 ## 4. Visual & Interactive UAT (`DISPLAY=:1`)

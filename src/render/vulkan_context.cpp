@@ -20,6 +20,22 @@ namespace {
 
 constexpr const char* kValidationLayerName = "VK_LAYER_KHRONOS_validation";
 
+bool isEnvFlagEnabled(const char* name) {
+#if defined(_MSC_VER)
+    char* value = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || value == nullptr) {
+        return false;
+    }
+    const bool enabled = (std::strcmp(value, "1") == 0);
+    std::free(value);
+    return enabled;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr && std::strcmp(value, "1") == 0;
+#endif
+}
+
 VKAPI_ATTR VkBool32 VKAPI_CALL debugUtilsCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
     VkDebugUtilsMessageTypeFlagsEXT /*messageType*/,
@@ -970,8 +986,7 @@ bool VulkanContext::createLogicalDevice() {
     // default on eCpu physical devices unless explicitly opted in via USD_VK_ALLOW_CPU_RT=1.
     const vk::PhysicalDeviceProperties physicalProps = m_physicalDevice.getProperties();
     const bool isCpuDevice = (physicalProps.deviceType == vk::PhysicalDeviceType::eCpu);
-    const char* allowCpuRtEnv = std::getenv("USD_VK_ALLOW_CPU_RT");
-    const bool allowCpuRT = (allowCpuRtEnv != nullptr && std::strcmp(allowCpuRtEnv, "1") == 0);
+    const bool allowCpuRT = isEnvFlagEnabled("USD_VK_ALLOW_CPU_RT");
     const bool deviceSupportsRT =
         hasAS && hasDHO && hasRQ &&
         (supportedVk12.bufferDeviceAddress == VK_TRUE) &&

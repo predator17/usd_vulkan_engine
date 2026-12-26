@@ -140,7 +140,10 @@ jobs:
 
           shader_root = "src/shaders"
           spv_root = "build/linux-gcc-release/shaders"
-          exts = ("*.vert", "*.frag", "*.comp")
+          exts = (
+              "*.vert", "*.frag", "*.comp", "*.geom", "*.tesc", "*.tese",
+              "*.rgen", "*.rmiss", "*.rchit", "*.rahit", "*.rint",
+          )
           sources = []
           for ext in exts:
               sources.extend(glob.glob(os.path.join(shader_root, "**", ext), recursive=True))
@@ -339,6 +342,7 @@ jobs:
 
           md_files = [
               "README.md",
+              "AGENTS.md",
               "CONTRIBUTING.md",
               "THIRD_PARTY_LICENSES.md",
               "SECURITY.md",

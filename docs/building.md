@@ -172,6 +172,7 @@ All engine targets link the `usd_vk_compiler_options` `INTERFACE` library, enfor
 | `MATERIALX_ROOT` | Override MaterialX install prefix (default: `third_party/openusd/deps/materialx/1.39.6`). |
 | `MATERIALX_SEARCH_PATH` | Runtime override for MaterialX standard library search directory. |
 | `VULKAN_SDK` | Path to local LunarG Vulkan SDK (`shaderc_shared`, `glslc`, validation layers, MoltenVK on macOS). |
+| `USD_VK_ALLOW_CPU_RT` | Set to `1` to opt into experimental ray tracing on CPU Vulkan devices (e.g., Mesa `llvmpipe`); disabled by default so `eCpu` devices use the non-RT fallback path. |
 | `PXR_PLUGINPATH_NAME` | OpenUSD runtime plugin discovery path. |
 
 ### `[TO-DO]` Planned Optional Build Flags & Dependencies
