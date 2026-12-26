@@ -24,7 +24,7 @@ jobs:
   linux-build-and-test:
     name: Linux (Ubuntu 24.04, GCC + Ninja + llvmpipe)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
