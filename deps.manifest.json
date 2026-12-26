@@ -1,0 +1,826 @@
+{
+  "schema_version": 1,
+  "project": {
+    "name": "usd_vulkan_engine",
+    "cmake_prefix": "USD_VK",
+    "cxx_standard": 23,
+    "local_deps_cmake": "cmake/LocalDeps.cmake",
+    "user_presets_file": "CMakeUserPresets.json"
+  },
+  "paths": {
+    "toolchain_dir": ".toolchain",
+    "downloads_dir": ".toolchain/downloads",
+    "third_party_dir": "third_party",
+    "source_packages_dir": "third_party/src",
+    "native_stack_dir": "third_party/openusd",
+    "datasets_dir": "data/external"
+  },
+  "toolchain": {
+    "compiler_policy": {
+      "default": "system",
+      "min_gcc_version": "13.0",
+      "min_clang_version": "18.0",
+      "min_apple_clang_version": "15.0",
+      "min_msvc_toolset": "14.38",
+      "linux_preferred_compilers": [
+        "/opt/rh/gcc-toolset-15/root/usr/bin/g++",
+        "/opt/rh/gcc-toolset-14/root/usr/bin/g++",
+        "g++-15",
+        "g++-14",
+        "g++",
+        "clang++-20",
+        "clang++-19",
+        "clang++"
+      ],
+      "micromamba_gcc15": {
+        "micromamba_url": "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-linux-64.tar.bz2",
+        "micromamba_sha256": "ac4e93e4e20c41525042e7c789efc6a3a615a954dfed52afebe83ddafe4199ad",
+        "packages": [
+          "gxx_linux-64=15",
+          "gcc_linux-64=15"
+        ],
+        "abi_warning": "Opt-in conda-forge GCC 15 bundles its own libstdc++.so.6, which may conflict with host Mesa/NVIDIA Vulkan ICD drivers; prefer --compiler=system (gcc-toolset-15/g++-14+) whenever available."
+      }
+    },
+    "tools": [
+      {
+        "name": "cmake",
+        "version": "3.31.8",
+        "install_subdir": "cmake/3.31.8",
+        "optional": false,
+        "platforms": {
+          "linux-x86_64": {
+            "url": "https://github.com/Kitware/CMake/releases/download/v3.31.8/cmake-3.31.8-linux-x86_64.tar.gz",
+            "sha256": "630615d8e98ac33eba7fbe472626dff5c899c85af3c024585ae109166a6909d0",
+            "archive_type": "tar.gz",
+            "strip_components": 1,
+            "dont_extract": [
+              "*/doc/**",
+              "*/man/**"
+            ],
+            "bin_relpath": "bin/cmake",
+            "sentinel_files": [
+              "bin/cmake",
+              "bin/ctest"
+            ]
+          },
+          "windows-x86_64": {
+            "url": "https://github.com/Kitware/CMake/releases/download/v3.31.8/cmake-3.31.8-windows-x86_64.zip",
+            "sha256": "81aa9964dbabd71fe02e7ec50472fd3ad56138c49944515ece9001efbff8d719",
+            "archive_type": "zip",
+            "strip_components": 1,
+            "dont_extract": [
+              "*/doc/**",
+              "*/man/**"
+            ],
+            "bin_relpath": "bin/cmake.exe",
+            "sentinel_files": [
+              "bin/cmake.exe",
+              "bin/ctest.exe"
+            ]
+          },
+          "macos-universal": {
+            "url": "https://github.com/Kitware/CMake/releases/download/v3.31.8/cmake-3.31.8-macos-universal.tar.gz",
+            "sha256": "d1449f969c54d5c00886d5b643340d493dfb3c81cb39ee29b35453395c11ebf7",
+            "archive_type": "tar.gz",
+            "strip_components": 1,
+            "dont_extract": [
+              "*/CMake.app/Contents/doc/**",
+              "*/CMake.app/Contents/man/**"
+            ],
+            "bin_relpath": "CMake.app/Contents/bin/cmake",
+            "sentinel_files": [
+              "CMake.app/Contents/bin/cmake",
+              "CMake.app/Contents/bin/ctest"
+            ]
+          }
+        }
+      },
+      {
+        "name": "ninja",
+        "version": "1.12.1",
+        "install_subdir": "ninja/1.12.1",
+        "optional": false,
+        "platforms": {
+          "linux-x86_64": {
+            "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-linux.zip",
+            "sha256": "6f98805688d19672bd699fbbfa2c2cf0fc054ac3df1f0e6a47664d963d530255",
+            "archive_type": "zip",
+            "strip_components": 0,
+            "bin_relpath": "ninja",
+            "sentinel_files": [
+              "ninja"
+            ]
+          },
+          "windows-x86_64": {
+            "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip",
+            "sha256": "f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a",
+            "archive_type": "zip",
+            "strip_components": 0,
+            "bin_relpath": "ninja.exe",
+            "sentinel_files": [
+              "ninja.exe"
+            ]
+          },
+          "macos-universal": {
+            "url": "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip",
+            "sha256": "89a287444b5b3e98f88a945afa50ce937b8ffd1dcc59c555ad9b1baf855298c9",
+            "archive_type": "zip",
+            "strip_components": 0,
+            "bin_relpath": "ninja",
+            "sentinel_files": [
+              "ninja"
+            ]
+          }
+        }
+      },
+      {
+        "name": "vulkan_sdk",
+        "version": "1.4.370.0",
+        "install_subdir": "vulkan/1.4.370.0",
+        "optional": true,
+        "platforms": {
+          "linux-x86_64": {
+            "url": "https://sdk.lunarg.com/sdk/download/1.4.370.0/linux/vulkansdk-linux-x86_64-1.4.370.0.tar.xz",
+            "sha256": "bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4",
+            "archive_type": "tar.xz",
+            "strip_components": 1,
+            "sdk_subdir": "x86_64",
+            "cmake_var": "USD_VK_LOCAL_VULKAN_SDK",
+            "dont_extract": [
+              "1.4.370.0/source/**",
+              "1.4.370.0/x86_64/bin/gfxrecon*",
+              "1.4.370.0/x86_64/bin/dx*",
+              "1.4.370.0/x86_64/bin/slang*",
+              "1.4.370.0/x86_64/bin/llvm-tblgen",
+              "1.4.370.0/x86_64/bin/gfx.slang",
+              "1.4.370.0/x86_64/bin/slang.slang",
+              "1.4.370.0/x86_64/lib/libclang*",
+              "1.4.370.0/x86_64/lib/libLLVM*",
+              "1.4.370.0/x86_64/lib/libdx*",
+              "1.4.370.0/x86_64/lib/libslang*",
+              "1.4.370.0/x86_64/lib/libgfx*",
+              "1.4.370.0/x86_64/lib/libshaderc_combined.a",
+              "1.4.370.0/x86_64/lib/libVkLayer_gfxreconstruct*",
+              "1.4.370.0/x86_64/lib/libVkLayer_api_dump*",
+              "1.4.370.0/x86_64/lib/VulkanLoader/**"
+            ],
+            "ci_dont_extract": [
+              "1.4.370.0/x86_64/lib/libVkLayer_khronos_validation*"
+            ],
+            "bin_relpath": "x86_64/bin/glslc",
+            "sentinel_files": [
+              "x86_64/bin/glslc",
+              "x86_64/bin/spirv-val",
+              "x86_64/bin/spirv-cross",
+              "x86_64/include/shaderc/shaderc.hpp",
+              "x86_64/lib/libshaderc_shared.so"
+            ]
+          },
+          "windows-x86_64": {
+            "url": "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe",
+            "sha256": "05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102",
+            "archive_type": "lunarg_exe",
+            "strip_components": 0,
+            "cmake_var": "USD_VK_LOCAL_VULKAN_SDK",
+            "bin_relpath": "Bin/glslc.exe",
+            "sentinel_files": [
+              "Bin/glslc.exe",
+              "Include/shaderc/shaderc.hpp"
+            ]
+          },
+          "macos-universal": {
+            "url": "https://sdk.lunarg.com/sdk/download/1.4.370.0/mac/vulkansdk-macos-1.4.370.0.zip",
+            "sha256": "9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348",
+            "archive_type": "lunarg_mac_zip",
+            "strip_components": 0,
+            "sdk_subdir": "macOS",
+            "cmake_var": "USD_VK_LOCAL_VULKAN_SDK",
+            "bin_relpath": "macOS/bin/glslc",
+            "sentinel_files": [
+              "macOS/bin/glslc",
+              "macOS/include/shaderc/shaderc.hpp"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "source_packages": [
+    {
+      "name": "Catch2",
+      "version": "3.16.1",
+      "dir_name": "catch2-3.16.1",
+      "url": "https://github.com/catchorg/Catch2/archive/refs/tags/v3.16.1.tar.gz",
+      "sha256": "d16bd1b8b2364918bd472cb216394acb93bde6784890df0d91bccfb3f28d777d",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/docs/**",
+        "*/tests/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_CATCH2",
+      "profiles": ["core", "full"],
+      "sentinel_files": ["CMakeLists.txt", "src/catch2/catch_all.hpp"]
+    },
+    {
+      "name": "glm",
+      "version": "1.0.3",
+      "dir_name": "glm-1.0.3",
+      "url": "https://github.com/g-truc/glm/archive/refs/tags/1.0.3.tar.gz",
+      "sha256": "6775e47231a446fd086d660ecc18bcd076531cfedd912fbd66e576b118607001",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/doc/**",
+        "*/test/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_GLM",
+      "profiles": ["core", "full"],
+      "sentinel_files": ["CMakeLists.txt", "glm/glm.hpp"]
+    },
+    {
+      "name": "spdlog",
+      "version": "1.17.0",
+      "dir_name": "spdlog-1.17.0",
+      "url": "https://github.com/gabime/spdlog/archive/refs/tags/v1.17.0.tar.gz",
+      "sha256": "d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/bench/**",
+        "*/tests/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_SPDLOG",
+      "profiles": ["core", "full"],
+      "sentinel_files": ["CMakeLists.txt", "include/spdlog/spdlog.h"]
+    },
+    {
+      "name": "Vulkan-Headers",
+      "version": "1.4.370",
+      "dir_name": "vulkan-headers-1.4.370",
+      "url": "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.370.tar.gz",
+      "sha256": "7d26bdd22ada1173c8c537d6bea68e31a2bad9a019419d4572f24a1614d98e87",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/tests/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_VULKAN_HEADERS",
+      "profiles": ["core", "full"],
+      "sentinel_files": ["CMakeLists.txt", "include/vulkan/vulkan.h"]
+    },
+    {
+      "name": "Vulkan-Hpp",
+      "version": "1.4.370",
+      "dir_name": "vulkan-hpp-1.4.370",
+      "url": "https://github.com/KhronosGroup/Vulkan-Hpp/archive/refs/tags/v1.4.370.tar.gz",
+      "sha256": "c054f5fb26708db29846567cdc12b2c1530e7e3885cea50ff65829505b3c6d17",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/samples/**",
+        "*/RAII_Samples/**",
+        "*/tests/**",
+        "*/docs/**",
+        "*/generator/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_VULKAN_HPP",
+      "profiles": ["core", "full"],
+      "sentinel_files": ["vulkan/vulkan.hpp"]
+    },
+    {
+      "name": "Vulkan-Loader",
+      "version": "1.4.370",
+      "dir_name": "vulkan-loader-1.4.370",
+      "url": "https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/v1.4.370.tar.gz",
+      "sha256": "10450ebbc1a06dca207be7db6dae0e5a8b1c499a21bb0e26407b48e01ce550c5",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/tests/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_VULKAN_LOADER",
+      "profiles": ["full"],
+      "sentinel_files": ["CMakeLists.txt", "loader/CMakeLists.txt"]
+    },
+    {
+      "name": "VulkanMemoryAllocator",
+      "version": "3.5.0",
+      "dir_name": "vma-3.5.0",
+      "url": "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/v3.5.0.tar.gz",
+      "sha256": "c5f3db848fca9cb9726b41f256cc3007773321fa92a86d1e0902e66474e8a9e3",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/docs/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_VULKANMEMORYALLOCATOR",
+      "profiles": ["full"],
+      "sentinel_files": ["include/vk_mem_alloc.h"]
+    },
+    {
+      "name": "glfw",
+      "version": "3.5.1",
+      "dir_name": "glfw-3.5.1",
+      "url": "https://github.com/glfw/glfw/archive/refs/tags/3.5.1.tar.gz",
+      "sha256": "5234f4f29473e9a06bc7847d8371858dd135d38466eeeaa652fdc9f8f9ff0c20",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/docs/**",
+        "*/examples/**",
+        "*/tests/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_GLFW",
+      "profiles": ["full"],
+      "sentinel_files": ["CMakeLists.txt", "include/GLFW/glfw3.h"]
+    },
+    {
+      "name": "imgui",
+      "version": "1.93.1",
+      "dir_name": "imgui-1.93.1",
+      "url": "https://github.com/ocornut/imgui/archive/refs/tags/v1.93.1.tar.gz",
+      "sha256": "ab054563b427b32d3096a1bd975813d355aaabecfeb537f13cfda9d1dedfe2af",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/docs/**",
+        "*/examples/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_IMGUI",
+      "profiles": ["full"],
+      "sentinel_files": ["imgui.h", "backends/imgui_impl_vulkan.cpp"]
+    },
+    {
+      "name": "ImGuiFileDialog",
+      "version": "0.6.8",
+      "dir_name": "imguifiledialog-0.6.8",
+      "url": "https://github.com/aiekick/ImGuiFileDialog/archive/refs/tags/v0.6.8.tar.gz",
+      "sha256": "7aa3fbb0fc7206c5b434246d906f036057a59eb51e28ae36488aa654a667a266",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_IMGUIFILEDIALOG",
+      "profiles": ["full"],
+      "sentinel_files": ["CMakeLists.txt", "ImGuiFileDialog.h"]
+    },
+    {
+      "name": "stb",
+      "version": "21866938dc82",
+      "dir_name": "stb-21866938dc82",
+      "url": "https://github.com/nothings/stb/archive/21866938dc82.tar.gz",
+      "sha256": "53acae7521c3456309e5ca44a738819040e2c458b1a8e808d2950abbea5e146c",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/tests/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_STB",
+      "profiles": ["full"],
+      "sentinel_files": ["stb_image.h", "stb_image_write.h"]
+    },
+    {
+      "name": "tinyexr",
+      "version": "1.0.13",
+      "dir_name": "tinyexr-1.0.13",
+      "url": "https://github.com/syoyo/tinyexr/archive/refs/tags/v1.0.13.tar.gz",
+      "sha256": "01edf1e18e32e5503fdd2a35d62bb593109daa392324cec0157b150e5fd68077",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/asakusa/**",
+        "*/examples/**",
+        "*/test/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_TINYEXR",
+      "profiles": ["full"],
+      "sentinel_files": ["tinyexr.h", "deps/miniz/miniz.c"]
+    },
+    {
+      "name": "SPIRV-Headers",
+      "version": "1.4.370.0",
+      "dir_name": "spirv-headers-1.4.370.0",
+      "url": "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz",
+      "sha256": "81774784df75dbb93a5eb0561e66e90f656bf412f5ddd232cce7360e13fe0263",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_SPIRV_HEADERS",
+      "profiles": ["shaderc-source"],
+      "sentinel_files": ["CMakeLists.txt", "include/spirv/unified1/spirv.h"]
+    },
+    {
+      "name": "SPIRV-Tools",
+      "version": "bae21b0eccf2",
+      "dir_name": "spirv-tools-bae21b0eccf2",
+      "url": "https://github.com/KhronosGroup/SPIRV-Tools/archive/bae21b0eccf2959ae63addd37723403a30eb1070.tar.gz",
+      "sha256": "a8dc95612d2d8f75b3b5a71030043f3bfb72e5038c446d6ca49a997b50482521",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/test/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_SPIRV_TOOLS",
+      "profiles": ["shaderc-source"],
+      "sentinel_files": ["CMakeLists.txt", "include/spirv-tools/libspirv.h"]
+    },
+    {
+      "name": "glslang",
+      "version": "16.7.0",
+      "dir_name": "glslang-16.7.0",
+      "url": "https://github.com/KhronosGroup/glslang/archive/refs/tags/16.7.0.tar.gz",
+      "sha256": "68b6beb0d4575fdac61b0530a46a427993543124f751fd08954048b4bf6ec04e",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**",
+        "*/Test/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_GLSLANG",
+      "profiles": ["shaderc-source"],
+      "sentinel_files": ["CMakeLists.txt", "glslang/Public/ShaderLang.h"]
+    },
+    {
+      "name": "shaderc",
+      "version": "2026.5",
+      "dir_name": "shaderc-2026.5",
+      "url": "https://github.com/google/shaderc/archive/refs/tags/v2026.5.tar.gz",
+      "sha256": "3fc77a44b18ab866009575675fb0cfd0c2953677d78d78e99b787f898c8b0d4b",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "dont_extract": [
+        ".git",
+        ".git/**",
+        "*/.git",
+        "*/.git/**"
+      ],
+      "cmake_var": "USD_VK_LOCAL_SRC_SHADERC",
+      "profiles": ["shaderc-source"],
+      "sentinel_files": ["CMakeLists.txt", "libshaderc/include/shaderc/shaderc.hpp"]
+    }
+  ],
+  "native_stack": [
+    {
+      "name": "oneTBB",
+      "version": "2023.2.0",
+      "url": "https://github.com/uxlfoundation/oneTBB/archive/refs/tags/v2023.2.0.tar.gz",
+      "sha256": "80cb62e62defeee67ea1885a6f72d97ac81404f8fde9cded62fb51524808a30c",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "depends_on": [],
+      "install_subdir": "deps/onetbb/2023.2.0",
+      "cmake_var": "ONETBB_ROOT",
+      "build_type": "Release",
+      "cmake_args": [
+        "-DCMAKE_CXX_STANDARD=17",
+        "-DCMAKE_INSTALL_LIBDIR=lib",
+        "-DTBB_TEST=OFF",
+        "-DTBB_STRICT=OFF",
+        "-DTBB_ENABLE_IPO=OFF",
+        "-DTCM_BUILD=OFF"
+      ],
+      "cmake_args_by_os": {
+        "linux": [
+          "-DCMAKE_C_FLAGS=-std=gnu17",
+          "-DCMAKE_INSTALL_RPATH=@RPATH_ORIGIN@",
+          "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF"
+        ],
+        "macos": [
+          "-DCMAKE_C_FLAGS=-std=gnu17",
+          "-DCMAKE_INSTALL_RPATH=@RPATH_ORIGIN@",
+          "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF"
+        ],
+        "windows": []
+      },
+      "sentinel_files": [
+        "lib/cmake/TBB/TBBConfig.cmake",
+        "include/tbb/version.h"
+      ]
+    },
+    {
+      "name": "MaterialX",
+      "version": "1.39.6",
+      "url": "https://github.com/AcademySoftwareFoundation/MaterialX/archive/refs/tags/v1.39.6.tar.gz",
+      "sha256": "cfab0ca2a2be2059d780576a56982d6d1a6ff3335cbf84d376eadf3aca321fbd",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "depends_on": [],
+      "install_subdir": "deps/materialx/1.39.6",
+      "cmake_var": "MATERIALX_ROOT",
+      "build_type": "Release",
+      "patches": [
+        {
+          "file": "CMakeLists.txt",
+          "find": "set(MATERIALX_SAME_DIR_RPATH \"${RPATH_RELATIVE_SYMBOL};${CMAKE_INSTALL_PREFIX}/${MATERIALX_INSTALL_LIB_PATH}\")",
+          "replace": "set(MATERIALX_SAME_DIR_RPATH \"${RPATH_RELATIVE_SYMBOL}\")",
+          "optional": true
+        }
+      ],
+      "cmake_args": [
+        "-DCMAKE_CXX_STANDARD=17",
+        "-DCMAKE_INSTALL_LIBDIR=lib",
+        "-DMATERIALX_BUILD_SHARED_LIBS=ON",
+        "-DMATERIALX_BUILD_GEN_GLSL=ON",
+        "-DMATERIALX_BUILD_GEN_MSL=OFF",
+        "-DMATERIALX_BUILD_GEN_OSL=OFF",
+        "-DMATERIALX_BUILD_GEN_MDL=OFF",
+        "-DMATERIALX_BUILD_RENDER=OFF",
+        "-DMATERIALX_BUILD_VIEWER=OFF",
+        "-DMATERIALX_BUILD_PYTHON=OFF",
+        "-DMATERIALX_BUILD_TESTS=OFF"
+      ],
+      "cmake_args_by_os": {
+        "linux": [
+          "-DCMAKE_C_FLAGS=-std=gnu17",
+          "-DCMAKE_INSTALL_RPATH=@RPATH_ORIGIN@",
+          "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF"
+        ],
+        "macos": [
+          "-DCMAKE_C_FLAGS=-std=gnu17",
+          "-DCMAKE_INSTALL_RPATH=@RPATH_ORIGIN@",
+          "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF"
+        ],
+        "windows": []
+      },
+      "sentinel_files": [
+        "lib/cmake/MaterialX/MaterialXConfig.cmake",
+        "libraries/bxdf/open_pbr_surface.mtlx"
+      ]
+    },
+    {
+      "name": "OpenUSD",
+      "version": "26.11.1",
+      "url": "https://github.com/PixarAnimationStudios/OpenUSD/archive/refs/tags/v26.11.1.tar.gz",
+      "sha256": "7670896e224ba18cd3cdb7cb58c149eea71af0d83c1120bc7040c1e581c1a559",
+      "archive_type": "tar.gz",
+      "strip_components": 1,
+      "depends_on": [
+        "oneTBB",
+        "MaterialX"
+      ],
+      "install_subdir": "install/26.11.1",
+      "cmake_var": "USD_ROOT",
+      "build_type": "Release",
+      "patches": [
+        {
+          "file": "pxr/base/work/workTBB/tbb_version.h",
+          "find": "#if __has_include(<tbb/tbb_stddef.h>)\n#include <tbb/tbb_stddef.h>\n#elif __has_include(<tbb/version.h>)\n#include <tbb/version.h>\n#endif",
+          "replace": "#if __has_include(<tbb/version.h>)\n#include <tbb/version.h>\n#elif __has_include(<tbb/tbb_stddef.h>)\n#include <tbb/tbb_stddef.h>\n#endif",
+          "optional": true
+        },
+        {
+          "file": "cmake/macros/Private.cmake",
+          "find": "    # Get and remove the origin.\n    list(GET ${rpathRef} 0 origin)\n    set(rpath ${${rpathRef}})\n    list(REMOVE_AT rpath 0)\n\n    # Canonicalize and uniquify paths.\n    set(final \"\")\n    foreach(path ${rpath})\n        # Replace $ORIGIN with @loader_path\n        if(APPLE)\n            if(\"${path}/\" MATCHES \"^[$]ORIGIN/\")\n                # Replace with origin path.\n                string(REPLACE \"$ORIGIN/\" \"@loader_path/\" path \"${path}/\")\n            endif()\n        endif()\n\n        # Strip trailing slashes.\n        string(REGEX REPLACE \"/+$\" \"\" path \"${path}\")\n\n        # Ignore paths we already have.\n        if (NOT \";${final};\" MATCHES \";${path};\")\n            list(APPEND final \"${path}\")\n        endif()\n    endforeach()\n\n    set_target_properties(${NAME}\n        PROPERTIES\n            INSTALL_RPATH_USE_LINK_PATH TRUE\n            INSTALL_RPATH \"${final}\"\n    )",
+          "replace": "    # Get and remove the origin.\n    list(GET ${rpathRef} 0 origin)\n    set(rpath ${${rpathRef}})\n    list(REMOVE_AT rpath 0)\n\n    # Append any user-specified CMAKE_INSTALL_RPATH entries (e.g. $ORIGIN relative deps).\n    if (CMAKE_INSTALL_RPATH)\n        foreach(_extra_rpath ${CMAKE_INSTALL_RPATH})\n            list(APPEND rpath \"${_extra_rpath}\")\n        endforeach()\n    endif()\n\n    # Canonicalize and uniquify paths.\n    set(final \"\")\n    foreach(path ${rpath})\n        # Replace $ORIGIN with @loader_path\n        if(APPLE)\n            if(\"${path}/\" MATCHES \"^[$]ORIGIN/\")\n                # Replace with origin path.\n                string(REPLACE \"$ORIGIN/\" \"@loader_path/\" path \"${path}/\")\n            endif()\n        endif()\n\n        # Strip trailing slashes.\n        string(REGEX REPLACE \"/+$\" \"\" path \"${path}\")\n\n        # Ignore paths we already have (exact string match, safe with $ORIGIN and ..).\n        list(FIND final \"${path}\" _rpath_existing_idx)\n        if (_rpath_existing_idx EQUAL -1)\n            list(APPEND final \"${path}\")\n        endif()\n    endforeach()\n\n    set(_pxr_use_link_path TRUE)\n    if (DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)\n        set(_pxr_use_link_path \"${CMAKE_INSTALL_RPATH_USE_LINK_PATH}\")\n    endif()\n\n    set_target_properties(${NAME}\n        PROPERTIES\n            INSTALL_RPATH_USE_LINK_PATH \"${_pxr_use_link_path}\"\n            INSTALL_RPATH \"${final}\"\n    )",
+          "optional": true
+        }
+      ],
+      "relocatable_patches": [
+        {
+          "file": "pxrConfig.cmake",
+          "find": "_add_property\\(INTERFACE_INCLUDE_DIRECTORIES \"[^\"]+/deps/onetbb/2023\\.2\\.0/include\"\\)",
+          "replace": "_add_property(INTERFACE_INCLUDE_DIRECTORIES \"${PXR_CMAKE_DIR}/../../deps/onetbb/2023.2.0/include\")",
+          "regex": true,
+          "already_applied": "\\$\\{PXR_CMAKE_DIR\\}/\\.\\./\\.\\./deps/onetbb/2023\\.2\\.0/include"
+        },
+        {
+          "file": "pxrConfig.cmake",
+          "find": "\\[\\[[^\\]]+/deps/materialx/1\\.39\\.6/lib/cmake/MaterialX\\]\\]",
+          "replace": "\"${PXR_CMAKE_DIR}/../../deps/materialx/1.39.6/lib/cmake/MaterialX\"",
+          "regex": true,
+          "already_applied": "\"\\$\\{PXR_CMAKE_DIR\\}/\\.\\./\\.\\./deps/materialx/1\\.39\\.6/lib/cmake/MaterialX\""
+        }
+      ],
+      "symlinks": [
+        {
+          "link": "install/lib",
+          "target": "26.11.1/lib",
+          "base": "native_dir"
+        },
+        {
+          "link": "install/include",
+          "target": "26.11.1/include",
+          "base": "native_dir"
+        },
+        {
+          "link": "install/bin",
+          "target": "26.11.1/bin",
+          "base": "native_dir"
+        },
+        {
+          "link": "install/deps",
+          "target": "../deps",
+          "base": "native_dir"
+        }
+      ],
+      "cmake_args": [
+        "-DCMAKE_CXX_STANDARD=17",
+        "-DTBB_ROOT=@DEP_ONETBB_INSTALL_DIR@",
+        "-DTBB_DIR=@DEP_ONETBB_INSTALL_DIR@/lib/cmake/TBB",
+        "-DPXR_ENABLE_PYTHON_SUPPORT=OFF",
+        "-DPXR_BUILD_IMAGING=OFF",
+        "-DPXR_BUILD_USDVIEW=OFF",
+        "-DPXR_BUILD_TESTS=OFF",
+        "-DPXR_BUILD_EXAMPLES=OFF",
+        "-DPXR_BUILD_TUTORIALS=OFF",
+        "-DPXR_ENABLE_MATERIALX_SUPPORT=ON",
+        "-DMaterialX_DIR=@DEP_MATERIALX_INSTALL_DIR@/lib/cmake/MaterialX",
+        "-DMATERIALX_STDLIB_DIR=@DEP_MATERIALX_INSTALL_DIR@/libraries"
+      ],
+      "cmake_args_by_os": {
+        "linux": [
+          "-DCMAKE_C_FLAGS=-std=gnu17",
+          "-DCMAKE_INSTALL_RPATH=@RPATH_ORIGIN@;@RPATH_ORIGIN@/../lib;@RPATH_ORIGIN@/../../../deps/onetbb/2023.2.0/lib;@RPATH_ORIGIN@/../../../deps/materialx/1.39.6/lib;@RPATH_ORIGIN@/../../../../deps/onetbb/2023.2.0/lib;@RPATH_ORIGIN@/../../../../deps/materialx/1.39.6/lib",
+          "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF"
+        ],
+        "macos": [
+          "-DCMAKE_C_FLAGS=-std=gnu17",
+          "-DCMAKE_INSTALL_RPATH=@RPATH_ORIGIN@;@RPATH_ORIGIN@/../lib;@RPATH_ORIGIN@/../../../deps/onetbb/2023.2.0/lib;@RPATH_ORIGIN@/../../../deps/materialx/1.39.6/lib;@RPATH_ORIGIN@/../../../../deps/onetbb/2023.2.0/lib;@RPATH_ORIGIN@/../../../../deps/materialx/1.39.6/lib",
+          "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF"
+        ],
+        "windows": []
+      },
+      "sentinel_files": [
+        "pxrConfig.cmake",
+        "include/pxr/pxr.h"
+      ]
+    }
+  ],
+  "datasets": [],
+  "user_presets": {
+    "base_cache_variables": {
+      "CMAKE_CXX_STANDARD": "23",
+      "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+      "USD_VULKAN_ENGINE_BUILD_TESTS": "ON",
+      "USD_VK_ENABLE_WAYLAND": "OFF"
+    },
+    "presets": {
+      "Release": {
+        "name": "local-release",
+        "displayName": "Local Hermetic Release (Ninja, C++23)",
+        "buildType": "Release",
+        "cacheVariables": {
+          "USD_VULKAN_ENGINE_VALIDATION": "OFF"
+        }
+      },
+      "Debug": {
+        "name": "local-debug",
+        "displayName": "Local Hermetic Debug (Ninja, C++23, Validation)",
+        "buildType": "Debug",
+        "cacheVariables": {
+          "USD_VULKAN_ENGINE_VALIDATION": "ON"
+        }
+      },
+      "ASan": {
+        "name": "local-asan",
+        "displayName": "Local Hermetic Debug + ASan/UBSan (Ninja, C++23)",
+        "buildType": "Debug",
+        "cacheVariables": {
+          "USD_VULKAN_ENGINE_VALIDATION": "ON",
+          "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+          "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+          "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+          "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined"
+        }
+      }
+    },
+    "windows_architecture": {
+      "value": "x64",
+      "strategy": "external"
+    },
+    "windows_toolset": {
+      "value": "host=x64",
+      "strategy": "external"
+    }
+  },
+  "system_boundaries": {
+    "linux": {
+      "description": "Linux kernel, glibc, host GPU Vulkan ICD driver (NVIDIA/Mesa RADV/ANV/llvmpipe), X11/XCB WSI dev headers, and display server (X11/Xvfb).",
+      "required_executables": [
+        "git",
+        "python3"
+      ],
+      "required_headers": [
+        "X11/Xlib.h",
+        "X11/extensions/Xrandr.h",
+        "X11/Xcursor/Xcursor.h",
+        "X11/extensions/Xinerama.h",
+        "X11/extensions/XInput2.h",
+        "xcb/xcb.h",
+        "xkbcommon/xkbcommon.h"
+      ],
+      "allowlisted_runtime": [
+        "libc.so.6",
+        "libm.so.6",
+        "libstdc++.so.6",
+        "libgcc_s.so.1",
+        "host GPU Vulkan ICD (nvidia/radv/anv/lvp_icd)",
+        "X11/XCB/Xvfb display server"
+      ],
+      "install_hint": "Rocky/RHEL 9: sudo dnf install -y gcc-toolset-15 git python3 libX11-devel libXext-devel libXcursor-devel libXrandr-devel libXinerama-devel libXi-devel libXrender-devel libxkbcommon-devel libxcb-devel | Ubuntu 24.04: sudo apt-get install -y build-essential git python3 libx11-dev libxext-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxrender-dev libxkbcommon-dev libxcb1-dev"
+    },
+    "windows": {
+      "description": "Windows kernel, UCRT, GPU Vulkan ICD driver, and Visual Studio 2022+ MSVC Build Tools / Windows SDK (proprietary EULA-bound).",
+      "required_executables": [
+        "git"
+      ],
+      "required_headers": [],
+      "allowlisted_runtime": [
+        "kernel32.dll",
+        "user32.dll",
+        "gdi32.dll",
+        "UCRT",
+        "host GPU Vulkan ICD"
+      ],
+      "install_hint": "Install Visual Studio 2022+ with 'Desktop development with C++' workload and Git for Windows."
+    },
+    "macos": {
+      "description": "Darwin kernel, Cocoa/Metal/IOKit frameworks, Xcode Command Line Tools / MacOSX.sdk (Apple EULA-bound), and Metal GPU driver (via MoltenVK).",
+      "required_executables": [
+        "git",
+        "xcrun"
+      ],
+      "required_headers": [],
+      "allowlisted_runtime": [
+        "Cocoa.framework",
+        "Metal.framework",
+        "IOKit.framework",
+        "MacOSX.sdk",
+        "MoltenVK"
+      ],
+      "install_hint": "Install Xcode Command Line Tools: xcode-select --install"
+    }
+  },
+  "forbidden_system_headers": {
+    "system_roots": [
+      "/usr/include",
+      "/usr/local/include"
+    ],
+    "forbidden_patterns": [
+      "/(GLFW|glm|tbb|oneapi/tbb|vulkan|vk_video|shaderc|imgui|ImGuiFileDialog|catch2|spdlog|fmt|pxr|MaterialX|stb_image|tinyexr)(/|\\.|\\Z)"
+    ],
+    "allowlist_patterns": []
+  }
+}

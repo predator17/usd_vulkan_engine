@@ -23,8 +23,11 @@
     "pr_required": true,
     "branch_prefixes": ["feat/", "fix/", "chore/", "docs/", "refactor/", "perf/", "test/"],
     "forbidden_paths": [
+      ".toolchain/**",
+      "third_party/**",
+      "cmake/LocalDeps.cmake",
+      "CMakeUserPresets.json",
       ".cpm-cache/**",
-      "third_party/openusd/**",
       "OpenUSD/**",
       "data/external/alab/**",
       "data/downloads/**",
@@ -39,6 +42,9 @@
     ]
   },
   "commands": {
+    "bootstrap": "python3 scripts/bootstrap.py all",
+    "doctor": "python3 scripts/bootstrap.py doctor",
+    "audit_headers": "python3 scripts/bootstrap.py audit-headers --build-dir build/local-release",
     "configure": "/usr/bin/cmake --preset gcc15-release",
     "configure_debug": "/usr/bin/cmake --preset gcc15-debug",
     "build": "/usr/bin/cmake --build --preset gcc15-release --parallel",
@@ -48,10 +54,14 @@
     "usd_validate": "bash -c 'set -euo pipefail; shopt -s nullglob; files=(data/scenes/*.usda data/scenes/lib/*.usda); test \"${#files[@]}\" -eq 10; for f in \"${files[@]}\"; do ./third_party/openusd/install/26.11.1/bin/usdchecker --strict \"$f\"; done'",
     "spirv_validate": "bash -c 'set -euo pipefail; mapfile -d \"\" -t files < <(find build/gcc15-release/shaders -name \"*.spv\" -print0 | sort -z); test \"${#files[@]}\" -gt 0; for f in \"${files[@]}\"; do spirv-val --target-env vulkan1.3 \"$f\"; done'",
     "headless_smoke": "DISPLAY=:1 ./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 3 data/scenes/01_cornell_box_gi.usda",
-    "lint": "bash -n scripts/*.sh"
+    "lint": "bash -n scripts/*.sh && python3 -m py_compile scripts/bootstrap.py"
   },
   "hermetic_deps": {
     "enabled": true,
+    "manifest": "deps.manifest.json",
+    "bootstrap_script": "scripts/bootstrap.py",
+    "toolchain_dir": ".toolchain",
+    "source_packages_dir": "third_party/src",
     "stack_root": "third_party/openusd",
     "cpm_cache": ".cpm-cache",
     "setup_script": "scripts/setup_usd.sh",

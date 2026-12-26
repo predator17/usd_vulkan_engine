@@ -50,32 +50,56 @@ sudo apt-get update && sudo apt-get install -y \
 
 ## 3. Step-by-Step Build Instructions
 
-### Step 1: Populate the CPM Dependency Cache (Optional Pre-Fetch)
+### Recommended: Unified Hermetic Bootstrap (`scripts/bootstrap.py`)
 
-CMake fetches CPM dependencies automatically during configure (with `SYSTEM` include directories and `GIT_SHALLOW TRUE` on tag-pinned packages), or you can pre-populate `.cpm-cache/` explicitly:
-
-```bash
-./scripts/download_dependencies.sh
-```
-
-Useful flags: `--no-proxy` (direct connection), `--clean-cache` (wipe `.cpm-cache/` first), `--with-shaderc-source` (also pre-fetch the from-source `shaderc`/`glslang`/`SPIRV-*` repos).
-
-### Step 2: Build the Relocatable Native Stack (`third_party/openusd/`)
+[`deps.manifest.json`](../deps.manifest.json) + [`scripts/bootstrap.py`](../scripts/bootstrap.py) (stdlib-only Python 3.9+, inspired by Pixar OpenUSD's `build_usd.py`) provisions **every build tool, SHA-256 verified source archive, and native CMake stack strictly inside gitignored project-local directories** (`.toolchain/` + `third_party/`):
 
 ```bash
-./scripts/setup_usd.sh
+# 1. Check host C++23 compiler & OS boundaries (X11/XCB, GPU ICD)
+python3 scripts/bootstrap.py doctor
+
+# 2. Provision .toolchain/ (CMake 3.31.8, Ninja 1.12.1, slim Vulkan SDK 1.4.370.0),
+#    SHA-256 verified third_party/src/, relocatable third_party/openusd/, and
+#    generated gitignored cmake/LocalDeps.cmake + CMakeUserPresets.json
+python3 scripts/bootstrap.py all
+
+# 3. Configure, build, test, and audit zero /usr/include third-party header leaks
+.toolchain/cmake/3.31.8/bin/cmake --preset local-release
+.toolchain/cmake/3.31.8/bin/cmake --build --preset local-release --parallel
+.toolchain/cmake/3.31.8/bin/ctest --preset local-release --output-on-failure
+python3 scripts/bootstrap.py audit-headers --build-dir build/local-release
 ```
 
-Builds and installs all three native C++17 libraries in dependency order into `third_party/openusd/` (gitignored):
+Key guarantees of the hermetic flow:
+- **Zero GitHub bloat:** `.toolchain/`, `third_party/`, `cmake/LocalDeps.cmake`, and `CMakeUserPresets.json` are gitignored.
+- **Zero `.git` cache bloat & SHA-256 verification:** Source packages extract verified release tarballs into `third_party/src/` (no `.git` packs) and wire directly into `CMakeLists.txt` via `USD_VK_LOCAL_SRC_<NAME>` with zero CPM override warnings.
+- **Strict-local isolation (`USD_VK_STRICT_LOCAL_DEPS=ON`):** Auto-enabled by `cmake/LocalDeps.cmake`, sealing `Vulkan-Loader` (`CMAKE_DISABLE_FIND_PACKAGE_VulkanHeaders=ON`), `shaderc_shared`/`glslc`, and `pxr`/`TBB`/`MaterialX` strictly to project-local paths (`NO_DEFAULT_PATH`).
+- **Relocatable `pxrConfig.cmake`:** `bootstrap.py native-stack` patches `third_party/openusd/install/26.11.1/pxrConfig.cmake` in-place to use `${PXR_CMAKE_DIR}/../../deps/...` relative paths even when reusing an existing install (zero rebuild!).
+- **Sub-second header-leak gate (`audit-headers`):** Queries `ninja -t deps` and fails immediately if any translation unit accidentally includes third-party headers (`GLFW`, `glm`, `tbb`, `vulkan`, `shaderc`, `imgui`, `catch2`, `spdlog`, `pxr`, `MaterialX`, etc.) from `/usr/include` or `/usr/local/include`.
+- **Compiler policy:** Defaults to `--compiler=system` (`gcc-toolset-15` / `g++-13+` / MSVC `vswhere` / AppleClang — preserving GPU Vulkan driver `libstdc++` ABI safety); Linux hosts lacking a modern compiler can opt into `--compiler=micromamba-gcc15`.
+- **Subcommands:** `toolchain`, `deps` (`--profile core|full|shaderc-source`), `native-stack`, `assets` (delegates to [`scripts/download_usd_test_assets.sh`](../scripts/download_usd_test_assets.sh)), `doctor`, `audit-headers`, `clean`, plus `--dry-run`, `--offline`, `--no-proxy`, `--prune-sources`, `--jobs N`.
+
+---
+
+### Legacy Compatibility Shims (`scripts/download_dependencies.sh` & `scripts/setup_usd.sh`)
+
+Both legacy shell scripts remain available as thin compatibility shims forwarding directly to `python3 scripts/bootstrap.py`:
+
+```bash
+./scripts/download_dependencies.sh   # forwards to: python3 scripts/bootstrap.py deps --profile full
+./scripts/setup_usd.sh               # forwards to: python3 scripts/bootstrap.py native-stack
+```
+
+`scripts/setup_usd.sh` builds and installs all three native C++17 libraries in dependency order into `third_party/openusd/` (gitignored):
 
 1. **`oneTBB v2023.2.0`** → `third_party/openusd/deps/onetbb/2023.2.0`
 2. **`MaterialX v1.39.6`** → `third_party/openusd/deps/materialx/1.39.6` (shared build with `MATERIALX_BUILD_GEN_GLSL=ON`)
 3. **`OpenUSD v26.11.1`** → `third_party/openusd/install/26.11.1` (`PXR_ENABLE_MATERIALX_SUPPORT=ON`, `PXR_ENABLE_PYTHON_SUPPORT=OFF`, `PXR_BUILD_IMAGING=OFF`)
 
 **100% Relocatable `$ORIGIN` Installation:**
-- `scripts/setup_usd.sh` patches MaterialX (`MATERIALX_SAME_DIR_RPATH`) and OpenUSD (`_pxr_install_rpath` in `cmake/macros/Private.cmake`), sets `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF`, and embeds `$ORIGIN`-relative `DT_RUNPATH`s across all installed CLI tools (`bin/*`), shared libraries (`lib/libusd_*.so`), plugins (`plugin/usd/usdShaders.so`), and dependencies (`deps/materialx/...`, `deps/onetbb/...`) — **zero hardcoded absolute paths**.
-- Convenience symlinks under `third_party/openusd/install/{bin,include,lib,deps}` are created with **relative targets** (`26.11.1/{bin,include,lib}`, `../deps`), and temporary `build/` + `deps/build/` directories are pruned automatically after verification.
-- [`cmake/UsdConfig.cmake`](../cmake/UsdConfig.cmake) searches `third_party/openusd/` first (with explicit `USD_ROOT`/`ONETBB_ROOT`/`MATERIALX_ROOT` overrides and a deprecated compatibility fallback to legacy root `OpenUSD/`).
+- `deps.manifest.json` + `scripts/bootstrap.py` patch MaterialX (`MATERIALX_SAME_DIR_RPATH`), OpenUSD (`_pxr_install_rpath` in `cmake/macros/Private.cmake` and `workTBB/tbb_version.h`), and installed `pxrConfig.cmake` (`${PXR_CMAKE_DIR}/../../deps/...`), set `-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF`, and embed `$ORIGIN`-relative `DT_RUNPATH`s across all installed CLI tools (`bin/*`), shared libraries (`lib/libusd_*.so`), plugins (`plugin/usd/usdShaders.so`), and dependencies (`deps/materialx/...`, `deps/onetbb/...`) — **zero hardcoded absolute paths**.
+- Convenience symlinks under `third_party/openusd/install/{bin,include,lib,deps}` are created with **relative targets** (`26.11.1/{bin,include,lib}`, `../deps`).
+- [`cmake/UsdConfig.cmake`](../cmake/UsdConfig.cmake) searches `third_party/openusd/` (and `cmake/LocalDeps.cmake`) first, with optional `USD_ROOT`/`ONETBB_ROOT`/`MATERIALX_ROOT` environment overrides when `USD_VK_STRICT_LOCAL_DEPS=OFF`.
 
 > **Why a Single Shared MaterialX Build?** OpenUSD's `usdMtlx` plugin and `usd_vk_material` (`MaterialXGenGlsl` / `VkShaderGenerator`) MUST link the exact same `MaterialX v1.39.6` shared libraries to avoid duplicate symbols or mismatched standard-library paths.
 
@@ -161,7 +185,8 @@ All engine targets link the `usd_vk_compiler_options` `INTERFACE` library, enfor
 | `USD_VK_ENABLE_WAYLAND` | `OFF` | Enable native Linux Wayland WSI in `Vulkan-Loader` and `GLFW`. Ignored on Windows/macOS. |
 | `USD_VK_REQUIRE_USD` | `ON` | Require local OpenUSD + MaterialX stack. Set `OFF` for core/camera/animation builds (`usd_vk_core_tests`) without OpenUSD. |
 | `USD_VK_BUILD_SHADERC_FROM_SOURCE` | `OFF` | Build `shaderc v2026.5` + `glslang 16.7.0` + `SPIRV-Headers` + `SPIRV-Tools` from source via CPM instead of linking local `$VULKAN_SDK` `shaderc_shared`. |
-| `USD_VK_PREFETCH_DEPS_ONLY` | `OFF` | Populate `.cpm-cache/` and return early (used by `scripts/download_dependencies.sh`). |
+| `USD_VK_PREFETCH_DEPS_ONLY` | `OFF` | Populate `.cpm-cache/` and return early (legacy CPM-only prefetch mode). |
+| `USD_VK_STRICT_LOCAL_DEPS` | `OFF` *(auto `ON` via `cmake/LocalDeps.cmake`)* | Restrict third-party discovery (`shaderc_shared`, `glslc`, `MoltenVK`, `pxr`, `TBB`, `MaterialX`) strictly to project-local paths (`NO_DEFAULT_PATH`), blocking ambient `/usr` or external SDK leaks. |
 
 ### Environment Overrides
 

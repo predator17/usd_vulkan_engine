@@ -132,6 +132,9 @@ jobs:
       - name: Build engine, shaders, and test suites
         run: cmake --build --preset linux-gcc-release --parallel
 
+      - name: Audit compiled headers for forbidden system third-party leaks
+        run: python3 scripts/bootstrap.py audit-headers --build-dir build/linux-gcc-release
+
       - name: Verify GLSL -> SPIR-V shader compilation & spirv-val validation
         run: |
           cmake --build --preset linux-gcc-release --target shaders
@@ -417,6 +420,34 @@ jobs:
             echo "Checking syntax: ${script}"
             bash -n "${script}"
           done
+
+      - name: Validate deps.manifest.json & scripts/bootstrap.py
+        run: |
+          python3 -m py_compile scripts/bootstrap.py
+          python3 - <<'PY'
+          import json, re
+
+          with open("deps.manifest.json", encoding="utf-8") as fh:
+              m = json.load(fh)
+
+          assert m.get("schema_version") == 1, f"Unexpected schema_version: {m.get('schema_version')}"
+          for key in ("project", "toolchain", "source_packages", "native_stack", "system_boundaries", "forbidden_system_headers"):
+              assert key in m, f"Missing required manifest section: {key}"
+
+          sha_re = re.compile(r"^[0-9a-f]{64}$")
+          checked = 0
+          for tool in m["toolchain"].get("tools", []):
+              for plat, art in tool.get("platforms", {}).items():
+                  assert sha_re.match(art.get("sha256", "")), f"Invalid sha256 for tool {tool['name']}/{plat}"
+                  checked += 1
+          for section in ("source_packages", "native_stack"):
+              for pkg in m.get(section, []):
+                  assert sha_re.match(pkg.get("sha256", "")), f"Invalid sha256 for {section}/{pkg['name']}"
+                  checked += 1
+
+          assert checked >= 20, f"Expected >= 20 SHA-256 verified artifacts, found {checked}"
+          print(f"deps.manifest.json validated: {checked} SHA-256 verified artifacts; scripts/bootstrap.py compiled cleanly.")
+          PY
 
       - name: Verify all remote GitHub Actions uses are 40-char SHA-pinned
         run: |

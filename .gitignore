@@ -26,10 +26,12 @@ cpm-package-lock.cmake
 _deps/
 
 #==============================================================================
-# CPM.cmake & Native OpenUSD Stack
+# Hermetic Project-Local Toolchain, Dependencies & Native OpenUSD Stack
 #==============================================================================
+.toolchain/
+third_party/
+cmake/LocalDeps.cmake
 .cpm-cache/
-third_party/openusd/
 # Legacy pre-migration path safeguard
 OpenUSD/
 

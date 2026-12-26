@@ -59,43 +59,56 @@ set(SPIRV_OUTPUT_DIR "${PROJECT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SPIRV_OUTPUT_DIR}")
 
 set(_VULKAN_BIN_HINTS)
-if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+set(_VULKAN_BIN_NO_DEFAULT)
+if(DEFINED USD_VK_LOCAL_VULKAN_SDK AND EXISTS "${USD_VK_LOCAL_VULKAN_SDK}")
     list(APPEND _VULKAN_BIN_HINTS
-        "$ENV{VULKAN_SDK}/bin"
-        "$ENV{VULKAN_SDK}/Bin"
+        "${USD_VK_LOCAL_VULKAN_SDK}/bin"
+        "${USD_VK_LOCAL_VULKAN_SDK}/Bin"
     )
-endif()
-if(WIN32)
-    if(DEFINED ENV{ProgramFiles} AND NOT "$ENV{ProgramFiles}" STREQUAL "")
+    set(_VULKAN_BIN_NO_DEFAULT NO_DEFAULT_PATH)
+else()
+    if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
         list(APPEND _VULKAN_BIN_HINTS
-            "$ENV{ProgramFiles}/VulkanSDK/Bin"
-            "$ENV{ProgramFiles}/VulkanSDK/bin"
+            "$ENV{VULKAN_SDK}/bin"
+            "$ENV{VULKAN_SDK}/Bin"
         )
     endif()
-elseif(APPLE)
-    list(APPEND _VULKAN_BIN_HINTS
-        "/opt/homebrew/bin"
-        "/usr/local/bin"
-    )
-    if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
-        list(APPEND _VULKAN_BIN_HINTS "$ENV{HOME}/VulkanSDK/bin")
+    if(USD_VK_STRICT_LOCAL_DEPS)
+        set(_VULKAN_BIN_NO_DEFAULT NO_DEFAULT_PATH)
+    elseif(WIN32)
+        if(DEFINED ENV{ProgramFiles} AND NOT "$ENV{ProgramFiles}" STREQUAL "")
+            list(APPEND _VULKAN_BIN_HINTS
+                "$ENV{ProgramFiles}/VulkanSDK/Bin"
+                "$ENV{ProgramFiles}/VulkanSDK/bin"
+            )
+        endif()
+    elseif(APPLE)
+        list(APPEND _VULKAN_BIN_HINTS
+            "/opt/homebrew/bin"
+            "/usr/local/bin"
+        )
+        if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+            list(APPEND _VULKAN_BIN_HINTS "$ENV{HOME}/VulkanSDK/bin")
+        endif()
+    elseif(UNIX)
+        list(APPEND _VULKAN_BIN_HINTS
+            "/usr/bin"
+            "/usr/local/bin"
+            "/opt/vulkan/bin"
+        )
     endif()
-elseif(UNIX)
-    list(APPEND _VULKAN_BIN_HINTS
-        "/usr/bin"
-        "/usr/local/bin"
-        "/opt/vulkan/bin"
-    )
 endif()
 
 find_program(GLSLC_EXECUTABLE
     NAMES glslc
     HINTS ${_VULKAN_BIN_HINTS}
+    ${_VULKAN_BIN_NO_DEFAULT}
 )
 
 find_program(GLSLANG_VALIDATOR_EXECUTABLE
     NAMES glslangValidator glslang
     HINTS ${_VULKAN_BIN_HINTS}
+    ${_VULKAN_BIN_NO_DEFAULT}
 )
 
 if(GLSLC_EXECUTABLE)

@@ -27,36 +27,44 @@ set(MATERIALX_VERSION "1.39.6" CACHE STRING "MaterialX version")
 #==============================================================================
 # Locate OpenUSD, oneTBB, and MaterialX Roots
 #==============================================================================
+# Precedence: explicit CMake cache var (e.g. from cmake/LocalDeps.cmake) ->
+# project-local third_party/openusd/ -> ambient ENV override (only when
+# USD_VK_STRICT_LOCAL_DEPS is OFF).
 
-if(DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "")
-    set(USD_ROOT "$ENV{USD_ROOT}")
-    message(STATUS "USD_ROOT from environment: ${USD_ROOT}")
+if(DEFINED USD_ROOT AND NOT "${USD_ROOT}" STREQUAL "" AND EXISTS "${USD_ROOT}/pxrConfig.cmake")
+    message(STATUS "USD_ROOT from project/cache: ${USD_ROOT}")
 elseif(EXISTS "${PROJECT_SOURCE_DIR}/third_party/openusd/install/${USD_VERSION}/pxrConfig.cmake")
     set(USD_ROOT "${PROJECT_SOURCE_DIR}/third_party/openusd/install/${USD_VERSION}")
     message(STATUS "USD_ROOT from project: ${USD_ROOT}")
-elseif(EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}/pxrConfig.cmake")
+elseif(NOT USD_VK_STRICT_LOCAL_DEPS AND DEFINED ENV{USD_ROOT} AND NOT "$ENV{USD_ROOT}" STREQUAL "")
+    set(USD_ROOT "$ENV{USD_ROOT}")
+    message(STATUS "USD_ROOT from environment: ${USD_ROOT}")
+elseif(NOT USD_VK_STRICT_LOCAL_DEPS AND EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}/pxrConfig.cmake")
     set(USD_ROOT "${PROJECT_SOURCE_DIR}/OpenUSD/install/${USD_VERSION}")
-    message(STATUS "USD_ROOT from legacy OpenUSD/ layout (DEPRECATED: re-run ./scripts/setup_usd.sh to migrate to third_party/openusd/): ${USD_ROOT}")
+    message(STATUS "USD_ROOT from legacy OpenUSD/ layout (DEPRECATED: run python3 scripts/bootstrap.py native-stack to migrate to third_party/openusd/): ${USD_ROOT}")
 else()
     message(FATAL_ERROR
         "OpenUSD ${USD_VERSION} not found at ${PROJECT_SOURCE_DIR}/third_party/openusd/install/${USD_VERSION}.\n"
-        "Run ./scripts/setup_usd.sh to build oneTBB, MaterialX, and OpenUSD ${USD_VERSION}, "
-        "or set USD_ROOT in the environment.")
+        "Run `python3 scripts/bootstrap.py native-stack` to build oneTBB, MaterialX, and OpenUSD ${USD_VERSION}.")
 endif()
 
-if(DEFINED ENV{ONETBB_ROOT} AND NOT "$ENV{ONETBB_ROOT}" STREQUAL "")
-    set(ONETBB_ROOT "$ENV{ONETBB_ROOT}")
+if(DEFINED ONETBB_ROOT AND NOT "${ONETBB_ROOT}" STREQUAL "" AND EXISTS "${ONETBB_ROOT}")
+    # Keep cache/LocalDeps.cmake value
 elseif(EXISTS "${PROJECT_SOURCE_DIR}/third_party/openusd/deps/onetbb/${ONETBB_VERSION}")
     set(ONETBB_ROOT "${PROJECT_SOURCE_DIR}/third_party/openusd/deps/onetbb/${ONETBB_VERSION}")
-elseif(EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
+elseif(NOT USD_VK_STRICT_LOCAL_DEPS AND DEFINED ENV{ONETBB_ROOT} AND NOT "$ENV{ONETBB_ROOT}" STREQUAL "")
+    set(ONETBB_ROOT "$ENV{ONETBB_ROOT}")
+elseif(NOT USD_VK_STRICT_LOCAL_DEPS AND EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
     set(ONETBB_ROOT "${PROJECT_SOURCE_DIR}/OpenUSD/deps/onetbb/${ONETBB_VERSION}")
 endif()
 
-if(DEFINED ENV{MATERIALX_ROOT} AND NOT "$ENV{MATERIALX_ROOT}" STREQUAL "")
-    set(MATERIALX_ROOT "$ENV{MATERIALX_ROOT}")
+if(DEFINED MATERIALX_ROOT AND NOT "${MATERIALX_ROOT}" STREQUAL "" AND EXISTS "${MATERIALX_ROOT}")
+    # Keep cache/LocalDeps.cmake value
 elseif(EXISTS "${PROJECT_SOURCE_DIR}/third_party/openusd/deps/materialx/${MATERIALX_VERSION}")
     set(MATERIALX_ROOT "${PROJECT_SOURCE_DIR}/third_party/openusd/deps/materialx/${MATERIALX_VERSION}")
-elseif(EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
+elseif(NOT USD_VK_STRICT_LOCAL_DEPS AND DEFINED ENV{MATERIALX_ROOT} AND NOT "$ENV{MATERIALX_ROOT}" STREQUAL "")
+    set(MATERIALX_ROOT "$ENV{MATERIALX_ROOT}")
+elseif(NOT USD_VK_STRICT_LOCAL_DEPS AND EXISTS "${PROJECT_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
     set(MATERIALX_ROOT "${PROJECT_SOURCE_DIR}/OpenUSD/deps/materialx/${MATERIALX_VERSION}")
 endif()
 
@@ -64,8 +72,8 @@ endif()
 # Prepend oneTBB & MaterialX BEFORE find_package(pxr)
 #==============================================================================
 # CRITICAL: OpenUSD v26.11.1 pxrConfig.cmake calls find_dependency(TBB ...)
-# without saving TBB_DIR. Prepending our local oneTBB and MaterialX prefixes
-# prevents falling back to system tbb-2020.3 or failing to locate MaterialX.
+# without saving TBB_DIR. Pre-resolving local oneTBB with NO_DEFAULT_PATH and
+# setting TBB_DIR/MaterialX_DIR prevents falling back to system tbb-2020.3.
 
 if(DEFINED ONETBB_ROOT AND EXISTS "${ONETBB_ROOT}")
     list(PREPEND CMAKE_PREFIX_PATH "${ONETBB_ROOT}")
@@ -75,6 +83,7 @@ if(DEFINED ONETBB_ROOT AND EXISTS "${ONETBB_ROOT}")
         set(TBB_DIR "${ONETBB_ROOT}/lib64/cmake/TBB" CACHE PATH "oneTBB CMake config dir" FORCE)
     endif()
     set(TBB_ROOT "${ONETBB_ROOT}" CACHE PATH "oneTBB root" FORCE)
+    find_package(TBB ${ONETBB_VERSION} CONFIG REQUIRED PATHS "${ONETBB_ROOT}" NO_DEFAULT_PATH)
     message(STATUS "oneTBB root: ${ONETBB_ROOT} (TBB_DIR=${TBB_DIR})")
 endif()
 
