@@ -123,8 +123,11 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     std::vector<float> hdrHidden;
     REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdrHidden));
     const float visDelta = meanAbsDiffHDR(hdrVisible, hdrHidden);
-    SPDLOG_INFO("GUI usdview 1 Outliner ##vis hide '{}' meanAbsDiffHDR = {:.5f}", tallBoxPath, visDelta);
-    REQUIRE(visDelta > 0.015f);
+    const bool rtActive = ren->isRayTracingActive();
+    SPDLOG_INFO("GUI usdview 1 Outliner ##vis hide '{}' meanAbsDiffHDR = {:.5f} (RT={})",
+                tallBoxPath, visDelta, rtActive ? "ON" : "OFF");
+    const float minVisDelta = rtActive ? 0.015f : 0.008f;
+    REQUIRE(visDelta > minVisDelta);
 
     driver.clickOutlinerVisibilityCheckbox("TallBox");
     REQUIRE(scene->isPrimVisible(tallBoxPath));

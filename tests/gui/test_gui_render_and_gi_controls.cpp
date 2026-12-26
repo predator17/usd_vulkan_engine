@@ -6,6 +6,7 @@
 #include <chrono>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 using Catch::Approx;
 using namespace usd_vk;
@@ -410,11 +411,24 @@ TEST_CASE("GUI Render 2: All 23 Controls in Lumen GI Controls (with Real Wheel S
         const uint32_t baseReloads = ren->getShaderReloadCount();
         const auto origTime = fs::last_write_time(watchedFrag);
 
-        // Touch valid shader and click REAL "Reload Shaders Now" button!
+        // 1. Automatic live file watcher: bump mtime + wait past the 250 ms poll interval (no button click)
         fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(2));
-        driver.clickWidget(kWin, "Reload Shaders Now");
+        std::this_thread::sleep_for(std::chrono::milliseconds(280));
         driver.step(2);
         REQUIRE(ren->getShaderReloadCount() == baseReloads + 1u);
+        REQUIRE(ren->getLastShaderReloadStatus().rfind("Reloaded OK", 0) == 0);
+
+        // 2. Disable live watcher before testing the manual "Reload Shaders Now" button so
+        //    slow software renderers (>250 ms/frame) cannot race the watcher against the click.
+        driver.clickWidget(kWin, "Live Shader Hot-Reload Watcher");
+        driver.step(1);
+        REQUIRE_FALSE(app.isShaderHotReloadEnabled());
+
+        // Touch valid shader and click REAL "Reload Shaders Now" button!
+        fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(4));
+        driver.clickWidget(kWin, "Reload Shaders Now");
+        driver.step(2);
+        REQUIRE(ren->getShaderReloadCount() == baseReloads + 2u);
         REQUIRE(ren->getLastShaderReloadStatus().rfind("Reloaded OK", 0) == 0);
 
         // Corrupt GLSL -> click "Reload Shaders Now" -> error contained, renderer keeps drawing finite HDR!
@@ -422,10 +436,10 @@ TEST_CASE("GUI Render 2: All 23 Controls in Lumen GI Controls (with Real Wheel S
             std::ofstream ofs(watchedFrag, std::ios::binary | std::ios::trunc);
             ofs << originalSource << "\nINVALID_GLSL_SYNTAX_CHECK(@@@);\n";
         }
-        fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(4));
+        fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(6));
         driver.clickWidget(kWin, "Reload Shaders Now");
         driver.step(2);
-        REQUIRE(ren->getShaderReloadCount() == baseReloads + 1u);
+        REQUIRE(ren->getShaderReloadCount() == baseReloads + 2u);
         REQUIRE(ren->getLastShaderReloadStatus().rfind("Error:", 0) == 0);
 
         // Restore valid GLSL -> click "Reload Shaders Now" -> clean recovery!
@@ -433,15 +447,11 @@ TEST_CASE("GUI Render 2: All 23 Controls in Lumen GI Controls (with Real Wheel S
             std::ofstream ofs(watchedFrag, std::ios::binary | std::ios::trunc);
             ofs << originalSource;
         }
-        fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(6));
+        fs::last_write_time(watchedFrag, origTime + std::chrono::seconds(8));
         driver.clickWidget(kWin, "Reload Shaders Now");
         driver.step(2);
-        REQUIRE(ren->getShaderReloadCount() == baseReloads + 2u);
+        REQUIRE(ren->getShaderReloadCount() == baseReloads + 3u);
         REQUIRE(ren->getLastShaderReloadStatus().rfind("Reloaded OK", 0) == 0);
-
-        driver.clickWidget(kWin, "Live Shader Hot-Reload Watcher");
-        driver.step(1);
-        REQUIRE_FALSE(app.isShaderHotReloadEnabled());
     }
 
     // ------------------------------------------------------------------------
