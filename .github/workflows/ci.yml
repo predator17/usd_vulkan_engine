@@ -70,7 +70,8 @@ jobs:
           spirv-val --version
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cache-cpm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .cpm-cache
           key: cpm-linux-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
@@ -79,7 +80,7 @@ jobs:
 
       - name: Restore OpenUSD + MaterialX + oneTBB native stack cache
         id: cache-openusd
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             third_party/openusd/install/26.11.1
@@ -97,6 +98,16 @@ jobs:
           ./scripts/setup_usd.sh --no-proxy
           rm -rf third_party/openusd/src third_party/openusd/build third_party/openusd/deps/src third_party/openusd/deps/build
 
+      - name: Save OpenUSD + MaterialX + oneTBB native stack cache
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: ${{ steps.cache-openusd.outputs.cache-primary-key }}
+
       - name: Validate Tier-1 USD scenes with usdchecker --strict
         run: |
           shopt -s nullglob
@@ -110,6 +121,13 @@ jobs:
 
       - name: Configure (linux-gcc-release)
         run: cmake --preset linux-gcc-release
+
+      - name: Save CPM dependency cache
+        if: steps.cache-cpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cpm-cache
+          key: ${{ steps.cache-cpm.outputs.cache-primary-key }}
 
       - name: Build engine, shaders, and test suites
         run: cmake --build --preset linux-gcc-release --parallel
@@ -157,8 +175,12 @@ jobs:
 
       - name: Headless llvmpipe Vulkan render, material, and GUI test check
         run: |
-          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n 1)"
-          test -f "${LVP_ICD}"
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
+          if [ ! -f "${LVP_ICD}" ]; then
+            echo "Mesa llvmpipe ICD not found under /usr/share/vulkan/icd.d:" >&2
+            ls -la /usr/share/vulkan/icd.d >&2 || true
+            exit 1
+          fi
           echo "Using Mesa llvmpipe ICD: ${LVP_ICD}"
           export VK_DRIVER_FILES="${LVP_ICD}"
           export VK_ICD_FILENAMES="${LVP_ICD}"

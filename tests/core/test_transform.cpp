@@ -275,7 +275,8 @@ TEST_CASE("Transform: Non-finite input guards and thread-safe cached world matri
         child.setPosition(glm::vec3(2.0f, 3.0f, 4.0f));
         child.update();
 
-        std::vector<std::jthread> workers;
+        std::vector<std::thread> workers;
+        workers.reserve(4);
         std::vector<glm::vec3> translations(4, glm::vec3(0.0f));
         for (size_t i = 0; i < translations.size(); ++i) {
             workers.emplace_back([&child, &translations, i]() {
@@ -283,7 +284,9 @@ TEST_CASE("Transform: Non-finite input guards and thread-safe cached world matri
                 translations[i] = glm::vec3(m[3]);
             });
         }
-        workers.clear();
+        for (auto& worker : workers) {
+            worker.join();
+        }
         for (const auto& tr : translations) {
             REQUIRE(tr.x == Approx(12.0f));
             REQUIRE(tr.y == Approx(3.0f));
