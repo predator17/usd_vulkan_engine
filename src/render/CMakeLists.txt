@@ -66,6 +66,8 @@ if(DEFINED USD_VK_LOCAL_VULKAN_SDK AND EXISTS "${USD_VK_LOCAL_VULKAN_SDK}")
         "${USD_VK_LOCAL_VULKAN_SDK}/Bin"
     )
     set(_VULKAN_BIN_NO_DEFAULT NO_DEFAULT_PATH)
+elseif(USD_VK_STRICT_LOCAL_DEPS)
+    set(_VULKAN_BIN_NO_DEFAULT NO_DEFAULT_PATH)
 else()
     if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
         list(APPEND _VULKAN_BIN_HINTS
@@ -73,9 +75,7 @@ else()
             "$ENV{VULKAN_SDK}/Bin"
         )
     endif()
-    if(USD_VK_STRICT_LOCAL_DEPS)
-        set(_VULKAN_BIN_NO_DEFAULT NO_DEFAULT_PATH)
-    elseif(WIN32)
+    if(WIN32)
         if(DEFINED ENV{ProgramFiles} AND NOT "$ENV{ProgramFiles}" STREQUAL "")
             list(APPEND _VULKAN_BIN_HINTS
                 "$ENV{ProgramFiles}/VulkanSDK/Bin"

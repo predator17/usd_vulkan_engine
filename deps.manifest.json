@@ -575,7 +575,7 @@
           "file": "CMakeLists.txt",
           "find": "set(MATERIALX_SAME_DIR_RPATH \"${RPATH_RELATIVE_SYMBOL};${CMAKE_INSTALL_PREFIX}/${MATERIALX_INSTALL_LIB_PATH}\")",
           "replace": "set(MATERIALX_SAME_DIR_RPATH \"${RPATH_RELATIVE_SYMBOL}\")",
-          "optional": true
+          "optional": false
         }
       ],
       "cmake_args": [
@@ -628,19 +628,19 @@
           "file": "pxr/base/work/workTBB/tbb_version.h",
           "find": "#if __has_include(<tbb/tbb_stddef.h>)\n#include <tbb/tbb_stddef.h>\n#elif __has_include(<tbb/version.h>)\n#include <tbb/version.h>\n#endif",
           "replace": "#if __has_include(<tbb/version.h>)\n#include <tbb/version.h>\n#elif __has_include(<tbb/tbb_stddef.h>)\n#include <tbb/tbb_stddef.h>\n#endif",
-          "optional": true
+          "optional": false
         },
         {
           "file": "cmake/macros/Private.cmake",
           "find": "    # Get and remove the origin.\n    list(GET ${rpathRef} 0 origin)\n    set(rpath ${${rpathRef}})\n    list(REMOVE_AT rpath 0)\n\n    # Canonicalize and uniquify paths.\n    set(final \"\")\n    foreach(path ${rpath})\n        # Replace $ORIGIN with @loader_path\n        if(APPLE)\n            if(\"${path}/\" MATCHES \"^[$]ORIGIN/\")\n                # Replace with origin path.\n                string(REPLACE \"$ORIGIN/\" \"@loader_path/\" path \"${path}/\")\n            endif()\n        endif()\n\n        # Strip trailing slashes.\n        string(REGEX REPLACE \"/+$\" \"\" path \"${path}\")\n\n        # Ignore paths we already have.\n        if (NOT \";${final};\" MATCHES \";${path};\")\n            list(APPEND final \"${path}\")\n        endif()\n    endforeach()\n\n    set_target_properties(${NAME}\n        PROPERTIES\n            INSTALL_RPATH_USE_LINK_PATH TRUE\n            INSTALL_RPATH \"${final}\"\n    )",
           "replace": "    # Get and remove the origin.\n    list(GET ${rpathRef} 0 origin)\n    set(rpath ${${rpathRef}})\n    list(REMOVE_AT rpath 0)\n\n    # Append any user-specified CMAKE_INSTALL_RPATH entries (e.g. $ORIGIN relative deps).\n    if (CMAKE_INSTALL_RPATH)\n        foreach(_extra_rpath ${CMAKE_INSTALL_RPATH})\n            list(APPEND rpath \"${_extra_rpath}\")\n        endforeach()\n    endif()\n\n    # Canonicalize and uniquify paths.\n    set(final \"\")\n    foreach(path ${rpath})\n        # Replace $ORIGIN with @loader_path\n        if(APPLE)\n            if(\"${path}/\" MATCHES \"^[$]ORIGIN/\")\n                # Replace with origin path.\n                string(REPLACE \"$ORIGIN/\" \"@loader_path/\" path \"${path}/\")\n            endif()\n        endif()\n\n        # Strip trailing slashes.\n        string(REGEX REPLACE \"/+$\" \"\" path \"${path}\")\n\n        # Ignore paths we already have (exact string match, safe with $ORIGIN and ..).\n        list(FIND final \"${path}\" _rpath_existing_idx)\n        if (_rpath_existing_idx EQUAL -1)\n            list(APPEND final \"${path}\")\n        endif()\n    endforeach()\n\n    set(_pxr_use_link_path TRUE)\n    if (DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)\n        set(_pxr_use_link_path \"${CMAKE_INSTALL_RPATH_USE_LINK_PATH}\")\n    endif()\n\n    set_target_properties(${NAME}\n        PROPERTIES\n            INSTALL_RPATH_USE_LINK_PATH \"${_pxr_use_link_path}\"\n            INSTALL_RPATH \"${final}\"\n    )",
-          "optional": true
+          "optional": false
         }
       ],
       "relocatable_patches": [
         {
           "file": "pxrConfig.cmake",
-          "find": "_add_property\\(INTERFACE_INCLUDE_DIRECTORIES \"[^\"]+/deps/onetbb/2023\\.2\\.0/include\"\\)",
+          "find": "_add_property\\(INTERFACE_INCLUDE_DIRECTORIES \"(?!\\$\\{PXR_CMAKE_DIR\\})[^\"]+/deps/onetbb/2023\\.2\\.0/include\"\\)",
           "replace": "_add_property(INTERFACE_INCLUDE_DIRECTORIES \"${PXR_CMAKE_DIR}/../../deps/onetbb/2023.2.0/include\")",
           "regex": true,
           "already_applied": "\\$\\{PXR_CMAKE_DIR\\}/\\.\\./\\.\\./deps/onetbb/2023\\.2\\.0/include"
@@ -819,7 +819,7 @@
       "/usr/local/include"
     ],
     "forbidden_patterns": [
-      "/(GLFW|glm|tbb|oneapi/tbb|vulkan|vk_video|shaderc|imgui|ImGuiFileDialog|catch2|spdlog|fmt|pxr|MaterialX|stb_image|tinyexr)(/|\\.|\\Z)"
+      "/(GLFW|glm|tbb|oneapi/tbb|vulkan|vk_video|vk_mem_alloc|vma|shaderc|spirv|spirv-tools|glslang|imgui|imconfig|ImGuiFileDialog|catch2|spdlog|fmt|pxr|MaterialX[A-Za-z0-9_]*|stb(_image[A-Za-z0-9_]*)?|tinyexr|miniz)(/|\\.|\\Z)"
     ],
     "allowlist_patterns": []
   }

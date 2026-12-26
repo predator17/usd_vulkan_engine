@@ -63,18 +63,16 @@ elseif(APPLE)
     if(DEFINED USD_VK_LOCAL_VULKAN_SDK AND EXISTS "${USD_VK_LOCAL_VULKAN_SDK}")
         list(APPEND _APPLE_VULKAN_SDK_HINTS "${USD_VK_LOCAL_VULKAN_SDK}")
         set(_APPLE_VULKAN_NO_DEFAULT NO_DEFAULT_PATH)
+    elseif(USD_VK_STRICT_LOCAL_DEPS)
+        set(_APPLE_VULKAN_NO_DEFAULT NO_DEFAULT_PATH)
     else()
         if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
             list(APPEND _APPLE_VULKAN_SDK_HINTS "$ENV{VULKAN_SDK}")
         endif()
-        if(USD_VK_STRICT_LOCAL_DEPS)
-            set(_APPLE_VULKAN_NO_DEFAULT NO_DEFAULT_PATH)
-        else()
-            list(APPEND _APPLE_VULKAN_SDK_HINTS
-                "/opt/homebrew"
-                "/usr/local"
-            )
-        endif()
+        list(APPEND _APPLE_VULKAN_SDK_HINTS
+            "/opt/homebrew"
+            "/usr/local"
+        )
     endif()
 
     find_library(USD_VK_MOLTENVK_LIBRARY
@@ -146,23 +144,21 @@ endif()
 # source trees (USD_VK_LOCAL_SRC_<NAME> from cmake/LocalDeps.cmake) when present,
 # falling back cleanly to online CPM fetch when unbootstrapped.
 function(_usd_vk_cpm_add_package _local_var)
-    cmake_policy(PUSH)
-    if(POLICY CMP0174)
-        cmake_policy(SET CMP0174 NEW)
-    endif()
+    set(_option_args NO_GIT_SUBMODULES)
     set(_one_value_args
-        NAME VERSION GITHUB_REPOSITORY GIT_TAG GIT_SHALLOW GIT_SUBMODULES
+        NAME VERSION GITHUB_REPOSITORY GIT_TAG GIT_SHALLOW
         SYSTEM DOWNLOAD_ONLY
     )
     set(_multi_value_args OPTIONS)
-    cmake_parse_arguments(PARSE_ARGV 1 _UVCPM "" "${_one_value_args}" "${_multi_value_args}")
-    cmake_policy(POP)
+    cmake_parse_arguments(PARSE_ARGV 1 _UVCPM "${_option_args}" "${_one_value_args}" "${_multi_value_args}")
 
     set(_cpm_args NAME "${_UVCPM_NAME}")
     if(DEFINED _UVCPM_VERSION)
         list(APPEND _cpm_args VERSION "${_UVCPM_VERSION}")
     endif()
+    set(_use_local_src FALSE)
     if(DEFINED ${_local_var} AND EXISTS "${${_local_var}}")
+        set(_use_local_src TRUE)
         list(APPEND _cpm_args SOURCE_DIR "${${_local_var}}")
     else()
         if(DEFINED _UVCPM_GITHUB_REPOSITORY)
@@ -173,9 +169,6 @@ function(_usd_vk_cpm_add_package _local_var)
         endif()
         if(DEFINED _UVCPM_GIT_SHALLOW)
             list(APPEND _cpm_args GIT_SHALLOW "${_UVCPM_GIT_SHALLOW}")
-        endif()
-        if(DEFINED _UVCPM_GIT_SUBMODULES)
-            list(APPEND _cpm_args GIT_SUBMODULES "${_UVCPM_GIT_SUBMODULES}")
         endif()
     endif()
     if(DEFINED _UVCPM_SYSTEM)
@@ -188,7 +181,11 @@ function(_usd_vk_cpm_add_package _local_var)
         list(APPEND _cpm_args OPTIONS ${_UVCPM_OPTIONS})
     endif()
 
-    CPMAddPackage(${_cpm_args})
+    if(NOT _use_local_src AND _UVCPM_NO_GIT_SUBMODULES)
+        CPMAddPackage(${_cpm_args} GIT_SUBMODULES "")
+    else()
+        CPMAddPackage(${_cpm_args})
+    endif()
 
     if(DEFINED ${_UVCPM_NAME}_ADDED)
         set(${_UVCPM_NAME}_ADDED "${${_UVCPM_NAME}_ADDED}" PARENT_SCOPE)
@@ -286,7 +283,7 @@ _usd_vk_cpm_add_package(USD_VK_LOCAL_SRC_VULKAN_HPP
     VERSION 1.4.370
     GIT_TAG v1.4.370
     GIT_SHALLOW TRUE
-    GIT_SUBMODULES ""
+    NO_GIT_SUBMODULES
     DOWNLOAD_ONLY YES
 )
 
@@ -530,7 +527,7 @@ _usd_vk_cpm_add_package(USD_VK_LOCAL_SRC_TINYEXR
     VERSION 1.0.13
     GIT_TAG v1.0.13
     GIT_SHALLOW TRUE
-    GIT_SUBMODULES ""
+    NO_GIT_SUBMODULES
     DOWNLOAD_ONLY YES
 )
 if(tinyexr_ADDED)
@@ -569,13 +566,13 @@ if(NOT USD_VK_BUILD_SHADERC_FROM_SOURCE)
     if(DEFINED USD_VK_LOCAL_VULKAN_SDK AND EXISTS "${USD_VK_LOCAL_VULKAN_SDK}")
         list(APPEND _VULKAN_SDK_HINTS "${USD_VK_LOCAL_VULKAN_SDK}")
         set(_VULKAN_SDK_NO_DEFAULT NO_DEFAULT_PATH)
+    elseif(USD_VK_STRICT_LOCAL_DEPS)
+        set(_VULKAN_SDK_NO_DEFAULT NO_DEFAULT_PATH)
     else()
         if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
             list(APPEND _VULKAN_SDK_HINTS "$ENV{VULKAN_SDK}")
         endif()
-        if(USD_VK_STRICT_LOCAL_DEPS)
-            set(_VULKAN_SDK_NO_DEFAULT NO_DEFAULT_PATH)
-        elseif(WIN32)
+        if(WIN32)
             if(DEFINED ENV{ProgramFiles} AND NOT "$ENV{ProgramFiles}" STREQUAL "")
                 list(APPEND _VULKAN_SDK_HINTS "$ENV{ProgramFiles}/VulkanSDK")
             endif()

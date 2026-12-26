@@ -559,6 +559,10 @@ def apply_patches(
                 continue
             raise BootstrapError(f"Patch pattern not found in {target}: {find_str!r}")
 
+        if updated == original:
+            log(f"Patch already applied in {rel_file}")
+            continue
+
         if dry_run:
             log(f"[dry-run] Would patch {target} ({count} replacement(s))")
         else:
@@ -1453,6 +1457,16 @@ class Bootstrapper:
 
             if src_dir.exists() and not self.args.dry_run:
                 shutil.rmtree(src_dir)
+            if build_dir.exists():
+                if self.args.dry_run:
+                    log(f"[dry-run] Would remove stale build dir {build_dir}")
+                else:
+                    shutil.rmtree(build_dir)
+            if self._is_forced(name) and install_dir.exists():
+                if self.args.dry_run:
+                    log(f"[dry-run] Would remove existing install dir {install_dir} (--force)")
+                else:
+                    shutil.rmtree(install_dir)
             extract_archive(
                 archive_path,
                 src_dir,

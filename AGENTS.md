@@ -30,7 +30,7 @@ python3 scripts/bootstrap.py audit-headers --build-dir build/local-release
 ( set -euo pipefail; shopt -s nullglob; files=(data/scenes/*.usda data/scenes/lib/*.usda); test "${#files[@]}" -eq 10; \
   for f in "${files[@]}"; do ./third_party/openusd/install/26.11.1/bin/usdchecker --strict "$f"; done )
 ( set -euo pipefail; mapfile -d '' -t files < <(find build/local-release/shaders -name '*.spv' -print0 | sort -z); test "${#files[@]}" -gt 0; \
-  for f in "${files[@]}"; do spirv-val --target-env vulkan1.3 "$f"; done )
+  for f in "${files[@]}"; do .toolchain/vulkan/1.4.370.0/x86_64/bin/spirv-val --target-env vulkan1.3 "$f"; done )
 ```
 
 ## 3. Hard Module Boundaries & Invariants
