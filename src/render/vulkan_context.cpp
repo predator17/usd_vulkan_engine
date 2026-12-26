@@ -816,7 +816,10 @@ bool VulkanContext::pickPhysicalDevice() {
 
         device.getFeatures2(&features2);
 
-        if (hasAS && hasDHO && hasRQ &&
+        const bool isCpuDevice = (props.deviceType == vk::PhysicalDeviceType::eCpu);
+        const bool allowCpuRT = isEnvFlagEnabled("USD_VK_ALLOW_CPU_RT");
+        if ((!isCpuDevice || allowCpuRT) &&
+            hasAS && hasDHO && hasRQ &&
             vk12.bufferDeviceAddress &&
             asFeatures.accelerationStructure &&
             rqFeatures.rayQuery) {

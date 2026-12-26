@@ -24,7 +24,7 @@ jobs:
   linux-build-and-test:
     name: Linux (Ubuntu 24.04, GCC + Ninja + llvmpipe)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
@@ -178,7 +178,18 @@ jobs:
 
       - name: Headless llvmpipe Vulkan render, material, and GUI test check
         run: |
-          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
+          LVP_ICD=""
+          for candidate in \
+            /usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+            /usr/share/vulkan/icd.d/lvp_icd.json; do
+            if [ -f "${candidate}" ]; then
+              LVP_ICD="${candidate}"
+              break
+            fi
+          done
+          if [ -z "${LVP_ICD}" ]; then
+            LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
+          fi
           if [ ! -f "${LVP_ICD}" ]; then
             echo "Mesa llvmpipe ICD not found under /usr/share/vulkan/icd.d:" >&2
             ls -la /usr/share/vulkan/icd.d >&2 || true
@@ -227,7 +238,8 @@ jobs:
           cache: true
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cache-cpm-windows
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .cpm-cache
           key: cpm-windows-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
@@ -237,6 +249,13 @@ jobs:
       - name: Configure (msvc-release)
         shell: pwsh
         run: cmake --preset msvc-release -DUSD_VK_REQUIRE_USD=OFF
+
+      - name: Save CPM dependency cache
+        if: steps.cache-cpm-windows.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cpm-cache
+          key: ${{ steps.cache-cpm-windows.outputs.cache-primary-key }}
 
       - name: Build (msvc-release)
         shell: pwsh
@@ -278,7 +297,8 @@ jobs:
           ls -la "${VULKAN_SDK}/share/vulkan/icd.d" || true
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cache-cpm-macos
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .cpm-cache
           key: cpm-macos-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
@@ -287,6 +307,13 @@ jobs:
 
       - name: Configure (macos-release)
         run: cmake --preset macos-release -DUSD_VK_REQUIRE_USD=OFF
+
+      - name: Save CPM dependency cache
+        if: steps.cache-cpm-macos.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cpm-cache
+          key: ${{ steps.cache-cpm-macos.outputs.cache-primary-key }}
 
       - name: Build (macos-release)
         run: cmake --build --preset macos-release --parallel
