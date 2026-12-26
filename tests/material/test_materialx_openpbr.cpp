@@ -1583,6 +1583,7 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
                 vkFixture.context, gbufferRP, gbufferPL,
                 art.contentHash, art.vertexSpirv, art.fragmentSpirv);
             REQUIRE(pipe2 == pipe1);
+            REQUIRE(cache.getCachedPipelineCount() >= 1u);
         }
     }
 
@@ -1671,6 +1672,7 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
         REQUIRE(checkerMat.compileGBuffer(compiler));
         REQUIRE(checkerMat.hasCompiledGBufferArtifact());
         REQUIRE(checkerMat.getCompiledGBufferArtifact()->hasValidSpirv());
+        REQUIRE(cache.getCachedPipelineCount() >= 1u);
     }
 
     // Verify ASWF Examples/OpenPbr/*.mtlx also specialize cleanly into G-Buffer MRT pipelines
@@ -1700,9 +1702,9 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
             ++compiledExamples;
         }
         REQUIRE(compiledExamples == 3u);
+        REQUIRE(cache.getCachedPipelineCount() >= 1u);
     }
 
-    REQUIRE(cache.getCachedPipelineCount() >= 1u);
     cache.cleanup(vkFixture.context);
     REQUIRE(cache.getCachedPipelineCount() == 0u);
 
