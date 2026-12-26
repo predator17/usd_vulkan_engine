@@ -24,11 +24,11 @@ jobs:
   linux-build-and-test:
     name: Linux (Ubuntu 24.04, GCC + Ninja + llvmpipe)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Linux toolchain, X11/XCB, Mesa llvmpipe & Xvfb
         run: |
@@ -56,19 +56,22 @@ jobs:
             xvfb
 
       - name: Install LunarG Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@v1.2
+        uses: humbletim/install-vulkan-sdk@e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8 # v1.2 (macOS 15 fix #20)
         with:
-          version: latest
+          version: 1.4.370.0
           cache: true
 
-      - name: Verify Vulkan SDK & shader compiler
+      - name: Verify Vulkan SDK & shader tools
         run: |
           echo "VULKAN_SDK=${VULKAN_SDK:-<unset>}"
           command -v glslc
           glslc --version
+          command -v spirv-val
+          spirv-val --version
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@v6
+        id: cache-cpm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .cpm-cache
           key: cpm-linux-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
@@ -77,7 +80,7 @@ jobs:
 
       - name: Restore OpenUSD + MaterialX + oneTBB native stack cache
         id: cache-openusd
-        uses: actions/cache@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             third_party/openusd/install/26.11.1
@@ -95,17 +98,45 @@ jobs:
           ./scripts/setup_usd.sh --no-proxy
           rm -rf third_party/openusd/src third_party/openusd/build third_party/openusd/deps/src third_party/openusd/deps/build
 
+      - name: Save OpenUSD + MaterialX + oneTBB native stack cache
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: ${{ steps.cache-openusd.outputs.cache-primary-key }}
+
+      - name: Validate Tier-1 USD scenes with usdchecker --strict
+        run: |
+          shopt -s nullglob
+          files=(data/scenes/*.usda data/scenes/lib/*.usda)
+          test "${#files[@]}" -eq 10
+          for f in "${files[@]}"; do
+            echo "Validating ${f}..."
+            ./third_party/openusd/install/26.11.1/bin/usdchecker --strict "${f}"
+          done
+          echo "Validated all ${#files[@]} Tier-1 .usda files cleanly with usdchecker --strict."
+
       - name: Configure (linux-gcc-release)
         run: cmake --preset linux-gcc-release
+
+      - name: Save CPM dependency cache
+        if: steps.cache-cpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cpm-cache
+          key: ${{ steps.cache-cpm.outputs.cache-primary-key }}
 
       - name: Build engine, shaders, and test suites
         run: cmake --build --preset linux-gcc-release --parallel
 
-      - name: Verify GLSL -> SPIR-V shader compilation
+      - name: Verify GLSL -> SPIR-V shader compilation & spirv-val validation
         run: |
           cmake --build --preset linux-gcc-release --target shaders
           python3 - <<'PY'
-          import glob, os, struct, sys
+          import glob, os, shutil, struct, subprocess, sys
 
           shader_root = "src/shaders"
           spv_root = "build/linux-gcc-release/shaders"
@@ -116,6 +147,13 @@ jobs:
           sources.sort()
           assert sources, "No GLSL shader entrypoints discovered under src/shaders/"
 
+          spirv_val = shutil.which("spirv-val")
+          if not spirv_val and os.environ.get("VULKAN_SDK"):
+              candidate = os.path.join(os.environ["VULKAN_SDK"], "bin", "spirv-val")
+              if os.path.isfile(candidate):
+                  spirv_val = candidate
+          assert spirv_val, "spirv-val not found on PATH or $VULKAN_SDK/bin"
+
           for src in sources:
               rel = os.path.relpath(src, shader_root)
               spv = os.path.join(spv_root, rel + ".spv")
@@ -124,17 +162,25 @@ jobs:
               assert len(data) >= 20 and len(data) % 4 == 0, f"Invalid SPIR-V size for {spv}: {len(data)}"
               magic = struct.unpack("<I", data[:4])[0]
               assert magic == 0x07230203, f"Invalid SPIR-V magic in {spv}: {hex(magic)}"
+              subprocess.run(
+                  [spirv_val, "--target-env", "vulkan1.3", spv],
+                  check=True,
+              )
 
-          print(f"Verified {len(sources)} compiled SPIR-V shaders cleanly.")
+          print(f"Verified & spirv-val validated {len(sources)} compiled SPIR-V shaders cleanly.")
           PY
 
-      - name: Run core & OpenUSD unit tests (CTest)
-        run: ctest --preset linux-gcc-release -R "^(usd_vk_core_tests|usd_vk_usd_tests)$" --output-on-failure
+      - name: Run core, OpenUSD & command unit tests (CTest)
+        run: ctest --preset linux-gcc-release -R "^(usd_vk_core_tests|usd_vk_usd_tests|usd_vk_command_tests)$" --output-on-failure
 
       - name: Headless llvmpipe Vulkan render, material, and GUI test check
         run: |
-          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n 1)"
-          test -f "${LVP_ICD}"
+          LVP_ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1 || true)"
+          if [ ! -f "${LVP_ICD}" ]; then
+            echo "Mesa llvmpipe ICD not found under /usr/share/vulkan/icd.d:" >&2
+            ls -la /usr/share/vulkan/icd.d >&2 || true
+            exit 1
+          fi
           echo "Using Mesa llvmpipe ICD: ${LVP_ICD}"
           export VK_DRIVER_FILES="${LVP_ICD}"
           export VK_ICD_FILENAMES="${LVP_ICD}"
@@ -155,10 +201,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Configure MSVC 2022 x64 Developer Environment
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
 
@@ -172,13 +218,13 @@ jobs:
           cmake --version
 
       - name: Install LunarG Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@v1.2
+        uses: humbletim/install-vulkan-sdk@e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8 # v1.2 (macOS 15 fix #20)
         with:
-          version: latest
+          version: 1.4.370.0
           cache: true
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .cpm-cache
           key: cpm-windows-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
@@ -207,7 +253,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Ninja via Homebrew
         run: |
@@ -217,9 +263,9 @@ jobs:
           clang++ --version
 
       - name: Install LunarG Vulkan SDK (with MoltenVK)
-        uses: humbletim/install-vulkan-sdk@v1.2
+        uses: humbletim/install-vulkan-sdk@e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8 # v1.2 (macOS 15 fix #20)
         with:
-          version: latest
+          version: 1.4.370.0
           cache: true
 
       - name: Verify Vulkan SDK & MoltenVK presence
@@ -229,7 +275,7 @@ jobs:
           ls -la "${VULKAN_SDK}/share/vulkan/icd.d" || true
 
       - name: Restore CPM dependency cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .cpm-cache
           key: cpm-macos-${{ hashFiles('CMakeLists.txt', 'cmake/CPM.cmake') }}
@@ -255,7 +301,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Validate CMakePresets.json schema & required presets
         run: |

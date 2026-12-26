@@ -7,6 +7,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
@@ -963,12 +964,27 @@ bool VulkanContext::createLogicalDevice() {
         enabledExtensions.push_back(kPortabilitySubsetExt);
     }
 
-    // Opportunistically enable hardware ray tracing (graceful non-RT fallback on CPU/non-RT GPUs)
-    const bool canEnableRT =
+    // Opportunistically enable hardware ray tracing (graceful non-RT fallback on CPU/non-RT GPUs).
+    // Software CPU rasterizers (e.g. Mesa 25+ llvmpipe) may advertise experimental CPU ray_query /
+    // acceleration_structure extensions that can crash or stall under Lumen GI; disable RT by
+    // default on eCpu physical devices unless explicitly opted in via USD_VK_ALLOW_CPU_RT=1.
+    const vk::PhysicalDeviceProperties physicalProps = m_physicalDevice.getProperties();
+    const bool isCpuDevice = (physicalProps.deviceType == vk::PhysicalDeviceType::eCpu);
+    const char* allowCpuRtEnv = std::getenv("USD_VK_ALLOW_CPU_RT");
+    const bool allowCpuRT = (allowCpuRtEnv != nullptr && std::strcmp(allowCpuRtEnv, "1") == 0);
+    const bool deviceSupportsRT =
         hasAS && hasDHO && hasRQ &&
         (supportedVk12.bufferDeviceAddress == VK_TRUE) &&
         (supportedAS.accelerationStructure == VK_TRUE) &&
         (supportedRQ.rayQuery == VK_TRUE);
+
+    if (deviceSupportsRT && isCpuDevice && !allowCpuRT) {
+        SPDLOG_INFO("VulkanContext: Skipping experimental ray tracing on CPU Vulkan device '{}' "
+                    "(set USD_VK_ALLOW_CPU_RT=1 to override); using non-RT fallback path.",
+                    physicalProps.deviceName.data());
+    }
+
+    const bool canEnableRT = deviceSupportsRT && (!isCpuDevice || allowCpuRT);
 
     m_supportsRayTracing = false;
     if (canEnableRT) {

@@ -111,6 +111,7 @@ flowchart TD
     ui --> core
     render --> material
     render --> scene
+    render --> camera
     render --> core
     scene --> usd
     scene --> anim

@@ -183,8 +183,10 @@ target_link_libraries(usd_vk_render
         Vulkan::Loader
         GPUOpen::VulkanMemoryAllocator
         usd_vk_material
+        usd_vk_scene
         glm::glm
     PRIVATE
+        usd_vk_camera
         shaderc_shared
         glfw
         stb

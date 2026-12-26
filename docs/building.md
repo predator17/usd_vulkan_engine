@@ -155,7 +155,7 @@ All engine targets link the `usd_vk_compiler_options` `INTERFACE` library, enfor
 
 | Option | Default | Description |
 | --- | :---: | --- |
-| `USD_VULKAN_ENGINE_BUILD_TESTS` | `ON` | Build all 6 Catch2 `v3.16.1` test suites, register them with CTest, and define `IMGUI_ENABLE_TEST_ENGINE` on `imgui` for widget-rect test hooks. |
+| `USD_VULKAN_ENGINE_BUILD_TESTS` | `ON` | Build all 7 Catch2 `v3.16.1` test suites, register them with CTest, and define `IMGUI_ENABLE_TEST_ENGINE` on `imgui` for widget-rect test hooks. |
 | `USD_VULKAN_ENGINE_VALIDATION` | `ON` *(overridden `OFF` in Release presets)* | Defines `USD_VULKAN_ENGINE_VALIDATION=1` so `VK_LAYER_KHRONOS_validation` and `VkDebugUtilsMessengerEXT` are active unless `--no-validation` is passed. |
 | `USD_VK_WARNINGS_AS_ERRORS` | `OFF` | Promote engine compiler warnings to errors (`-Werror` / `/WX`) via `cmake/CompilerWarnings.cmake`. |
 | `USD_VK_ENABLE_WAYLAND` | `OFF` | Enable native Linux Wayland WSI in `Vulkan-Loader` and `GLFW`. Ignored on Windows/macOS. |
@@ -192,7 +192,7 @@ All engine targets link the `usd_vk_compiler_options` `INTERFACE` library, enfor
 
 ## 5. Build-Time Shader Compilation
 
-Compiled `.spv` binaries are gitignored (`*.spv`). [`src/render/CMakeLists.txt`](../src/render/CMakeLists.txt) automatically discovers all **17 GLSL shader entrypoints** under `src/shaders/` and compiles them into `${PROJECT_BINARY_DIR}/shaders/<relpath>.spv` targeting `--target-env=vulkan1.3`:
+Compiled `.spv` binaries are gitignored (`*.spv`). [`src/render/CMakeLists.txt`](../src/render/CMakeLists.txt) automatically discovers all **20 GLSL shader entrypoints** under `src/shaders/` and compiles them into `${PROJECT_BINARY_DIR}/shaders/<relpath>.spv` targeting `--target-env=vulkan1.3`:
 
 - **Primary compiler:** `glslc` with `-I src/shaders -MD -MF <out>.spv.d` (Ninja tracks `#include` headers like `openpbr_bsdf.glsl`, `gi/gi_common.glsl`, and `gi/gi_rt_helpers.glsl`).
 - **Fallback compiler:** `glslangValidator -V --target-env vulkan1.3`.
@@ -234,9 +234,9 @@ All three repository shell scripts (`scripts/setup_usd.sh`, `scripts/download_de
 
 Runs on every `push` and `pull_request` to **`main`** (plus `workflow_dispatch`) across 4 jobs:
 
-1. **`linux-build-and-test` (`ubuntu-24.04`):** Installs GCC/Ninja/X11/Mesa `llvmpipe`/`xvfb`, LunarG Vulkan SDK, cached `.cpm-cache` + `third_party/openusd/`, builds `linux-gcc-release`, verifies all 17 compiled SPIR-V shaders, runs `usd_vk_core_tests` & `usd_vk_usd_tests`, and runs `xvfb-run` Mesa `llvmpipe` `usd_vk_render_tests`, `usd_vk_material_tests`, `usd_vk_gui_tests`, and headless `--no-rt` smoke tests on Scenes 01 & 06.
-2. **`windows-msvc-build` (`windows-latest`):** Activates MSVC 2022 x64 + Ninja + LunarG Vulkan SDK, builds `msvc-release` (`-DUSD_VK_REQUIRE_USD=OFF`), and runs `usd_vk_core_tests`.
-3. **`macos-appleclang-build` (`macos-15`):** Installs Ninja + LunarG Vulkan SDK (MoltenVK), builds `macos-release` (`-DUSD_VK_REQUIRE_USD=OFF`), and runs `usd_vk_core_tests`.
+1. **`linux-build-and-test` (`ubuntu-24.04`):** Installs GCC/Ninja/X11/Mesa `llvmpipe`/`xvfb`, LunarG Vulkan SDK `1.4.370.0`, cached `.cpm-cache` + `third_party/openusd/`, runs `usdchecker --strict` on all 10 Tier-1 `.usda` scenes, builds `linux-gcc-release`, verifies and `spirv-val --target-env vulkan1.3`-validates all 20 compiled SPIR-V shaders, runs `usd_vk_core_tests`, `usd_vk_usd_tests` & `usd_vk_command_tests`, and runs `xvfb-run` Mesa `llvmpipe` `usd_vk_render_tests`, `usd_vk_material_tests`, `usd_vk_gui_tests`, and headless `--no-rt` smoke tests on Scenes 01 & 06.
+2. **`windows-msvc-build` (`windows-latest`):** Activates MSVC 2022 x64 + Ninja + LunarG Vulkan SDK `1.4.370.0`, builds `msvc-release` (`-DUSD_VK_REQUIRE_USD=OFF`), and runs `usd_vk_core_tests`.
+3. **`macos-appleclang-build` (`macos-15`):** Installs Ninja + LunarG Vulkan SDK `1.4.370.0` (MoltenVK), builds `macos-release` (`-DUSD_VK_REQUIRE_USD=OFF`), and runs `usd_vk_core_tests`.
 4. **`docs-and-assets-lint` (`ubuntu-24.04`):** Validates all 9 `CMakePresets.json` user presets across configure/build/test, checks 100% of relative Markdown links across root docs, `data/external/README.md`, and `docs/**/*.md`, validates `bash -n scripts/*.sh`, runs an advisory `clang-format --dry-run --Werror` check over `src/`, `tests/`, and `tools/alab_tailor/`, and verifies all 10 Tier-1 `.usda` files (under `data/scenes/`) + `data/materials/procedural_showcase.mtlx` stay under the `500 KiB` budget (`461.58 KiB`).
 
 ### Windows 11 (MSVC 2022+ / Ninja)

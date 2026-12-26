@@ -380,6 +380,7 @@ void printCliUsage(const char* programName, std::ostream& out) {
         << "  --height <pixels>         Initial window height (default: 720)\n"
         << "  --headless                Create a hidden window for automated/headless runs\n"
         << "  --frames <N>              Exit cleanly after rendering N frames (0 = unlimited)\n"
+        << "  --max-frames <N>          Alias for --frames\n"
         << "  --no-validation           Disable Vulkan validation layers\n"
         << "  --render-mode <mode>      lumen (default), openpbr, solid, wireframe\n"
         << "  --debug-view <view>       final, albedo, normals, roughness_metallic, direct,\n"
