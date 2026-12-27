@@ -397,7 +397,7 @@ fi
 
 # Detect whether Vulkan validation layers were actually active (validation=ON vs validation=OFF)
 VALIDATION_ACTIVE=0
-if grep -q "validation=ON" "${CAPTURE_LOG}"; then
+if grep -qE "VulkanContext:.*\(validation=ON\)|Application initialized:.*\(validation=on," "${CAPTURE_LOG}"; then
     VALIDATION_ACTIVE=1
 fi
 if [[ "${VALIDATION_ACTIVE}" -eq 0 ]]; then
@@ -556,7 +556,7 @@ if [[ "${LAUNCH_UI}" -eq 1 ]]; then
     if [[ "${NEW_PID}" =~ ^[0-9]+$ ]] && kill -0 "${NEW_PID}" 2>/dev/null; then
         PROC_STATE=""
         if [[ -r "/proc/${NEW_PID}/stat" ]]; then
-            PROC_STATE="$(awk '{print $3}' "/proc/${NEW_PID}/stat" 2>/dev/null || true)"
+            PROC_STATE="$(sed 's/.*) //' "/proc/${NEW_PID}/stat" 2>/dev/null | awk '{print $1}' || true)"
         fi
         if [[ "${PROC_STATE}" != "Z" ]]; then
             IS_ALIVE=1

@@ -158,6 +158,9 @@ def compute_ssim(a: np.ndarray, b: np.ndarray, window: int = 11) -> float:
     for ch in range(channels):
         x = a[:, :, ch]
         y = b[:, :, ch]
+        if np.array_equal(x, y):
+            channel_scores.append(1.0)
+            continue
         mu_x = box_filter_2d(x, k)
         mu_y = box_filter_2d(y, k)
         mu_x2 = mu_x * mu_x
@@ -344,38 +347,57 @@ def main(argv: Optional[List[str]] = None) -> int:
                 status = "FAIL"
                 exit_code = 1
             else:
+                # Primary image metrics are computed strictly on 3-channel RGB so opaque RGBA
+                # captures (alpha=255 everywhere) suffer 0% threshold dilution.
+                rgb_diff = np.abs(cand_rgb - base_rgb)
+                rgb_mse = float(np.mean((cand_rgb - base_rgb) ** 2))
+                rgb_mae = float(np.mean(rgb_diff))
+                rgb_max_abs = float(np.max(rgb_diff))
+                rgb_psnr_db: Optional[float] = (
+                    None if rgb_mse == 0.0 else round(10.0 * math.log10(1.0 / rgb_mse), 4)
+                )
+                rgb_ssim = compute_ssim(cand_rgb, base_rgb, window=11)
+
                 compare_alpha = (cand_alpha is not None) or (base_alpha is not None)
+                alpha_ssim: Optional[float] = None
+                alpha_mae: Optional[float] = None
+                alpha_max_abs: Optional[float] = None
                 if compare_alpha:
                     h, w, _ = cand_rgb.shape
                     c_a = cand_alpha if cand_alpha is not None else np.ones((h, w, 1), dtype=np.float64)
                     b_a = base_alpha if base_alpha is not None else np.ones((h, w, 1), dtype=np.float64)
                     cand_cmp = np.concatenate([cand_rgb, c_a], axis=2)
                     base_cmp = np.concatenate([base_rgb, b_a], axis=2)
-                    alpha_mae: Optional[float] = round(float(np.mean(np.abs(c_a - b_a))), 6)
+                    alpha_diff = np.abs(c_a - b_a)
+                    alpha_mse = float(np.mean((c_a - b_a) ** 2))
+                    alpha_mae = float(np.mean(alpha_diff))
+                    alpha_max_abs = float(np.max(alpha_diff))
+                    alpha_ssim = compute_ssim(c_a, b_a, window=11)
+                    effective_ssim = min(rgb_ssim, alpha_ssim)
+                    effective_mae = max(rgb_mae, alpha_mae)
+                    exact_match = (rgb_mse == 0.0) and (alpha_mse == 0.0)
                 else:
                     cand_cmp = cand_rgb
                     base_cmp = base_rgb
-                    alpha_mae = None
-
-                diff = np.abs(cand_cmp - base_cmp)
-                mse = float(np.mean((cand_cmp - base_cmp) ** 2))
-                mae = float(np.mean(diff))
-                max_abs = float(np.max(diff))
-                exact_match = mse == 0.0
-                psnr_db: Optional[float] = None if exact_match else round(10.0 * math.log10(1.0 / mse), 4)
-                ssim = compute_ssim(cand_cmp, base_cmp, window=11)
+                    effective_ssim = rgb_ssim
+                    effective_mae = rgb_mae
+                    exact_match = rgb_mse == 0.0
 
                 metrics_dict: Dict[str, Any] = {
                     "channels_compared": int(cand_cmp.shape[2]),
-                    "mse": round(mse, 8),
-                    "mae": round(mae, 6),
-                    "max_abs_diff": round(max_abs, 6),
-                    "psnr_db": psnr_db,
+                    "mse": round(rgb_mse, 8),
+                    "mae": round(rgb_mae, 6),
+                    "max_abs_diff": round(rgb_max_abs, 6),
+                    "psnr_db": rgb_psnr_db,
                     "exact_match": exact_match,
-                    "ssim": round(ssim, 6),
+                    "ssim": round(rgb_ssim, 6),
+                    "effective_ssim": round(effective_ssim, 6),
+                    "effective_mae": round(effective_mae, 6),
                 }
-                if alpha_mae is not None:
-                    metrics_dict["alpha_mae"] = alpha_mae
+                if compare_alpha and alpha_ssim is not None and alpha_mae is not None and alpha_max_abs is not None:
+                    metrics_dict["alpha_ssim"] = round(alpha_ssim, 6)
+                    metrics_dict["alpha_mae"] = round(alpha_mae, 6)
+                    metrics_dict["alpha_max_abs_diff"] = round(alpha_max_abs, 6)
                 report["metrics"] = metrics_dict
 
                 if args.heatmap_out is not None:
@@ -390,27 +412,43 @@ def main(argv: Optional[List[str]] = None) -> int:
                         exit_code = 1
 
                 if exit_code == 0:
-                    if ssim < args.fail_ssim:
+                    if effective_ssim < args.fail_ssim:
                         status = "FAIL"
                         exit_code = 1
-                        reasons.append(
-                            f"SSIM {_fmt_metric_against_threshold(ssim, args.fail_ssim)} "
-                            f"< fail threshold {args.fail_ssim:.4f}"
-                        )
-                    elif ssim >= args.min_ssim and mae <= args.max_mae:
+                        if rgb_ssim < args.fail_ssim:
+                            reasons.append(
+                                f"SSIM {_fmt_metric_against_threshold(rgb_ssim, args.fail_ssim)} "
+                                f"< fail threshold {args.fail_ssim:.4f}"
+                            )
+                        if alpha_ssim is not None and alpha_ssim < args.fail_ssim:
+                            reasons.append(
+                                f"Alpha SSIM {_fmt_metric_against_threshold(alpha_ssim, args.fail_ssim)} "
+                                f"< fail threshold {args.fail_ssim:.4f}"
+                            )
+                    elif effective_ssim >= args.min_ssim and effective_mae <= args.max_mae:
                         status = "PASS"
                         exit_code = 0
                     else:
                         status = "WARN"
                         exit_code = 1 if args.strict_warn else 2
-                        if ssim < args.min_ssim:
+                        if rgb_ssim < args.min_ssim:
                             reasons.append(
-                                f"SSIM {_fmt_metric_against_threshold(ssim, args.min_ssim)} "
+                                f"SSIM {_fmt_metric_against_threshold(rgb_ssim, args.min_ssim)} "
                                 f"in WARN band [{args.fail_ssim:.4f}, {args.min_ssim:.4f})"
                             )
-                        if mae > args.max_mae:
+                        if alpha_ssim is not None and alpha_ssim < args.min_ssim:
                             reasons.append(
-                                f"MAE {_fmt_metric_against_threshold(mae, args.max_mae)} "
+                                f"Alpha SSIM {_fmt_metric_against_threshold(alpha_ssim, args.min_ssim)} "
+                                f"in WARN band [{args.fail_ssim:.4f}, {args.min_ssim:.4f})"
+                            )
+                        if rgb_mae > args.max_mae:
+                            reasons.append(
+                                f"MAE {_fmt_metric_against_threshold(rgb_mae, args.max_mae)} "
+                                f"> pass threshold {args.max_mae:.4f}"
+                            )
+                        if alpha_mae is not None and alpha_mae > args.max_mae:
+                            reasons.append(
+                                f"Alpha MAE {_fmt_metric_against_threshold(alpha_mae, args.max_mae)} "
                                 f"> pass threshold {args.max_mae:.4f}"
                             )
                         report["vlm_rubric"]["required"] = True
@@ -445,9 +483,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         m = report["metrics"]
         if m is not None:
             psnr_str = "inf" if m["psnr_db"] is None else f"{m['psnr_db']:.2f}dB"
+            alpha_str = ""
+            if "alpha_ssim" in m and (m.get("alpha_mae", 0.0) > 0.0 or m["alpha_ssim"] < 1.0):
+                alpha_str = f" alphaSSIM={m['alpha_ssim']:.6f} alphaMAE={m['alpha_mae']:.6f}"
             summary = (
                 f"[visual_diff] {status} (rc={exit_code}) {args.candidate} vs {args.baseline} | "
-                f"SSIM={m['ssim']:.6f} MAE={m['mae']:.6f} MSE={m['mse']:.8f} PSNR={psnr_str} "
+                f"SSIM={m['ssim']:.6f} MAE={m['mae']:.6f} MSE={m['mse']:.8f} PSNR={psnr_str}{alpha_str} "
                 f"({report['elapsed_sec']:.3f}s)"
             )
         elif report["candidate"] is not None:
