@@ -166,7 +166,12 @@
               "1.4.370.0/x86_64/lib/VulkanLoader/**"
             ],
             "ci_dont_extract": [
-              "1.4.370.0/x86_64/lib/libVkLayer_khronos_validation*"
+              "1.4.370.0/x86_64/lib/libVkLayer_khronos_validation*",
+              "1.4.370.0/x86_64/bin/vkconfig*",
+              "1.4.370.0/x86_64/bin/vulkanCapsViewer",
+              "1.4.370.0/x86_64/lib/slang-standard-module-*/**",
+              "1.4.370.0/x86_64/share/vulkan/registry/**",
+              "1.4.370.0/x86_64/lib/*.a"
             ],
             "bin_relpath": "x86_64/bin/glslc",
             "sentinel_files": [

@@ -4,7 +4,9 @@
 # Project:   @PROJECT_NAME@
 
 # 1. Strict project-local dependency isolation flags
-set(@CMAKE_PREFIX@_STRICT_LOCAL_DEPS ON CACHE BOOL "Enforce project-local dependencies only" FORCE)
+if(NOT DEFINED @CMAKE_PREFIX@_STRICT_LOCAL_DEPS)
+  set(@CMAKE_PREFIX@_STRICT_LOCAL_DEPS ON CACHE BOOL "Enforce project-local dependencies only")
+endif()
 set(CPM_USE_LOCAL_PACKAGES OFF CACHE BOOL "Prevent CPM from resolving system packages" FORCE)
 set(CPM_LOCAL_PACKAGES_ONLY OFF CACHE BOOL "Resolve dependencies from pinned local source dirs" FORCE)
 set(CMAKE_FIND_USE_PACKAGE_REGISTRY OFF CACHE BOOL "Disable user CMake package registry" FORCE)
