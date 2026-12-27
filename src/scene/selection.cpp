@@ -9,10 +9,7 @@ namespace usd_vk {
 namespace {
 
 [[nodiscard]] SelectionItem normalizeItem(const SelectionItem& item) {
-    return SelectionItem{
-        item.primPath,
-        (item.pointInstanceIndex < 0) ? -1 : item.pointInstanceIndex
-    };
+    return SelectionItem{item.primPath, (item.pointInstanceIndex < 0) ? -1 : item.pointInstanceIndex};
 }
 
 struct SelectionItemHash {
@@ -251,10 +248,10 @@ bool SelectionSet::removeItems(std::span<const SelectionItem> items) {
 
 bool SelectionSet::apply(SelectionOp op, std::span<const SelectionItem> items) {
     switch (op) {
-        case SelectionOp::Replace: return setItems(items);
-        case SelectionOp::Add: return addItems(items);
-        case SelectionOp::Toggle: return toggleItems(items);
-        case SelectionOp::Remove: return removeItems(items);
+    case SelectionOp::Replace: return setItems(items);
+    case SelectionOp::Add: return addItems(items);
+    case SelectionOp::Toggle: return toggleItems(items);
+    case SelectionOp::Remove: return removeItems(items);
     }
     return false;
 }

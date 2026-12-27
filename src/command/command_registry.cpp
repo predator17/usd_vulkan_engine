@@ -46,9 +46,7 @@ std::vector<CommandDescriptor> CommandRegistry::listCommands() const {
         (void)key;
         result.push_back(entry.descriptor);
     }
-    std::ranges::sort(result, [](const CommandDescriptor& a, const CommandDescriptor& b) {
-        return a.id < b.id;
-    });
+    std::ranges::sort(result, [](const CommandDescriptor& a, const CommandDescriptor& b) { return a.id < b.id; });
     return result;
 }
 
@@ -73,9 +71,7 @@ std::unique_ptr<ICommand> CommandRegistry::create(std::string_view id, const Com
     return it->second.factory(effectiveArgs);
 }
 
-CommandResult CommandRegistry::invoke(std::string_view id,
-                                      const CommandArgs& args,
-                                      CommandHistory* history) const {
+CommandResult CommandRegistry::invoke(std::string_view id, const CommandArgs& args, CommandHistory* history) const {
     const auto it = m_entries.find(id);
     if (it == m_entries.end()) {
         return CommandResult::failure("Unknown command: " + std::string(id));
@@ -97,14 +93,13 @@ CommandResult CommandRegistry::invoke(std::string_view id,
     return cmd->execute();
 }
 
-CommandResult CommandRegistry::validateAgainstDescriptor(const CommandDescriptor& desc,
-                                                         const CommandArgs& args) {
+CommandResult CommandRegistry::validateAgainstDescriptor(const CommandDescriptor& desc, const CommandArgs& args) {
     for (const CommandParamSchema& param : desc.params) {
         const auto it = args.find(param.name);
         if (it == args.end()) {
             if (param.required) {
-                return CommandResult::failure(
-                    "Missing required argument '" + param.name + "' for command '" + desc.id + "'");
+                return CommandResult::failure("Missing required argument '" + param.name + "' for command '" + desc.id +
+                                              "'");
             }
             continue;
         }
@@ -112,22 +107,20 @@ CommandResult CommandRegistry::validateAgainstDescriptor(const CommandDescriptor
         const CommandValue& val = it->second;
         if (val.isNull()) {
             if (param.required && param.type != CommandValueType::Null) {
-                return CommandResult::failure(
-                    "Required argument '" + param.name + "' for command '" + desc.id + "' cannot be null");
+                return CommandResult::failure("Required argument '" + param.name + "' for command '" + desc.id +
+                                              "' cannot be null");
             }
             continue;
         }
 
         const CommandValueType actualType = val.type();
-        const bool typeMatches =
-            (actualType == param.type) ||
-            (param.type == CommandValueType::Double && actualType == CommandValueType::Int64);
+        const bool typeMatches = (actualType == param.type) ||
+                                 (param.type == CommandValueType::Double && actualType == CommandValueType::Int64);
 
         if (!typeMatches) {
-            return CommandResult::failure(
-                "Argument '" + param.name + "' for command '" + desc.id + "' expects " +
-                std::string(commandValueTypeToString(param.type)) + ", got " +
-                std::string(commandValueTypeToString(actualType)));
+            return CommandResult::failure("Argument '" + param.name + "' for command '" + desc.id + "' expects " +
+                                          std::string(commandValueTypeToString(param.type)) + ", got " +
+                                          std::string(commandValueTypeToString(actualType)));
         }
     }
     return CommandResult::noOp();

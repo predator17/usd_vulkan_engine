@@ -1,10 +1,10 @@
 #pragma once
 
-#include <vulkan/vulkan.hpp>
 #include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
+#include <vulkan/vulkan.hpp>
 
 namespace usd_vk {
 
@@ -21,14 +21,7 @@ public:
     /**
      * @brief Shader stage types
      */
-    enum class Stage {
-        Vertex,
-        Fragment,
-        Geometry,
-        TessControl,
-        TessEvaluation,
-        Compute
-    };
+    enum class Stage { Vertex, Fragment, Geometry, TessControl, TessEvaluation, Compute };
 
     Shader() = default;
     ~Shader();

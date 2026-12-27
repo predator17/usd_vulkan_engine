@@ -1,9 +1,9 @@
 #include "vulkan_swapchain.hpp"
 #include "vulkan_context.hpp"
 
-#include <spdlog/spdlog.h>
 #include <algorithm>
 #include <array>
+#include <spdlog/spdlog.h>
 #include <utility>
 
 namespace usd_vk {
@@ -17,22 +17,19 @@ VulkanSwapchain::~VulkanSwapchain() {
 }
 
 VulkanSwapchain::VulkanSwapchain(VulkanSwapchain&& other) noexcept
-    : m_device(std::exchange(other.m_device, vk::Device()))
-    , m_allocator(std::exchange(other.m_allocator, VK_NULL_HANDLE))
-    , m_swapchain(std::exchange(other.m_swapchain, vk::SwapchainKHR()))
-    , m_images(std::move(other.m_images))
-    , m_imageViews(std::move(other.m_imageViews))
-    , m_framebuffers(std::move(other.m_framebuffers))
-    , m_renderPass(std::exchange(other.m_renderPass, vk::RenderPass()))
-    , m_depthImage(std::exchange(other.m_depthImage, vk::Image()))
-    , m_depthAllocation(std::exchange(other.m_depthAllocation, VK_NULL_HANDLE))
-    , m_depthImageView(std::exchange(other.m_depthImageView, vk::ImageView()))
-    , m_extent(std::exchange(other.m_extent, vk::Extent2D{0, 0}))
-    , m_imageFormat(std::exchange(other.m_imageFormat, vk::Format::eUndefined))
-    , m_depthFormat(std::exchange(other.m_depthFormat, vk::Format::eUndefined))
-    , m_minImageCount(std::exchange(other.m_minImageCount, 0u))
-    , m_initialized(std::exchange(other.m_initialized, false))
-{
+    : m_device(std::exchange(other.m_device, vk::Device())),
+      m_allocator(std::exchange(other.m_allocator, VK_NULL_HANDLE)),
+      m_swapchain(std::exchange(other.m_swapchain, vk::SwapchainKHR())), m_images(std::move(other.m_images)),
+      m_imageViews(std::move(other.m_imageViews)), m_framebuffers(std::move(other.m_framebuffers)),
+      m_renderPass(std::exchange(other.m_renderPass, vk::RenderPass())),
+      m_depthImage(std::exchange(other.m_depthImage, vk::Image())),
+      m_depthAllocation(std::exchange(other.m_depthAllocation, VK_NULL_HANDLE)),
+      m_depthImageView(std::exchange(other.m_depthImageView, vk::ImageView())),
+      m_extent(std::exchange(other.m_extent, vk::Extent2D{0, 0})),
+      m_imageFormat(std::exchange(other.m_imageFormat, vk::Format::eUndefined)),
+      m_depthFormat(std::exchange(other.m_depthFormat, vk::Format::eUndefined)),
+      m_minImageCount(std::exchange(other.m_minImageCount, 0u)),
+      m_initialized(std::exchange(other.m_initialized, false)) {
     other.m_images.clear();
     other.m_imageViews.clear();
     other.m_framebuffers.clear();
@@ -103,9 +100,7 @@ bool VulkanSwapchain::recreate(VulkanContext& context, vk::Extent2D extent) {
     return ok;
 }
 
-bool VulkanSwapchain::createInternal(VulkanContext& context,
-                                     vk::Extent2D extent,
-                                     vk::SwapchainKHR oldSwapchain) {
+bool VulkanSwapchain::createInternal(VulkanContext& context, vk::Extent2D extent, vk::SwapchainKHR oldSwapchain) {
     vk::Device device = context.getDevice();
     vk::PhysicalDevice physicalDevice = context.getPhysicalDevice();
     vk::SurfaceKHR surface = context.getSurface();
@@ -134,8 +129,7 @@ bool VulkanSwapchain::createInternal(VulkanContext& context,
 
     vk::SurfaceFormatKHR surfaceFormat = formats[0];
     for (const auto& format : formats) {
-        if (format.format == vk::Format::eB8G8R8A8Srgb &&
-            format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear) {
+        if (format.format == vk::Format::eB8G8R8A8Srgb && format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear) {
             surfaceFormat = format;
             break;
         }
@@ -172,7 +166,8 @@ bool VulkanSwapchain::createInternal(VulkanContext& context,
         m_extent = capabilities.currentExtent;
     } else {
         m_extent.width = std::clamp(extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
-        m_extent.height = std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
+        m_extent.height =
+            std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
     }
 
     if (m_extent.width == 0 || m_extent.height == 0) {
@@ -282,31 +277,23 @@ bool VulkanSwapchain::createImageViews(VulkanContext& context) {
         createInfo.setViewType(vk::ImageViewType::e2D);
         createInfo.setFormat(m_imageFormat);
         createInfo.setComponents(vk::ComponentMapping());
-        createInfo.setSubresourceRange(vk::ImageSubresourceRange{
-            vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1
-        });
+        createInfo.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
 
         vk::Result result = device.createImageView(&createInfo, nullptr, &m_imageViews[i]);
         if (result != vk::Result::eSuccess) {
-            SPDLOG_ERROR("VulkanSwapchain: Failed to create swapchain image view {}: {}",
-                         i, vk::to_string(result));
+            SPDLOG_ERROR("VulkanSwapchain: Failed to create swapchain image view {}: {}", i, vk::to_string(result));
             return false;
         }
     }
     return true;
 }
 
-vk::Format VulkanSwapchain::chooseDepthFormat(vk::PhysicalDevice physicalDevice,
-                                              bool& outSupportsSampled) const {
-    const std::array<vk::Format, 3> candidates = {
-        vk::Format::eD32Sfloat,
-        vk::Format::eD32SfloatS8Uint,
-        vk::Format::eD24UnormS8Uint
-    };
+vk::Format VulkanSwapchain::chooseDepthFormat(vk::PhysicalDevice physicalDevice, bool& outSupportsSampled) const {
+    const std::array<vk::Format, 3> candidates = {vk::Format::eD32Sfloat, vk::Format::eD32SfloatS8Uint,
+                                                  vk::Format::eD24UnormS8Uint};
 
     const vk::FormatFeatureFlags idealFeatures =
-        vk::FormatFeatureFlagBits::eDepthStencilAttachment |
-        vk::FormatFeatureFlagBits::eSampledImage;
+        vk::FormatFeatureFlagBits::eDepthStencilAttachment | vk::FormatFeatureFlagBits::eSampledImage;
 
     // First pass: find depth format supporting both attachment and sampled usage (Hi-Z ready)
     for (vk::Format candidate : candidates) {
@@ -371,8 +358,8 @@ bool VulkanSwapchain::createDepthBuffer(VulkanContext& context) {
     allocCreateInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
 
     VkImage rawDepthImage = VK_NULL_HANDLE;
-    VkResult vmaRes = vmaCreateImage(allocator, &rawImageInfo, &allocCreateInfo,
-                                     &rawDepthImage, &m_depthAllocation, nullptr);
+    VkResult vmaRes =
+        vmaCreateImage(allocator, &rawImageInfo, &allocCreateInfo, &rawDepthImage, &m_depthAllocation, nullptr);
     if (vmaRes != VK_SUCCESS) {
         SPDLOG_ERROR("VulkanSwapchain: vmaCreateImage failed for depth buffer: {}", static_cast<int>(vmaRes));
         return false;
@@ -384,9 +371,7 @@ bool VulkanSwapchain::createDepthBuffer(VulkanContext& context) {
     viewInfo.setImage(m_depthImage);
     viewInfo.setViewType(vk::ImageViewType::e2D);
     viewInfo.setFormat(m_depthFormat);
-    viewInfo.setSubresourceRange(vk::ImageSubresourceRange{
-        vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1
-    });
+    viewInfo.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1});
 
     vk::Result result = device.createImageView(&viewInfo, nullptr, &m_depthImageView);
     if (result != vk::Result::eSuccess) {
@@ -440,24 +425,16 @@ bool VulkanSwapchain::createRenderPass(VulkanContext& context) {
     vk::SubpassDependency dependency{};
     dependency.setSrcSubpass(VK_SUBPASS_EXTERNAL);
     dependency.setDstSubpass(0);
-    dependency.setSrcStageMask(
-        vk::PipelineStageFlagBits::eColorAttachmentOutput |
-        vk::PipelineStageFlagBits::eEarlyFragmentTests |
-        vk::PipelineStageFlagBits::eLateFragmentTests
-    );
-    dependency.setSrcAccessMask(
-        vk::AccessFlagBits::eDepthStencilAttachmentWrite
-    );
-    dependency.setDstStageMask(
-        vk::PipelineStageFlagBits::eColorAttachmentOutput |
-        vk::PipelineStageFlagBits::eEarlyFragmentTests |
-        vk::PipelineStageFlagBits::eLateFragmentTests
-    );
-    dependency.setDstAccessMask(
-        vk::AccessFlagBits::eColorAttachmentWrite |
-        vk::AccessFlagBits::eDepthStencilAttachmentRead |
-        vk::AccessFlagBits::eDepthStencilAttachmentWrite
-    );
+    dependency.setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                               vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                               vk::PipelineStageFlagBits::eLateFragmentTests);
+    dependency.setSrcAccessMask(vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+    dependency.setDstStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                               vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                               vk::PipelineStageFlagBits::eLateFragmentTests);
+    dependency.setDstAccessMask(vk::AccessFlagBits::eColorAttachmentWrite |
+                                vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                                vk::AccessFlagBits::eDepthStencilAttachmentWrite);
 
     std::array<vk::AttachmentDescription, 2> attachments = {colorAttachment, depthAttachment};
     vk::RenderPassCreateInfo createInfo{};
@@ -494,16 +471,14 @@ bool VulkanSwapchain::createFramebuffers(VulkanContext& context) {
 
         vk::Result result = device.createFramebuffer(&createInfo, nullptr, &m_framebuffers[i]);
         if (result != vk::Result::eSuccess) {
-            SPDLOG_ERROR("VulkanSwapchain: Failed to create framebuffer {}: {}",
-                         i, vk::to_string(result));
+            SPDLOG_ERROR("VulkanSwapchain: Failed to create framebuffer {}: {}", i, vk::to_string(result));
             return false;
         }
     }
     return true;
 }
 
-void VulkanSwapchain::destroySwapchainResources(vk::Device device,
-                                                VmaAllocator allocator,
+void VulkanSwapchain::destroySwapchainResources(vk::Device device, VmaAllocator allocator,
                                                 bool destroySwapchainHandle) {
     if (device) {
         for (auto& fb : m_framebuffers) {
@@ -557,26 +532,20 @@ void VulkanSwapchain::destroySwapchainResources(vk::Device device,
 
 void VulkanSwapchain::cleanup(VulkanContext& context) {
     vk::Device device = context.getDevice() ? context.getDevice() : m_device;
-    VmaAllocator allocator = context.getVmaAllocator() != VK_NULL_HANDLE
-                                 ? context.getVmaAllocator()
-                                 : m_allocator;
+    VmaAllocator allocator = context.getVmaAllocator() != VK_NULL_HANDLE ? context.getVmaAllocator() : m_allocator;
 
     destroySwapchainResources(device, allocator, true);
     m_device = vk::Device();
     m_allocator = VK_NULL_HANDLE;
 }
 
-vk::Result VulkanSwapchain::acquireNextImage(VulkanContext& context,
-                                             vk::Semaphore signalSemaphore,
-                                             uint32_t& outImageIndex,
-                                             uint64_t timeout) const {
+vk::Result VulkanSwapchain::acquireNextImage(VulkanContext& context, vk::Semaphore signalSemaphore,
+                                             uint32_t& outImageIndex, uint64_t timeout) const {
     if (!m_initialized || !m_swapchain) {
         return vk::Result::eErrorInitializationFailed;
     }
 
-    return context.getDevice().acquireNextImageKHR(
-        m_swapchain, timeout, signalSemaphore, vk::Fence(), &outImageIndex
-    );
+    return context.getDevice().acquireNextImageKHR(m_swapchain, timeout, signalSemaphore, vk::Fence(), &outImageIndex);
 }
 
 } // namespace usd_vk

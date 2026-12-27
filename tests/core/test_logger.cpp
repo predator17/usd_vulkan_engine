@@ -43,9 +43,7 @@ struct ScopedLogCapture {
     ScopedLogCapture(const ScopedLogCapture&) = delete;
     ScopedLogCapture& operator=(const ScopedLogCapture&) = delete;
 
-    [[nodiscard]] std::string str() const {
-        return stream.str();
-    }
+    [[nodiscard]] std::string str() const { return stream.str(); }
 };
 
 } // namespace

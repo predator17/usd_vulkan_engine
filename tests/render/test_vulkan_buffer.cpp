@@ -1,7 +1,7 @@
-#include <catch2/catch_all.hpp>
-#include <render/vulkan_context.hpp>
-#include <render/vulkan_buffer.hpp>
 #include "glfw_test_fixture.hpp"
+#include <catch2/catch_all.hpp>
+#include <render/vulkan_buffer.hpp>
+#include <render/vulkan_context.hpp>
 
 #include <cstring>
 #include <vector>
@@ -31,18 +31,15 @@ TEST_CASE("VulkanBuffer: Create, double-create guard, cleanup and recreate",
     VulkanBuffer buffer;
     const vk::DeviceSize size = 1024;
 
-    REQUIRE(buffer.create(fx.context, size,
-                          vk::BufferUsageFlagBits::eVertexBuffer,
-                          vk::MemoryPropertyFlagBits::eHostVisible |
-                              vk::MemoryPropertyFlagBits::eHostCoherent));
+    REQUIRE(buffer.create(fx.context, size, vk::BufferUsageFlagBits::eVertexBuffer,
+                          vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent));
     REQUIRE(buffer.isInitialized());
     REQUIRE(buffer.getSize() == size);
     REQUIRE(buffer.getBuffer() != vk::Buffer());
     REQUIRE(buffer.getAllocation() != VK_NULL_HANDLE);
 
     // Double creation must fail
-    REQUIRE_FALSE(buffer.create(fx.context, size,
-                                vk::BufferUsageFlagBits::eVertexBuffer,
+    REQUIRE_FALSE(buffer.create(fx.context, size, vk::BufferUsageFlagBits::eVertexBuffer,
                                 vk::MemoryPropertyFlagBits::eHostVisible));
 
     buffer.cleanup(fx.context);
@@ -54,8 +51,7 @@ TEST_CASE("VulkanBuffer: Create, double-create guard, cleanup and recreate",
     REQUIRE_NOTHROW(buffer.cleanup(fx.context));
 
     // Recreate with new size
-    REQUIRE(buffer.create(fx.context, 512,
-                          vk::BufferUsageFlagBits::eVertexBuffer,
+    REQUIRE(buffer.create(fx.context, 512, vk::BufferUsageFlagBits::eVertexBuffer,
                           vk::MemoryPropertyFlagBits::eDeviceLocal));
     REQUIRE(buffer.isInitialized());
     REQUIRE(buffer.getSize() == 512);
@@ -64,8 +60,7 @@ TEST_CASE("VulkanBuffer: Create, double-create guard, cleanup and recreate",
     REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanBuffer: Move semantics destroy prior allocation cleanly",
-          "[render][vulkan][buffer][VulkanGPUTests]") {
+TEST_CASE("VulkanBuffer: Move semantics destroy prior allocation cleanly", "[render][vulkan][buffer][VulkanGPUTests]") {
     usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
     SKIP_IF_NO_DISPLAY(fx);
     REQUIRE(fx.context.isInitialized());
@@ -73,12 +68,10 @@ TEST_CASE("VulkanBuffer: Move semantics destroy prior allocation cleanly",
     VulkanBuffer bufA;
     VulkanBuffer bufB;
 
-    REQUIRE(bufA.create(fx.context, 256,
-                        vk::BufferUsageFlagBits::eVertexBuffer,
-                        vk::MemoryPropertyFlagBits::eDeviceLocal));
-    REQUIRE(bufB.create(fx.context, 512,
-                        vk::BufferUsageFlagBits::eVertexBuffer,
-                        vk::MemoryPropertyFlagBits::eDeviceLocal));
+    REQUIRE(
+        bufA.create(fx.context, 256, vk::BufferUsageFlagBits::eVertexBuffer, vk::MemoryPropertyFlagBits::eDeviceLocal));
+    REQUIRE(
+        bufB.create(fx.context, 512, vk::BufferUsageFlagBits::eVertexBuffer, vk::MemoryPropertyFlagBits::eDeviceLocal));
 
     vk::Buffer handleB = bufB.getBuffer();
 
@@ -106,11 +99,7 @@ TEST_CASE("VertexBuffer: Staging upload, GPU readback, and partial update",
     SKIP_IF_NO_DISPLAY(fx);
     REQUIRE(fx.context.isInitialized());
 
-    const std::vector<float> vertices = {
-        -1.0f,  2.5f,  3.25f,
-         4.5f, -5.0f,  6.75f,
-         7.0f,  8.5f, -9.125f
-    };
+    const std::vector<float> vertices = {-1.0f, 2.5f, 3.25f, 4.5f, -5.0f, 6.75f, 7.0f, 8.5f, -9.125f};
     const vk::DeviceSize byteSize = vertices.size() * sizeof(float);
 
     VertexBuffer buffer;
@@ -220,8 +209,7 @@ TEST_CASE("VulkanBuffer: Usages, large allocation, and buffer device address",
         VulkanBuffer largeBuf;
         const vk::DeviceSize largeSize = 10 * 1024 * 1024;
         REQUIRE(largeBuf.create(fx.context, largeSize,
-                                vk::BufferUsageFlagBits::eStorageBuffer |
-                                    vk::BufferUsageFlagBits::eTransferDst,
+                                vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
                                 vk::MemoryPropertyFlagBits::eDeviceLocal));
         REQUIRE(largeBuf.getSize() == largeSize);
         largeBuf.cleanup(fx.context);
@@ -233,8 +221,7 @@ TEST_CASE("VulkanBuffer: Usages, large allocation, and buffer device address",
         }
         VulkanBuffer bdaBuf;
         REQUIRE(bdaBuf.create(fx.context, 4096,
-                              vk::BufferUsageFlagBits::eStorageBuffer |
-                                  vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                              vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress,
                               vk::MemoryPropertyFlagBits::eDeviceLocal));
         REQUIRE(bdaBuf.getDeviceAddress(fx.context) != 0);
         bdaBuf.cleanup(fx.context);

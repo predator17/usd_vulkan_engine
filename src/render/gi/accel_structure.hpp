@@ -2,8 +2,8 @@
 
 #include "render/vulkan_buffer.hpp"
 
-#include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include <vulkan/vulkan.hpp>
 
 #include <cstdint>
 #include <vector>
@@ -14,20 +14,20 @@ class VulkanContext;
 
 struct BlasSubMeshBuildInput {
     vk::DeviceAddress vertexBufferAddress = 0;
-    vk::DeviceAddress indexBufferAddress  = 0;
-    uint32_t          vertexCount         = 0;
-    uint32_t          vertexStride        = 64;
-    uint32_t          indexOffset         = 0;
-    uint32_t          indexCount          = 0;
-    bool              opaque              = true;
-    bool              allowUpdate         = false;
+    vk::DeviceAddress indexBufferAddress = 0;
+    uint32_t vertexCount = 0;
+    uint32_t vertexStride = 64;
+    uint32_t indexOffset = 0;
+    uint32_t indexCount = 0;
+    bool opaque = true;
+    bool allowUpdate = false;
 };
 
 struct TlasInstanceInput {
     glm::mat4 transform{1.0f};
-    uint32_t  instanceCustomIndex = 0; // Indexed into GpuInstanceData[]
-    uint32_t  blasIndex           = 0; // Prototype BLAS index
-    uint8_t   mask                = 0xFFu;
+    uint32_t instanceCustomIndex = 0; // Indexed into GpuInstanceData[]
+    uint32_t blasIndex = 0;           // Prototype BLAS index
+    uint8_t mask = 0xFFu;
 };
 
 /**
@@ -62,8 +62,7 @@ public:
      * are built with `eAllowUpdate | ePreferFastBuild` and pre-allocate a persistent update scratch
      * buffer for zero-allocation in-place GPU refitting via `refitPrototypeBLAS()`.
      */
-    bool buildAllBLAS(VulkanContext& context,
-                      const std::vector<std::vector<BlasSubMeshBuildInput>>& prototypeSubMeshes,
+    bool buildAllBLAS(VulkanContext& context, const std::vector<std::vector<BlasSubMeshBuildInput>>& prototypeSubMeshes,
                       const std::vector<bool>& dynamicPrototypes = {});
 
     /**
@@ -99,56 +98,53 @@ public:
 private:
     struct AccelStructureEntry {
         vk::AccelerationStructureKHR handle;
-        VulkanBuffer                 buffer;
-        vk::DeviceAddress            deviceAddress     = 0;
-        bool                         valid             = false;
-        bool                         allowUpdate       = false;
+        VulkanBuffer buffer;
+        vk::DeviceAddress deviceAddress = 0;
+        bool valid = false;
+        bool allowUpdate = false;
         VkBuildAccelerationStructureFlagsKHR buildFlags = 0;
-        VkDeviceSize                 updateScratchSize = 0;
-        std::vector<VkAccelerationStructureGeometryKHR>       geometries;
+        VkDeviceSize updateScratchSize = 0;
+        std::vector<VkAccelerationStructureGeometryKHR> geometries;
         std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
     };
 
     struct DispatchTable {
-        PFN_vkGetAccelerationStructureBuildSizesKHR   getBuildSizes   = nullptr;
-        PFN_vkCreateAccelerationStructureKHR          createAS        = nullptr;
-        PFN_vkDestroyAccelerationStructureKHR         destroyAS       = nullptr;
-        PFN_vkCmdBuildAccelerationStructuresKHR       cmdBuildAS      = nullptr;
-        PFN_vkGetAccelerationStructureDeviceAddressKHR getDeviceAddr  = nullptr;
+        PFN_vkGetAccelerationStructureBuildSizesKHR getBuildSizes = nullptr;
+        PFN_vkCreateAccelerationStructureKHR createAS = nullptr;
+        PFN_vkDestroyAccelerationStructureKHR destroyAS = nullptr;
+        PFN_vkCmdBuildAccelerationStructuresKHR cmdBuildAS = nullptr;
+        PFN_vkGetAccelerationStructureDeviceAddressKHR getDeviceAddr = nullptr;
 
-        bool loaded() const {
-            return getBuildSizes && createAS && destroyAS && cmdBuildAS && getDeviceAddr;
-        }
+        bool loaded() const { return getBuildSizes && createAS && destroyAS && cmdBuildAS && getDeviceAddr; }
     };
 
     bool loadDispatchTable(vk::Device device);
     void destroyEntry(vk::Device device, AccelStructureEntry& entry);
-    bool ensureScratchBuffer(VulkanContext& context, vk::DeviceSize requiredSize,
-                             vk::DeviceAddress& outAlignedAddr);
+    bool ensureScratchBuffer(VulkanContext& context, vk::DeviceSize requiredSize, vk::DeviceAddress& outAlignedAddr);
     bool ensureUpdateScratchBuffers(VulkanContext& context, vk::DeviceSize requiredSize);
     bool ensureTlasUpdateScratchBuffers(VulkanContext& context, vk::DeviceSize requiredSize);
 
     static constexpr uint32_t kUpdateScratchRingSize = 2u;
 
-    vk::Device    m_device;
+    vk::Device m_device;
     DispatchTable m_dispatch{};
-    uint32_t      m_scratchAlignment = 256u;
+    uint32_t m_scratchAlignment = 256u;
 
     std::vector<AccelStructureEntry> m_blases;
-    AccelStructureEntry              m_tlas;
-    VulkanBuffer                     m_instanceBuffer;
-    VulkanBuffer                     m_scratchBuffer;
-    VulkanBuffer                     m_updateScratchBuffers[kUpdateScratchRingSize];
-    vk::DeviceAddress                m_updateScratchAddrs[kUpdateScratchRingSize] = {0, 0};
-    VulkanBuffer                     m_tlasUpdateScratchBuffers[kUpdateScratchRingSize];
-    vk::DeviceAddress                m_tlasUpdateScratchAddrs[kUpdateScratchRingSize] = {0, 0};
-    uint32_t                         m_tlasInstanceCount = 0u;
-    vk::DeviceAddress                m_tlasInstanceBDA   = 0;
-    vk::DeviceSize                   m_tlasBuildScratchSize = 0;
-    bool                             m_hasDynamicBlas    = false;
+    AccelStructureEntry m_tlas;
+    VulkanBuffer m_instanceBuffer;
+    VulkanBuffer m_scratchBuffer;
+    VulkanBuffer m_updateScratchBuffers[kUpdateScratchRingSize];
+    vk::DeviceAddress m_updateScratchAddrs[kUpdateScratchRingSize] = {0, 0};
+    VulkanBuffer m_tlasUpdateScratchBuffers[kUpdateScratchRingSize];
+    vk::DeviceAddress m_tlasUpdateScratchAddrs[kUpdateScratchRingSize] = {0, 0};
+    uint32_t m_tlasInstanceCount = 0u;
+    vk::DeviceAddress m_tlasInstanceBDA = 0;
+    vk::DeviceSize m_tlasBuildScratchSize = 0;
+    bool m_hasDynamicBlas = false;
 
-    bool m_initialized            = false;
-    bool m_rtActive               = false;
+    bool m_initialized = false;
+    bool m_rtActive = false;
     bool m_loggedInitialBlasBuild = false;
 };
 

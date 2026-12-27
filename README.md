@@ -185,7 +185,7 @@ Three shared architectural rails underpin all authoring milestones without break
 | [`docs/usd_test_datasets.md`](docs/usd_test_datasets.md) | Tier-1 (`data/scenes/`) & Tier-2 (`scripts/download_usd_test_assets.sh`) catalog + `tools/alab_tailor/` GPU tailoring guide |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history and architecture / tooling milestones |
 | [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) | Software pins (commit SHAs vs. release tags), licenses, and external dataset attributions |
-| [`Doxyfile`](Doxyfile) / [`.github/workflows/docs.yml`](.github/workflows/docs.yml) | Generated C++23 Doxygen API reference (`mkdir -p build/doxygen && doxygen Doxyfile`; auto-publishes to GitHub Pages once Pages workflow deployment is enabled) |
+| [API Reference (Doxygen)](https://predator17.github.io/usd_vulkan_engine/) | Live C++23 Doxygen API reference built from [`Doxyfile`](Doxyfile) via [`.github/workflows/docs.yml`](.github/workflows/docs.yml) (`mkdir -p build/doxygen && doxygen Doxyfile` locally) |
 
 ---
 

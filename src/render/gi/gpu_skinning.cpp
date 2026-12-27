@@ -16,18 +16,16 @@ namespace {
 
 struct SkinningPushConstants {
     uint32_t vertexCount = 0u;
-    uint32_t jointCount  = 0u;
-    uint32_t pad0        = 0u;
-    uint32_t pad1        = 0u;
+    uint32_t jointCount = 0u;
+    uint32_t pad0 = 0u;
+    uint32_t pad1 = 0u;
 };
 
 static_assert(sizeof(SkinningPushConstants) == 16);
 
-vk::ShaderModule loadSkinShaderModule(VulkanContext& context,
-                                      const std::string& relGlslPath,
+vk::ShaderModule loadSkinShaderModule(VulkanContext& context, const std::string& relGlslPath,
                                       const std::string& relSpvPath) {
-    return loadShaderModule(context.getDevice(), relGlslPath, relSpvPath,
-                            Shader::Stage::Compute, "GpuSkinner");
+    return loadShaderModule(context.getDevice(), relGlslPath, relSpvPath, Shader::Stage::Compute, "GpuSkinner");
 }
 
 } // namespace
@@ -35,10 +33,14 @@ vk::ShaderModule loadSkinShaderModule(VulkanContext& context,
 GpuSkinner::~GpuSkinner() {
     if (m_device) {
         m_meshes.clear();
-        if (m_pipeline)            m_device.destroyPipeline(m_pipeline);
-        if (m_pipelineLayout)      m_device.destroyPipelineLayout(m_pipelineLayout);
-        if (m_descriptorPool)      m_device.destroyDescriptorPool(m_descriptorPool);
-        if (m_descriptorSetLayout) m_device.destroyDescriptorSetLayout(m_descriptorSetLayout);
+        if (m_pipeline)
+            m_device.destroyPipeline(m_pipeline);
+        if (m_pipelineLayout)
+            m_device.destroyPipelineLayout(m_pipelineLayout);
+        if (m_descriptorPool)
+            m_device.destroyDescriptorPool(m_descriptorPool);
+        if (m_descriptorSetLayout)
+            m_device.destroyDescriptorSetLayout(m_descriptorSetLayout);
     }
 }
 
@@ -52,10 +54,10 @@ bool GpuSkinner::initialize(VulkanContext& context, uint32_t maxSkinnedMeshes, u
         return false;
     }
 
-    m_device           = context.getDevice();
+    m_device = context.getDevice();
     m_maxSkinnedMeshes = std::max(maxSkinnedMeshes, 1u);
-    m_framesInFlight   = std::max(framesInFlight, 1u);
-    m_rtSupported      = context.supportsRayTracing();
+    m_framesInFlight = std::max(framesInFlight, 1u);
+    m_rtSupported = context.supportsRayTracing();
 
     if (!createPipeline(context)) {
         m_initialized = true;
@@ -64,8 +66,8 @@ bool GpuSkinner::initialize(VulkanContext& context, uint32_t maxSkinnedMeshes, u
     }
 
     m_initialized = true;
-    SPDLOG_INFO("GpuSkinner: Initialized (maxSkinnedMeshes={}, framesInFlight={}, rtBarrier={})",
-                m_maxSkinnedMeshes, m_framesInFlight, m_rtSupported ? "ON" : "OFF");
+    SPDLOG_INFO("GpuSkinner: Initialized (maxSkinnedMeshes={}, framesInFlight={}, rtBarrier={})", m_maxSkinnedMeshes,
+                m_framesInFlight, m_rtSupported ? "ON" : "OFF");
     return true;
 }
 
@@ -82,21 +84,25 @@ void GpuSkinner::cleanup(VulkanContext& context) {
 
     vk::Device dev = context.getDevice() ? context.getDevice() : m_device;
     if (dev) {
-        if (m_pipeline)            dev.destroyPipeline(m_pipeline);
-        if (m_pipelineLayout)      dev.destroyPipelineLayout(m_pipelineLayout);
-        if (m_descriptorPool)      dev.destroyDescriptorPool(m_descriptorPool);
-        if (m_descriptorSetLayout) dev.destroyDescriptorSetLayout(m_descriptorSetLayout);
+        if (m_pipeline)
+            dev.destroyPipeline(m_pipeline);
+        if (m_pipelineLayout)
+            dev.destroyPipelineLayout(m_pipelineLayout);
+        if (m_descriptorPool)
+            dev.destroyDescriptorPool(m_descriptorPool);
+        if (m_descriptorSetLayout)
+            dev.destroyDescriptorSetLayout(m_descriptorSetLayout);
     }
 
-    m_pipeline            = vk::Pipeline();
-    m_pipelineLayout      = vk::PipelineLayout();
-    m_descriptorPool      = vk::DescriptorPool();
+    m_pipeline = vk::Pipeline();
+    m_pipelineLayout = vk::PipelineLayout();
+    m_descriptorPool = vk::DescriptorPool();
     m_descriptorSetLayout = vk::DescriptorSetLayout();
-    m_device              = vk::Device();
-    m_maxSkinnedMeshes    = 0u;
-    m_framesInFlight      = 1u;
-    m_rtSupported         = false;
-    m_initialized         = false;
+    m_device = vk::Device();
+    m_maxSkinnedMeshes = 0u;
+    m_framesInFlight = 1u;
+    m_rtSupported = false;
+    m_initialized = false;
 }
 
 bool GpuSkinner::createPipeline(VulkanContext& context) {
@@ -143,8 +149,8 @@ bool GpuSkinner::createPipeline(VulkanContext& context) {
         return false;
     }
 
-    vk::ShaderModule shaderMod = loadSkinShaderModule(
-        context, "src/shaders/gi/skel_skin.comp", "shaders/gi/skel_skin.comp.spv");
+    vk::ShaderModule shaderMod =
+        loadSkinShaderModule(context, "src/shaders/gi/skel_skin.comp", "shaders/gi/skel_skin.comp.spv");
     if (!shaderMod) {
         return false;
     }
@@ -210,26 +216,22 @@ bool GpuSkinner::writeMeshSlotDescriptors(SkinnedMeshEntry& entry, uint32_t slot
     return true;
 }
 
-bool GpuSkinner::registerSkinnedMesh(VulkanContext& context,
-                                     uint32_t prototypeId,
+bool GpuSkinner::registerSkinnedMesh(VulkanContext& context, uint32_t prototypeId,
                                      const std::vector<GpuVertex>& restVertices,
                                      const std::vector<glm::uvec4>& jointIndices,
-                                     const std::vector<glm::vec4>& jointWeights,
-                                     vk::Buffer targetVertexBuffer,
+                                     const std::vector<glm::vec4>& jointWeights, vk::Buffer targetVertexBuffer,
                                      uint32_t maxJoints) {
     if (!m_initialized) {
         SPDLOG_ERROR("GpuSkinner::registerSkinnedMesh: Not initialized");
         return false;
     }
 
-    if (restVertices.empty() ||
-        jointIndices.size() != restVertices.size() ||
-        jointWeights.size() != restVertices.size() ||
-        !targetVertexBuffer) {
+    if (restVertices.empty() || jointIndices.size() != restVertices.size() ||
+        jointWeights.size() != restVertices.size() || !targetVertexBuffer) {
         SPDLOG_ERROR("GpuSkinner::registerSkinnedMesh: Invalid inputs for prototype {} "
                      "(verts={}, idx={}, wts={}, targetValid={})",
-                     prototypeId, restVertices.size(), jointIndices.size(),
-                     jointWeights.size(), static_cast<bool>(targetVertexBuffer));
+                     prototypeId, restVertices.size(), jointIndices.size(), jointWeights.size(),
+                     static_cast<bool>(targetVertexBuffer));
         return false;
     }
 
@@ -239,8 +241,7 @@ bool GpuSkinner::registerSkinnedMesh(VulkanContext& context,
     }
 
     if (m_meshes.size() >= m_maxSkinnedMeshes) {
-        SPDLOG_ERROR("GpuSkinner::registerSkinnedMesh: Exceeded maxSkinnedMeshes ({})",
-                     m_maxSkinnedMeshes);
+        SPDLOG_ERROR("GpuSkinner::registerSkinnedMesh: Exceeded maxSkinnedMeshes ({})", m_maxSkinnedMeshes);
         return false;
     }
 
@@ -253,17 +254,16 @@ bool GpuSkinner::registerSkinnedMesh(VulkanContext& context,
 
     SkinnedMeshEntry entry{};
     entry.targetVertexBuffer = targetVertexBuffer;
-    entry.vertexCount        = vertexCount;
+    entry.vertexCount = vertexCount;
     entry.slots.resize(m_framesInFlight);
 
-    const uint32_t initCap         = std::max(maxJoints, 1u);
+    const uint32_t initCap = std::max(maxJoints, 1u);
     const vk::DeviceSize restBytes = static_cast<vk::DeviceSize>(vertexCount) * sizeof(GpuVertex);
-    const vk::DeviceSize infBytes  = static_cast<vk::DeviceSize>(vertexCount) * sizeof(GpuSkinInfluence);
-    const vk::DeviceSize jntBytes  = static_cast<vk::DeviceSize>(initCap) * sizeof(glm::mat4);
+    const vk::DeviceSize infBytes = static_cast<vk::DeviceSize>(vertexCount) * sizeof(GpuSkinInfluence);
+    const vk::DeviceSize jntBytes = static_cast<vk::DeviceSize>(initCap) * sizeof(glm::mat4);
 
     if (!entry.restVertexBuffer.createVma(
-            context, restBytes,
-            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            context, restBytes, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) ||
         !entry.restVertexBuffer.uploadViaStaging(context, restVertices.data(), restBytes, 0)) {
         SPDLOG_ERROR("GpuSkinner: Failed to upload rest vertices for prototype {}", prototypeId);
@@ -271,8 +271,7 @@ bool GpuSkinner::registerSkinnedMesh(VulkanContext& context,
     }
 
     if (!entry.influenceBuffer.createVma(
-            context, infBytes,
-            vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+            context, infBytes, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) ||
         !entry.influenceBuffer.uploadViaStaging(context, influences.data(), infBytes, 0)) {
         SPDLOG_ERROR("GpuSkinner: Failed to upload skin influences for prototype {}", prototypeId);
@@ -283,12 +282,10 @@ bool GpuSkinner::registerSkinnedMesh(VulkanContext& context,
     for (uint32_t s = 0u; s < m_framesInFlight; ++s) {
         JointSlot& slot = entry.slots[s];
         slot.jointCapacity = initCap;
-        slot.jointCount    = 1u;
+        slot.jointCount = 1u;
 
         if (!slot.jointMatrixBuffer.createVma(
-                context, jntBytes,
-                vk::BufferUsageFlagBits::eStorageBuffer,
-                VMA_MEMORY_USAGE_AUTO,
+                context, jntBytes, vk::BufferUsageFlagBits::eStorageBuffer, VMA_MEMORY_USAGE_AUTO,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) {
             SPDLOG_ERROR("GpuSkinner: Failed to create joint matrix SSBO slot {} for prototype {}", s, prototypeId);
@@ -304,7 +301,8 @@ bool GpuSkinner::registerSkinnedMesh(VulkanContext& context,
         vmaGetAllocationInfo(context.getVmaAllocator(), slot.jointMatrixBuffer.getAllocation(), &allocInfo);
         slot.mappedJoints = allocInfo.pMappedData;
         if (!slot.mappedJoints) {
-            SPDLOG_ERROR("GpuSkinner: Joint matrix SSBO slot {} is not persistently mapped for prototype {}", s, prototypeId);
+            SPDLOG_ERROR("GpuSkinner: Joint matrix SSBO slot {} is not persistently mapped for prototype {}", s,
+                         prototypeId);
             for (uint32_t k = 0u; k < s; ++k) {
                 if (entry.slots[k].descriptorSet) {
                     (void)m_device.freeDescriptorSets(m_descriptorPool, 1u, &entry.slots[k].descriptorSet);
@@ -314,7 +312,8 @@ bool GpuSkinner::registerSkinnedMesh(VulkanContext& context,
         }
 
         std::memcpy(slot.mappedJoints, &identity, sizeof(glm::mat4));
-        (void)vmaFlushAllocation(context.getVmaAllocator(), slot.jointMatrixBuffer.getAllocation(), 0, sizeof(glm::mat4));
+        (void)vmaFlushAllocation(context.getVmaAllocator(), slot.jointMatrixBuffer.getAllocation(), 0,
+                                 sizeof(glm::mat4));
 
         vk::DescriptorSetAllocateInfo dsAlloc{};
         dsAlloc.setDescriptorPool(m_descriptorPool);
@@ -369,10 +368,8 @@ void GpuSkinner::clearMeshes(VulkanContext& context) {
     m_meshes.clear();
 }
 
-bool GpuSkinner::uploadJointMatrices(VulkanContext& context,
-                                     uint32_t prototypeId,
-                                     const std::vector<glm::mat4>& matrices,
-                                     uint32_t frameSlot) {
+bool GpuSkinner::uploadJointMatrices(VulkanContext& context, uint32_t prototypeId,
+                                     const std::vector<glm::mat4>& matrices, uint32_t frameSlot) {
     auto it = m_meshes.find(prototypeId);
     if (it == m_meshes.end()) {
         SPDLOG_WARN("GpuSkinner::uploadJointMatrices: Prototype {} is not registered", prototypeId);
@@ -396,15 +393,13 @@ bool GpuSkinner::uploadJointMatrices(VulkanContext& context,
         context.waitIdle();
         const uint32_t newCap = std::max(count, std::max(slot.jointCapacity * 2u, 1u));
         slot.jointMatrixBuffer.cleanup(context);
-        slot.mappedJoints  = nullptr;
+        slot.mappedJoints = nullptr;
         slot.jointCapacity = 0u;
-        slot.jointCount    = 0u;
+        slot.jointCount = 0u;
 
         const vk::DeviceSize newBytes = static_cast<vk::DeviceSize>(newCap) * sizeof(glm::mat4);
         if (!slot.jointMatrixBuffer.createVma(
-                context, newBytes,
-                vk::BufferUsageFlagBits::eStorageBuffer,
-                VMA_MEMORY_USAGE_AUTO,
+                context, newBytes, vk::BufferUsageFlagBits::eStorageBuffer, VMA_MEMORY_USAGE_AUTO,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) {
             SPDLOG_ERROR("GpuSkinner: Failed to grow joint matrix SSBO to {} bones", newCap);
@@ -423,8 +418,7 @@ bool GpuSkinner::uploadJointMatrices(VulkanContext& context,
 
     const vk::DeviceSize bytes = static_cast<vk::DeviceSize>(count) * sizeof(glm::mat4);
     std::memcpy(slot.mappedJoints, matrices.data(), static_cast<size_t>(bytes));
-    VkResult flushRes = vmaFlushAllocation(
-        context.getVmaAllocator(), slot.jointMatrixBuffer.getAllocation(), 0, bytes);
+    VkResult flushRes = vmaFlushAllocation(context.getVmaAllocator(), slot.jointMatrixBuffer.getAllocation(), 0, bytes);
     if (flushRes != VK_SUCCESS) {
         SPDLOG_ERROR("GpuSkinner: vmaFlushAllocation failed ({})", static_cast<int>(flushRes));
         return false;
@@ -435,15 +429,11 @@ bool GpuSkinner::uploadJointMatrices(VulkanContext& context,
 }
 
 void GpuSkinner::emitPreSkinningBarrier(vk::CommandBuffer cmd) const {
-    vk::PipelineStageFlags srcStage =
-        vk::PipelineStageFlagBits::eVertexInput |
-        vk::PipelineStageFlagBits::eComputeShader |
-        vk::PipelineStageFlagBits::eFragmentShader |
-        vk::PipelineStageFlagBits::eTransfer;
+    vk::PipelineStageFlags srcStage = vk::PipelineStageFlagBits::eVertexInput |
+                                      vk::PipelineStageFlagBits::eComputeShader |
+                                      vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eTransfer;
     vk::AccessFlags srcAccess =
-        vk::AccessFlagBits::eVertexAttributeRead |
-        vk::AccessFlagBits::eShaderRead |
-        vk::AccessFlagBits::eTransferRead;
+        vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead;
     if (m_rtSupported) {
         srcStage |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
         srcAccess |= vk::AccessFlagBits::eAccelerationStructureReadKHR;
@@ -453,22 +443,16 @@ void GpuSkinner::emitPreSkinningBarrier(vk::CommandBuffer cmd) const {
     barrier.setSrcAccessMask(srcAccess);
     barrier.setDstAccessMask(vk::AccessFlagBits::eShaderWrite);
 
-    cmd.pipelineBarrier(
-        srcStage,
-        vk::PipelineStageFlagBits::eComputeShader,
-        {}, 1u, &barrier, 0u, nullptr, 0u, nullptr);
+    cmd.pipelineBarrier(srcStage, vk::PipelineStageFlagBits::eComputeShader, {}, 1u, &barrier, 0u, nullptr, 0u,
+                        nullptr);
 }
 
 void GpuSkinner::emitPostSkinningBarrier(vk::CommandBuffer cmd) const {
-    vk::PipelineStageFlags dstStage =
-        vk::PipelineStageFlagBits::eVertexInput |
-        vk::PipelineStageFlagBits::eComputeShader |
-        vk::PipelineStageFlagBits::eFragmentShader |
-        vk::PipelineStageFlagBits::eTransfer;
+    vk::PipelineStageFlags dstStage = vk::PipelineStageFlagBits::eVertexInput |
+                                      vk::PipelineStageFlagBits::eComputeShader |
+                                      vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eTransfer;
     vk::AccessFlags dstAccess =
-        vk::AccessFlagBits::eVertexAttributeRead |
-        vk::AccessFlagBits::eShaderRead |
-        vk::AccessFlagBits::eTransferRead;
+        vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead;
 
     if (m_rtSupported) {
         dstStage |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
@@ -479,10 +463,8 @@ void GpuSkinner::emitPostSkinningBarrier(vk::CommandBuffer cmd) const {
     barrier.setSrcAccessMask(vk::AccessFlagBits::eShaderWrite);
     barrier.setDstAccessMask(dstAccess);
 
-    cmd.pipelineBarrier(
-        vk::PipelineStageFlagBits::eComputeShader,
-        dstStage,
-        {}, 1u, &barrier, 0u, nullptr, 0u, nullptr);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, dstStage, {}, 1u, &barrier, 0u, nullptr, 0u,
+                        nullptr);
 }
 
 void GpuSkinner::recordSkinning(vk::CommandBuffer cmd, uint32_t frameSlot) {
@@ -511,7 +493,8 @@ void GpuSkinner::recordSkinning(vk::CommandBuffer cmd, uint32_t frameSlot) {
             continue;
         }
         SkinningPushConstants pc{entry.vertexCount, slot.jointCount, 0u, 0u};
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_pipelineLayout, 0u, 1u, &slot.descriptorSet, 0u, nullptr);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_pipelineLayout, 0u, 1u, &slot.descriptorSet, 0u,
+                               nullptr);
         cmd.pushConstants(m_pipelineLayout, vk::ShaderStageFlagBits::eCompute, 0u, sizeof(pc), &pc);
         cmd.dispatch((entry.vertexCount + 63u) / 64u, 1u, 1u);
     }

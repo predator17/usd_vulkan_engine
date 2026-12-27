@@ -21,8 +21,7 @@ std::string resolveUserConfigIniPath() {
 #if defined(_WIN32)
     if (const char* appData = std::getenv("APPDATA"); appData && appData[0] != '\0') {
         configBase = fs::path(appData);
-    } else if (const char* localAppData = std::getenv("LOCALAPPDATA");
-               localAppData && localAppData[0] != '\0') {
+    } else if (const char* localAppData = std::getenv("LOCALAPPDATA"); localAppData && localAppData[0] != '\0') {
         configBase = fs::path(localAppData);
     }
 #elif defined(__APPLE__)
@@ -30,8 +29,7 @@ std::string resolveUserConfigIniPath() {
         configBase = fs::path(home) / "Library" / "Application Support";
     }
 #else
-    if (const char* xdgConfig = std::getenv("XDG_CONFIG_HOME");
-        xdgConfig && xdgConfig[0] != '\0') {
+    if (const char* xdgConfig = std::getenv("XDG_CONFIG_HOME"); xdgConfig && xdgConfig[0] != '\0') {
         configBase = fs::path(xdgConfig);
     } else if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
         configBase = fs::path(home) / ".config";
@@ -46,8 +44,7 @@ std::string resolveUserConfigIniPath() {
     std::error_code ec;
     fs::create_directories(appConfigDir, ec);
     if (ec && !fs::is_directory(appConfigDir, ec)) {
-        SPDLOG_WARN("ImGuiContext: Unable to create config directory '{}': {}",
-                    appConfigDir.string(), ec.message());
+        SPDLOG_WARN("ImGuiContext: Unable to create config directory '{}': {}", appConfigDir.string(), ec.message());
         return {};
     }
 
@@ -78,9 +75,7 @@ ImGuiContext::~ImGuiContext() {
     shutdown();
 }
 
-bool ImGuiContext::initialize(GLFWwindow* window,
-                              bool enableIniPersistence,
-                              bool srgbSwapchain) {
+bool ImGuiContext::initialize(GLFWwindow* window, bool enableIniPersistence, bool srgbSwapchain) {
     if (m_initialized) {
         SPDLOG_WARN("ImGuiContext already initialized");
         return true;
@@ -140,8 +135,8 @@ bool ImGuiContext::initialize(GLFWwindow* window,
     m_style->FontScaleDpi = m_contentScale;
 
     m_initialized = true;
-    SPDLOG_INFO("ImGuiContext initialized (scale={:.2f}x, srgbLinearized={})",
-                m_contentScale, m_linearizeForSrgb ? "yes" : "no");
+    SPDLOG_INFO("ImGuiContext initialized (scale={:.2f}x, srgbLinearized={})", m_contentScale,
+                m_linearizeForSrgb ? "yes" : "no");
     return true;
 }
 

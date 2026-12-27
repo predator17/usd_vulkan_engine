@@ -38,13 +38,11 @@ public:
      *
      * Passing `workerCount == 0` chooses `std::clamp(hardware_concurrency, 2u, 8u)`.
      */
-    bool initialize(VulkanContext& context,
-                    uint32_t framesInFlight = 2u,
-                    uint32_t workerCount = 0u);
+    bool initialize(VulkanContext& context, uint32_t framesInFlight = 2u, uint32_t workerCount = 0u);
 
     void cleanup(VulkanContext& context);
 
-    bool     isInitialized() const { return m_initialized; }
+    bool isInitialized() const { return m_initialized; }
     uint32_t getWorkerCount() const { return m_workerCount; }
     uint32_t getFramesInFlight() const { return m_framesInFlight; }
 
@@ -53,15 +51,13 @@ public:
      *        buffers in parallel, and return the recorded buffers in deterministic batch order
      *        ready for `primaryCmd.executeCommands(...)`.
      */
-    std::vector<vk::CommandBuffer> recordParallel(
-        uint32_t frameIdx,
-        const vk::CommandBufferInheritanceInfo& inheritanceInfo,
-        uint32_t batchCount,
-        const RecordBatchFn& recordFn);
+    std::vector<vk::CommandBuffer> recordParallel(uint32_t frameIdx,
+                                                  const vk::CommandBufferInheritanceInfo& inheritanceInfo,
+                                                  uint32_t batchCount, const RecordBatchFn& recordFn);
 
 private:
     struct WorkerPoolSlot {
-        vk::CommandPool   pool;
+        vk::CommandPool pool;
         vk::CommandBuffer secondaryCmd;
     };
 
@@ -70,33 +66,33 @@ private:
     };
 
     struct DispatchJob {
-        uint32_t                         frameSlot       = 0u;
-        uint32_t                         activeWorkers   = 0u;
-        uint32_t                         batchCount      = 0u;
+        uint32_t frameSlot = 0u;
+        uint32_t activeWorkers = 0u;
+        uint32_t batchCount = 0u;
         vk::CommandBufferInheritanceInfo inheritanceInfo{};
-        const RecordBatchFn*             recordFn        = nullptr;
-        std::vector<uint8_t>             workerSucceeded;
+        const RecordBatchFn* recordFn = nullptr;
+        std::vector<uint8_t> workerSucceeded;
     };
 
     void workerLoop(uint32_t workerIndex);
     void stopWorkers();
     void destroyPools(vk::Device device);
 
-    vk::Device             m_device;
-    uint32_t               m_queueFamilyIndex = UINT32_MAX;
-    uint32_t               m_framesInFlight   = 0u;
-    uint32_t               m_workerCount      = 0u;
+    vk::Device m_device;
+    uint32_t m_queueFamilyIndex = UINT32_MAX;
+    uint32_t m_framesInFlight = 0u;
+    uint32_t m_workerCount = 0u;
     std::vector<FrameRing> m_frameRings;
 
     std::vector<std::jthread> m_threads;
-    std::mutex                m_mutex;
-    std::condition_variable   m_jobCv;
-    std::condition_variable   m_doneCv;
-    DispatchJob               m_currentJob{};
-    uint64_t                  m_jobGeneration  = 0u;
-    uint32_t                  m_remainingTasks = 0u;
-    bool                      m_stopping       = false;
-    bool                      m_initialized    = false;
+    std::mutex m_mutex;
+    std::condition_variable m_jobCv;
+    std::condition_variable m_doneCv;
+    DispatchJob m_currentJob{};
+    uint64_t m_jobGeneration = 0u;
+    uint32_t m_remainingTasks = 0u;
+    bool m_stopping = false;
+    bool m_initialized = false;
 };
 
 /**
@@ -119,9 +115,9 @@ public:
     bool initialize(VulkanContext& context, uint32_t framesInFlight = 2u);
     void cleanup(VulkanContext& context);
 
-    bool     isInitialized() const { return m_initialized; }
-    bool     isUsingDedicatedComputeQueue() const { return m_dedicatedCompute; }
-    bool     needsQueueFamilyTransfer() const {
+    bool isInitialized() const { return m_initialized; }
+    bool isUsingDedicatedComputeQueue() const { return m_dedicatedCompute; }
+    bool needsQueueFamilyTransfer() const {
         return m_dedicatedCompute && (m_computeQueueFamily != m_graphicsQueueFamily);
     }
     uint32_t getComputeQueueFamilyIndex() const { return m_computeQueueFamily; }
@@ -140,21 +136,17 @@ public:
      *
      * Returns `0` on error.
      */
-    uint64_t submitCompute(uint32_t frameIdx,
-                           uint64_t waitValue = 0u,
+    uint64_t submitCompute(uint32_t frameIdx, uint64_t waitValue = 0u,
                            vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eComputeShader);
 
     /**
      * @brief Submit a recorded graphics command buffer that waits on `waitComputeValue` from the
      *        timeline semaphore (and optionally signals a new timeline value and/or fence).
      */
-    bool submitGraphicsWaitCompute(
-        vk::CommandBuffer graphicsCmd,
-        uint64_t waitComputeValue,
-        vk::PipelineStageFlags waitStage =
-            vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
-        uint64_t* outGraphicsSignalValue = nullptr,
-        vk::Fence fence = vk::Fence());
+    bool submitGraphicsWaitCompute(vk::CommandBuffer graphicsCmd, uint64_t waitComputeValue,
+                                   vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eFragmentShader |
+                                                                      vk::PipelineStageFlagBits::eComputeShader,
+                                   uint64_t* outGraphicsSignalValue = nullptr, vk::Fence fence = vk::Fence());
 
     /**
      * @brief Block the host until the timeline semaphore reaches `value`.
@@ -173,20 +165,20 @@ public:
 private:
     void destroyResources(vk::Device device);
 
-    vk::Device                     m_device;
-    vk::Queue                      m_computeQueue;
-    vk::Queue                      m_graphicsQueue;
-    vk::CommandPool                m_computeCommandPool;
+    vk::Device m_device;
+    vk::Queue m_computeQueue;
+    vk::Queue m_graphicsQueue;
+    vk::CommandPool m_computeCommandPool;
     std::vector<vk::CommandBuffer> m_computeCommandBuffers;
-    std::vector<uint64_t>          m_slotSignaledValues;
-    vk::Semaphore                  m_timelineSemaphore;
+    std::vector<uint64_t> m_slotSignaledValues;
+    vk::Semaphore m_timelineSemaphore;
 
-    uint32_t m_framesInFlight      = 0u;
-    uint32_t m_computeQueueFamily  = UINT32_MAX;
+    uint32_t m_framesInFlight = 0u;
+    uint32_t m_computeQueueFamily = UINT32_MAX;
     uint32_t m_graphicsQueueFamily = UINT32_MAX;
-    uint64_t m_currentValue        = 0u;
-    bool     m_dedicatedCompute    = false;
-    bool     m_initialized         = false;
+    uint64_t m_currentValue = 0u;
+    bool m_dedicatedCompute = false;
+    bool m_initialized = false;
 };
 
 } // namespace usd_vk

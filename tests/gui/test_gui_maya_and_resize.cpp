@@ -17,8 +17,8 @@ TEST_CASE("GUI Maya 1: Strict Maya Alt+LMB Tumble, Plain LMB Marquee Non-Tumble,
     GuiHumanDriver driver(app);
     driver.step(6);
 
-    Camera* cam        = app.getCamera();
-    Renderer* ren      = app.getRenderer();
+    Camera* cam = app.getCamera();
+    Renderer* ren = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
     REQUIRE(cam != nullptr);
     REQUIRE(ren != nullptr);
@@ -37,8 +37,7 @@ TEST_CASE("GUI Maya 1: Strict Maya Alt+LMB Tumble, Plain LMB Marquee Non-Tumble,
 
     // 1. Alt+LMB multi-step drag RIGHT -> azimuth decreases
     const float azBefore = cam->getAzimuth();
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                               cx, cy, +120.0, 0.0, 6, ViewportDragMode::Tumble);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, cx, cy, +120.0, 0.0, 6, ViewportDragMode::Tumble);
     REQUIRE(cam->getAzimuth() == Approx(azBefore - 120.0f * Camera::kDefaultTumbleSensitivity).margin(1e-4f));
 
     driver.step(4);
@@ -51,48 +50,47 @@ TEST_CASE("GUI Maya 1: Strict Maya Alt+LMB Tumble, Plain LMB Marquee Non-Tumble,
     // 2. Plain LMB drag (NO Alt) activates ViewportDragMode::Marquee without tumbling camera!
     const float azMid = cam->getAzimuth();
     const float elMid = cam->getElevation();
-    driver.marqueeViewportDrag(static_cast<float>(cx + 120.0), static_cast<float>(cy),
-                               static_cast<float>(cx), static_cast<float>(cy + 40.0), 0, 6, 3);
+    driver.marqueeViewportDrag(static_cast<float>(cx + 120.0), static_cast<float>(cy), static_cast<float>(cx),
+                               static_cast<float>(cy + 40.0), 0, 6, 3);
     REQUIRE(cam->getAzimuth() == Approx(azMid).margin(1e-5f));
     REQUIRE(cam->getElevation() == Approx(elMid).margin(1e-5f));
 
     // Alt+LMB multi-step drag LEFT -> azimuth returns cleanly to azBefore
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                               cx + 120.0, cy, -120.0, 0.0, 6, ViewportDragMode::Tumble);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, cx + 120.0, cy, -120.0, 0.0, 6,
+                               ViewportDragMode::Tumble);
     REQUIRE(cam->getAzimuth() == Approx(azMid + 120.0f * Camera::kDefaultTumbleSensitivity).margin(1e-4f));
     REQUIRE(cam->getAzimuth() == Approx(azBefore).margin(1e-3f));
 
     // 3. Elevation drag down & up (strict Alt+LMB)
     const float elBefore = cam->getElevation();
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                               cx, cy, 0.0, +80.0, 4, ViewportDragMode::Tumble);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, cx, cy, 0.0, +80.0, 4, ViewportDragMode::Tumble);
     REQUIRE(cam->getElevation() > elBefore + 0.1f);
 
     const float elAfterDown = cam->getElevation();
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                               cx, cy + 80.0, 0.0, -140.0, 4, ViewportDragMode::Tumble);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, cx, cy + 80.0, 0.0, -140.0, 4,
+                               ViewportDragMode::Tumble);
     REQUIRE(cam->getElevation() < elAfterDown - 0.2f);
 
     // 4. Full 360-degree horizontal orbit
     app.resetCameraToSceneDefault();
     driver.step(2);
     const glm::vec3 posStart = cam->getPosition();
-    const double fullTurnPx  = static_cast<double>(glm::two_pi<float>() / Camera::kDefaultTumbleSensitivity);
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                               cx, cy, fullTurnPx, 0.0, 12, ViewportDragMode::Tumble);
+    const double fullTurnPx = static_cast<double>(glm::two_pi<float>() / Camera::kDefaultTumbleSensitivity);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, cx, cy, fullTurnPx, 0.0, 12,
+                               ViewportDragMode::Tumble);
     REQUIRE(cam->getPosition().x == Approx(posStart.x).margin(5e-3f));
     REQUIRE(cam->getPosition().y == Approx(posStart.y).margin(5e-3f));
     REQUIRE(cam->getPosition().z == Approx(posStart.z).margin(5e-3f));
 
     // 5. Pole clamp safety
     const float maxElevRad = glm::radians(Camera::kMaxElevationDegrees);
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                               cx, cy, 0.0, +50000.0, 4, ViewportDragMode::Tumble);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, cx, cy, 0.0, +50000.0, 4,
+                               ViewportDragMode::Tumble);
     REQUIRE(cam->getElevation() == Approx(maxElevRad).margin(1e-4f));
     driver.step(2);
 
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                               cx, cy, 0.0, -100000.0, 4, ViewportDragMode::Tumble);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, cx, cy, 0.0, -100000.0, 4,
+                               ViewportDragMode::Tumble);
     REQUIRE(cam->getElevation() == Approx(-maxElevRad).margin(1e-4f));
     driver.step(2);
 
@@ -118,11 +116,11 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
     GuiHumanDriver driver(app);
     driver.step(4);
 
-    Camera* cam        = app.getCamera();
-    Renderer* ren      = app.getRenderer();
+    Camera* cam = app.getCamera();
+    Renderer* ren = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
 
-    const glm::vec3 authoredPos    = cam->getPosition();
+    const glm::vec3 authoredPos = cam->getPosition();
     const glm::vec3 authoredTarget = cam->getTarget();
 
     const double cx = 760.0;
@@ -133,19 +131,19 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
     // 1. Strict Maya Alt+MMB Track (+100, +60): 1:1 pan + verify plain MMB does NOT move camera
     {
         const glm::vec3 targetBefore = cam->getTarget();
-        const glm::vec3 camRight     = cam->getRight();
-        const glm::vec3 camUp        = cam->getCameraUp();
-        const float rBefore          = cam->getRadius();
-        const float fovY             = ren->getCameraFovY();
-        const float expectedScale    = (2.0f * rBefore * std::tan(glm::radians(fovY) * 0.5f)) /
-                                       static_cast<float>(kGuiHeight);
+        const glm::vec3 camRight = cam->getRight();
+        const glm::vec3 camUp = cam->getCameraUp();
+        const float rBefore = cam->getRadius();
+        const float fovY = ren->getCameraFovY();
+        const float expectedScale =
+            (2.0f * rBefore * std::tan(glm::radians(fovY) * 0.5f)) / static_cast<float>(kGuiHeight);
 
         uint32_t w = 0, h = 0;
         std::vector<uint8_t> imgBefore;
         REQUIRE(ren->captureTonemappedRGBA8(*ctx, w, h, imgBefore));
 
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                                   cx, cy, +100.0, +60.0, 5, ViewportDragMode::Track);
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, cx, cy, +100.0, +60.0, 5,
+                                   ViewportDragMode::Track);
 
         const glm::vec3 expectedTarget =
             targetBefore - camRight * (100.0f * expectedScale) + camUp * (60.0f * expectedScale);
@@ -160,8 +158,7 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
 
         // Plain MMB without Alt must NOT move camera!
         const glm::vec3 targetBeforePlainMmb = cam->getTarget();
-        driver.dragMouse(GLFW_MOUSE_BUTTON_MIDDLE, 0,
-                         static_cast<float>(cx + 100.0), static_cast<float>(cy + 60.0),
+        driver.dragMouse(GLFW_MOUSE_BUTTON_MIDDLE, 0, static_cast<float>(cx + 100.0), static_cast<float>(cy + 60.0),
                          -100.0f, -60.0f, 5);
         REQUIRE(app.getActiveDragMode() == ViewportDragMode::None);
         REQUIRE(cam->getTarget().x == Approx(targetBeforePlainMmb.x).margin(1e-5f));
@@ -169,8 +166,8 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
         REQUIRE(cam->getTarget().z == Approx(targetBeforePlainMmb.z).margin(1e-5f));
 
         // Alt+MMB reverse pan returns target cleanly to targetBefore
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                                   cx + 100.0, cy + 60.0, -100.0, -60.0, 5, ViewportDragMode::Track);
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, cx + 100.0, cy + 60.0, -100.0, -60.0, 5,
+                                   ViewportDragMode::Track);
         REQUIRE(cam->getTarget().x == Approx(targetBefore.x).margin(5e-3f));
         REQUIRE(cam->getTarget().y == Approx(targetBefore.y).margin(5e-3f));
         REQUIRE(cam->getTarget().z == Approx(targetBefore.z).margin(5e-3f));
@@ -179,23 +176,22 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
     // 2. Strict Maya Alt+RMB Dolly IN/OUT + verify plain RMB does NOT move camera + Wheel Zoom without Alt
     {
         const float r0 = cam->getRadius();
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOD_ALT,
-                                   cx, cy, +120.0, 0.0, 4, ViewportDragMode::Dolly);
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOD_ALT, cx, cy, +120.0, 0.0, 4,
+                                   ViewportDragMode::Dolly);
         const float expectedIn = r0 * std::exp(-120.0f * Camera::kDefaultDollySensitivity);
         REQUIRE(cam->getRadius() == Approx(expectedIn).margin(1e-3f));
         REQUIRE(cam->getRadius() < r0);
 
         // Plain RMB without Alt must NOT move camera!
         const float rLocked = cam->getRadius();
-        driver.dragMouse(GLFW_MOUSE_BUTTON_RIGHT, 0,
-                         static_cast<float>(cx + 120.0), static_cast<float>(cy),
-                         -120.0f, 0.0f, 4);
+        driver.dragMouse(GLFW_MOUSE_BUTTON_RIGHT, 0, static_cast<float>(cx + 120.0), static_cast<float>(cy), -120.0f,
+                         0.0f, 4);
         REQUIRE(app.getActiveDragMode() == ViewportDragMode::None);
         REQUIRE(cam->getRadius() == Approx(rLocked).margin(1e-5f));
 
         // Alt+RMB Dolly OUT returns radius to r0
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOD_ALT,
-                                   cx + 120.0, cy, -120.0, 0.0, 4, ViewportDragMode::Dolly);
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOD_ALT, cx + 120.0, cy, -120.0, 0.0, 4,
+                                   ViewportDragMode::Dolly);
         REQUIRE(cam->getRadius() == Approx(r0).margin(1e-3f));
 
         // Mouse wheel continues to Dolly without Alt
@@ -291,8 +287,8 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
 
         // Pan camera away, press 'F' -> frames selected TallBox bounds!
         driver.moveCursor(static_cast<float>(cx), static_cast<float>(cy), 1);
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                                   cx, cy, +250.0, +160.0, 3, ViewportDragMode::Track);
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, cx, cy, +250.0, +160.0, 3,
+                                   ViewportDragMode::Track);
         driver.pressKey(GLFW_KEY_F);
         REQUIRE(cam->getTarget().x == Approx(tallBoxCenter.x).margin(5e-3f));
         REQUIRE(cam->getTarget().y == Approx(tallBoxCenter.y).margin(5e-3f));
@@ -306,8 +302,8 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
 
         // Clear prim selection, move away, press 'F' -> falls back to framing whole scene
         app.setSelectedPrimPath({});
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                                   cx, cy, -220.0, -120.0, 3, ViewportDragMode::Track);
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, cx, cy, -220.0, -120.0, 3,
+                                   ViewportDragMode::Track);
         driver.pressKey(GLFW_KEY_F);
         REQUIRE(cam->getTarget().x == Approx(sceneCenter.x).margin(5e-3f));
         REQUIRE(cam->getTarget().y == Approx(sceneCenter.y).margin(5e-3f));
@@ -333,8 +329,9 @@ TEST_CASE("GUI Maya 2: Track/Dolly/Scroll, Chorded Buttons, Focus-Loss, Cursor-E
 // Responsive PlaybackControls Re-anchoring + Zero VMA Leak
 // ============================================================================
 
-TEST_CASE("GUI Maya 3: Live Resize, 0x0 Minimize/Restore, UI-Toggled TAAU, PlaybackControls Re-anchoring & Zero VMA Leak",
-          "[gui][resize][taau][vram]") {
+TEST_CASE(
+    "GUI Maya 3: Live Resize, 0x0 Minimize/Restore, UI-Toggled TAAU, PlaybackControls Re-anchoring & Zero VMA Leak",
+    "[gui][resize][taau][vram]") {
     Application app;
     app.setIniPersistenceEnabled(false);
     // Live mapped GLFW window with input locked so stray desktop OS mouse movement cannot interfere.
@@ -344,9 +341,9 @@ TEST_CASE("GUI Maya 3: Live Resize, 0x0 Minimize/Restore, UI-Toggled TAAU, Playb
     GuiHumanDriver driver(app);
     driver.step(4);
 
-    Renderer* ren      = app.getRenderer();
+    Renderer* ren = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
-    Camera* cam        = app.getCamera();
+    Camera* cam = app.getCamera();
 
     int initW = 960, initH = 540;
     glfwGetFramebufferSize(app.getWindow(), &initW, &initH);
@@ -356,7 +353,7 @@ TEST_CASE("GUI Maya 3: Live Resize, 0x0 Minimize/Restore, UI-Toggled TAAU, Playb
     ctx->waitIdle();
     VmaTotalStatistics baseVma{};
     vmaCalculateStatistics(ctx->getVmaAllocator(), &baseVma);
-    const uint32_t baseAllocCount     = baseVma.total.statistics.allocationCount;
+    const uint32_t baseAllocCount = baseVma.total.statistics.allocationCount;
     const VkDeviceSize baseAllocBytes = baseVma.total.statistics.allocationBytes;
 
     auto verifySize = [&](uint32_t reqW, uint32_t reqH, bool expectUpscaled) {
@@ -382,7 +379,7 @@ TEST_CASE("GUI Maya 3: Live Resize, 0x0 Minimize/Restore, UI-Toggled TAAU, Playb
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         REQUIRE(vp != nullptr);
         const float expectedCenterX = vp->WorkPos.x + vp->WorkSize.x * 0.5f;
-        const float actualCenterX   = pbWin->Pos.x + pbWin->Size.x * 0.5f;
+        const float actualCenterX = pbWin->Pos.x + pbWin->Size.x * 0.5f;
         REQUIRE(actualCenterX == Approx(expectedCenterX).margin(8.0f));
         REQUIRE(pbWin->Pos.y + pbWin->Size.y <= vp->WorkPos.y + vp->WorkSize.y + 1.0f);
         REQUIRE(pbWin->Size.x <= vp->WorkSize.x + 1.0f);
@@ -406,10 +403,9 @@ TEST_CASE("GUI Maya 3: Live Resize, 0x0 Minimize/Restore, UI-Toggled TAAU, Playb
         REQUIRE(capH == expectedH);
 
         const ImageMetrics m = analyzeHDR(hdr);
-        SPDLOG_INFO("GUI Resize {}x{} (taau={}, internal={}x{}): meanLum={:.4f}, nonFinite={}, valErr={}",
-                    capW, capH, expectUpscaled ? "0.67x" : "off",
-                    renderExt.width, renderExt.height,
-                    m.meanLum, m.nonFinite, ctx->getValidationErrorCount());
+        SPDLOG_INFO("GUI Resize {}x{} (taau={}, internal={}x{}): meanLum={:.4f}, nonFinite={}, valErr={}", capW, capH,
+                    expectUpscaled ? "0.67x" : "off", renderExt.width, renderExt.height, m.meanLum, m.nonFinite,
+                    ctx->getValidationErrorCount());
         REQUIRE(m.nonFinite == 0u);
         REQUIRE(m.meanLum > 0.02f);
         REQUIRE(ctx->getValidationErrorCount() == 0u);
@@ -462,9 +458,8 @@ TEST_CASE("GUI Maya 3: Live Resize, 0x0 Minimize/Restore, UI-Toggled TAAU, Playb
 
     VmaTotalStatistics afterVma{};
     vmaCalculateStatistics(ctx->getVmaAllocator(), &afterVma);
-    SPDLOG_INFO("GUI Resize VMA check: base={} allocs ({:.2f} MiB) -> after={} allocs ({:.2f} MiB)",
-                baseAllocCount, baseAllocBytes / (1024.0 * 1024.0),
-                afterVma.total.statistics.allocationCount,
+    SPDLOG_INFO("GUI Resize VMA check: base={} allocs ({:.2f} MiB) -> after={} allocs ({:.2f} MiB)", baseAllocCount,
+                baseAllocBytes / (1024.0 * 1024.0), afterVma.total.statistics.allocationCount,
                 afterVma.total.statistics.allocationBytes / (1024.0 * 1024.0));
     REQUIRE(afterVma.total.statistics.allocationCount <= baseAllocCount);
     REQUIRE(afterVma.total.statistics.allocationBytes <= baseAllocBytes + 2ull * 1024ull * 1024ull);

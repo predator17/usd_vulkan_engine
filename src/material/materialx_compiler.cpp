@@ -44,8 +44,7 @@ namespace {
 
 bool isValidLibrariesDir(const std::filesystem::path& p) {
     std::error_code ec;
-    return !p.empty() &&
-           std::filesystem::is_directory(p, ec) && !ec &&
+    return !p.empty() && std::filesystem::is_directory(p, ec) && !ec &&
            std::filesystem::exists(p / "bxdf" / "open_pbr_surface.mtlx", ec) && !ec;
 }
 
@@ -53,8 +52,7 @@ std::string sanitizeIdentifier(const std::string& raw, const std::string& fallba
     std::string out;
     out.reserve(raw.size());
     for (char c : raw) {
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '_') {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
             out.push_back(c);
         } else {
             out.push_back('_');
@@ -76,11 +74,8 @@ std::string formatVec3Glsl(const glm::vec3& v) {
     return "vec3(" + formatFloatGlsl(v.x) + ", " + formatFloatGlsl(v.y) + ", " + formatFloatGlsl(v.z) + ")";
 }
 
-void parseBindingMapFromGlsl(
-    const std::string& glslCode,
-    std::unordered_map<std::string, uint32_t>& outBlockBindings,
-    std::unordered_map<std::string, uint32_t>& outSamplerBindings)
-{
+void parseBindingMapFromGlsl(const std::string& glslCode, std::unordered_map<std::string, uint32_t>& outBlockBindings,
+                             std::unordered_map<std::string, uint32_t>& outSamplerBindings) {
     // Match: layout (std140, binding=3) uniform BlockName_pixel
     static const std::regex kUboRegex(
         R"(layout\s*\([^)]*binding\s*=\s*(\d+)[^)]*\)\s*uniform\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\{|$))");
@@ -102,13 +97,8 @@ void parseBindingMapFromGlsl(
     }
 }
 
-void extractStageReflection(
-    const mx::ShaderStage& stage,
-    const mx::Syntax& syntax,
-    const std::string& stageLabel,
-    MaterialCompiledArtifact& artifact,
-    std::set<std::string>& seenTextures)
-{
+void extractStageReflection(const mx::ShaderStage& stage, const mx::Syntax& syntax, const std::string& stageLabel,
+                            MaterialCompiledArtifact& artifact, std::set<std::string>& seenTextures) {
     std::unordered_map<std::string, uint32_t> blockBindings;
     std::unordered_map<std::string, uint32_t> samplerBindings;
     parseBindingMapFromGlsl(stage.getSourceCode(), blockBindings, samplerBindings);
@@ -125,8 +115,8 @@ void extractStageReflection(
                     continue;
                 }
                 ShaderVertexInputInfo info{};
-                info.name     = port->getVariable();
-                info.type     = syntax.getTypeName(port->getType());
+                info.name = port->getVariable();
+                info.type = syntax.getTypeName(port->getType());
                 info.location = static_cast<uint32_t>(i);
                 artifact.vertexInputs.push_back(std::move(info));
             }
@@ -142,7 +132,7 @@ void extractStageReflection(
         const std::string glslBlockName = block.getName() + "_" + stage.getName();
 
         ShaderUniformBlockInfo blockInfo{};
-        blockInfo.name  = block.getName();
+        blockInfo.name = block.getName();
         blockInfo.stage = stageLabel;
         if (auto it = blockBindings.find(glslBlockName); it != blockBindings.end()) {
             blockInfo.binding = it->second;
@@ -156,9 +146,9 @@ void extractStageReflection(
             }
             if (port->getType() == mx::Type::FILENAME) {
                 ShaderSamplerBindingInfo sInfo{};
-                sInfo.name       = port->getVariable();
-                sInfo.stage      = stageLabel;
-                sInfo.filePath   = port->getValueString();
+                sInfo.name = port->getVariable();
+                sInfo.stage = stageLabel;
+                sInfo.filePath = port->getValueString();
                 sInfo.colorspace = port->getColorSpace();
                 if (auto sit = samplerBindings.find(sInfo.name); sit != samplerBindings.end()) {
                     sInfo.binding = sit->second;
@@ -169,10 +159,10 @@ void extractStageReflection(
                 artifact.samplerBindings.push_back(std::move(sInfo));
             } else {
                 ShaderUniformMember mem{};
-                mem.name         = port->getVariable();
-                mem.type         = syntax.getTypeName(port->getType());
+                mem.name = port->getVariable();
+                mem.type = syntax.getTypeName(port->getType());
                 mem.defaultValue = port->getValueString();
-                mem.path         = port->getPath();
+                mem.path = port->getPath();
                 blockInfo.members.push_back(std::move(mem));
             }
         }
@@ -183,13 +173,9 @@ void extractStageReflection(
     }
 }
 
-void inspectUpstreamForTextureOrProcedural(
-    const mx::NodePtr& node,
-    const std::filesystem::path& baseDir,
-    std::string& outTexturePath,
-    bool& outIsProcedural,
-    std::unordered_set<const mx::Element*>& visited)
-{
+void inspectUpstreamForTextureOrProcedural(const mx::NodePtr& node, const std::filesystem::path& baseDir,
+                                           std::string& outTexturePath, bool& outIsProcedural,
+                                           std::unordered_set<const mx::Element*>& visited) {
     if (!node || !visited.insert(node.get()).second) {
         return;
     }
@@ -235,26 +221,20 @@ void inspectUpstreamForTextureOrProcedural(
     }
 }
 
-bool extractParamsFromSurfaceNode(
-    const mx::NodePtr& surfaceNode,
-    const std::string& materialName,
-    const std::string& sourcePath,
-    const std::filesystem::path& baseDir,
-    OpenPBRParams& outParams)
-{
+bool extractParamsFromSurfaceNode(const mx::NodePtr& surfaceNode, const std::string& materialName,
+                                  const std::string& sourcePath, const std::filesystem::path& baseDir,
+                                  OpenPBRParams& outParams) {
     if (!surfaceNode) {
         return false;
     }
 
     const std::string& category = surfaceNode->getCategory();
-    if (category != "open_pbr_surface" &&
-        category != "UsdPreviewSurface" &&
-        category != "standard_surface") {
+    if (category != "open_pbr_surface" && category != "UsdPreviewSurface" && category != "standard_surface") {
         return false;
     }
 
     outParams = OpenPBRParams{};
-    outParams.mtlxFilePath     = sourcePath;
+    outParams.mtlxFilePath = sourcePath;
     outParams.mtlxMaterialName = materialName;
 
     auto readFloat = [&](const mx::NodePtr& n, const char* name, float& dst) -> bool {
@@ -335,27 +315,34 @@ bool extractParamsFromSurfaceNode(
         readFloat(surfaceNode, "ior", usd.ior);
         readFloat(surfaceNode, "occlusion", usd.occlusion);
 
-        const bool hasDiffTex  = inspectInputConnection("diffuseColor", &usd.diffuseColorTex);
-        const bool hasMetTex   = inspectInputConnection("metallic", &usd.metallicTex);
+        const bool hasDiffTex = inspectInputConnection("diffuseColor", &usd.diffuseColorTex);
+        const bool hasMetTex = inspectInputConnection("metallic", &usd.metallicTex);
         const bool hasRoughTex = inspectInputConnection("roughness", &usd.roughnessTex);
         inspectInputConnection("normal", &usd.normalTex);
-        const bool hasEmTex    = inspectInputConnection("emissiveColor", &usd.emissiveColorTex);
+        const bool hasEmTex = inspectInputConnection("emissiveColor", &usd.emissiveColorTex);
         const bool hasCoatRTex = inspectInputConnection("clearcoatRoughness", &usd.clearcoatRoughnessTex);
-        const bool hasSpecTex  = inspectInputConnection("specularColor", &usd.specularColorTex);
+        const bool hasSpecTex = inspectInputConnection("specularColor", &usd.specularColorTex);
         inspectInputConnection("ior", &usd.iorTex);
-        const bool hasOpacTex  = inspectInputConnection("opacity", &usd.opacityTex);
+        const bool hasOpacTex = inspectInputConnection("opacity", &usd.opacityTex);
 
-        if (hasDiffTex)  usd.diffuseColor = glm::vec3(1.0f);
-        if (hasMetTex)   usd.metallic = 1.0f;
-        if (hasRoughTex) usd.roughness = 1.0f;
-        if (hasCoatRTex) usd.clearcoatRoughness = 1.0f;
-        if (hasSpecTex)  usd.specularColor = glm::vec3(1.0f);
-        if (hasOpacTex)  usd.opacity = 1.0f;
-        if (hasEmTex)    usd.emissiveColor = glm::vec3(1.0f);
+        if (hasDiffTex)
+            usd.diffuseColor = glm::vec3(1.0f);
+        if (hasMetTex)
+            usd.metallic = 1.0f;
+        if (hasRoughTex)
+            usd.roughness = 1.0f;
+        if (hasCoatRTex)
+            usd.clearcoatRoughness = 1.0f;
+        if (hasSpecTex)
+            usd.specularColor = glm::vec3(1.0f);
+        if (hasOpacTex)
+            usd.opacity = 1.0f;
+        if (hasEmTex)
+            usd.emissiveColor = glm::vec3(1.0f);
 
         outParams = translateUsdPreviewSurfaceToOpenPBR(usd);
-        outParams.mtlxFilePath       = sourcePath;
-        outParams.mtlxMaterialName   = materialName;
+        outParams.mtlxFilePath = sourcePath;
+        outParams.mtlxMaterialName = materialName;
         outParams.hasProceduralGraph = anyProcedural;
         return true;
     }
@@ -419,27 +406,36 @@ bool extractParamsFromSurfaceNode(
         }
         readBool(surfaceNode, "thin_walled", outParams.thinWalled);
 
-        const bool hasBaseTex   = inspectInputConnection("base_color", &outParams.baseColorTex);
-        const bool hasMetTex    = inspectInputConnection("metalness", &outParams.metallicTex);
-        const bool hasRoughTex  = inspectInputConnection("specular_roughness", &outParams.roughnessTex);
+        const bool hasBaseTex = inspectInputConnection("base_color", &outParams.baseColorTex);
+        const bool hasMetTex = inspectInputConnection("metalness", &outParams.metallicTex);
+        const bool hasRoughTex = inspectInputConnection("specular_roughness", &outParams.roughnessTex);
         inspectInputConnection("normal", &outParams.normalTex);
-        const bool hasEmTex     = inspectInputConnection("emission_color", &outParams.emissionTex);
-        const bool hasCoatRTex  = inspectInputConnection("coat_roughness", &outParams.coatRoughnessTex);
-        const bool hasTransTex  = inspectInputConnection("transmission", &outParams.transmissionTex);
+        const bool hasEmTex = inspectInputConnection("emission_color", &outParams.emissionTex);
+        const bool hasCoatRTex = inspectInputConnection("coat_roughness", &outParams.coatRoughnessTex);
+        const bool hasTransTex = inspectInputConnection("transmission", &outParams.transmissionTex);
         const bool hasTransCTex = inspectInputConnection("transmission_color", &outParams.transmissionColorTex);
-        const bool hasSpecCTex  = inspectInputConnection("specular_color", &outParams.specularColorTex);
-        const bool hasOpacTex   = inspectInputConnection("opacity", &outParams.opacityTex);
+        const bool hasSpecCTex = inspectInputConnection("specular_color", &outParams.specularColorTex);
+        const bool hasOpacTex = inspectInputConnection("opacity", &outParams.opacityTex);
 
         // Reset textured multipliers to neutral 1.0 so GPU sampling does not attenuate texture maps
-        if (hasBaseTex)   outParams.baseColor = glm::vec3(1.0f);
-        if (hasMetTex)    outParams.baseMetalness = 1.0f;
-        if (hasRoughTex)  outParams.specularRoughness = 1.0f;
-        if (hasCoatRTex)  outParams.coatRoughness = 1.0f;
-        if (hasTransTex)  outParams.transmissionWeight = 1.0f;
-        if (hasTransCTex) outParams.transmissionColor = glm::vec3(1.0f);
-        if (hasSpecCTex)  outParams.specularColor = glm::vec3(1.0f);
-        if (hasEmTex)     outParams.emissionColor = glm::vec3(1.0f);
-        if (hasOpacTex)   outParams.opacity = 1.0f;
+        if (hasBaseTex)
+            outParams.baseColor = glm::vec3(1.0f);
+        if (hasMetTex)
+            outParams.baseMetalness = 1.0f;
+        if (hasRoughTex)
+            outParams.specularRoughness = 1.0f;
+        if (hasCoatRTex)
+            outParams.coatRoughness = 1.0f;
+        if (hasTransTex)
+            outParams.transmissionWeight = 1.0f;
+        if (hasTransCTex)
+            outParams.transmissionColor = glm::vec3(1.0f);
+        if (hasSpecCTex)
+            outParams.specularColor = glm::vec3(1.0f);
+        if (hasEmTex)
+            outParams.emissionColor = glm::vec3(1.0f);
+        if (hasOpacTex)
+            outParams.opacity = 1.0f;
 
         for (const mx::InputPtr& inp : surfaceNode->getInputs()) {
             if (inp->hasNodeName() || inp->hasNodeGraphString()) {
@@ -500,27 +496,36 @@ bool extractParamsFromSurfaceNode(
     readBool(surfaceNode, "geometry_thin_walled", outParams.thinWalled);
 
     // Inspect all inputs for texture bindings or procedural nodegraphs
-    const bool hasBaseTex   = inspectInputConnection("base_color", &outParams.baseColorTex);
-    const bool hasMetTex    = inspectInputConnection("base_metalness", &outParams.metallicTex);
-    const bool hasRoughTex  = inspectInputConnection("specular_roughness", &outParams.roughnessTex);
+    const bool hasBaseTex = inspectInputConnection("base_color", &outParams.baseColorTex);
+    const bool hasMetTex = inspectInputConnection("base_metalness", &outParams.metallicTex);
+    const bool hasRoughTex = inspectInputConnection("specular_roughness", &outParams.roughnessTex);
     inspectInputConnection("geometry_normal", &outParams.normalTex);
-    const bool hasEmTex     = inspectInputConnection("emission_color", &outParams.emissionTex);
-    const bool hasCoatRTex  = inspectInputConnection("coat_roughness", &outParams.coatRoughnessTex);
-    const bool hasTransTex  = inspectInputConnection("transmission_weight", &outParams.transmissionTex);
+    const bool hasEmTex = inspectInputConnection("emission_color", &outParams.emissionTex);
+    const bool hasCoatRTex = inspectInputConnection("coat_roughness", &outParams.coatRoughnessTex);
+    const bool hasTransTex = inspectInputConnection("transmission_weight", &outParams.transmissionTex);
     const bool hasTransCTex = inspectInputConnection("transmission_color", &outParams.transmissionColorTex);
-    const bool hasSpecCTex  = inspectInputConnection("specular_color", &outParams.specularColorTex);
-    const bool hasOpacTex   = inspectInputConnection("geometry_opacity", &outParams.opacityTex);
+    const bool hasSpecCTex = inspectInputConnection("specular_color", &outParams.specularColorTex);
+    const bool hasOpacTex = inspectInputConnection("geometry_opacity", &outParams.opacityTex);
 
     // Reset textured multipliers to neutral 1.0 so GPU shaders do not attenuate/zero texture maps!
-    if (hasBaseTex)   outParams.baseColor = glm::vec3(1.0f);
-    if (hasMetTex)    outParams.baseMetalness = 1.0f;
-    if (hasRoughTex)  outParams.specularRoughness = 1.0f;
-    if (hasCoatRTex)  outParams.coatRoughness = 1.0f;
-    if (hasTransTex)  outParams.transmissionWeight = 1.0f;
-    if (hasTransCTex) outParams.transmissionColor = glm::vec3(1.0f);
-    if (hasSpecCTex)  outParams.specularColor = glm::vec3(1.0f);
-    if (hasEmTex)     outParams.emissionColor = glm::vec3(1.0f);
-    if (hasOpacTex)   outParams.opacity = 1.0f;
+    if (hasBaseTex)
+        outParams.baseColor = glm::vec3(1.0f);
+    if (hasMetTex)
+        outParams.baseMetalness = 1.0f;
+    if (hasRoughTex)
+        outParams.specularRoughness = 1.0f;
+    if (hasCoatRTex)
+        outParams.coatRoughness = 1.0f;
+    if (hasTransTex)
+        outParams.transmissionWeight = 1.0f;
+    if (hasTransCTex)
+        outParams.transmissionColor = glm::vec3(1.0f);
+    if (hasSpecCTex)
+        outParams.specularColor = glm::vec3(1.0f);
+    if (hasEmTex)
+        outParams.emissionColor = glm::vec3(1.0f);
+    if (hasOpacTex)
+        outParams.opacity = 1.0f;
 
     // Also inspect any remaining connected inputs to detect procedural graphs on fuzz/coat/etc.
     for (const mx::InputPtr& inp : surfaceNode->getInputs()) {
@@ -714,20 +719,12 @@ void main() {
 
 class UsdVkGBufferPackNodeImpl : public mx::ShaderNodeImpl {
 public:
-    static mx::ShaderNodeImplPtr create() {
-        return std::make_shared<UsdVkGBufferPackNodeImpl>();
-    }
+    static mx::ShaderNodeImplPtr create() { return std::make_shared<UsdVkGBufferPackNodeImpl>(); }
 
-    bool isEditable(const mx::ShaderInput&) const override {
-        return false;
-    }
+    bool isEditable(const mx::ShaderInput&) const override { return false; }
 
-    void emitFunctionCall(const mx::ShaderNode& node,
-                          mx::GenContext& context,
-                          mx::ShaderStage& stage) const override
-    {
-        DEFINE_SHADER_STAGE(stage, mx::Stage::PIXEL)
-        {
+    void emitFunctionCall(const mx::ShaderNode& node, mx::GenContext& context, mx::ShaderStage& stage) const override {
+        DEFINE_SHADER_STAGE(stage, mx::Stage::PIXEL) {
             const mx::ShaderGenerator& shadergen = context.getShaderGenerator();
             const std::string baseColorExpr = shadergen.getUpstreamResult(node.getInput("base_color"), context);
             const std::string baseWeightExpr = shadergen.getUpstreamResult(node.getInput("base_weight"), context);
@@ -739,23 +736,35 @@ public:
             const std::string opacityExpr = shadergen.getUpstreamResult(node.getInput("opacity"), context);
 
             // Honor GI_MAT_FLAG_USE_VERTEX_COLOR (bit 5) and glass vs alpha-cutout flags (matching gbuffer.frag)
-            shadergen.emitLine("vec3 _mxVColMod = ((mat.flags.x & 32u) != 0u) ? max(inVertColor, vec3(0.0)) : vec3(1.0)", stage);
-            shadergen.emitLine("vec3 _mxBaseColor = max(" + baseColorExpr + ", vec3(0.0)) * clamp(" + baseWeightExpr + ", 0.0, 1.0) * _mxVColMod", stage);
+            shadergen.emitLine(
+                "vec3 _mxVColMod = ((mat.flags.x & 32u) != 0u) ? max(inVertColor, vec3(0.0)) : vec3(1.0)", stage);
+            shadergen.emitLine("vec3 _mxBaseColor = max(" + baseColorExpr + ", vec3(0.0)) * clamp(" + baseWeightExpr +
+                                   ", 0.0, 1.0) * _mxVColMod",
+                               stage);
             shadergen.emitLine("float _mxMetalness = clamp(" + metalExpr + ", 0.0, 1.0)", stage);
             shadergen.emitLine("float _mxRoughness = clamp(" + roughExpr + ", 0.02, 1.0)", stage);
             shadergen.emitLine("vec3 _mxRawN = " + normalExpr, stage);
             shadergen.emitLine("float _mxNLen = length(_mxRawN)", stage);
             shadergen.emitLine("vec3 _mxN = (_mxNLen > 1e-5) ? (_mxRawN / _mxNLen) : geoN", stage);
-            shadergen.emitLine("vec3 _mxEmissive = _usdVkSanitizeColor(max(" + emColorExpr + ", vec3(0.0)) * max(" + emLumExpr + ", 0.0) * 0.01)", stage);
+            shadergen.emitLine("vec3 _mxEmissive = _usdVkSanitizeColor(max(" + emColorExpr + ", vec3(0.0)) * max(" +
+                                   emLumExpr + ", 0.0) * 0.01)",
+                               stage);
             shadergen.emitLine("float _mxOpacity = clamp(" + opacityExpr + ", 0.0, 1.0)", stage);
-            shadergen.emitLine("bool _mxIsGlass = ((mat.flags.x & 8u) != 0u) || (mat.specularAnisoTransWeightDepth.z > 0.05)", stage);
+            shadergen.emitLine(
+                "bool _mxIsGlass = ((mat.flags.x & 8u) != 0u) || (mat.specularAnisoTransWeightDepth.z > 0.05)", stage);
             shadergen.emitLine("bool _mxIsCutout = !_mxIsGlass && ((mat.flags.x & 16u) != 0u)", stage);
-            shadergen.emitLine("if (_mxIsCutout) { float _mxCutoff = (mat.subsurfaceColorPad.a > 1e-4) ? mat.subsurfaceColorPad.a : 0.25; if (_mxOpacity < _mxCutoff) { discard; } }", stage, false);
+            shadergen.emitLine("if (_mxIsCutout) { float _mxCutoff = (mat.subsurfaceColorPad.a > 1e-4) ? "
+                               "mat.subsurfaceColorPad.a : 0.25; if (_mxOpacity < _mxCutoff) { discard; } }",
+                               stage, false);
             shadergen.emitLine("float _mxPackedMetalOrTrans = _mxMetalness", stage);
-            shadergen.emitLine("if (_mxIsGlass && _mxMetalness < 0.1) { float _mxEffTrans = max(clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0), 1.0 - _mxOpacity); if (_mxEffTrans > 0.02) { _mxPackedMetalOrTrans = -clamp(_mxEffTrans, 0.0, 1.0); } }", stage, false);
+            shadergen.emitLine("if (_mxIsGlass && _mxMetalness < 0.1) { float _mxEffTrans = "
+                               "max(clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0), 1.0 - _mxOpacity); if "
+                               "(_mxEffTrans > 0.02) { _mxPackedMetalOrTrans = -clamp(_mxEffTrans, 0.0, 1.0); } }",
+                               stage, false);
             shadergen.emitLine("outWorldPosDepth = vec4(inWorldPos, linearDepth)", stage);
             shadergen.emitLine("outNormalRough   = vec4(_mxN, _mxRoughness)", stage);
-            shadergen.emitLine("outAlbedoMetal   = vec4(_usdVkSanitizeColor(_mxBaseColor), _mxPackedMetalOrTrans)", stage);
+            shadergen.emitLine("outAlbedoMetal   = vec4(_usdVkSanitizeColor(_mxBaseColor), _mxPackedMetalOrTrans)",
+                               stage);
             shadergen.emitLine("outEmissiveMatId = vec4(_mxEmissive, uintBitsToFloat(matIdx + 1u))", stage);
             shadergen.emitLine("outMotionGeoNorm = vec4(motion, _usdVkOctEncodeNormal(geoN))", stage);
             shadergen.emitLine("outObjectId      = uvec2(instIdx + 1u, inTriBase + uint(gl_PrimitiveID))", stage);
@@ -766,15 +775,13 @@ public:
 
 class UsdVkGBufferShaderGenerator : public mx::VkShaderGenerator {
 public:
-    explicit UsdVkGBufferShaderGenerator(mx::TypeSystemPtr typeSystem)
-        : mx::VkShaderGenerator(std::move(typeSystem))
-    {
+    explicit UsdVkGBufferShaderGenerator(mx::TypeSystemPtr typeSystem) : mx::VkShaderGenerator(std::move(typeSystem)) {
         registerImplementation("IM_usd_vk_gbuffer_pack_genglsl", UsdVkGBufferPackNodeImpl::create);
     }
 
     static mx::ShaderGeneratorPtr create(mx::TypeSystemPtr typeSystem = nullptr) {
-        return std::make_shared<UsdVkGBufferShaderGenerator>(
-            typeSystem ? std::move(typeSystem) : mx::TypeSystem::create());
+        return std::make_shared<UsdVkGBufferShaderGenerator>(typeSystem ? std::move(typeSystem)
+                                                                        : mx::TypeSystem::create());
     }
 
     const std::string& getVersion() const override {
@@ -783,10 +790,7 @@ public:
     }
 
 protected:
-    void emitPixelStage(const mx::ShaderGraph& graph,
-                        mx::GenContext& context,
-                        mx::ShaderStage& stage) const override
-    {
+    void emitPixelStage(const mx::ShaderGraph& graph, mx::GenContext& context, mx::ShaderStage& stage) const override {
         mx::HwResourceBindingContextPtr resourceBindingCtx = getResourceBindingContext(context);
         if (resourceBindingCtx) {
             resourceBindingCtx->initialize();
@@ -943,7 +947,8 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
     B = vec3(b, s + N.y * N.y * a, -N.y);
 }
 
-)GLSL", stage);
+)GLSL",
+                   stage);
 
         // 2. MaterialX type definitions & constants
         emitTypeDefinitions(context, stage);
@@ -960,9 +965,8 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
         auto inferBindlessSlotExpr = [](const mx::ShaderPort* port) -> std::string {
             const std::string p = port->getName() + "|" + port->getPath() + "|" + port->getVariable();
             std::string low = p;
-            std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
+            std::transform(low.begin(), low.end(), low.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (low.find("normal") != std::string::npos) {
                 return "_usdVkResolveTextureSlot(mat.texIndices0.w, inUV, 1)";
             }
@@ -1167,7 +1171,8 @@ void _usdVkBuildONB(vec3 N, out vec3 T, out vec3 B) {
         vec2 prevUV = (inPrevClip.xy / inPrevClip.w) * 0.5 + 0.5;
         motion = currUV - prevUV;
     }
-)GLSL", stage);
+)GLSL",
+                   stage);
 
         for (const auto& s : samplerSlots) {
             std::string assignLine = s.slotVarName;
@@ -1243,8 +1248,7 @@ inline uint32_t bakeHashU32(uint32_t x) {
 }
 
 inline uint32_t bakeHashInt3(int x, int y, int z) {
-    return bakeHashU32(static_cast<uint32_t>(x) * 374761393u +
-                       static_cast<uint32_t>(y) * 668265263u +
+    return bakeHashU32(static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u +
                        static_cast<uint32_t>(z) * 2147483647u);
 }
 
@@ -1256,10 +1260,9 @@ inline glm::vec3 bakeHashVec3(int x, int y, int z) {
     const uint32_t h0 = bakeHashInt3(x, y, z);
     const uint32_t h1 = bakeHashU32(h0 ^ 0x9e3779b9u);
     const uint32_t h2 = bakeHashU32(h1 ^ 0x85ebca6bu);
-    return glm::vec3(
-        static_cast<float>(h0 & 0x00FFFFFFu) / 16777216.0f,
-        static_cast<float>(h1 & 0x00FFFFFFu) / 16777216.0f,
-        static_cast<float>(h2 & 0x00FFFFFFu) / 16777216.0f);
+    return glm::vec3(static_cast<float>(h0 & 0x00FFFFFFu) / 16777216.0f,
+                     static_cast<float>(h1 & 0x00FFFFFFu) / 16777216.0f,
+                     static_cast<float>(h2 & 0x00FFFFFFu) / 16777216.0f);
 }
 
 inline float bakeFadeCurve(float t) {
@@ -1279,9 +1282,9 @@ float bakePerlinNoise2D(glm::vec2 p) {
         return std::cos(angle) * dx + std::sin(angle) * dy;
     };
 
-    const float n00 = grad2(x0,     y0,     fx,        fy);
-    const float n10 = grad2(x0 + 1, y0,     fx - 1.0f, fy);
-    const float n01 = grad2(x0,     y0 + 1, fx,        fy - 1.0f);
+    const float n00 = grad2(x0, y0, fx, fy);
+    const float n10 = grad2(x0 + 1, y0, fx - 1.0f, fy);
+    const float n01 = grad2(x0, y0 + 1, fx, fy - 1.0f);
     const float n11 = grad2(x0 + 1, y0 + 1, fx - 1.0f, fy - 1.0f);
     return glm::mix(glm::mix(n00, n10, u), glm::mix(n01, n11, u), v) * 1.41421356f;
 }
@@ -1307,13 +1310,13 @@ float bakePerlinNoise3D(glm::vec3 p) {
         return g.x * dx + g.y * dy + g.z * dz;
     };
 
-    const float c000 = grad3(x0,     y0,     z0,     fx,        fy,        fz);
-    const float c100 = grad3(x0 + 1, y0,     z0,     fx - 1.0f, fy,        fz);
-    const float c010 = grad3(x0,     y0 + 1, z0,     fx,        fy - 1.0f, fz);
-    const float c110 = grad3(x0 + 1, y0 + 1, z0,     fx - 1.0f, fy - 1.0f, fz);
-    const float c001 = grad3(x0,     y0,     z0 + 1, fx,        fy,        fz - 1.0f);
-    const float c101 = grad3(x0 + 1, y0,     z0 + 1, fx - 1.0f, fy,        fz - 1.0f);
-    const float c011 = grad3(x0,     y0 + 1, z0 + 1, fx,        fy - 1.0f, fz - 1.0f);
+    const float c000 = grad3(x0, y0, z0, fx, fy, fz);
+    const float c100 = grad3(x0 + 1, y0, z0, fx - 1.0f, fy, fz);
+    const float c010 = grad3(x0, y0 + 1, z0, fx, fy - 1.0f, fz);
+    const float c110 = grad3(x0 + 1, y0 + 1, z0, fx - 1.0f, fy - 1.0f, fz);
+    const float c001 = grad3(x0, y0, z0 + 1, fx, fy, fz - 1.0f);
+    const float c101 = grad3(x0 + 1, y0, z0 + 1, fx - 1.0f, fy, fz - 1.0f);
+    const float c011 = grad3(x0, y0 + 1, z0 + 1, fx, fy - 1.0f, fz - 1.0f);
     const float c111 = grad3(x0 + 1, y0 + 1, z0 + 1, fx - 1.0f, fy - 1.0f, fz - 1.0f);
 
     const float y0v = glm::mix(glm::mix(c000, c100, u), glm::mix(c010, c110, u), v);
@@ -1348,9 +1351,7 @@ float bakeWorleyNoise3D(glm::vec3 p, float jitter) {
                 const int cy = iy + dy;
                 const int cz = iz + dz;
                 const glm::vec3 rnd = bakeHashVec3(cx, cy, cz);
-                const glm::vec3 pt = glm::vec3(static_cast<float>(cx),
-                                               static_cast<float>(cy),
-                                               static_cast<float>(cz)) +
+                const glm::vec3 pt = glm::vec3(static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(cz)) +
                                      glm::vec3(0.5f) + (rnd - glm::vec3(0.5f)) * jit;
                 const glm::vec3 d = pt - p;
                 minDist2 = std::min(minDist2, glm::dot(d, d));
@@ -1407,17 +1408,11 @@ BakeEvalValue parseBakeInputValue(const mx::InputPtr& inp) {
     return out;
 }
 
-BakeEvalValue evalBakeNode(const mx::NodePtr& node,
-                           const std::string& outputName,
-                           const BakeEvalContext& ctx,
+BakeEvalValue evalBakeNode(const mx::NodePtr& node, const std::string& outputName, const BakeEvalContext& ctx,
                            int depth = 0);
 
-BakeEvalValue evalBakeInput(const mx::NodePtr& node,
-                            const char* inputName,
-                            const BakeEvalValue& fallback,
-                            const BakeEvalContext& ctx,
-                            int depth)
-{
+BakeEvalValue evalBakeInput(const mx::NodePtr& node, const char* inputName, const BakeEvalValue& fallback,
+                            const BakeEvalContext& ctx, int depth) {
     if (!node || depth > 24) {
         return fallback;
     }
@@ -1441,11 +1436,8 @@ BakeEvalValue evalBakeInput(const mx::NodePtr& node,
     return fallback;
 }
 
-BakeEvalValue evalBakeNode(const mx::NodePtr& node,
-                           const std::string& outputName,
-                           const BakeEvalContext& ctx,
-                           int depth)
-{
+BakeEvalValue evalBakeNode(const mx::NodePtr& node, const std::string& outputName, const BakeEvalContext& ctx,
+                           int depth) {
     BakeEvalValue res{};
     if (!node || depth > 24) {
         return res;
@@ -1472,18 +1464,14 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
         auto a = evalBakeInput(node, "in1", one, ctx, depth);
         auto b = evalBakeInput(node, "in2", one, ctx, depth);
         res.comps = std::max(a.comps, b.comps);
-        res.v = (b.comps == 1) ? (a.v * b.v.x)
-              : (a.comps == 1) ? (a.v.x * b.v)
-                               : (a.v * b.v);
+        res.v = (b.comps == 1) ? (a.v * b.v.x) : (a.comps == 1) ? (a.v.x * b.v) : (a.v * b.v);
         return res;
     }
     if (cat == "add") {
         auto a = evalBakeInput(node, "in1", zero, ctx, depth);
         auto b = evalBakeInput(node, "in2", zero, ctx, depth);
         res.comps = std::max(a.comps, b.comps);
-        res.v = (b.comps == 1) ? (a.v + glm::vec4(b.v.x))
-              : (a.comps == 1) ? (glm::vec4(a.v.x) + b.v)
-                               : (a.v + b.v);
+        res.v = (b.comps == 1) ? (a.v + glm::vec4(b.v.x)) : (a.comps == 1) ? (glm::vec4(a.v.x) + b.v) : (a.v + b.v);
         return res;
     }
     if (cat == "subtract") {
@@ -1558,18 +1546,18 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
     if (cat == "mix") {
         auto fg = evalBakeInput(node, "fg", one, ctx, depth);
         auto bg = evalBakeInput(node, "bg", zero, ctx, depth);
-        auto m  = evalBakeInput(node, "mix", zero, ctx, depth);
+        auto m = evalBakeInput(node, "mix", zero, ctx, depth);
         const float t = std::clamp(m.v.x, 0.0f, 1.0f);
         res.comps = std::max(fg.comps, bg.comps);
         res.v = glm::mix(bg.v, fg.v, t);
         return res;
     }
     if (cat == "remap") {
-        auto inV    = evalBakeInput(node, "in", zero, ctx, depth);
-        auto inLow  = evalBakeInput(node, "inlow", zero, ctx, depth);
+        auto inV = evalBakeInput(node, "in", zero, ctx, depth);
+        auto inLow = evalBakeInput(node, "inlow", zero, ctx, depth);
         auto inHigh = evalBakeInput(node, "inhigh", one, ctx, depth);
         auto outLow = evalBakeInput(node, "outlow", zero, ctx, depth);
-        auto outHi  = evalBakeInput(node, "outhigh", one, ctx, depth);
+        auto outHi = evalBakeInput(node, "outhigh", one, ctx, depth);
         res.comps = inV.comps;
         for (int i = 0; i < 4; ++i) {
             const float denom = std::max(std::abs(inHigh.v[i] - inLow.v[i]), 1e-6f);
@@ -1581,8 +1569,8 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
     }
     if (cat == "smoothstep") {
         auto inV = evalBakeInput(node, "in", zero, ctx, depth);
-        auto lo  = evalBakeInput(node, "low", zero, ctx, depth);
-        auto hi  = evalBakeInput(node, "high", one, ctx, depth);
+        auto lo = evalBakeInput(node, "low", zero, ctx, depth);
+        auto hi = evalBakeInput(node, "high", one, ctx, depth);
         res.comps = inV.comps;
         for (int i = 0; i < 4; ++i) {
             const float denom = std::max(hi.v[i] - lo.v[i], 1e-6f);
@@ -1593,14 +1581,14 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
     }
     if (cat == "clamp") {
         auto inV = evalBakeInput(node, "in", zero, ctx, depth);
-        auto lo  = evalBakeInput(node, "low", zero, ctx, depth);
-        auto hi  = evalBakeInput(node, "high", one, ctx, depth);
+        auto lo = evalBakeInput(node, "low", zero, ctx, depth);
+        auto hi = evalBakeInput(node, "high", one, ctx, depth);
         res.comps = inV.comps;
         res.v = glm::clamp(inV.v, lo.v, hi.v);
         return res;
     }
     if (cat == "noise2d") {
-        auto amp   = evalBakeInput(node, "amplitude", one, ctx, depth);
+        auto amp = evalBakeInput(node, "amplitude", one, ctx, depth);
         auto pivot = evalBakeInput(node, "pivot", zero, ctx, depth);
         BakeEvalValue defUv{glm::vec4(ctx.uv.x, ctx.uv.y, 0.0f, 0.0f), 2};
         auto tc = evalBakeInput(node, "texcoord", defUv, ctx, depth);
@@ -1610,7 +1598,7 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
         return res;
     }
     if (cat == "noise3d") {
-        auto amp   = evalBakeInput(node, "amplitude", one, ctx, depth);
+        auto amp = evalBakeInput(node, "amplitude", one, ctx, depth);
         auto pivot = evalBakeInput(node, "pivot", zero, ctx, depth);
         BakeEvalValue defPos{glm::vec4(ctx.objPos, 1.0f), 3};
         auto pos = evalBakeInput(node, "position", defPos, ctx, depth);
@@ -1629,11 +1617,8 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
         auto dim = evalBakeInput(node, "diminish", defDim, ctx, depth);
         BakeEvalValue defPos{glm::vec4(ctx.objPos, 1.0f), 3};
         auto pos = evalBakeInput(node, "position", defPos, ctx, depth);
-        const float f = bakeFractalNoise3D(glm::vec3(pos.v),
-                                           amp.v.x,
-                                           static_cast<int>(std::round(oct.v.x)),
-                                           lac.v.x,
-                                           dim.v.x);
+        const float f =
+            bakeFractalNoise3D(glm::vec3(pos.v), amp.v.x, static_cast<int>(std::round(oct.v.x)), lac.v.x, dim.v.x);
         res.v = glm::vec4(f);
         res.comps = 1;
         return res;
@@ -1654,16 +1639,20 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
         auto spherePosFromUv = [](const glm::vec2& uv) -> glm::vec3 {
             const float theta = uv.x * glm::two_pi<float>();
             const float phi = std::clamp(uv.y, 0.0f, 1.0f) * glm::pi<float>();
-            return glm::vec3(
-                       std::sin(phi) * std::cos(theta),
-                       std::cos(phi),
-                       std::sin(phi) * std::sin(theta)) *
-                   0.45f;
+            return glm::vec3(std::sin(phi) * std::cos(theta), std::cos(phi), std::sin(phi) * std::sin(theta)) * 0.45f;
         };
-        BakeEvalContext cxP = ctx; cxP.uv.x += eps; cxP.objPos = spherePosFromUv(cxP.uv);
-        BakeEvalContext cxM = ctx; cxM.uv.x -= eps; cxM.objPos = spherePosFromUv(cxM.uv);
-        BakeEvalContext cyP = ctx; cyP.uv.y += eps; cyP.objPos = spherePosFromUv(cyP.uv);
-        BakeEvalContext cyM = ctx; cyM.uv.y -= eps; cyM.objPos = spherePosFromUv(cyM.uv);
+        BakeEvalContext cxP = ctx;
+        cxP.uv.x += eps;
+        cxP.objPos = spherePosFromUv(cxP.uv);
+        BakeEvalContext cxM = ctx;
+        cxM.uv.x -= eps;
+        cxM.objPos = spherePosFromUv(cxM.uv);
+        BakeEvalContext cyP = ctx;
+        cyP.uv.y += eps;
+        cyP.objPos = spherePosFromUv(cyP.uv);
+        BakeEvalContext cyM = ctx;
+        cyM.uv.y -= eps;
+        cyM.objPos = spherePosFromUv(cyM.uv);
         const float hXP = evalBakeInput(node, "in", zero, cxP, depth).v.x;
         const float hXM = evalBakeInput(node, "in", zero, cxM, depth).v.x;
         const float hYP = evalBakeInput(node, "in", zero, cyP, depth).v.x;
@@ -1689,12 +1678,8 @@ BakeEvalValue evalBakeNode(const mx::NodePtr& node,
     return res;
 }
 
-void wireSurfaceInputToGBufferNode(const mx::NodePtr& surfaceNode,
-                                   const char* srcInputName,
-                                   const mx::NodePtr& gbufNode,
-                                   const char* dstInputName,
-                                   const char* expectedType)
-{
+void wireSurfaceInputToGBufferNode(const mx::NodePtr& surfaceNode, const char* srcInputName,
+                                   const mx::NodePtr& gbufNode, const char* dstInputName, const char* expectedType) {
     if (!surfaceNode || !gbufNode) {
         return;
     }
@@ -1750,38 +1735,25 @@ struct MaterialXCompiler::Impl {
     GlslCompileHook glslCompileHook;
     mutable std::mutex compileMutex;
 
-    static std::filesystem::path discoverStdlibLibrariesDir(
-        const std::filesystem::path& explicitPath);
+    static std::filesystem::path discoverStdlibLibrariesDir(const std::filesystem::path& explicitPath);
 
-    bool compileGlslStageToSpirv(
-        const std::string& glslSource,
-        ShaderStageKind stage,
-        const std::string& sourceName,
-        bool optimize,
-        std::vector<uint32_t>& outSpirv,
-        std::string& outError) const;
+    bool compileGlslStageToSpirv(const std::string& glslSource, ShaderStageKind stage, const std::string& sourceName,
+                                 bool optimize, std::vector<uint32_t>& outSpirv, std::string& outError) const;
 
-    MaterialCompiledArtifact compileDocumentInternal(
-        const MaterialXCompiler& owner,
-        const mx::DocumentPtr& userDoc,
-        const std::string& requestedMaterialName,
-        const std::string& sourceLabel,
-        const std::filesystem::path& baseDir,
-        uint64_t inputContentHash,
-        const CompileOptions& opts) const;
+    MaterialCompiledArtifact compileDocumentInternal(const MaterialXCompiler& owner, const mx::DocumentPtr& userDoc,
+                                                     const std::string& requestedMaterialName,
+                                                     const std::string& sourceLabel,
+                                                     const std::filesystem::path& baseDir, uint64_t inputContentHash,
+                                                     const CompileOptions& opts) const;
 
-    MaterialCompiledArtifact compileGBufferDocumentInternal(
-        const MaterialXCompiler& owner,
-        const mx::DocumentPtr& userDoc,
-        const std::string& requestedMaterialName,
-        const std::string& sourceLabel,
-        const std::filesystem::path& baseDir,
-        uint64_t inputContentHash,
-        const CompileOptions& opts) const;
+    MaterialCompiledArtifact
+    compileGBufferDocumentInternal(const MaterialXCompiler& owner, const mx::DocumentPtr& userDoc,
+                                   const std::string& requestedMaterialName, const std::string& sourceLabel,
+                                   const std::filesystem::path& baseDir, uint64_t inputContentHash,
+                                   const CompileOptions& opts) const;
 };
 
-MaterialXCompiler::MaterialXCompiler()
-    : m_impl(std::make_unique<Impl>()) {}
+MaterialXCompiler::MaterialXCompiler() : m_impl(std::make_unique<Impl>()) {}
 
 MaterialXCompiler::~MaterialXCompiler() = default;
 
@@ -1817,9 +1789,7 @@ std::string MaterialXCompiler::formatHashHex(uint64_t hash) {
     return ss.str();
 }
 
-std::filesystem::path MaterialXCompiler::Impl::discoverStdlibLibrariesDir(
-    const std::filesystem::path& explicitPath)
-{
+std::filesystem::path MaterialXCompiler::Impl::discoverStdlibLibrariesDir(const std::filesystem::path& explicitPath) {
     namespace fs = std::filesystem;
     std::vector<fs::path> candidates;
 
@@ -1886,7 +1856,7 @@ bool MaterialXCompiler::initialize(const std::filesystem::path& stdlibSearchPath
     }
 
     m_impl->stdlibLibrariesDir = librariesDir;
-    m_impl->stdlibRootDir      = librariesDir.parent_path();
+    m_impl->stdlibRootDir = librariesDir.parent_path();
 
     try {
         m_impl->stdLib = mx::createDocument();
@@ -1909,8 +1879,8 @@ bool MaterialXCompiler::initialize(const std::filesystem::path& stdlibSearchPath
         }
 
         m_impl->initialized = true;
-        SPDLOG_INFO("MaterialXCompiler: Initialized MaterialX v{} stdlib ({} files) from '{}'",
-                    mx::getVersionString(), loaded.size(), m_impl->stdlibLibrariesDir.string());
+        SPDLOG_INFO("MaterialXCompiler: Initialized MaterialX v{} stdlib ({} files) from '{}'", mx::getVersionString(),
+                    loaded.size(), m_impl->stdlibLibrariesDir.string());
         return true;
     } catch (const std::exception& e) {
         SPDLOG_ERROR("MaterialXCompiler: Initialization failed: {}", e.what());
@@ -1925,9 +1895,7 @@ void MaterialXCompiler::setGlslCompileHook(GlslCompileHook hook) {
     m_impl->glslCompileHook = std::move(hook);
 }
 
-std::vector<std::string> MaterialXCompiler::listMaterialsInFile(
-    const std::filesystem::path& mtlxPath) const
-{
+std::vector<std::string> MaterialXCompiler::listMaterialsInFile(const std::filesystem::path& mtlxPath) const {
     std::vector<std::string> names;
     if (!m_impl || mtlxPath.empty()) {
         return names;
@@ -1956,20 +1924,17 @@ std::vector<std::string> MaterialXCompiler::listMaterialsInFile(
             }
         }
     } catch (const std::exception& e) {
-        SPDLOG_ERROR("MaterialXCompiler::listMaterialsInFile('{}') failed: {}",
-                     mtlxPath.string(), e.what());
+        SPDLOG_ERROR("MaterialXCompiler::listMaterialsInFile('{}') failed: {}", mtlxPath.string(), e.what());
     }
     return names;
 }
 
-std::string MaterialXCompiler::buildOpenPBRMaterialXDocument(
-    const OpenPBRParams& params,
-    const std::string& materialName) const
-{
+std::string MaterialXCompiler::buildOpenPBRMaterialXDocument(const OpenPBRParams& params,
+                                                             const std::string& materialName) const {
     mx::DocumentPtr doc = mx::createDocument();
     doc->setColorSpace("lin_rec709");
 
-    const std::string safeMatName    = sanitizeIdentifier(materialName, "OpenPBRMaterial");
+    const std::string safeMatName = sanitizeIdentifier(materialName, "OpenPBRMaterial");
     const std::string shaderNodeName = "SR_" + safeMatName;
 
     mx::NodePtr surfaceNode = doc->addNode("open_pbr_surface", shaderNodeName, mx::SURFACE_SHADER_TYPE_STRING);
@@ -2047,12 +2012,8 @@ std::string MaterialXCompiler::buildOpenPBRMaterialXDocument(
     if (params.hasAnyTextures()) {
         mx::NodeGraphPtr ng = doc->addNodeGraph("NG_" + safeMatName);
 
-        auto bindImageInput = [&](const std::string& texPath,
-                                  const char* nodeName,
-                                  const char* outName,
-                                  const char* surfaceInputName,
-                                  const char* mxType,
-                                  const char* colorSpace) {
+        auto bindImageInput = [&](const std::string& texPath, const char* nodeName, const char* outName,
+                                  const char* surfaceInputName, const char* mxType, const char* colorSpace) {
             if (texPath.empty()) {
                 return;
             }
@@ -2083,12 +2044,15 @@ std::string MaterialXCompiler::buildOpenPBRMaterialXDocument(
             return "srgb_texture";
         };
 
-        bindImageInput(params.baseColorTex, "tex_base_color", "out_base_color", "base_color", "color3", colorSpaceForColorTex(params.baseColorTex));
+        bindImageInput(params.baseColorTex, "tex_base_color", "out_base_color", "base_color", "color3",
+                       colorSpaceForColorTex(params.baseColorTex));
         bindImageInput(params.metallicTex, "tex_metallic", "out_metallic", "base_metalness", "float", "none");
         bindImageInput(params.roughnessTex, "tex_roughness", "out_roughness", "specular_roughness", "float", "none");
-        bindImageInput(params.emissionTex, "tex_emission", "out_emission", "emission_color", "color3", colorSpaceForColorTex(params.emissionTex));
+        bindImageInput(params.emissionTex, "tex_emission", "out_emission", "emission_color", "color3",
+                       colorSpaceForColorTex(params.emissionTex));
         bindImageInput(params.coatRoughnessTex, "tex_coat_rough", "out_coat_rough", "coat_roughness", "float", "none");
-        bindImageInput(params.transmissionTex, "tex_transmission", "out_transmission", "transmission_weight", "float", "none");
+        bindImageInput(params.transmissionTex, "tex_transmission", "out_transmission", "transmission_weight", "float",
+                       "none");
         bindImageInput(params.opacityTex, "tex_opacity", "out_opacity", "geometry_opacity", "float", "none");
 
         if (!params.normalTex.empty()) {
@@ -2120,10 +2084,8 @@ std::string MaterialXCompiler::buildOpenPBRMaterialXDocument(
     return mx::writeToXmlString(doc, &writeOpts);
 }
 
-std::string MaterialXCompiler::compileSurfaceEvalGLSL(
-    const OpenPBRParams& params,
-    const std::string& functionName) const
-{
+std::string MaterialXCompiler::compileSurfaceEvalGLSL(const OpenPBRParams& params,
+                                                      const std::string& functionName) const {
     const std::string safeFn = sanitizeIdentifier(functionName, "evalOpenPBRSurfaceParams");
     const GpuOpenPBRMaterial gpu = packGpuOpenPBRMaterial(params);
 
@@ -2132,59 +2094,48 @@ std::string MaterialXCompiler::compileSurfaceEvalGLSL(
     ss << "// Source: " << (params.mtlxMaterialName.empty() ? safeFn : params.mtlxMaterialName) << "\n";
     ss << "GpuOpenPBRMaterial " << safeFn << "() {\n";
     ss << "    GpuOpenPBRMaterial m;\n";
-    ss << "    m.baseColorWeight               = vec4(" << formatVec3Glsl(glm::vec3(gpu.baseColorWeight))
-       << ", " << formatFloatGlsl(gpu.baseColorWeight.w) << ");\n";
-    ss << "    m.baseRoughMetalSpecWeightIor   = vec4("
-       << formatFloatGlsl(gpu.baseRoughMetalSpecWeightIor.x) << ", "
+    ss << "    m.baseColorWeight               = vec4(" << formatVec3Glsl(glm::vec3(gpu.baseColorWeight)) << ", "
+       << formatFloatGlsl(gpu.baseColorWeight.w) << ");\n";
+    ss << "    m.baseRoughMetalSpecWeightIor   = vec4(" << formatFloatGlsl(gpu.baseRoughMetalSpecWeightIor.x) << ", "
        << formatFloatGlsl(gpu.baseRoughMetalSpecWeightIor.y) << ", "
        << formatFloatGlsl(gpu.baseRoughMetalSpecWeightIor.z) << ", "
        << formatFloatGlsl(gpu.baseRoughMetalSpecWeightIor.w) << ");\n";
-    ss << "    m.specularColorRoughness        = vec4(" << formatVec3Glsl(glm::vec3(gpu.specularColorRoughness))
-       << ", " << formatFloatGlsl(gpu.specularColorRoughness.w) << ");\n";
-    ss << "    m.specularAnisoTransWeightDepth = vec4("
-       << formatFloatGlsl(gpu.specularAnisoTransWeightDepth.x) << ", "
+    ss << "    m.specularColorRoughness        = vec4(" << formatVec3Glsl(glm::vec3(gpu.specularColorRoughness)) << ", "
+       << formatFloatGlsl(gpu.specularColorRoughness.w) << ");\n";
+    ss << "    m.specularAnisoTransWeightDepth = vec4(" << formatFloatGlsl(gpu.specularAnisoTransWeightDepth.x) << ", "
        << formatFloatGlsl(gpu.specularAnisoTransWeightDepth.y) << ", "
        << formatFloatGlsl(gpu.specularAnisoTransWeightDepth.z) << ", "
        << formatFloatGlsl(gpu.specularAnisoTransWeightDepth.w) << ");\n";
     ss << "    m.transmissionColorOpacity      = vec4(" << formatVec3Glsl(glm::vec3(gpu.transmissionColorOpacity))
        << ", " << formatFloatGlsl(gpu.transmissionColorOpacity.w) << ");\n";
-    ss << "    m.coatColorWeight               = vec4(" << formatVec3Glsl(glm::vec3(gpu.coatColorWeight))
-       << ", " << formatFloatGlsl(gpu.coatColorWeight.w) << ");\n";
-    ss << "    m.coatRoughIorDarkAniso         = vec4("
-       << formatFloatGlsl(gpu.coatRoughIorDarkAniso.x) << ", "
-       << formatFloatGlsl(gpu.coatRoughIorDarkAniso.y) << ", "
-       << formatFloatGlsl(gpu.coatRoughIorDarkAniso.z) << ", "
+    ss << "    m.coatColorWeight               = vec4(" << formatVec3Glsl(glm::vec3(gpu.coatColorWeight)) << ", "
+       << formatFloatGlsl(gpu.coatColorWeight.w) << ");\n";
+    ss << "    m.coatRoughIorDarkAniso         = vec4(" << formatFloatGlsl(gpu.coatRoughIorDarkAniso.x) << ", "
+       << formatFloatGlsl(gpu.coatRoughIorDarkAniso.y) << ", " << formatFloatGlsl(gpu.coatRoughIorDarkAniso.z) << ", "
        << formatFloatGlsl(gpu.coatRoughIorDarkAniso.w) << ");\n";
-    ss << "    m.fuzzColorWeight               = vec4(" << formatVec3Glsl(glm::vec3(gpu.fuzzColorWeight))
-       << ", " << formatFloatGlsl(gpu.fuzzColorWeight.w) << ");\n";
-    ss << "    m.fuzzRoughThinFilm             = vec4("
-       << formatFloatGlsl(gpu.fuzzRoughThinFilm.x) << ", "
-       << formatFloatGlsl(gpu.fuzzRoughThinFilm.y) << ", "
-       << formatFloatGlsl(gpu.fuzzRoughThinFilm.z) << ", "
+    ss << "    m.fuzzColorWeight               = vec4(" << formatVec3Glsl(glm::vec3(gpu.fuzzColorWeight)) << ", "
+       << formatFloatGlsl(gpu.fuzzColorWeight.w) << ");\n";
+    ss << "    m.fuzzRoughThinFilm             = vec4(" << formatFloatGlsl(gpu.fuzzRoughThinFilm.x) << ", "
+       << formatFloatGlsl(gpu.fuzzRoughThinFilm.y) << ", " << formatFloatGlsl(gpu.fuzzRoughThinFilm.z) << ", "
        << formatFloatGlsl(gpu.fuzzRoughThinFilm.w) << ");\n";
-    ss << "    m.emissionColorLuminance        = vec4(" << formatVec3Glsl(glm::vec3(gpu.emissionColorLuminance))
-       << ", " << formatFloatGlsl(gpu.emissionColorLuminance.w) << ");\n";
-    ss << "    m.geometryParams                = vec4("
-       << formatFloatGlsl(gpu.geometryParams.x) << ", "
-       << formatFloatGlsl(gpu.geometryParams.y) << ", "
-       << formatFloatGlsl(gpu.geometryParams.z) << ", "
+    ss << "    m.emissionColorLuminance        = vec4(" << formatVec3Glsl(glm::vec3(gpu.emissionColorLuminance)) << ", "
+       << formatFloatGlsl(gpu.emissionColorLuminance.w) << ");\n";
+    ss << "    m.geometryParams                = vec4(" << formatFloatGlsl(gpu.geometryParams.x) << ", "
+       << formatFloatGlsl(gpu.geometryParams.y) << ", " << formatFloatGlsl(gpu.geometryParams.z) << ", "
        << formatFloatGlsl(gpu.geometryParams.w) << ");\n";
     ss << "    m.subsurfaceColorPad            = vec4(" << formatVec3Glsl(glm::vec3(gpu.subsurfaceColorPad))
        << ", 0.0);\n";
     ss << "    m.texIndices0                   = ivec4(-1, -1, -1, -1);\n";
     ss << "    m.texIndices1                   = ivec4(-1, -1, -1, -1);\n";
-    ss << "    m.flags                         = uvec4("
-       << gpu.flags.x << "u, " << gpu.flags.y << "u, " << gpu.flags.z << "u, " << gpu.flags.w << "u);\n";
+    ss << "    m.flags                         = uvec4(" << gpu.flags.x << "u, " << gpu.flags.y << "u, " << gpu.flags.z
+       << "u, " << gpu.flags.w << "u);\n";
     ss << "    return m;\n";
     ss << "}\n";
     return ss.str();
 }
 
-bool MaterialXCompiler::extractOpenPBRParams(
-    const std::filesystem::path& mtlxPath,
-    const std::string& materialName,
-    OpenPBRParams& outParams) const
-{
+bool MaterialXCompiler::extractOpenPBRParams(const std::filesystem::path& mtlxPath, const std::string& materialName,
+                                             OpenPBRParams& outParams) const {
     if (!m_impl || mtlxPath.empty()) {
         return false;
     }
@@ -2220,23 +2171,17 @@ bool MaterialXCompiler::extractOpenPBRParams(
         }
 
         mx::NodePtr surfaceNode = findSurfaceShaderForElement(chosen);
-        return extractParamsFromSurfaceNode(
-            surfaceNode, chosen->getName(), mtlxPath.string(), mtlxPath.parent_path(), outParams);
+        return extractParamsFromSurfaceNode(surfaceNode, chosen->getName(), mtlxPath.string(), mtlxPath.parent_path(),
+                                            outParams);
     } catch (const std::exception& e) {
-        SPDLOG_ERROR("MaterialXCompiler::extractOpenPBRParams('{}') failed: {}",
-                     mtlxPath.string(), e.what());
+        SPDLOG_ERROR("MaterialXCompiler::extractOpenPBRParams('{}') failed: {}", mtlxPath.string(), e.what());
         return false;
     }
 }
 
-bool MaterialXCompiler::Impl::compileGlslStageToSpirv(
-    const std::string& glslSource,
-    ShaderStageKind stage,
-    const std::string& sourceName,
-    bool optimize,
-    std::vector<uint32_t>& outSpirv,
-    std::string& outError) const
-{
+bool MaterialXCompiler::Impl::compileGlslStageToSpirv(const std::string& glslSource, ShaderStageKind stage,
+                                                      const std::string& sourceName, bool optimize,
+                                                      std::vector<uint32_t>& outSpirv, std::string& outError) const {
     if (glslCompileHook) {
         return glslCompileHook(glslSource, stage, sourceName, optimize, outSpirv, outError);
     }
@@ -2255,23 +2200,16 @@ bool MaterialXCompiler::Impl::compileGlslStageToSpirv(
     shaderc::CompileOptions options;
     options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
     options.SetTargetSpirv(shaderc_spirv_version_1_6);
-    options.SetOptimizationLevel(optimize ? shaderc_optimization_level_performance
-                                          : shaderc_optimization_level_zero);
+    options.SetOptimizationLevel(optimize ? shaderc_optimization_level_performance : shaderc_optimization_level_zero);
     if (!optimize) {
         options.SetGenerateDebugInfo();
     }
 
-    const shaderc_shader_kind kind = (stage == ShaderStageKind::Vertex)
-                                         ? shaderc_glsl_vertex_shader
-                                         : shaderc_glsl_fragment_shader;
+    const shaderc_shader_kind kind =
+        (stage == ShaderStageKind::Vertex) ? shaderc_glsl_vertex_shader : shaderc_glsl_fragment_shader;
 
-    shaderc::SpvCompilationResult result = compiler.CompileGlslToSpv(
-        glslSource.data(),
-        glslSource.size(),
-        kind,
-        sourceName.c_str(),
-        "main",
-        options);
+    shaderc::SpvCompilationResult result =
+        compiler.CompileGlslToSpv(glslSource.data(), glslSource.size(), kind, sourceName.c_str(), "main", options);
 
     if (result.GetCompilationStatus() != shaderc_compilation_status_success) {
         outError = result.GetErrorMessage();
@@ -2282,8 +2220,7 @@ bool MaterialXCompiler::Impl::compileGlslStageToSpirv(
     }
 
     if (result.GetNumWarnings() > 0) {
-        SPDLOG_WARN("MaterialXCompiler: shaderc warnings for '{}':\n{}",
-                    sourceName, result.GetErrorMessage());
+        SPDLOG_WARN("MaterialXCompiler: shaderc warnings for '{}':\n{}", sourceName, result.GetErrorMessage());
     }
 
     outSpirv.assign(result.cbegin(), result.cend());
@@ -2294,15 +2231,11 @@ bool MaterialXCompiler::Impl::compileGlslStageToSpirv(
     return true;
 }
 
-MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
-    const MaterialXCompiler& owner,
-    const mx::DocumentPtr& userDoc,
-    const std::string& requestedMaterialName,
-    const std::string& sourceLabel,
-    const std::filesystem::path& baseDir,
-    uint64_t inputContentHash,
-    const CompileOptions& opts) const
-{
+MaterialCompiledArtifact
+MaterialXCompiler::Impl::compileDocumentInternal(const MaterialXCompiler& owner, const mx::DocumentPtr& userDoc,
+                                                 const std::string& requestedMaterialName,
+                                                 const std::string& sourceLabel, const std::filesystem::path& baseDir,
+                                                 uint64_t inputContentHash, const CompileOptions& opts) const {
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = sourceLabel;
 
@@ -2357,8 +2290,8 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
 
         // Extract OpenPBR parameters / procedural graph flag when inspectable
         if (mx::NodePtr surfaceNode = findSurfaceShaderForElement(targetElement)) {
-            if (extractParamsFromSurfaceNode(
-                    surfaceNode, artifact.materialName, sourceLabel, baseDir, artifact.extractedOpenPBR)) {
+            if (extractParamsFromSurfaceNode(surfaceNode, artifact.materialName, sourceLabel, baseDir,
+                                             artifact.extractedOpenPBR)) {
                 artifact.hasExtractedOpenPBR = true;
             }
         }
@@ -2367,8 +2300,7 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
         mx::ShaderGeneratorPtr generator = mx::VkShaderGenerator::create();
 
         // Attach default color management system (linear Rec.709 working space)
-        mx::DefaultColorManagementSystemPtr cms =
-            mx::DefaultColorManagementSystem::create(generator->getTarget());
+        mx::DefaultColorManagementSystemPtr cms = mx::DefaultColorManagementSystem::create(generator->getTarget());
         if (cms) {
             cms->loadLibrary(stdLib);
             generator->setColorManagementSystem(cms);
@@ -2405,10 +2337,10 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
 
         // Configure Vulkan hardware shader generation options
         mx::GenOptions& genOpts = context.getOptions();
-        genOpts.targetColorSpaceOverride    = opts.targetColorSpace;
-        genOpts.hwDirectionalAlbedoMethod   = mx::DIRECTIONAL_ALBEDO_ANALYTIC;
+        genOpts.targetColorSpaceOverride = opts.targetColorSpace;
+        genOpts.hwDirectionalAlbedoMethod = mx::DIRECTIONAL_ALBEDO_ANALYTIC;
         genOpts.hwSpecularEnvironmentMethod = mx::SPECULAR_ENVIRONMENT_PREFILTER;
-        genOpts.hwMaxActiveLightSources     = opts.maxActiveLightSources;
+        genOpts.hwMaxActiveLightSources = opts.maxActiveLightSources;
         genOpts.hwTransparency = mx::isTransparentSurface(targetElement, generator->getTarget());
         artifact.isTransparent = genOpts.hwTransparency;
 
@@ -2432,8 +2364,8 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
         }
 
         const mx::ShaderStage& vertexStage = mxShader->getStage(mx::Stage::VERTEX);
-        const mx::ShaderStage& pixelStage  = mxShader->getStage(mx::Stage::PIXEL);
-        artifact.vertexGlsl   = vertexStage.getSourceCode();
+        const mx::ShaderStage& pixelStage = mxShader->getStage(mx::Stage::PIXEL);
+        artifact.vertexGlsl = vertexStage.getSourceCode();
         artifact.fragmentGlsl = pixelStage.getSourceCode();
 
         if (artifact.vertexGlsl.empty() || artifact.fragmentGlsl.empty()) {
@@ -2448,7 +2380,7 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
         combinedHash = hashString64(artifact.vertexGlsl, combinedHash);
         combinedHash = hashString64(artifact.fragmentGlsl, combinedHash);
         combinedHash = hashString64(opts.optimizeSpirv ? "opt1" : "opt0", combinedHash);
-        artifact.contentHash    = combinedHash;
+        artifact.contentHash = combinedHash;
         artifact.contentHashHex = formatHashHex(combinedHash);
 
         // Extract vertex inputs, uniform blocks, sampler bindings, and referenced texture paths
@@ -2458,33 +2390,24 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
 
         // Optionally synthesize Phase 3C OpenPBR surface evaluation GLSL helper
         if (opts.emitSurfaceEvalSnippet && artifact.hasExtractedOpenPBR) {
-            artifact.surfaceEvalGlsl =
-                owner.compileSurfaceEvalGLSL(artifact.extractedOpenPBR, "eval_" + shaderName);
+            artifact.surfaceEvalGlsl = owner.compileSurfaceEvalGLSL(artifact.extractedOpenPBR, "eval_" + shaderName);
         }
 
         // Compile both generated Vulkan GLSL 450 stages -> Vulkan 1.3 / SPIR-V 1.6 via shaderc
         if (opts.compileToSpirv) {
             std::string stageErr;
-            if (!compileGlslStageToSpirv(artifact.vertexGlsl,
-                                         ShaderStageKind::Vertex,
-                                         shaderName + ".vert",
-                                         opts.optimizeSpirv,
-                                         artifact.vertexSpirv,
-                                         stageErr)) {
-                artifact.errorMessage = "Vertex SPIR-V compilation failed for '" +
-                                        artifact.materialName + "':\n" + stageErr;
+            if (!compileGlslStageToSpirv(artifact.vertexGlsl, ShaderStageKind::Vertex, shaderName + ".vert",
+                                         opts.optimizeSpirv, artifact.vertexSpirv, stageErr)) {
+                artifact.errorMessage =
+                    "Vertex SPIR-V compilation failed for '" + artifact.materialName + "':\n" + stageErr;
                 SPDLOG_ERROR("MaterialXCompiler: {}", artifact.errorMessage);
                 return artifact;
             }
 
-            if (!compileGlslStageToSpirv(artifact.fragmentGlsl,
-                                         ShaderStageKind::Fragment,
-                                         shaderName + ".frag",
-                                         opts.optimizeSpirv,
-                                         artifact.fragmentSpirv,
-                                         stageErr)) {
-                artifact.errorMessage = "Fragment SPIR-V compilation failed for '" +
-                                        artifact.materialName + "':\n" + stageErr;
+            if (!compileGlslStageToSpirv(artifact.fragmentGlsl, ShaderStageKind::Fragment, shaderName + ".frag",
+                                         opts.optimizeSpirv, artifact.fragmentSpirv, stageErr)) {
+                artifact.errorMessage =
+                    "Fragment SPIR-V compilation failed for '" + artifact.materialName + "':\n" + stageErr;
                 SPDLOG_ERROR("MaterialXCompiler: {}", artifact.errorMessage);
                 return artifact;
             }
@@ -2493,18 +2416,15 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileDocumentInternal(
         artifact.success = true;
         return artifact;
     } catch (const std::exception& e) {
-        artifact.errorMessage = std::string("MaterialX exception compiling '") +
-                                sourceLabel + "': " + e.what();
+        artifact.errorMessage = std::string("MaterialX exception compiling '") + sourceLabel + "': " + e.what();
         SPDLOG_ERROR("MaterialXCompiler: {}", artifact.errorMessage);
         return artifact;
     }
 }
 
-MaterialCompiledArtifact MaterialXCompiler::compileFromFile(
-    const std::filesystem::path& mtlxPath,
-    const std::string& materialName,
-    const CompileOptions& opts) const
-{
+MaterialCompiledArtifact MaterialXCompiler::compileFromFile(const std::filesystem::path& mtlxPath,
+                                                            const std::string& materialName,
+                                                            const CompileOptions& opts) const {
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = mtlxPath.string();
 
@@ -2542,8 +2462,8 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromFile(
         readSearchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
         mx::readFromXmlString(doc, rawXml, readSearchPath);
 
-        return m_impl->compileDocumentInternal(
-            *this, doc, materialName, mtlxPath.string(), mtlxPath.parent_path(), xmlHash, opts);
+        return m_impl->compileDocumentInternal(*this, doc, materialName, mtlxPath.string(), mtlxPath.parent_path(),
+                                               xmlHash, opts);
     } catch (const std::exception& e) {
         artifact.errorMessage = "Failed to parse MaterialX file '" + mtlxPath.string() + "': " + e.what();
         SPDLOG_ERROR("MaterialXCompiler: {}", artifact.errorMessage);
@@ -2551,12 +2471,10 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromFile(
     }
 }
 
-MaterialCompiledArtifact MaterialXCompiler::compileFromXmlString(
-    const std::string& xmlSource,
-    const std::string& materialName,
-    const std::filesystem::path& baseDir,
-    const CompileOptions& opts) const
-{
+MaterialCompiledArtifact MaterialXCompiler::compileFromXmlString(const std::string& xmlSource,
+                                                                 const std::string& materialName,
+                                                                 const std::filesystem::path& baseDir,
+                                                                 const CompileOptions& opts) const {
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = "<inline_xml>";
 
@@ -2584,8 +2502,7 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromXmlString(
         readSearchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
         mx::readFromXmlString(doc, xmlSource, readSearchPath);
 
-        return m_impl->compileDocumentInternal(
-            *this, doc, materialName, "<inline_xml>", baseDir, xmlHash, opts);
+        return m_impl->compileDocumentInternal(*this, doc, materialName, "<inline_xml>", baseDir, xmlHash, opts);
     } catch (const std::exception& e) {
         artifact.errorMessage = std::string("Failed to parse MaterialX XML string: ") + e.what();
         SPDLOG_ERROR("MaterialXCompiler: {}", artifact.errorMessage);
@@ -2593,11 +2510,9 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromXmlString(
     }
 }
 
-MaterialCompiledArtifact MaterialXCompiler::compileFromOpenPBR(
-    const OpenPBRParams& params,
-    const std::string& materialName,
-    const CompileOptions& opts) const
-{
+MaterialCompiledArtifact MaterialXCompiler::compileFromOpenPBR(const OpenPBRParams& params,
+                                                               const std::string& materialName,
+                                                               const CompileOptions& opts) const {
     const std::string xmlDoc = buildOpenPBRMaterialXDocument(params, materialName);
     const std::string safeMatName = sanitizeIdentifier(materialName, "OpenPBRMaterial");
     std::filesystem::path baseDir;
@@ -2617,24 +2532,17 @@ MaterialCompiledArtifact MaterialXCompiler::compileFromOpenPBR(
     return artifact;
 }
 
-MaterialCompiledArtifact MaterialXCompiler::compileFromUsdPreviewSurface(
-    const UsdPreviewSurfaceParams& params,
-    const std::string& materialName,
-    const CompileOptions& opts) const
-{
+MaterialCompiledArtifact MaterialXCompiler::compileFromUsdPreviewSurface(const UsdPreviewSurfaceParams& params,
+                                                                         const std::string& materialName,
+                                                                         const CompileOptions& opts) const {
     OpenPBRParams openPbr = translateUsdPreviewSurfaceToOpenPBR(params);
     return compileFromOpenPBR(openPbr, materialName, opts);
 }
 
 MaterialCompiledArtifact MaterialXCompiler::Impl::compileGBufferDocumentInternal(
-    const MaterialXCompiler& owner,
-    const mx::DocumentPtr& userDoc,
-    const std::string& requestedMaterialName,
-    const std::string& sourceLabel,
-    const std::filesystem::path& baseDir,
-    uint64_t inputContentHash,
-    const CompileOptions& opts) const
-{
+    const MaterialXCompiler& owner, const mx::DocumentPtr& userDoc, const std::string& requestedMaterialName,
+    const std::string& sourceLabel, const std::filesystem::path& baseDir, uint64_t inputContentHash,
+    const CompileOptions& opts) const {
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = sourceLabel;
 
@@ -2691,8 +2599,8 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileGBufferDocumentInternal
             return artifact;
         }
 
-        if (extractParamsFromSurfaceNode(
-                surfaceNode, artifact.materialName, sourceLabel, baseDir, artifact.extractedOpenPBR)) {
+        if (extractParamsFromSurfaceNode(surfaceNode, artifact.materialName, sourceLabel, baseDir,
+                                         artifact.extractedOpenPBR)) {
             artifact.hasExtractedOpenPBR = true;
         }
 
@@ -2782,8 +2690,7 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileGBufferDocumentInternal
         // Generate real MaterialX procedural GLSL via our VkShaderGenerator subclass
         mx::ShaderGeneratorPtr generator = UsdVkGBufferShaderGenerator::create();
 
-        mx::DefaultColorManagementSystemPtr cms =
-            mx::DefaultColorManagementSystem::create(generator->getTarget());
+        mx::DefaultColorManagementSystemPtr cms = mx::DefaultColorManagementSystem::create(generator->getTarget());
         if (cms) {
             cms->loadLibrary(stdLib);
             generator->setColorManagementSystem(cms);
@@ -2818,21 +2725,21 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileGBufferDocumentInternal
 
         mx::GenOptions& genOpts = context.getOptions();
         genOpts.targetColorSpaceOverride = opts.targetColorSpace;
-        genOpts.shaderInterfaceType      = mx::SHADER_INTERFACE_REDUCED;
+        genOpts.shaderInterfaceType = mx::SHADER_INTERFACE_REDUCED;
         genOpts.hwTransparency = mx::isTransparentSurface(targetElement, generator->getTarget());
         artifact.isTransparent = genOpts.hwTransparency;
 
         const std::string shaderName = sanitizeIdentifier(artifact.materialName, "mtlx_gbuffer");
         mx::ShaderPtr mxShader = generator->generate(shaderName + "_gbuf", gbufNode, context);
         if (!mxShader) {
-            artifact.errorMessage = "UsdVkGBufferShaderGenerator::generate returned null for '" +
-                                    artifact.materialName + "'";
+            artifact.errorMessage =
+                "UsdVkGBufferShaderGenerator::generate returned null for '" + artifact.materialName + "'";
             SPDLOG_ERROR("MaterialXCompiler::compileGBuffer: {}", artifact.errorMessage);
             return artifact;
         }
 
         const mx::ShaderStage& pixelStage = mxShader->getStage(mx::Stage::PIXEL);
-        artifact.vertexGlsl   = getEmbeddedGBufferVertexGlsl();
+        artifact.vertexGlsl = getEmbeddedGBufferVertexGlsl();
         artifact.fragmentGlsl = pixelStage.getSourceCode();
 
         if (artifact.fragmentGlsl.empty()) {
@@ -2850,35 +2757,26 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileGBufferDocumentInternal
         combinedHash = hashString64(artifact.vertexGlsl, combinedHash);
         combinedHash = hashString64(artifact.fragmentGlsl, combinedHash);
         combinedHash = hashString64(opts.optimizeSpirv ? "opt1" : "opt0", combinedHash);
-        artifact.contentHash    = combinedHash;
+        artifact.contentHash = combinedHash;
         artifact.contentHashHex = formatHashHex(combinedHash);
 
         if (opts.emitSurfaceEvalSnippet && artifact.hasExtractedOpenPBR) {
-            artifact.surfaceEvalGlsl =
-                owner.compileSurfaceEvalGLSL(artifact.extractedOpenPBR, "eval_" + shaderName);
+            artifact.surfaceEvalGlsl = owner.compileSurfaceEvalGLSL(artifact.extractedOpenPBR, "eval_" + shaderName);
         }
 
         if (opts.compileToSpirv) {
             std::string stageErr;
-            if (!compileGlslStageToSpirv(artifact.vertexGlsl,
-                                         ShaderStageKind::Vertex,
-                                         shaderName + "_gbuf.vert",
-                                         opts.optimizeSpirv,
-                                         artifact.vertexSpirv,
-                                         stageErr)) {
-                artifact.errorMessage = "G-Buffer vertex SPIR-V compile failed for '" +
-                                        artifact.materialName + "':\n" + stageErr;
+            if (!compileGlslStageToSpirv(artifact.vertexGlsl, ShaderStageKind::Vertex, shaderName + "_gbuf.vert",
+                                         opts.optimizeSpirv, artifact.vertexSpirv, stageErr)) {
+                artifact.errorMessage =
+                    "G-Buffer vertex SPIR-V compile failed for '" + artifact.materialName + "':\n" + stageErr;
                 SPDLOG_ERROR("MaterialXCompiler::compileGBuffer: {}", artifact.errorMessage);
                 return artifact;
             }
-            if (!compileGlslStageToSpirv(artifact.fragmentGlsl,
-                                         ShaderStageKind::Fragment,
-                                         shaderName + "_gbuf.frag",
-                                         opts.optimizeSpirv,
-                                         artifact.fragmentSpirv,
-                                         stageErr)) {
-                artifact.errorMessage = "G-Buffer fragment SPIR-V compile failed for '" +
-                                        artifact.materialName + "':\n" + stageErr;
+            if (!compileGlslStageToSpirv(artifact.fragmentGlsl, ShaderStageKind::Fragment, shaderName + "_gbuf.frag",
+                                         opts.optimizeSpirv, artifact.fragmentSpirv, stageErr)) {
+                artifact.errorMessage =
+                    "G-Buffer fragment SPIR-V compile failed for '" + artifact.materialName + "':\n" + stageErr;
                 SPDLOG_ERROR("MaterialXCompiler::compileGBuffer: {}", artifact.errorMessage);
                 return artifact;
             }
@@ -2887,18 +2785,16 @@ MaterialCompiledArtifact MaterialXCompiler::Impl::compileGBufferDocumentInternal
         artifact.success = true;
         return artifact;
     } catch (const std::exception& e) {
-        artifact.errorMessage = std::string("MaterialX G-Buffer specialization exception for '") +
-                                sourceLabel + "': " + e.what();
+        artifact.errorMessage =
+            std::string("MaterialX G-Buffer specialization exception for '") + sourceLabel + "': " + e.what();
         SPDLOG_ERROR("MaterialXCompiler::compileGBuffer: {}", artifact.errorMessage);
         return artifact;
     }
 }
 
-MaterialCompiledArtifact MaterialXCompiler::compileGBufferShader(
-    const std::filesystem::path& mtlxFilePath,
-    const std::string& materialName,
-    const CompileOptions& opts) const
-{
+MaterialCompiledArtifact MaterialXCompiler::compileGBufferShader(const std::filesystem::path& mtlxFilePath,
+                                                                 const std::string& materialName,
+                                                                 const CompileOptions& opts) const {
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = mtlxFilePath.string();
 
@@ -2936,8 +2832,8 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferShader(
         readSearchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
         mx::readFromXmlString(doc, rawXml, readSearchPath);
 
-        return m_impl->compileGBufferDocumentInternal(
-            *this, doc, materialName, mtlxFilePath.string(), mtlxFilePath.parent_path(), xmlHash, opts);
+        return m_impl->compileGBufferDocumentInternal(*this, doc, materialName, mtlxFilePath.string(),
+                                                      mtlxFilePath.parent_path(), xmlHash, opts);
     } catch (const std::exception& e) {
         artifact.errorMessage = "Failed to parse MaterialX file '" + mtlxFilePath.string() + "': " + e.what();
         SPDLOG_ERROR("MaterialXCompiler::compileGBufferShader: {}", artifact.errorMessage);
@@ -2945,12 +2841,10 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferShader(
     }
 }
 
-MaterialCompiledArtifact MaterialXCompiler::compileGBufferFromXml(
-    const std::string& xmlSource,
-    const std::string& materialName,
-    const std::filesystem::path& baseDir,
-    const CompileOptions& opts) const
-{
+MaterialCompiledArtifact MaterialXCompiler::compileGBufferFromXml(const std::string& xmlSource,
+                                                                  const std::string& materialName,
+                                                                  const std::filesystem::path& baseDir,
+                                                                  const CompileOptions& opts) const {
     MaterialCompiledArtifact artifact{};
     artifact.sourcePath = "<inline_xml>";
 
@@ -2978,8 +2872,7 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferFromXml(
         readSearchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
         mx::readFromXmlString(doc, xmlSource, readSearchPath);
 
-        return m_impl->compileGBufferDocumentInternal(
-            *this, doc, materialName, "<inline_xml>", baseDir, xmlHash, opts);
+        return m_impl->compileGBufferDocumentInternal(*this, doc, materialName, "<inline_xml>", baseDir, xmlHash, opts);
     } catch (const std::exception& e) {
         artifact.errorMessage = std::string("Failed to parse MaterialX XML string: ") + e.what();
         SPDLOG_ERROR("MaterialXCompiler::compileGBufferFromXml: {}", artifact.errorMessage);
@@ -2987,11 +2880,8 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferFromXml(
     }
 }
 
-BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
-    const std::filesystem::path& mtlxFilePath,
-    const std::string& materialName,
-    uint32_t resolution) const
-{
+BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(const std::filesystem::path& mtlxFilePath,
+                                                          const std::string& materialName, uint32_t resolution) const {
     BakedProceduralMaps result{};
     const uint32_t bakeRes = std::clamp(resolution, 16u, 2048u);
 
@@ -3058,10 +2948,10 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
         };
 
         const bool bakeBaseColor = hasGraphInput(baseColorInpName);
-        const bool bakeMetal     = hasGraphInput(metalInpName);
-        const bool bakeRough     = hasGraphInput(roughInpName);
-        const bool bakeNormal    = hasGraphInput(normalInpName);
-        const bool bakeFuzz      = hasGraphInput(fuzzInpName);
+        const bool bakeMetal = hasGraphInput(metalInpName);
+        const bool bakeRough = hasGraphInput(roughInpName);
+        const bool bakeNormal = hasGraphInput(normalInpName);
+        const bool bakeFuzz = hasGraphInput(fuzzInpName);
 
         if (!bakeBaseColor && !bakeMetal && !bakeRough && !bakeNormal && !bakeFuzz) {
             result.errorMessage = "Material '" + materialName + "' has no procedural graph inputs to bake";
@@ -3069,17 +2959,21 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
         }
 
         const size_t texelCount = static_cast<size_t>(bakeRes) * bakeRes;
-        result.resolution    = bakeRes;
-        result.hasBaseColor  = bakeBaseColor;
-        result.hasMetalness  = bakeMetal;
-        result.hasRoughness  = bakeRough;
-        result.hasNormal     = bakeNormal;
+        result.resolution = bakeRes;
+        result.hasBaseColor = bakeBaseColor;
+        result.hasMetalness = bakeMetal;
+        result.hasRoughness = bakeRough;
+        result.hasNormal = bakeNormal;
         result.hasFuzzWeight = bakeFuzz;
 
-        if (bakeBaseColor) result.baseColorRgbaFloat.resize(texelCount * 4u);
-        if (bakeMetal)     result.metalnessRgba8.resize(texelCount * 4u);
-        if (bakeRough)     result.roughnessRgba8.resize(texelCount * 4u);
-        if (bakeNormal)    result.normalRgba8.resize(texelCount * 4u);
+        if (bakeBaseColor)
+            result.baseColorRgbaFloat.resize(texelCount * 4u);
+        if (bakeMetal)
+            result.metalnessRgba8.resize(texelCount * 4u);
+        if (bakeRough)
+            result.roughnessRgba8.resize(texelCount * 4u);
+        if (bakeNormal)
+            result.normalRgba8.resize(texelCount * 4u);
 
         double fuzzAccum = 0.0;
         for (uint32_t y = 0; y < bakeRes; ++y) {
@@ -3089,27 +2983,22 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                 const size_t idx = (static_cast<size_t>(y) * bakeRes + x) * 4u;
 
                 const float theta = u * glm::two_pi<float>();
-                const float phi   = v * glm::pi<float>();
+                const float phi = v * glm::pi<float>();
                 BakeEvalContext evalCtx{};
                 evalCtx.uv = glm::vec2(u, v);
-                evalCtx.objPos = glm::vec3(
-                    std::sin(phi) * std::cos(theta),
-                    std::cos(phi),
-                    std::sin(phi) * std::sin(theta)) * 0.45f;
+                evalCtx.objPos =
+                    glm::vec3(std::sin(phi) * std::cos(theta), std::cos(phi), std::sin(phi) * std::sin(theta)) * 0.45f;
 
                 if (bakeBaseColor) {
                     auto c = evalBakeInput(surfaceNode, baseColorInpName,
-                                           BakeEvalValue{glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), 3},
-                                           evalCtx, 0);
+                                           BakeEvalValue{glm::vec4(0.8f, 0.8f, 0.8f, 1.0f), 3}, evalCtx, 0);
                     result.baseColorRgbaFloat[idx + 0] = std::max(c.v.r, 0.0f);
                     result.baseColorRgbaFloat[idx + 1] = std::max(c.v.g, 0.0f);
                     result.baseColorRgbaFloat[idx + 2] = std::max(c.v.b, 0.0f);
                     result.baseColorRgbaFloat[idx + 3] = 1.0f;
                 }
                 if (bakeMetal) {
-                    auto m = evalBakeInput(surfaceNode, metalInpName,
-                                           BakeEvalValue{glm::vec4(0.0f), 1},
-                                           evalCtx, 0);
+                    auto m = evalBakeInput(surfaceNode, metalInpName, BakeEvalValue{glm::vec4(0.0f), 1}, evalCtx, 0);
                     const uint8_t b = static_cast<uint8_t>(std::lround(std::clamp(m.v.x, 0.0f, 1.0f) * 255.0f));
                     result.metalnessRgba8[idx + 0] = b;
                     result.metalnessRgba8[idx + 1] = b;
@@ -3117,9 +3006,7 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                     result.metalnessRgba8[idx + 3] = 255u;
                 }
                 if (bakeRough) {
-                    auto r = evalBakeInput(surfaceNode, roughInpName,
-                                           BakeEvalValue{glm::vec4(0.3f), 1},
-                                           evalCtx, 0);
+                    auto r = evalBakeInput(surfaceNode, roughInpName, BakeEvalValue{glm::vec4(0.3f), 1}, evalCtx, 0);
                     const uint8_t b = static_cast<uint8_t>(std::lround(std::clamp(r.v.x, 0.0f, 1.0f) * 255.0f));
                     result.roughnessRgba8[idx + 0] = b;
                     result.roughnessRgba8[idx + 1] = b;
@@ -3128,17 +3015,17 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
                 }
                 if (bakeNormal) {
                     auto n = evalBakeInput(surfaceNode, normalInpName,
-                                           BakeEvalValue{glm::vec4(0.5f, 0.5f, 1.0f, 1.0f), 3},
-                                           evalCtx, 0);
-                    result.normalRgba8[idx + 0] = static_cast<uint8_t>(std::lround(std::clamp(n.v.x, 0.0f, 1.0f) * 255.0f));
-                    result.normalRgba8[idx + 1] = static_cast<uint8_t>(std::lround(std::clamp(n.v.y, 0.0f, 1.0f) * 255.0f));
-                    result.normalRgba8[idx + 2] = static_cast<uint8_t>(std::lround(std::clamp(n.v.z, 0.0f, 1.0f) * 255.0f));
+                                           BakeEvalValue{glm::vec4(0.5f, 0.5f, 1.0f, 1.0f), 3}, evalCtx, 0);
+                    result.normalRgba8[idx + 0] =
+                        static_cast<uint8_t>(std::lround(std::clamp(n.v.x, 0.0f, 1.0f) * 255.0f));
+                    result.normalRgba8[idx + 1] =
+                        static_cast<uint8_t>(std::lround(std::clamp(n.v.y, 0.0f, 1.0f) * 255.0f));
+                    result.normalRgba8[idx + 2] =
+                        static_cast<uint8_t>(std::lround(std::clamp(n.v.z, 0.0f, 1.0f) * 255.0f));
                     result.normalRgba8[idx + 3] = 255u;
                 }
                 if (bakeFuzz) {
-                    auto fz = evalBakeInput(surfaceNode, fuzzInpName,
-                                            BakeEvalValue{glm::vec4(0.0f), 1},
-                                            evalCtx, 0);
+                    auto fz = evalBakeInput(surfaceNode, fuzzInpName, BakeEvalValue{glm::vec4(0.0f), 1}, evalCtx, 0);
                     fuzzAccum += std::clamp(fz.v.x, 0.0f, 1.0f);
                 }
             }
@@ -3152,8 +3039,8 @@ BakedProceduralMaps MaterialXCompiler::bakeProceduralMaps(
         return result;
     } catch (const std::exception& e) {
         result.errorMessage = std::string("bakeProceduralMaps failed: ") + e.what();
-        SPDLOG_WARN("MaterialXCompiler::bakeProceduralMaps('{}', '{}'): {}",
-                    mtlxFilePath.string(), materialName, e.what());
+        SPDLOG_WARN("MaterialXCompiler::bakeProceduralMaps('{}', '{}'): {}", mtlxFilePath.string(), materialName,
+                    e.what());
         return result;
     }
 }

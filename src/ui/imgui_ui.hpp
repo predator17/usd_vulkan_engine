@@ -26,19 +26,19 @@ struct VariantSetUIInfo {
 
 struct GpuTelemetryUIInfo {
     std::vector<GpuPassTiming> passTimings;
-    double                     totalGpuMs            = 0.0;
-    bool                       profilerSupported     = false;
-    GpuCullStats               cullStats{};
-    TextureResidencyStats      textureResidency{};
-    bool                       dedicatedAsyncCompute = false;
-    uint32_t                   recorderWorkerCount   = 0u;
-    uint32_t                   renderWidth           = 0u;
-    uint32_t                   renderHeight          = 0u;
-    uint32_t                   displayWidth          = 0u;
-    uint32_t                   displayHeight         = 0u;
-    uint32_t                   volumeCount           = 0u;
-    uint32_t                   shaderReloadCount     = 0u;
-    std::string                shaderReloadStatus    = "Idle";
+    double totalGpuMs = 0.0;
+    bool profilerSupported = false;
+    GpuCullStats cullStats{};
+    TextureResidencyStats textureResidency{};
+    bool dedicatedAsyncCompute = false;
+    uint32_t recorderWorkerCount = 0u;
+    uint32_t renderWidth = 0u;
+    uint32_t renderHeight = 0u;
+    uint32_t displayWidth = 0u;
+    uint32_t displayHeight = 0u;
+    uint32_t volumeCount = 0u;
+    uint32_t shaderReloadCount = 0u;
+    std::string shaderReloadStatus = "Idle";
 };
 
 struct MarqueeOverlayState {
@@ -60,39 +60,39 @@ struct MarqueeOverlayState {
  */
 class ImGuiUI {
 public:
-    using LoadFileCallback               = std::function<void(const std::string&)>;
-    using ExitCallback                   = std::function<void()>;
-    using PlayPauseCallback              = std::function<void()>;
-    using StepFrameCallback              = std::function<void(int)>;
-    using SeekFrameCallback              = std::function<void(float)>;
-    using PlaybackSpeedCallback          = std::function<void(float)>;
-    using LoopCallback                   = std::function<void(bool)>;
-    using WireframeCallback              = std::function<void(bool)>;
-    using RenderModeCallback             = std::function<void(RenderMode)>;
-    using DebugViewCallback              = std::function<void(DebugView)>;
-    using TonemapModeCallback            = std::function<void(TonemapMode)>;
-    using GISettingsCallback             = std::function<void(const LumenGISettings&)>;
-    using CameraSelectCallback           = std::function<void(int)>;
-    using VariantSelectCallback          = std::function<void(const std::string&, const std::string&, const std::string&)>;
-    using ResetCameraCallback            = std::function<void()>;
-    using PrimVisibilityCallback         = std::function<void(const std::string&, bool)>;
-    using PrimSelectCallback             = std::function<void(const std::string&)>;
-    using SelectionSelectCallback        = std::function<void(const SelectionItem&, SelectionOp)>;
-    using ClearSelectionCallback         = std::function<void()>;
-    using FrameSelectionCallback         = std::function<void()>;
-    using UndoCallback                   = std::function<void()>;
-    using RedoCallback                   = std::function<void()>;
-    using SelectionOutlineCallback       = std::function<void(bool)>;
-    using FrameBoundsCallback            = std::function<void(const Bounds&)>;
-    using GpuSkinningCallback            = std::function<void(bool)>;
-    using GpuCullingCallback             = std::function<void(bool)>;
-    using MaterialXLiveShadersCallback   = std::function<void(bool)>;
-    using VolumetricsCallback            = std::function<void(bool)>;
-    using UpscalerConfigCallback         = std::function<void(const UpscalerConfig&)>;
-    using AsyncComputeCallback           = std::function<void(bool)>;
+    using LoadFileCallback = std::function<void(const std::string&)>;
+    using ExitCallback = std::function<void()>;
+    using PlayPauseCallback = std::function<void()>;
+    using StepFrameCallback = std::function<void(int)>;
+    using SeekFrameCallback = std::function<void(float)>;
+    using PlaybackSpeedCallback = std::function<void(float)>;
+    using LoopCallback = std::function<void(bool)>;
+    using WireframeCallback = std::function<void(bool)>;
+    using RenderModeCallback = std::function<void(RenderMode)>;
+    using DebugViewCallback = std::function<void(DebugView)>;
+    using TonemapModeCallback = std::function<void(TonemapMode)>;
+    using GISettingsCallback = std::function<void(const LumenGISettings&)>;
+    using CameraSelectCallback = std::function<void(int)>;
+    using VariantSelectCallback = std::function<void(const std::string&, const std::string&, const std::string&)>;
+    using ResetCameraCallback = std::function<void()>;
+    using PrimVisibilityCallback = std::function<void(const std::string&, bool)>;
+    using PrimSelectCallback = std::function<void(const std::string&)>;
+    using SelectionSelectCallback = std::function<void(const SelectionItem&, SelectionOp)>;
+    using ClearSelectionCallback = std::function<void()>;
+    using FrameSelectionCallback = std::function<void()>;
+    using UndoCallback = std::function<void()>;
+    using RedoCallback = std::function<void()>;
+    using SelectionOutlineCallback = std::function<void(bool)>;
+    using FrameBoundsCallback = std::function<void(const Bounds&)>;
+    using GpuSkinningCallback = std::function<void(bool)>;
+    using GpuCullingCallback = std::function<void(bool)>;
+    using MaterialXLiveShadersCallback = std::function<void(bool)>;
+    using VolumetricsCallback = std::function<void(bool)>;
+    using UpscalerConfigCallback = std::function<void(const UpscalerConfig&)>;
+    using AsyncComputeCallback = std::function<void(bool)>;
     using MultithreadedRecordingCallback = std::function<void(bool)>;
-    using ShaderHotReloadCallback        = std::function<void(bool)>;
-    using ManualShaderReloadCallback     = std::function<void()>;
+    using ShaderHotReloadCallback = std::function<void(bool)>;
+    using ManualShaderReloadCallback = std::function<void()>;
 
     ImGuiUI();
     ~ImGuiUI();
@@ -192,10 +192,7 @@ public:
     void setSelectionOutlineEnabled(bool enabled) noexcept { m_selectionOutlineEnabled = enabled; }
     [[nodiscard]] bool isSelectionOutlineEnabled() const noexcept { return m_selectionOutlineEnabled; }
 
-    void setUndoRedoState(bool canUndo,
-                          std::string undoLabel,
-                          bool canRedo,
-                          std::string redoLabel);
+    void setUndoRedoState(bool canUndo, std::string undoLabel, bool canRedo, std::string redoLabel);
 
     void setMarqueeOverlay(const MarqueeOverlayState& state) noexcept { m_marquee = state; }
     [[nodiscard]] const MarqueeOverlayState& getMarqueeOverlay() const noexcept { return m_marquee; }
@@ -300,44 +297,43 @@ private:
     void copyPathToBuffer(const std::string& path);
     void closeFileDialogIfOpen();
     void renderHierarchyNodeRecursive(int32_t nodeIdx, int depth, PendingOutlinerActions& pending);
-    void renderJointNodeRecursive(const SkeletonInspectorData& skel,
-                                  const std::vector<std::vector<uint32_t>>& children,
+    void renderJointNodeRecursive(const SkeletonInspectorData& skel, const std::vector<std::vector<uint32_t>>& children,
                                   uint32_t jointIdx);
 
     // Callbacks
-    LoadFileCallback               m_loadFileCallback;
-    ExitCallback                   m_exitCallback;
-    PlayPauseCallback              m_playPauseCallback;
-    StepFrameCallback              m_stepFrameCallback;
-    SeekFrameCallback              m_seekFrameCallback;
-    PlaybackSpeedCallback          m_playbackSpeedCallback;
-    LoopCallback                   m_loopCallback;
-    WireframeCallback              m_wireframeCallback;
-    RenderModeCallback             m_renderModeCallback;
-    DebugViewCallback              m_debugViewCallback;
-    TonemapModeCallback            m_tonemapModeCallback;
-    GISettingsCallback             m_giSettingsCallback;
-    CameraSelectCallback           m_cameraSelectCallback;
-    VariantSelectCallback          m_variantSelectCallback;
-    ResetCameraCallback            m_resetCameraCallback;
-    PrimVisibilityCallback         m_primVisibilityCallback;
-    PrimSelectCallback             m_primSelectCallback;
-    SelectionSelectCallback        m_selectionSelectCallback;
-    ClearSelectionCallback         m_clearSelectionCallback;
-    FrameSelectionCallback         m_frameSelectionCallback;
-    UndoCallback                   m_undoCallback;
-    RedoCallback                   m_redoCallback;
-    SelectionOutlineCallback       m_selectionOutlineCallback;
-    FrameBoundsCallback            m_frameBoundsCallback;
-    GpuSkinningCallback            m_gpuSkinningCallback;
-    GpuCullingCallback             m_gpuCullingCallback;
-    MaterialXLiveShadersCallback   m_mtlxLiveShadersCallback;
-    VolumetricsCallback            m_volumetricsCallback;
-    UpscalerConfigCallback         m_upscalerConfigCallback;
-    AsyncComputeCallback           m_asyncComputeCallback;
+    LoadFileCallback m_loadFileCallback;
+    ExitCallback m_exitCallback;
+    PlayPauseCallback m_playPauseCallback;
+    StepFrameCallback m_stepFrameCallback;
+    SeekFrameCallback m_seekFrameCallback;
+    PlaybackSpeedCallback m_playbackSpeedCallback;
+    LoopCallback m_loopCallback;
+    WireframeCallback m_wireframeCallback;
+    RenderModeCallback m_renderModeCallback;
+    DebugViewCallback m_debugViewCallback;
+    TonemapModeCallback m_tonemapModeCallback;
+    GISettingsCallback m_giSettingsCallback;
+    CameraSelectCallback m_cameraSelectCallback;
+    VariantSelectCallback m_variantSelectCallback;
+    ResetCameraCallback m_resetCameraCallback;
+    PrimVisibilityCallback m_primVisibilityCallback;
+    PrimSelectCallback m_primSelectCallback;
+    SelectionSelectCallback m_selectionSelectCallback;
+    ClearSelectionCallback m_clearSelectionCallback;
+    FrameSelectionCallback m_frameSelectionCallback;
+    UndoCallback m_undoCallback;
+    RedoCallback m_redoCallback;
+    SelectionOutlineCallback m_selectionOutlineCallback;
+    FrameBoundsCallback m_frameBoundsCallback;
+    GpuSkinningCallback m_gpuSkinningCallback;
+    GpuCullingCallback m_gpuCullingCallback;
+    MaterialXLiveShadersCallback m_mtlxLiveShadersCallback;
+    VolumetricsCallback m_volumetricsCallback;
+    UpscalerConfigCallback m_upscalerConfigCallback;
+    AsyncComputeCallback m_asyncComputeCallback;
     MultithreadedRecordingCallback m_mtRecordingCallback;
-    ShaderHotReloadCallback        m_shaderHotReloadCallback;
-    ManualShaderReloadCallback     m_manualShaderReloadCallback;
+    ShaderHotReloadCallback m_shaderHotReloadCallback;
+    ManualShaderReloadCallback m_manualShaderReloadCallback;
 
     // Playback & display state
     bool m_playing = false;
@@ -358,39 +354,39 @@ private:
 
     // Wave 2 GPU controls state
     UpscalerConfig m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
-    bool m_gpuSkinningEnabled     = false;
-    bool m_gpuCullingEnabled      = true;
+    bool m_gpuSkinningEnabled = false;
+    bool m_gpuCullingEnabled = true;
     bool m_mtlxLiveShadersEnabled = false;
-    bool m_volumetricsEnabled     = true;
-    bool m_asyncComputeEnabled    = false;
-    bool m_mtRecordingEnabled     = false;
+    bool m_volumetricsEnabled = true;
+    bool m_asyncComputeEnabled = false;
+    bool m_mtRecordingEnabled = false;
     bool m_shaderHotReloadEnabled = false;
 
     // Scene cameras, USD variant sets, hierarchy & skeletons
-    std::vector<std::string>           m_cameraNames;
-    int                                m_activeCameraIndex = -1;
-    std::vector<VariantSetUIInfo>      m_variantSets;
-    std::vector<SceneHierarchyNode>    m_hierarchy;
+    std::vector<std::string> m_cameraNames;
+    int m_activeCameraIndex = -1;
+    std::vector<VariantSetUIInfo> m_variantSets;
+    std::vector<SceneHierarchyNode> m_hierarchy;
     std::vector<SkeletonInspectorData> m_skeletons;
-    std::vector<CachedSkeletonTree>    m_cachedSkeletonTrees;
-    SelectionSet                       m_selection;
-    bool                               m_pendingOutlinerReveal = false;
-    bool                               m_selectionOutlineEnabled = true;
-    bool                               m_linearizeColors = false;
-    bool                               m_canUndo = false;
-    bool                               m_canRedo = false;
-    std::string                        m_undoLabel;
-    std::string                        m_redoLabel;
-    MarqueeOverlayState                m_marquee{};
-    int                                m_outlinerDefaultExpandDepth = 1;
+    std::vector<CachedSkeletonTree> m_cachedSkeletonTrees;
+    SelectionSet m_selection;
+    bool m_pendingOutlinerReveal = false;
+    bool m_selectionOutlineEnabled = true;
+    bool m_linearizeColors = false;
+    bool m_canUndo = false;
+    bool m_canRedo = false;
+    std::string m_undoLabel;
+    std::string m_redoLabel;
+    MarqueeOverlayState m_marquee{};
+    int m_outlinerDefaultExpandDepth = 1;
 
     // Window visibility
-    bool m_showFileLoader        = false;
-    bool m_showStats             = true;
-    bool m_showGIControls        = false;
-    bool m_showOutliner          = false;
+    bool m_showFileLoader = false;
+    bool m_showStats = true;
+    bool m_showGIControls = false;
+    bool m_showOutliner = false;
     bool m_showSkeletonInspector = false;
-    bool m_showGpuProfiler       = false;
+    bool m_showGpuProfiler = false;
 
     // File path input buffer (always null-terminated)
     char m_filePathBuffer[4096] = "";

@@ -1,7 +1,7 @@
+#include "glfw_test_fixture.hpp"
 #include <catch2/catch_all.hpp>
 #include <render/vulkan_context.hpp>
 #include <render/vulkan_swapchain.hpp>
-#include "glfw_test_fixture.hpp"
 
 #include <array>
 #include <utility>
@@ -42,10 +42,8 @@ TEST_CASE("VulkanSwapchain: Context-owned swapchain properties and depth format"
     REQUIRE(swapchain.getDepthImageView() != vk::ImageView());
 
     vk::Format depthFmt = swapchain.getDepthFormat();
-    const bool validDepthFormat =
-        (depthFmt == vk::Format::eD32Sfloat) ||
-        (depthFmt == vk::Format::eD32SfloatS8Uint) ||
-        (depthFmt == vk::Format::eD24UnormS8Uint);
+    const bool validDepthFormat = (depthFmt == vk::Format::eD32Sfloat) || (depthFmt == vk::Format::eD32SfloatS8Uint) ||
+                                  (depthFmt == vk::Format::eD24UnormS8Uint);
     REQUIRE(validDepthFormat);
 
     for (const auto& iv : swapchain.getImageViews()) {
@@ -84,8 +82,7 @@ TEST_CASE("VulkanSwapchain: 15-cycle resize, 0x0 minimize/restore, render-pass e
         REQUIRE(dev.createFence(&fenceInfo, nullptr, &inFlight) == vk::Result::eSuccess);
 
         uint32_t imgIdx = 0u;
-        const vk::Result acqRes =
-            dev.acquireNextImageKHR(sc.getSwapchain(), UINT64_MAX, imgAvail, nullptr, &imgIdx);
+        const vk::Result acqRes = dev.acquireNextImageKHR(sc.getSwapchain(), UINT64_MAX, imgAvail, nullptr, &imgIdx);
         REQUIRE((acqRes == vk::Result::eSuccess || acqRes == vk::Result::eSuboptimalKHR));
         REQUIRE(imgIdx < sc.getFramebuffers().size());
 
@@ -158,19 +155,19 @@ TEST_CASE("VulkanSwapchain: 15-cycle resize, 0x0 minimize/restore, render-pass e
 
     // 15 resize cycles across diverse aspect ratios + 0x0 minimize rejection + restore
     const std::array<std::pair<uint32_t, uint32_t>, 15> resizeCycle = {{
-        {640u,  480u},
+        {640u, 480u},
         {1600u, 900u},
-        {800u,  800u},
+        {800u, 800u},
         {1024u, 576u},
-        {512u,  768u},
+        {512u, 768u},
         {1280u, 720u},
-        {960u,  540u},
+        {960u, 540u},
         {1440u, 810u},
-        {480u,  360u},
+        {480u, 360u},
         {1280u, 960u},
-        {720u,  480u},
+        {720u, 480u},
         {1366u, 768u},
-        {640u,  640u},
+        {640u, 640u},
         {1024u, 768u},
         {1280u, 720u},
     }};
@@ -203,7 +200,8 @@ TEST_CASE("VulkanSwapchain: 15-cycle resize, 0x0 minimize/restore, render-pass e
     const VkDeviceSize afterAllocBytes = afterStats.total.statistics.allocationBytes;
 
     INFO("VMA swapchain baseline: allocs=" << baseAllocCount << ", bytes=" << baseAllocBytes
-         << " | after 15 resizes: allocs=" << afterAllocCount << ", bytes=" << afterAllocBytes);
+                                           << " | after 15 resizes: allocs=" << afterAllocCount
+                                           << ", bytes=" << afterAllocBytes);
     REQUIRE(afterAllocCount == baseAllocCount);
     REQUIRE(afterAllocBytes <= baseAllocBytes + 1024u * 1024u);
     REQUIRE(afterAllocBytes == baseAllocBytes);

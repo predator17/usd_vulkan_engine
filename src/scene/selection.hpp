@@ -18,19 +18,14 @@ namespace usd_vk {
 /**
  * @brief Set-algebra operation applied to a SelectionSet.
  */
-enum class SelectionOp : uint8_t {
-    Replace = 0,
-    Add = 1,
-    Toggle = 2,
-    Remove = 3
-};
+enum class SelectionOp : uint8_t { Replace = 0, Add = 1, Toggle = 2, Remove = 3 };
 
 [[nodiscard]] constexpr std::string_view selectionOpToString(SelectionOp op) noexcept {
     switch (op) {
-        case SelectionOp::Replace: return "replace";
-        case SelectionOp::Add: return "add";
-        case SelectionOp::Toggle: return "toggle";
-        case SelectionOp::Remove: return "remove";
+    case SelectionOp::Replace: return "replace";
+    case SelectionOp::Add: return "add";
+    case SelectionOp::Toggle: return "toggle";
+    case SelectionOp::Remove: return "remove";
     }
     return "replace";
 }
@@ -75,13 +70,9 @@ struct SelectionItem {
     std::string primPath;
     int32_t pointInstanceIndex = -1; ///< -1 = whole prim (and descendants); >= 0 = specific PointInstancer index
 
-    [[nodiscard]] bool isPointInstance() const noexcept {
-        return pointInstanceIndex >= 0;
-    }
+    [[nodiscard]] bool isPointInstance() const noexcept { return pointInstanceIndex >= 0; }
 
-    [[nodiscard]] bool isValid() const noexcept {
-        return !primPath.empty();
-    }
+    [[nodiscard]] bool isValid() const noexcept { return !primPath.empty(); }
 
     [[nodiscard]] bool operator==(const SelectionItem&) const = default;
 };
@@ -96,9 +87,7 @@ struct PrimSelectionSummary {
     int32_t primaryPointInstanceIndex = -1;
     bool containsPrimary = false;
 
-    [[nodiscard]] bool isAnySelected() const noexcept {
-        return wholePrimSelected || pointInstanceCount > 0;
-    }
+    [[nodiscard]] bool isAnySelected() const noexcept { return wholePrimSelected || pointInstanceCount > 0; }
 
     [[nodiscard]] bool operator==(const PrimSelectionSummary&) const = default;
 };
@@ -155,9 +144,7 @@ public:
     [[nodiscard]] size_t size() const noexcept { return m_items.size(); }
     [[nodiscard]] const std::vector<SelectionItem>& items() const noexcept { return m_items; }
 
-    [[nodiscard]] const SelectionItem* primary() const noexcept {
-        return m_items.empty() ? nullptr : &m_items.back();
-    }
+    [[nodiscard]] const SelectionItem* primary() const noexcept { return m_items.empty() ? nullptr : &m_items.back(); }
 
     [[nodiscard]] const std::string& primaryPrimPath() const noexcept;
     [[nodiscard]] bool contains(const SelectionItem& item) const noexcept;
@@ -168,9 +155,7 @@ public:
     [[nodiscard]] bool isAncestorOfPrimary(std::string_view primPath) const noexcept;
     [[nodiscard]] uint64_t revision() const noexcept { return m_revision; }
 
-    [[nodiscard]] bool operator==(const SelectionSet& other) const noexcept {
-        return m_items == other.m_items;
-    }
+    [[nodiscard]] bool operator==(const SelectionSet& other) const noexcept { return m_items == other.m_items; }
 
 private:
     struct TransparentStringHash {
@@ -181,9 +166,7 @@ private:
         [[nodiscard]] size_t operator()(const std::string& s) const noexcept {
             return std::hash<std::string_view>{}(s);
         }
-        [[nodiscard]] size_t operator()(const char* s) const noexcept {
-            return std::hash<std::string_view>{}(s);
-        }
+        [[nodiscard]] size_t operator()(const char* s) const noexcept { return std::hash<std::string_view>{}(s); }
     };
 
     void rebuildIndices();

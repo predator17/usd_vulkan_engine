@@ -21,11 +21,10 @@ public:
 
     [[nodiscard]] static Material fromOpenPBR(std::string name, const OpenPBRParams& params);
     [[nodiscard]] static Material fromUsdPreviewSurface(std::string name, const UsdPreviewSurfaceParams& params);
-    [[nodiscard]] static Material fromMaterialXFile(
-        const MaterialXCompiler& compiler,
-        const std::filesystem::path& mtlxPath,
-        const std::string& materialName = {},
-        const MaterialXCompiler::CompileOptions& opts = {});
+    [[nodiscard]] static Material fromMaterialXFile(const MaterialXCompiler& compiler,
+                                                    const std::filesystem::path& mtlxPath,
+                                                    const std::string& materialName = {},
+                                                    const MaterialXCompiler::CompileOptions& opts = {});
 
     const std::string& getName() const { return m_name; }
     void setName(std::string name) { m_name = std::move(name); }
@@ -53,8 +52,7 @@ public:
      * @brief Compile this material through `MaterialXCompiler` (using its `.mtlx` file if present,
      *        otherwise synthesizing an OpenPBR v1.1.2 MaterialX graph from `m_params`).
      */
-    [[nodiscard]] bool compile(const MaterialXCompiler& compiler,
-                               const MaterialXCompiler::CompileOptions& opts = {});
+    [[nodiscard]] bool compile(const MaterialXCompiler& compiler, const MaterialXCompiler::CompileOptions& opts = {});
 
     /**
      * @brief Compile a specialized G-Buffer MRT shader for this material via `MaterialXCompiler`.
@@ -62,9 +60,7 @@ public:
     [[nodiscard]] bool compileGBuffer(const MaterialXCompiler& compiler,
                                       const MaterialXCompiler::CompileOptions& opts = {});
 
-    [[nodiscard]] bool hasCompiledArtifact() const noexcept {
-        return m_artifact.has_value() && m_artifact->success;
-    }
+    [[nodiscard]] bool hasCompiledArtifact() const noexcept { return m_artifact.has_value() && m_artifact->success; }
     [[nodiscard]] const MaterialCompiledArtifact* getCompiledArtifact() const noexcept {
         return m_artifact ? &(*m_artifact) : nullptr;
     }
@@ -98,8 +94,7 @@ private:
  * (e.g. ALab workbench/wall/chalkboard `1.35`, plaster `1.45`, glass `1.49`) eliminate excessive
  * `1.5` Fresnel without requiring an extra bindless texture slot.
  */
-float sampleRepresentativeDielectricIor(const std::string& iorTexturePath,
-                                        float fallbackIor = 1.5f);
+float sampleRepresentativeDielectricIor(const std::string& iorTexturePath, float fallbackIor = 1.5f);
 
 /**
  * @brief Fast cached CPU inspection of paired opacity + roughness textures (`.dds` BC4 or `.exr`,
@@ -111,8 +106,7 @@ float sampleRepresentativeDielectricIor(const std::string& iorTexturePath,
  * `inOutBacklitTranslucent` accordingly.
  */
 bool refineTranslucentClassificationFromTextures(const std::string& opacityTexturePath,
-                                                 const std::string& roughnessTexturePath,
-                                                 bool& inOutThinWalled,
+                                                 const std::string& roughnessTexturePath, bool& inOutThinWalled,
                                                  bool& inOutBacklitTranslucent);
 
 } // namespace usd_vk

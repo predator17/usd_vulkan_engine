@@ -1,9 +1,9 @@
 #pragma once
 
-#include <vulkan/vulkan.hpp>
-#include <vk_mem_alloc.h>
 #include <cstdint>
 #include <vector>
+#include <vk_mem_alloc.h>
+#include <vulkan/vulkan.hpp>
 
 namespace usd_vk {
 
@@ -22,23 +22,17 @@ public:
     VulkanBuffer(VulkanBuffer&& other) noexcept;
     VulkanBuffer& operator=(VulkanBuffer&& other) noexcept;
 
-    bool create(VulkanContext& context, vk::DeviceSize size,
-                vk::BufferUsageFlags usage,
+    bool create(VulkanContext& context, vk::DeviceSize size, vk::BufferUsageFlags usage,
                 vk::MemoryPropertyFlags properties);
 
-    bool createVma(VulkanContext& context, vk::DeviceSize size,
-                   vk::BufferUsageFlags usage,
-                   VmaMemoryUsage memoryUsage,
-                   VmaAllocationCreateFlags allocFlags = 0,
-                   vk::MemoryPropertyFlags requiredFlags = {},
+    bool createVma(VulkanContext& context, vk::DeviceSize size, vk::BufferUsageFlags usage, VmaMemoryUsage memoryUsage,
+                   VmaAllocationCreateFlags allocFlags = 0, vk::MemoryPropertyFlags requiredFlags = {},
                    vk::MemoryPropertyFlags preferredFlags = {},
                    const std::vector<uint32_t>& concurrentQueueFamilies = {});
 
-    bool uploadViaStaging(VulkanContext& context, const void* data,
-                          vk::DeviceSize size, vk::DeviceSize dstOffset = 0);
+    bool uploadViaStaging(VulkanContext& context, const void* data, vk::DeviceSize size, vk::DeviceSize dstOffset = 0);
 
-    bool readback(VulkanContext& context, void* outData,
-                  vk::DeviceSize size, vk::DeviceSize srcOffset = 0) const;
+    bool readback(VulkanContext& context, void* outData, vk::DeviceSize size, vk::DeviceSize srcOffset = 0) const;
 
     virtual void cleanup(VulkanContext& context);
 
@@ -50,8 +44,7 @@ public:
     bool isInitialized() const { return m_initialized; }
 
 protected:
-    bool createBuffer(VulkanContext& context, vk::DeviceSize size,
-                      vk::BufferUsageFlags usage,
+    bool createBuffer(VulkanContext& context, vk::DeviceSize size, vk::BufferUsageFlags usage,
                       vk::MemoryPropertyFlags properties);
     void destroyInternal();
 

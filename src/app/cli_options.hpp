@@ -16,11 +16,11 @@ namespace usd_vk {
  */
 struct UiPanelVisibility {
     bool customized = false;
-    bool stats      = true;
-    bool gi         = false;
-    bool outliner   = false;
-    bool skeleton   = false;
-    bool profiler   = false;
+    bool stats = true;
+    bool gi = false;
+    bool outliner = false;
+    bool skeleton = false;
+    bool profiler = false;
 };
 
 /**
@@ -71,15 +71,9 @@ struct CliOptions {
  * @param outError Optional error message populated on failure; when null, errors print to std::cerr.
  * @return true if arguments were parsed cleanly, false on invalid or incomplete flags.
  */
-bool parseCommandLineArgs(int argc,
-                          const char* const* argv,
-                          CliOptions& opts,
-                          std::string* outError = nullptr);
+bool parseCommandLineArgs(int argc, const char* const* argv, CliOptions& opts, std::string* outError = nullptr);
 
-bool parseCommandLineArgs(int argc,
-                          char* argv[],
-                          CliOptions& opts,
-                          std::string* outError = nullptr);
+bool parseCommandLineArgs(int argc, char* argv[], CliOptions& opts, std::string* outError = nullptr);
 
 /**
  * @brief Print formatted CLI usage documentation to an output stream.

@@ -2,8 +2,8 @@
 
 #include "render/vulkan_buffer.hpp"
 
-#include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include <vulkan/vulkan.hpp>
 
 #include <array>
 #include <cstddef>
@@ -24,30 +24,30 @@ inline constexpr uint32_t kCullFlagAlwaysVisible = 1u;
  */
 struct alignas(16) GpuCullInstance {
     glm::vec3 aabbMin{0.0f};
-    uint32_t  indexCount    = 0u;
+    uint32_t indexCount = 0u;
     glm::vec3 aabbMax{0.0f};
-    uint32_t  firstIndex    = 0u;
-    int32_t   vertexOffset  = 0;
-    uint32_t  instanceIndex = 0u; // Compacted into VkDrawIndexedIndirectCommand::firstInstance
-    uint32_t  instanceCount = 1u; // Compacted into VkDrawIndexedIndirectCommand::instanceCount
-    uint32_t  flags         = 0u; // Bit 0 = kCullFlagAlwaysVisible
+    uint32_t firstIndex = 0u;
+    int32_t vertexOffset = 0;
+    uint32_t instanceIndex = 0u; // Compacted into VkDrawIndexedIndirectCommand::firstInstance
+    uint32_t instanceCount = 1u; // Compacted into VkDrawIndexedIndirectCommand::instanceCount
+    uint32_t flags = 0u;         // Bit 0 = kCullFlagAlwaysVisible
 };
 
 static_assert(std::is_trivially_copyable_v<GpuCullInstance>);
 static_assert(sizeof(GpuCullInstance) == 48);
-static_assert(offsetof(GpuCullInstance, aabbMin)       == 0);
-static_assert(offsetof(GpuCullInstance, indexCount)    == 12);
-static_assert(offsetof(GpuCullInstance, aabbMax)       == 16);
-static_assert(offsetof(GpuCullInstance, firstIndex)    == 28);
-static_assert(offsetof(GpuCullInstance, vertexOffset)  == 32);
+static_assert(offsetof(GpuCullInstance, aabbMin) == 0);
+static_assert(offsetof(GpuCullInstance, indexCount) == 12);
+static_assert(offsetof(GpuCullInstance, aabbMax) == 16);
+static_assert(offsetof(GpuCullInstance, firstIndex) == 28);
+static_assert(offsetof(GpuCullInstance, vertexOffset) == 32);
 static_assert(offsetof(GpuCullInstance, instanceIndex) == 36);
 static_assert(offsetof(GpuCullInstance, instanceCount) == 40);
-static_assert(offsetof(GpuCullInstance, flags)         == 44);
+static_assert(offsetof(GpuCullInstance, flags) == 44);
 
 struct GpuCullStats {
-    uint32_t totalInstances   = 0u;
+    uint32_t totalInstances = 0u;
     uint32_t visibleInstances = 0u;
-    uint32_t culledInstances  = 0u;
+    uint32_t culledInstances = 0u;
 };
 
 /**
@@ -81,9 +81,7 @@ public:
      * @brief Record count reset, compute culling dispatch, and indirect-draw/transfer memory barrier
      *        into `frameSlot`'s ring-buffered indirect/count buffers.
      */
-    void recordCull(vk::CommandBuffer cmd,
-                    const glm::mat4& viewProj,
-                    bool enableCulling = true,
+    void recordCull(vk::CommandBuffer cmd, const glm::mat4& viewProj, bool enableCulling = true,
                     uint32_t frameSlot = 0u);
 
     vk::Buffer getIndirectBuffer(uint32_t frameSlot = 0u) const {
@@ -92,10 +90,10 @@ public:
     vk::Buffer getDrawCountBuffer(uint32_t frameSlot = 0u) const {
         return m_countBuffers.empty() ? vk::Buffer() : m_countBuffers[frameSlot % m_framesInFlight].getBuffer();
     }
-    uint32_t   getMaxDrawCount() const { return m_instanceCount; }
-    uint32_t   getInstanceCount() const { return m_instanceCount; }
-    uint32_t   getCapacity() const { return m_capacity; }
-    uint32_t   getFramesInFlight() const { return m_framesInFlight; }
+    uint32_t getMaxDrawCount() const { return m_instanceCount; }
+    uint32_t getInstanceCount() const { return m_instanceCount; }
+    uint32_t getCapacity() const { return m_capacity; }
+    uint32_t getFramesInFlight() const { return m_framesInFlight; }
 
     /**
      * @brief Synchronously read back the visible draw count from GPU for telemetry/testing.
@@ -105,8 +103,8 @@ public:
     /**
      * @brief Synchronously read back the compacted `VkDrawIndexedIndirectCommand` entries.
      */
-    std::vector<VkDrawIndexedIndirectCommand> readbackIndirectCommands(
-        VulkanContext& context, uint32_t frameSlot = 0u) const;
+    std::vector<VkDrawIndexedIndirectCommand> readbackIndirectCommands(VulkanContext& context,
+                                                                       uint32_t frameSlot = 0u) const;
 
     /**
      * @brief Extract 6 normalized inward-pointing frustum planes from `proj * view`
@@ -117,8 +115,7 @@ public:
     /**
      * @brief Analytical CPU AABB-vs-frustum test matching `frustum_cull.comp`.
      */
-    static bool isAabbVisible(const std::array<glm::vec4, 6>& planes,
-                              const glm::vec3& aabbMin,
+    static bool isAabbVisible(const std::array<glm::vec4, 6>& planes, const glm::vec3& aabbMin,
                               const glm::vec3& aabbMax);
 
 private:
@@ -126,22 +123,22 @@ private:
     bool createPipeline(VulkanContext& context);
     void updateDescriptors();
 
-    vk::Device                     m_device;
-    vk::DescriptorSetLayout        m_descriptorSetLayout;
-    vk::DescriptorPool             m_descriptorPool;
+    vk::Device m_device;
+    vk::DescriptorSetLayout m_descriptorSetLayout;
+    vk::DescriptorPool m_descriptorPool;
     std::vector<vk::DescriptorSet> m_descriptorSets;
-    vk::PipelineLayout             m_pipelineLayout;
-    vk::Pipeline                   m_pipeline;
+    vk::PipelineLayout m_pipelineLayout;
+    vk::Pipeline m_pipeline;
 
-    VulkanBuffer              m_instanceBuffer;
+    VulkanBuffer m_instanceBuffer;
     std::vector<VulkanBuffer> m_indirectBuffers;
     std::vector<VulkanBuffer> m_countBuffers;
-    std::vector<uint32_t>     m_concurrentQueueFamilies;
+    std::vector<uint32_t> m_concurrentQueueFamilies;
 
     uint32_t m_framesInFlight = 1u;
-    uint32_t m_capacity       = 0u;
-    uint32_t m_instanceCount  = 0u;
-    bool     m_initialized    = false;
+    uint32_t m_capacity = 0u;
+    uint32_t m_instanceCount = 0u;
+    bool m_initialized = false;
 };
 
 } // namespace usd_vk

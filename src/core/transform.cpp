@@ -15,12 +15,8 @@ Transform::~Transform() {
 }
 
 Transform::Transform(const Transform& other)
-    : m_position(other.m_position),
-      m_rotation(other.m_rotation),
-      m_scale(other.m_scale),
-      m_parent(nullptr),
-      m_dirty(true),
-      m_worldMatrix(1.0f) {}
+    : m_position(other.m_position), m_rotation(other.m_rotation), m_scale(other.m_scale), m_parent(nullptr),
+      m_dirty(true), m_worldMatrix(1.0f) {}
 
 Transform& Transform::operator=(const Transform& other) {
     if (this != &other) {
@@ -33,12 +29,8 @@ Transform& Transform::operator=(const Transform& other) {
 }
 
 Transform::Transform(Transform&& other) noexcept
-    : m_position(other.m_position),
-      m_rotation(other.m_rotation),
-      m_scale(other.m_scale),
-      m_parent(std::exchange(other.m_parent, nullptr)),
-      m_children(std::move(other.m_children)),
-      m_dirty(true),
+    : m_position(other.m_position), m_rotation(other.m_rotation), m_scale(other.m_scale),
+      m_parent(std::exchange(other.m_parent, nullptr)), m_children(std::move(other.m_children)), m_dirty(true),
       m_worldMatrix(1.0f) {
     if (m_parent) {
         // In-place pointer update avoids heap allocation inside noexcept move
@@ -111,9 +103,7 @@ void Transform::setRotation(const glm::quat& rot) {
         return;
     }
     const float len = glm::length(rot);
-    m_rotation = (std::isfinite(len) && len > 1e-6f)
-                     ? (rot / len)
-                     : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    m_rotation = (std::isfinite(len) && len > 1e-6f) ? (rot / len) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     markDirty();
 }
 
@@ -146,9 +136,7 @@ glm::mat4 Transform::getWorldMatrix() const {
         return m_worldMatrix;
     }
 
-    m_worldMatrix = m_parent
-                        ? (m_parent->getWorldMatrix() * getLocalMatrix())
-                        : getLocalMatrix();
+    m_worldMatrix = m_parent ? (m_parent->getWorldMatrix() * getLocalMatrix()) : getLocalMatrix();
     m_dirty = false;
     return m_worldMatrix;
 }

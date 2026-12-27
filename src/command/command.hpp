@@ -25,17 +25,11 @@ public:
     [[nodiscard]] virtual bool isUndoable() const noexcept { return true; }
 
     [[nodiscard]] virtual CommandResult execute() = 0;
-    [[nodiscard]] virtual CommandResult undo() {
-        return CommandResult::failure("Command is not undoable");
-    }
-    [[nodiscard]] virtual CommandResult redo() {
-        return execute();
-    }
+    [[nodiscard]] virtual CommandResult undo() { return CommandResult::failure("Command is not undoable"); }
+    [[nodiscard]] virtual CommandResult redo() { return execute(); }
 
     /// Return true if an already-executed `next` command can be coalesced into `*this`.
-    [[nodiscard]] virtual bool canMergeWith(const ICommand& /*next*/) const noexcept {
-        return false;
-    }
+    [[nodiscard]] virtual bool canMergeWith(const ICommand& /*next*/) const noexcept { return false; }
 
     /// Fold an already-executed `next` command into `*this` (keeping `*this` before-state and taking `next` after-state).
     virtual void mergeWith(ICommand& /*next*/) {}
@@ -46,16 +40,12 @@ public:
  */
 class CompoundCommand final : public ICommand {
 public:
-    explicit CompoundCommand(std::string displayLabel = "Compound",
-                             std::string commandId = "compound")
-        : m_id(std::move(commandId))
-        , m_label(std::move(displayLabel)) {}
+    explicit CompoundCommand(std::string displayLabel = "Compound", std::string commandId = "compound")
+        : m_id(std::move(commandId)), m_label(std::move(displayLabel)) {}
 
-    CompoundCommand(std::string displayLabel,
-                    std::vector<std::unique_ptr<ICommand>> children,
+    CompoundCommand(std::string displayLabel, std::vector<std::unique_ptr<ICommand>> children,
                     std::string commandId = "compound")
-        : m_id(std::move(commandId))
-        , m_label(std::move(displayLabel)) {
+        : m_id(std::move(commandId)), m_label(std::move(displayLabel)) {
         m_children.reserve(children.size());
         for (auto& child : children) {
             if (child) {
@@ -98,9 +88,7 @@ public:
         return true;
     }
 
-    [[nodiscard]] CommandResult execute() override {
-        return runForward(false);
-    }
+    [[nodiscard]] CommandResult execute() override { return runForward(false); }
 
     [[nodiscard]] CommandResult undo() override {
         if (!isUndoable()) {
@@ -114,16 +102,14 @@ public:
             const size_t idx = m_changedIndices[k - 1];
             const CommandResult res = m_children[idx]->undo();
             if (!res.ok) {
-                return CommandResult::failure(
-                    "Compound undo failed at child " + std::to_string(idx) + ": " + res.message);
+                return CommandResult::failure("Compound undo failed at child " + std::to_string(idx) + ": " +
+                                              res.message);
             }
         }
         return CommandResult::success({}, true);
     }
 
-    [[nodiscard]] CommandResult redo() override {
-        return runForward(true);
-    }
+    [[nodiscard]] CommandResult redo() override { return runForward(true); }
 
 private:
     [[nodiscard]] CommandResult runForward(bool isRedoPass) {
@@ -147,8 +133,8 @@ private:
                         }
                     }
                 }
-                std::string errMsg = "Compound command '" + m_label + "' failed at step " +
-                                     std::to_string(i) + ": " + res.message;
+                std::string errMsg =
+                    "Compound command '" + m_label + "' failed at step " + std::to_string(i) + ": " + res.message;
                 if (rollbackError) {
                     errMsg += " (rollback encountered errors)";
                 }
@@ -179,18 +165,10 @@ class CallbackCommand final : public ICommand {
 public:
     using ActionFn = std::function<CommandResult()>;
 
-    CallbackCommand(std::string commandId,
-                    std::string displayLabel,
-                    RiskTier tier,
-                    ActionFn executeFn,
-                    ActionFn undoFn = {},
-                    ActionFn redoFn = {})
-        : m_id(std::move(commandId))
-        , m_label(std::move(displayLabel))
-        , m_riskTier(tier)
-        , m_executeFn(std::move(executeFn))
-        , m_undoFn(std::move(undoFn))
-        , m_redoFn(std::move(redoFn)) {}
+    CallbackCommand(std::string commandId, std::string displayLabel, RiskTier tier, ActionFn executeFn,
+                    ActionFn undoFn = {}, ActionFn redoFn = {})
+        : m_id(std::move(commandId)), m_label(std::move(displayLabel)), m_riskTier(tier),
+          m_executeFn(std::move(executeFn)), m_undoFn(std::move(undoFn)), m_redoFn(std::move(redoFn)) {}
 
     [[nodiscard]] std::string_view id() const noexcept override { return m_id; }
     [[nodiscard]] std::string label() const override { return m_label; }

@@ -1,8 +1,8 @@
+#include "glfw_test_fixture.hpp"
 #include <catch2/catch_all.hpp>
-#include <render/vulkan_context.hpp>
 #include <render/shader.hpp>
 #include <render/shader_compiler.hpp>
-#include "glfw_test_fixture.hpp"
+#include <render/vulkan_context.hpp>
 
 #include <chrono>
 #include <filesystem>
@@ -36,8 +36,9 @@ TEST_CASE("Shader: Default construction and stage utilities", "[render][vulkan][
     REQUIRE(std::string(Shader::getStageName(Shader::Stage::Compute)) == "compute");
 }
 
-TEST_CASE("ShaderCompiler: In-process shaderc compilation (#version 450, errors, #include, GL_EXT_ray_query #version 460)",
-          "[render][vulkan][shader][shaderc]") {
+TEST_CASE(
+    "ShaderCompiler: In-process shaderc compilation (#version 450, errors, #include, GL_EXT_ray_query #version 460)",
+    "[render][vulkan][shader][shaderc]") {
     REQUIRE(ShaderCompiler::isCompilerAvailable());
 
     SECTION("Compile basic.vert and basic.frag directly from source files") {

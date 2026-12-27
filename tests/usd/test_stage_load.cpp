@@ -86,21 +86,18 @@ TEST_CASE("USDStage: Failure on nonexistent and invalid files", "[usd][stage]") 
 }
 
 TEST_CASE("USDStage: Basic stage lifecycle, metadata, and unload", "[usd][stage]") {
-    TempFile stageFile(
-        "usd_vk_test_metadata.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"MyRoot\"\n"
-        "    startTimeCode = 100\n"
-        "    endTimeCode = 200\n"
-        "    timeCodesPerSecond = 30\n"
-        "    metersPerUnit = 0.01\n"
-        "    upAxis = \"Z\"\n"
-        ")\n"
-        "def Xform \"MyRoot\" {\n"
-        "    def Xform \"Child\" {}\n"
-        "}\n"
-    );
+    TempFile stageFile("usd_vk_test_metadata.usda", "#usda 1.0\n"
+                                                    "(\n"
+                                                    "    defaultPrim = \"MyRoot\"\n"
+                                                    "    startTimeCode = 100\n"
+                                                    "    endTimeCode = 200\n"
+                                                    "    timeCodesPerSecond = 30\n"
+                                                    "    metersPerUnit = 0.01\n"
+                                                    "    upAxis = \"Z\"\n"
+                                                    ")\n"
+                                                    "def Xform \"MyRoot\" {\n"
+                                                    "    def Xform \"Child\" {}\n"
+                                                    "}\n");
 
     USDStage stage;
     REQUIRE(stage.load(stageFile.path));
@@ -130,10 +127,8 @@ TEST_CASE("USDStage: Basic stage lifecycle, metadata, and unload", "[usd][stage]
 }
 
 TEST_CASE("USDStage: Reloading different files and fallback root prim", "[usd][stage]") {
-    TempFile file1("usd_vk_test_file1.usda",
-                   "#usda 1.0\ndef Xform \"Root1\" {}\n");
-    TempFile file2("usd_vk_test_file2.usda",
-                   "#usda 1.0\ndef Xform \"Root2\" {}\n");
+    TempFile file1("usd_vk_test_file1.usda", "#usda 1.0\ndef Xform \"Root1\" {}\n");
+    TempFile file2("usd_vk_test_file2.usda", "#usda 1.0\ndef Xform \"Root2\" {}\n");
 
     USDStage stage;
     REQUIRE(stage.load(file1.path));
@@ -148,31 +143,28 @@ TEST_CASE("USDStage: Reloading different files and fallback root prim", "[usd][s
 }
 
 TEST_CASE("USDStage: Valid USDA variants and external references", "[usd][stage]") {
-    TempFile varFile(
-        "usd_vk_test_variants.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"Root\"\n"
-        "    metersPerUnit = 1.0\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"Root\" (\n"
-        "    variants = {\n"
-        "        string shading = \"default\"\n"
-        "    }\n"
-        "    prepend variantSets = \"shading\"\n"
-        ")\n"
-        "{\n"
-        "    variantSet \"shading\" = {\n"
-        "        \"default\" {\n"
-        "            def Xform \"DefaultChild\" {}\n"
-        "        }\n"
-        "        \"metal\" {\n"
-        "            def Xform \"MetalChild\" {}\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    );
+    TempFile varFile("usd_vk_test_variants.usda", "#usda 1.0\n"
+                                                  "(\n"
+                                                  "    defaultPrim = \"Root\"\n"
+                                                  "    metersPerUnit = 1.0\n"
+                                                  "    upAxis = \"Y\"\n"
+                                                  ")\n"
+                                                  "def Xform \"Root\" (\n"
+                                                  "    variants = {\n"
+                                                  "        string shading = \"default\"\n"
+                                                  "    }\n"
+                                                  "    prepend variantSets = \"shading\"\n"
+                                                  ")\n"
+                                                  "{\n"
+                                                  "    variantSet \"shading\" = {\n"
+                                                  "        \"default\" {\n"
+                                                  "            def Xform \"DefaultChild\" {}\n"
+                                                  "        }\n"
+                                                  "        \"metal\" {\n"
+                                                  "            def Xform \"MetalChild\" {}\n"
+                                                  "        }\n"
+                                                  "    }\n"
+                                                  "}\n");
 
     USDStage stage;
     REQUIRE(stage.load(varFile.path));
@@ -186,9 +178,8 @@ TEST_CASE("USDStage: Valid USDA variants and external references", "[usd][stage]
     REQUIRE_FALSE(stage.setVariantSelection("/Root", "shading", "nonexistent_variant"));
 
     // Valid USDA reference syntax
-    TempFile refFile("usd_vk_test_ref_target.usda",
-                     "#usda 1.0\n(\n    defaultPrim = \"Referenced\"\n)\n"
-                     "def Xform \"Referenced\" {\n    def Xform \"Nested\" {}\n}\n");
+    TempFile refFile("usd_vk_test_ref_target.usda", "#usda 1.0\n(\n    defaultPrim = \"Referenced\"\n)\n"
+                                                    "def Xform \"Referenced\" {\n    def Xform \"Nested\" {}\n}\n");
     TempFile mainFile("usd_vk_test_ref_main.usda",
                       "#usda 1.0\n(\n    defaultPrim = \"Root\"\n)\n"
                       "def Xform \"Root\" (\n"
@@ -250,19 +241,27 @@ TEST_CASE("USDStage: Load all production & Tier-1 scenes with real metadata", "[
         REQUIRE(stage.getEndTimeCode() == Approx(120.0));
         REQUIRE(stage.getTimeCodesPerSecond() == Approx(24.0));
 
-        REQUIRE_FALSE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
+        REQUIRE_FALSE(USDStageInternal::getRawStage(stage)
+                          ->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament"))
+                          .IsValid());
         // ReferencedHero uses a reference (not payload), so it IS always present
-        REQUIRE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/ReferencedHero/Ornament")).IsValid());
+        REQUIRE(USDStageInternal::getRawStage(stage)
+                    ->GetPrimAtPath(pxr::SdfPath("/World/ReferencedHero/Ornament"))
+                    .IsValid());
 
         // Load payloads -> PayloadedHero children appear
         REQUIRE(stage.loadPayloads());
         REQUIRE(stage.arePayloadsLoaded());
-        REQUIRE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
+        REQUIRE(USDStageInternal::getRawStage(stage)
+                    ->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament"))
+                    .IsValid());
 
         // Unload payloads -> PayloadedHero children disappear again
         REQUIRE(stage.unloadPayloads());
         REQUIRE_FALSE(stage.arePayloadsLoaded());
-        REQUIRE_FALSE(USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament")).IsValid());
+        REQUIRE_FALSE(USDStageInternal::getRawStage(stage)
+                          ->GetPrimAtPath(pxr::SdfPath("/World/PayloadedHero/Ornament"))
+                          .IsValid());
     }
 
     SECTION("05_lumen_gi_alcove_corridor.usda") {

@@ -6,15 +6,11 @@
 
 namespace usd_vk {
 
-AnimationPlayer::AnimationPlayer(double startTimeCode,
-                                 double endTimeCode,
-                                 double timeCodesPerSecond) {
+AnimationPlayer::AnimationPlayer(double startTimeCode, double endTimeCode, double timeCodesPerSecond) {
     setTimeCodeRange(startTimeCode, endTimeCode, timeCodesPerSecond);
 }
 
-void AnimationPlayer::setTimeCodeRange(double startTimeCode,
-                                       double endTimeCode,
-                                       double timeCodesPerSecond) {
+void AnimationPlayer::setTimeCodeRange(double startTimeCode, double endTimeCode, double timeCodesPerSecond) {
     if (!std::isfinite(startTimeCode)) {
         startTimeCode = 0.0;
     }
@@ -35,9 +31,7 @@ void AnimationPlayer::setTimeCodeRange(double startTimeCode,
 }
 
 void AnimationPlayer::setTimeCodesPerSecond(double timeCodesPerSecond) {
-    m_timeCodesPerSecond = (std::isfinite(timeCodesPerSecond) && timeCodesPerSecond > 0.0)
-                               ? timeCodesPerSecond
-                               : 24.0;
+    m_timeCodesPerSecond = (std::isfinite(timeCodesPerSecond) && timeCodesPerSecond > 0.0) ? timeCodesPerSecond : 24.0;
 }
 
 void AnimationPlayer::play() {

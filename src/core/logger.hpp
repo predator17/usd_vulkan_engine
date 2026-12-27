@@ -1,7 +1,7 @@
 #pragma once
 
-#include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 
 #include <memory>
 #include <string>
@@ -29,12 +29,30 @@ public:
     static void error(std::string_view msg) { logMessage(spdlog::level::err, msg); }
     static void critical(std::string_view msg) { logMessage(spdlog::level::critical, msg); }
 
-    static void trace(const char* msg) { if (msg) logMessage(spdlog::level::trace, msg); }
-    static void debug(const char* msg) { if (msg) logMessage(spdlog::level::debug, msg); }
-    static void info(const char* msg) { if (msg) logMessage(spdlog::level::info, msg); }
-    static void warn(const char* msg) { if (msg) logMessage(spdlog::level::warn, msg); }
-    static void error(const char* msg) { if (msg) logMessage(spdlog::level::err, msg); }
-    static void critical(const char* msg) { if (msg) logMessage(spdlog::level::critical, msg); }
+    static void trace(const char* msg) {
+        if (msg)
+            logMessage(spdlog::level::trace, msg);
+    }
+    static void debug(const char* msg) {
+        if (msg)
+            logMessage(spdlog::level::debug, msg);
+    }
+    static void info(const char* msg) {
+        if (msg)
+            logMessage(spdlog::level::info, msg);
+    }
+    static void warn(const char* msg) {
+        if (msg)
+            logMessage(spdlog::level::warn, msg);
+    }
+    static void error(const char* msg) {
+        if (msg)
+            logMessage(spdlog::level::err, msg);
+    }
+    static void critical(const char* msg) {
+        if (msg)
+            logMessage(spdlog::level::critical, msg);
+    }
 
     // Compile-time checked formatted logging for spdlog v1.17.0 / {fmt} 12.1.0 under C++23
     template <typename... Args>

@@ -25,19 +25,12 @@ bool isFiniteMatrix(const glm::mat4& m) {
     return true;
 }
 
-glm::vec2 projectWorldToScreen(const Camera& cam,
-                               const glm::vec3& worldPt,
-                               float width,
-                               float height,
-                               float fovY,
-                               float nearPlane = 0.05f,
-                               float farPlane  = 1000.0f) {
-    const glm::mat4 vp = cam.getProjectionMatrix(width / height, fovY, nearPlane, farPlane) *
-                         cam.getViewMatrix();
+glm::vec2 projectWorldToScreen(const Camera& cam, const glm::vec3& worldPt, float width, float height, float fovY,
+                               float nearPlane = 0.05f, float farPlane = 1000.0f) {
+    const glm::mat4 vp = cam.getProjectionMatrix(width / height, fovY, nearPlane, farPlane) * cam.getViewMatrix();
     const glm::vec4 clip = vp * glm::vec4(worldPt, 1.0f);
-    const glm::vec3 ndc  = glm::vec3(clip) / clip.w;
-    return glm::vec2((ndc.x * 0.5f + 0.5f) * width,
-                     (ndc.y * 0.5f + 0.5f) * height);
+    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+    return glm::vec2((ndc.x * 0.5f + 0.5f) * width, (ndc.y * 0.5f + 0.5f) * height);
 }
 
 } // namespace
@@ -120,8 +113,8 @@ TEST_CASE("Camera: Maya tumble sign conventions, 360-deg wrap & pole clamping", 
     SECTION("Full 360-degree horizontal tumble returns smoothly to initial position") {
         Camera c = cam;
         const glm::vec3 startPos = c.getPosition();
-        const float fullTurnPx   = glm::two_pi<float>() / Camera::kDefaultTumbleSensitivity;
-        constexpr int steps      = 36;
+        const float fullTurnPx = glm::two_pi<float>() / Camera::kDefaultTumbleSensitivity;
+        constexpr int steps = 36;
         for (int i = 0; i < steps; ++i) {
             c.tumble(fullTurnPx / static_cast<float>(steps), 0.0f);
         }
@@ -153,7 +146,7 @@ TEST_CASE("Camera: Maya 1:1 track/pan scaling across distance and FOV", "[core][
     constexpr float vpH = 720.0f;
 
     const float radii[] = {1.0f, 5.0f, 50.0f};
-    const float fovs[]  = {25.0f, 45.0f, 75.0f};
+    const float fovs[] = {25.0f, 45.0f, 75.0f};
 
     for (float r : radii) {
         for (float fov : fovs) {
@@ -163,8 +156,7 @@ TEST_CASE("Camera: Maya 1:1 track/pan scaling across distance and FOV", "[core][
 
             const float dx = +120.0f;
             const float dy = +85.0f;
-            const float expectedWorldPerPx =
-                (2.0f * r * std::tan(glm::radians(fov) * 0.5f)) / vpH;
+            const float expectedWorldPerPx = (2.0f * r * std::tan(glm::radians(fov) * 0.5f)) / vpH;
 
             cam.track(dx, dy, vpH, fov);
 
@@ -173,8 +165,7 @@ TEST_CASE("Camera: Maya 1:1 track/pan scaling across distance and FOV", "[core][
             REQUIRE(cam.getTarget().y == Approx(+dy * expectedWorldPerPx).margin(1e-3f));
             REQUIRE(cam.getRadius() == Approx(r).margin(1e-4f));
 
-            const glm::vec2 shiftedPx =
-                projectWorldToScreen(cam, glm::vec3(0.0f), vpW, vpH, fov, 0.01f, 5000.0f);
+            const glm::vec2 shiftedPx = projectWorldToScreen(cam, glm::vec3(0.0f), vpW, vpH, fov, 0.01f, 5000.0f);
             REQUIRE(shiftedPx.x == Approx(vpW * 0.5f + dx).margin(0.5f));
             REQUIRE(shiftedPx.y == Approx(vpH * 0.5f + dy).margin(0.5f));
         }
@@ -234,8 +225,7 @@ TEST_CASE("Camera: Exponential dolly/zoom symmetry and min/max radius bounds", "
     REQUIRE(cam.getRadius() == Approx(Camera::kMaxRadius).margin(1e-3f));
 }
 
-TEST_CASE("Camera: frameBounds() on miniature (1 mm), standard, huge (1 km) & degenerate scenes",
-          "[core][camera]") {
+TEST_CASE("Camera: frameBounds() on miniature (1 mm), standard, huge (1 km) & degenerate scenes", "[core][camera]") {
     SECTION("Miniature 1 mm (0.001 m) scene") {
         Camera cam;
         const glm::vec3 bMin(-0.0005f, -0.0005f, -0.0005f);
@@ -257,7 +247,7 @@ TEST_CASE("Camera: frameBounds() on miniature (1 mm), standard, huge (1 km) & de
         const glm::vec3 bMax(+500.0f, 1000.0f, +500.0f);
         cam.frameBounds(bMin, bMax, 45.0f);
 
-        const glm::vec3 center  = 0.5f * (bMin + bMax);
+        const glm::vec3 center = 0.5f * (bMin + bMax);
         const float boundRadius = glm::length(bMax - bMin) * 0.5f;
         const float expectedDist = (boundRadius / std::sin(glm::radians(22.5f))) * 1.25f;
 
@@ -281,13 +271,12 @@ TEST_CASE("Camera: frameBounds() on miniature (1 mm), standard, huge (1 km) & de
     }
 }
 
-TEST_CASE("Camera: getProjectionMatrix() Vulkan [0,1] depth, Y-flip & safety guards",
-          "[core][camera]") {
+TEST_CASE("Camera: getProjectionMatrix() Vulkan [0,1] depth, Y-flip & safety guards", "[core][camera]") {
     Camera cam;
     const float aspect = 16.0f / 9.0f;
-    const float fov    = 60.0f;
-    const float zNear  = 0.1f;
-    const float zFar   = 250.0f;
+    const float fov = 60.0f;
+    const float zNear = 0.1f;
+    const float zFar = 250.0f;
 
     const glm::mat4 proj = cam.getProjectionMatrix(aspect, fov, zNear, zFar);
     REQUIRE(isFiniteMatrix(proj));
@@ -299,13 +288,13 @@ TEST_CASE("Camera: getProjectionMatrix() Vulkan [0,1] depth, Y-flip & safety gua
 
     // Right-handed view space: camera looks down -Z; near plane maps to z=0.0, far plane maps to z=1.0
     const glm::vec4 clipNear = proj * glm::vec4(0.0f, 0.0f, -zNear, 1.0f);
-    const glm::vec4 clipFar  = proj * glm::vec4(0.0f, 0.0f, -zFar, 1.0f);
+    const glm::vec4 clipFar = proj * glm::vec4(0.0f, 0.0f, -zFar, 1.0f);
     REQUIRE((clipNear.z / clipNear.w) == Approx(0.0f).margin(1e-5f));
     REQUIRE((clipFar.z / clipFar.w) == Approx(1.0f).margin(1e-5f));
 
     // Midpoint strictly inside (0, 1)
     const glm::vec4 clipMid = proj * glm::vec4(0.0f, 0.0f, -10.0f, 1.0f);
-    const float ndcZMid     = clipMid.z / clipMid.w;
+    const float ndcZMid = clipMid.z / clipMid.w;
     REQUIRE(ndcZMid > 0.0f);
     REQUIRE(ndcZMid < 1.0f);
 
@@ -365,10 +354,10 @@ TEST_CASE("Camera: setFromPose(), setViewportSize() & reset()", "[core][camera]"
         REQUIRE(cam.getAspectRatio() == Approx(3.2f).margin(1e-5f));
 
         // Parameterless getProjectionMatrix matches explicit tracked aspect, and 1..4-arg calls are unambiguous
-        const glm::mat4 pDefault  = cam.getProjectionMatrix();
+        const glm::mat4 pDefault = cam.getProjectionMatrix();
         const glm::mat4 pExplicit = cam.getProjectionMatrix(3.2f, 45.0f, 0.1f, 1000.0f);
-        const glm::mat4 pOneArg   = cam.getProjectionMatrix(3.2f);
-        const glm::mat4 pTwoArg   = cam.getProjectionMatrix(3.2f, 45.0f);
+        const glm::mat4 pOneArg = cam.getProjectionMatrix(3.2f);
+        const glm::mat4 pTwoArg = cam.getProjectionMatrix(3.2f, 45.0f);
         const glm::mat4 pThreeArg = cam.getProjectionMatrix(3.2f, 45.0f, 0.1f);
         for (int c = 0; c < 4; ++c) {
             for (int r = 0; r < 4; ++r) {
@@ -430,7 +419,7 @@ TEST_CASE("Camera: setFromPose(), setViewportSize() & reset()", "[core][camera]"
         Camera cam;
         // 36x24mm filmback, focalLength = 24.14mm -> fovY = 2*atan(24 / (2*24.14)) = 52.87 deg
         const float fovYDeg = glm::degrees(2.0f * std::atan(24.0f / (2.0f * 24.14f)));
-        const float aspect  = 36.0f / 24.0f; // 1.5
+        const float aspect = 36.0f / 24.0f; // 1.5
         const glm::mat4 proj = cam.getProjectionMatrix(aspect, fovYDeg, 0.1f, 1000.0f);
 
         const float expectedFy = 1.0f / std::tan(glm::radians(fovYDeg) * 0.5f);

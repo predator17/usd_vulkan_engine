@@ -36,22 +36,20 @@ struct CachedMaterialShaders {
     bool isTransparent = false;
 
     bool valid() const {
-        return static_cast<bool>(vertexModule) &&
-               static_cast<bool>(fragmentModule) &&
-               !vertexSpirv.empty() &&
+        return static_cast<bool>(vertexModule) && static_cast<bool>(fragmentModule) && !vertexSpirv.empty() &&
                !fragmentSpirv.empty();
     }
 };
 
 struct MaterialCacheStats {
-    uint64_t memoryHits      = 0;
-    uint64_t diskHits        = 0;
-    uint64_t misses          = 0;
-    uint64_t compilations    = 0;
-    size_t   cachedEntries   = 0;
-    uint64_t pipelineHits    = 0;
-    uint64_t pipelineMisses  = 0;
-    size_t   cachedPipelines = 0;
+    uint64_t memoryHits = 0;
+    uint64_t diskHits = 0;
+    uint64_t misses = 0;
+    uint64_t compilations = 0;
+    size_t cachedEntries = 0;
+    uint64_t pipelineHits = 0;
+    uint64_t pipelineMisses = 0;
+    size_t cachedPipelines = 0;
 };
 
 /**
@@ -96,41 +94,33 @@ public:
     /**
      * @brief Cache or retrieve `vk::ShaderModule` pair from a compiled MaterialX artifact.
      */
-    const CachedMaterialShaders* getOrCreateFromArtifact(
-        VulkanContext& context,
-        const MaterialCompiledArtifact& artifact);
+    const CachedMaterialShaders* getOrCreateFromArtifact(VulkanContext& context,
+                                                         const MaterialCompiledArtifact& artifact);
 
     /**
      * @brief Lookup or compile a `.mtlx` file (with memory & disk SPIR-V caching keyed by file+material hash).
      */
-    const CachedMaterialShaders* getOrCompileFromFile(
-        VulkanContext& context,
-        const MaterialXCompiler& compiler,
-        const std::filesystem::path& mtlxPath,
-        const std::string& materialName = {},
-        const MaterialXCompiler::CompileOptions& opts = {});
+    const CachedMaterialShaders* getOrCompileFromFile(VulkanContext& context, const MaterialXCompiler& compiler,
+                                                      const std::filesystem::path& mtlxPath,
+                                                      const std::string& materialName = {},
+                                                      const MaterialXCompiler::CompileOptions& opts = {});
 
     /**
      * @brief Lookup or compile programmatic `OpenPBRParams` (keyed by deterministic parameter hash).
      */
-    const CachedMaterialShaders* getOrCompileFromOpenPBR(
-        VulkanContext& context,
-        const MaterialXCompiler& compiler,
-        const OpenPBRParams& params,
-        const std::string& materialName = "OpenPBRMaterial",
-        const MaterialXCompiler::CompileOptions& opts = {});
+    const CachedMaterialShaders* getOrCompileFromOpenPBR(VulkanContext& context, const MaterialXCompiler& compiler,
+                                                         const OpenPBRParams& params,
+                                                         const std::string& materialName = "OpenPBRMaterial",
+                                                         const MaterialXCompiler::CompileOptions& opts = {});
 
     /**
      * @brief Lookup or compile arbitrary GLSL vertex+fragment pair via `ShaderCompiler` (`shaderc`).
      */
-    const CachedMaterialShaders* getOrCompileFromGLSL(
-        VulkanContext& context,
-        uint64_t contentHash,
-        const std::string& materialName,
-        const std::string& vertexGlsl,
-        const std::string& fragmentGlsl,
-        const std::vector<std::string>& includeDirs = {},
-        bool optimize = false);
+    const CachedMaterialShaders* getOrCompileFromGLSL(VulkanContext& context, uint64_t contentHash,
+                                                      const std::string& materialName, const std::string& vertexGlsl,
+                                                      const std::string& fragmentGlsl,
+                                                      const std::vector<std::string>& includeDirs = {},
+                                                      bool optimize = false);
 
     /**
      * @brief Create or retrieve a specialized G-Buffer MRT `vk::Pipeline` keyed by content hash
@@ -138,13 +128,10 @@ public:
      *
      * Compiled `vk::Pipeline` objects are cached cleanly and destroyed automatically in `cleanup()`.
      */
-    vk::Pipeline getOrCreateGBufferPipeline(
-        VulkanContext& context,
-        vk::RenderPass renderPass,
-        vk::PipelineLayout pipelineLayout,
-        uint64_t keyHash,
-        const std::vector<uint32_t>& vertSpirv,
-        const std::vector<uint32_t>& fragSpirv);
+    vk::Pipeline getOrCreateGBufferPipeline(VulkanContext& context, vk::RenderPass renderPass,
+                                            vk::PipelineLayout pipelineLayout, uint64_t keyHash,
+                                            const std::vector<uint32_t>& vertSpirv,
+                                            const std::vector<uint32_t>& fragSpirv);
 
     const CachedMaterialShaders* find(uint64_t contentHash) const;
     size_t getCachedPipelineCount() const { return m_gbufferPipelines.size(); }
@@ -154,10 +141,8 @@ public:
      * @brief Compute deterministic 64-bit content hash for a `.mtlx` file + material name
      *        WITHOUT compiling or allocating any GPU `VkShaderModule`s.
      */
-    static uint64_t computeFileContentHash(
-        const std::filesystem::path& mtlxPath,
-        const std::string& materialName = {},
-        const MaterialXCompiler::CompileOptions& opts = {});
+    static uint64_t computeFileContentHash(const std::filesystem::path& mtlxPath, const std::string& materialName = {},
+                                           const MaterialXCompiler::CompileOptions& opts = {});
 
 private:
     struct GBufferPipelineKey {
@@ -166,15 +151,13 @@ private:
         VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 
         bool operator==(const GBufferPipelineKey& other) const noexcept {
-            return contentHash == other.contentHash &&
-                   renderPass == other.renderPass &&
+            return contentHash == other.contentHash && renderPass == other.renderPass &&
                    pipelineLayout == other.pipelineLayout;
         }
     };
 
     struct GBufferPipelineKeyHash {
-        template <typename Handle>
-        static uint64_t handleToU64(Handle h) noexcept {
+        template <typename Handle> static uint64_t handleToU64(Handle h) noexcept {
             if constexpr (std::is_pointer_v<Handle>) {
                 return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h));
             } else {
@@ -191,9 +174,7 @@ private:
     };
 
     bool createShaderModule(const std::vector<uint32_t>& spirv, vk::ShaderModule& outModule) const;
-    bool tryLoadFromDisk(uint64_t contentHash,
-                         const std::string& hashHex,
-                         CachedMaterialShaders& outEntry) const;
+    bool tryLoadFromDisk(uint64_t contentHash, const std::string& hashHex, CachedMaterialShaders& outEntry) const;
     void saveToDisk(const CachedMaterialShaders& entry) const;
     void destroyAllPipelines();
     void destroyAllModules();

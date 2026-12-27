@@ -1,8 +1,8 @@
-#include <catch2/catch_all.hpp>
-#include <render/vulkan_context.hpp>
-#include <render/vulkan_buffer.hpp>
-#include <render/vulkan_descriptor.hpp>
 #include "glfw_test_fixture.hpp"
+#include <catch2/catch_all.hpp>
+#include <render/vulkan_buffer.hpp>
+#include <render/vulkan_context.hpp>
+#include <render/vulkan_descriptor.hpp>
 
 #include <vector>
 
@@ -18,17 +18,14 @@ TEST_CASE("VulkanDescriptor: Default construction", "[render][vulkan][descriptor
     REQUIRE(descriptor.getDescriptorSet() == vk::DescriptorSet());
 }
 
-TEST_CASE("VulkanDescriptor: Pool creation and double-creation guard",
-          "[render][vulkan][descriptor][VulkanGPUTests]") {
+TEST_CASE("VulkanDescriptor: Pool creation and double-creation guard", "[render][vulkan][descriptor][VulkanGPUTests]") {
     usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
     SKIP_IF_NO_DISPLAY(fx);
     REQUIRE(fx.context.isInitialized());
 
     VulkanDescriptor descriptor;
-    std::vector<vk::DescriptorPoolSize> poolSizes = {
-        {vk::DescriptorType::eUniformBuffer, 16},
-        {vk::DescriptorType::eCombinedImageSampler, 16}
-    };
+    std::vector<vk::DescriptorPoolSize> poolSizes = {{vk::DescriptorType::eUniformBuffer, 16},
+                                                     {vk::DescriptorType::eCombinedImageSampler, 16}};
 
     REQUIRE(descriptor.createDescriptorPool(fx.context, poolSizes, 8));
     REQUIRE(descriptor.getDescriptorPool() != vk::DescriptorPool());
@@ -41,8 +38,7 @@ TEST_CASE("VulkanDescriptor: Pool creation and double-creation guard",
     REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanDescriptor: Layout, allocation, and UBO update",
-          "[render][vulkan][descriptor][VulkanGPUTests]") {
+TEST_CASE("VulkanDescriptor: Layout, allocation, and UBO update", "[render][vulkan][descriptor][VulkanGPUTests]") {
     usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
     SKIP_IF_NO_DISPLAY(fx);
     REQUIRE(fx.context.isInitialized());
@@ -50,9 +46,7 @@ TEST_CASE("VulkanDescriptor: Layout, allocation, and UBO update",
     VulkanDescriptor descriptor;
     UniformBuffer ubo;
 
-    std::vector<vk::DescriptorPoolSize> poolSizes = {
-        {vk::DescriptorType::eUniformBuffer, 4}
-    };
+    std::vector<vk::DescriptorPoolSize> poolSizes = {{vk::DescriptorType::eUniformBuffer, 4}};
     REQUIRE(descriptor.createDescriptorPool(fx.context, poolSizes, 4));
 
     vk::DescriptorSetLayoutBinding binding{};
@@ -93,23 +87,21 @@ TEST_CASE("VulkanDescriptor: Descriptor types, arrays, empty inputs, and move se
 
     SECTION("Storage buffer and combined image sampler array layouts") {
         VulkanDescriptor d;
-        std::vector<vk::DescriptorPoolSize> poolSizes = {
-            {vk::DescriptorType::eStorageBuffer, 8},
-            {vk::DescriptorType::eCombinedImageSampler, 32}
-        };
+        std::vector<vk::DescriptorPoolSize> poolSizes = {{vk::DescriptorType::eStorageBuffer, 8},
+                                                         {vk::DescriptorType::eCombinedImageSampler, 32}};
         REQUIRE(d.createDescriptorPool(fx.context, poolSizes, 4));
 
         vk::DescriptorSetLayoutBinding b0{};
         b0.setBinding(0)
-          .setDescriptorType(vk::DescriptorType::eStorageBuffer)
-          .setDescriptorCount(1)
-          .setStageFlags(vk::ShaderStageFlagBits::eCompute | vk::ShaderStageFlagBits::eFragment);
+            .setDescriptorType(vk::DescriptorType::eStorageBuffer)
+            .setDescriptorCount(1)
+            .setStageFlags(vk::ShaderStageFlagBits::eCompute | vk::ShaderStageFlagBits::eFragment);
 
         vk::DescriptorSetLayoutBinding b1{};
         b1.setBinding(1)
-          .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
-          .setDescriptorCount(16)
-          .setStageFlags(vk::ShaderStageFlagBits::eFragment);
+            .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+            .setDescriptorCount(16)
+            .setStageFlags(vk::ShaderStageFlagBits::eFragment);
 
         REQUIRE(d.createDescriptorSetLayout(fx.context, {b0, b1}));
         REQUIRE(d.allocateDescriptorSet(fx.context));

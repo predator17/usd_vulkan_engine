@@ -1,7 +1,7 @@
 #pragma once
 
-#include <vulkan/vulkan.hpp>
 #include <vector>
+#include <vulkan/vulkan.hpp>
 
 namespace usd_vk {
 
@@ -43,13 +43,10 @@ public:
     bool createVertexShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode);
     bool createFragmentShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode);
 
-    bool createDescriptorSetLayout(VulkanContext& context,
-                                   const std::vector<vk::DescriptorSetLayoutBinding>& bindings);
+    bool createDescriptorSetLayout(VulkanContext& context, const std::vector<vk::DescriptorSetLayoutBinding>& bindings);
     bool createPipelineLayout(VulkanContext& context);
-    bool createPipelineLayout(VulkanContext& context,
-                              const std::vector<vk::PushConstantRange>& pushConstantRanges);
-    bool createPipelineLayout(VulkanContext& context,
-                              const std::vector<vk::DescriptorSetLayout>& externalSetLayouts,
+    bool createPipelineLayout(VulkanContext& context, const std::vector<vk::PushConstantRange>& pushConstantRanges);
+    bool createPipelineLayout(VulkanContext& context, const std::vector<vk::DescriptorSetLayout>& externalSetLayouts,
                               const std::vector<vk::PushConstantRange>& pushConstantRanges);
 
     [[nodiscard]] bool createGraphicsPipeline(VulkanContext& context, const PipelineConfig& config);

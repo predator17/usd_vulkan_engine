@@ -38,7 +38,8 @@ struct TempUsda {
 
 } // namespace
 
-TEST_CASE("MaterialExtractor: Scene 01 OpenPBR v1.1.2 dielectric, conductor, and emissive materials", "[usd][material][tier1]") {
+TEST_CASE("MaterialExtractor: Scene 01 OpenPBR v1.1.2 dielectric, conductor, and emissive materials",
+          "[usd][material][tier1]") {
     Scene scene;
     REQUIRE(scene.load(dataPath("scenes/01_cornell_box_gi.usda")));
     REQUIRE(scene.getMaterialCount() == 6);
@@ -143,16 +144,13 @@ TEST_CASE("MaterialExtractor: Scene 02 OpenPBR v1.1.2 8x6 calibration matrix lob
     REQUIRE(em5->emissionColor.b == Approx(0.45f));
 }
 
-TEST_CASE("MaterialExtractor: Scene 03 external MaterialX .mtlx vs inline_usdshade variant", "[usd][material][mtlx][tier1]") {
+TEST_CASE("MaterialExtractor: Scene 03 external MaterialX .mtlx vs inline_usdshade variant",
+          "[usd][material][mtlx][tier1]") {
     Scene scene;
     REQUIRE(scene.load(dataPath("scenes/03_materialx_nodegraph_showcase.usda")));
 
-    const std::string showcaseNames[4] = {
-        "Mtlx_ProceduralChecker",
-        "Mtlx_FractalNoiseMarble",
-        "Mtlx_NormalPerturbedBrushed",
-        "Mtlx_LayeredPatinaCopper"
-    };
+    const std::string showcaseNames[4] = {"Mtlx_ProceduralChecker", "Mtlx_FractalNoiseMarble",
+                                          "Mtlx_NormalPerturbedBrushed", "Mtlx_LayeredPatinaCopper"};
 
     SECTION("Default variant 'external_mtlx' resolves external procedural_showcase.mtlx reference") {
         for (const auto& matName : showcaseNames) {
@@ -208,7 +206,8 @@ TEST_CASE("MaterialExtractor: Scene 03 external MaterialX .mtlx vs inline_usdsha
     }
 }
 
-TEST_CASE("MaterialExtractor: UsdPreviewSurface fallback, shadingVariant switch, and UsdUVTexture extraction", "[usd][material][tier1]") {
+TEST_CASE("MaterialExtractor: UsdPreviewSurface fallback, shadingVariant switch, and UsdUVTexture extraction",
+          "[usd][material][tier1]") {
     SECTION("Scene 04 PreviewOnly_Terracotta and shadingVariant switch") {
         Scene scene;
         REQUIRE(scene.load(dataPath("scenes/04_usd_composition_instancing.usda")));
@@ -265,7 +264,8 @@ TEST_CASE("MaterialExtractor: UsdPreviewSurface fallback, shadingVariant switch,
             "            token outputs:surface.connect = </World/Looks/TexturedPreview/PBR.outputs:surface>\n"
             "            def Shader \"PBR\" {\n"
             "                uniform token info:id = \"UsdPreviewSurface\"\n"
-            "                color3f inputs:diffuseColor.connect = </World/Looks/TexturedPreview/AlbedoTex.outputs:rgb>\n"
+            "                color3f inputs:diffuseColor.connect = "
+            "</World/Looks/TexturedPreview/AlbedoTex.outputs:rgb>\n"
             "                float inputs:roughness.connect = </World/Looks/TexturedPreview/RoughTex.outputs:r>\n"
             "                normal3f inputs:normal.connect = </World/Looks/TexturedPreview/NormTex.outputs:rgb>\n"
             "                color3f inputs:emissiveColor = (2.0, 4.0, 1.0)\n"
@@ -290,8 +290,7 @@ TEST_CASE("MaterialExtractor: UsdPreviewSurface fallback, shadingVariant switch,
             "            }\n"
             "        }\n"
             "    }\n"
-            "}\n"
-        );
+            "}\n");
 
         Scene scene;
         REQUIRE(scene.load(texUsda.path));

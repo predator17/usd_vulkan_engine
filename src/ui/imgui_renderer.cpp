@@ -48,11 +48,8 @@ bool ImGuiRenderer::initVulkanBackend() {
     return ImGui_ImplVulkan_Init(&initInfo);
 }
 
-bool ImGuiRenderer::initialize(VulkanContext& context,
-                               vk::RenderPass renderPass,
-                               uint32_t minImageCount,
-                               uint32_t imageCount,
-                               uint32_t subpass) {
+bool ImGuiRenderer::initialize(VulkanContext& context, vk::RenderPass renderPass, uint32_t minImageCount,
+                               uint32_t imageCount, uint32_t subpass) {
     if (m_initialized) {
         SPDLOG_WARN("ImGuiRenderer already initialized");
         return true;
@@ -111,12 +108,8 @@ bool ImGuiRenderer::initialize(VulkanContext& context,
     }
 
     m_initialized = true;
-    SPDLOG_INFO("ImGuiRenderer initialized (API {}.{}.{}, images {}/{})",
-                VK_API_VERSION_MAJOR(m_apiVersion),
-                VK_API_VERSION_MINOR(m_apiVersion),
-                VK_API_VERSION_PATCH(m_apiVersion),
-                m_minImageCount,
-                m_imageCount);
+    SPDLOG_INFO("ImGuiRenderer initialized (API {}.{}.{}, images {}/{})", VK_API_VERSION_MAJOR(m_apiVersion),
+                VK_API_VERSION_MINOR(m_apiVersion), VK_API_VERSION_PATCH(m_apiVersion), m_minImageCount, m_imageCount);
     return true;
 }
 
@@ -142,9 +135,7 @@ void ImGuiRenderer::renderDrawData(vk::CommandBuffer cmdBuffer, ImDrawData* draw
     }
 }
 
-void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass,
-                                         uint32_t minImageCount,
-                                         uint32_t imageCount) {
+void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass, uint32_t minImageCount, uint32_t imageCount) {
     if (!m_initialized || ImGui::GetCurrentContext() == nullptr) {
         return;
     }
@@ -173,8 +164,9 @@ void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass,
         m_renderPass = targetRenderPass;
 
         if (!initVulkanBackend()) {
-            SPDLOG_ERROR("ImGuiRenderer: Failed to re-initialize Vulkan backend after swapchain image count change ({}/{})",
-                         m_minImageCount, m_imageCount);
+            SPDLOG_ERROR(
+                "ImGuiRenderer: Failed to re-initialize Vulkan backend after swapchain image count change ({}/{})",
+                m_minImageCount, m_imageCount);
             m_initialized = false;
             return;
         }
@@ -182,8 +174,8 @@ void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass,
         // Re-upload destroyed dynamic font/UI textures immediately so any ImDrawData
         // already constructed for the current frame holds valid VkDescriptorSet TexIDs.
         for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
-            if (tex && tex->Status == ImTextureStatus_Destroyed &&
-                !tex->WantDestroyNextFrame && tex->Pixels != nullptr) {
+            if (tex && tex->Status == ImTextureStatus_Destroyed && !tex->WantDestroyNextFrame &&
+                tex->Pixels != nullptr) {
                 tex->SetStatus(ImTextureStatus_WantCreate);
                 ImGui_ImplVulkan_UpdateTexture(tex);
             }
@@ -222,8 +214,7 @@ void ImGuiRenderer::shutdown() {
         static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
     }
 
-    if (ImGui::GetCurrentContext() != nullptr &&
-        ImGui::GetIO().BackendRendererUserData != nullptr) {
+    if (ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().BackendRendererUserData != nullptr) {
         ImGui_ImplVulkan_Shutdown();
     }
     destroyDescriptorPool();

@@ -53,28 +53,23 @@ void requireMat4Near(const glm::mat4& actual, const glm::mat4& expected, float t
 glm::mat4 expectedOrbitRigSpinnerTransform(double frame) {
     // 1. OrbitRig: translate interpolates (-2,0.5,-2.5) -> (2,0.5,-2.5) at f=60 -> (-2,0.5,-2.5) at f=120
     //              rotateY interpolates 0 -> 360 linearly across 0..120 (3 deg/frame)
-    const float t01 = (frame <= 60.0)
-                          ? static_cast<float>(frame / 60.0)
-                          : static_cast<float>((120.0 - frame) / 60.0);
+    const float t01 = (frame <= 60.0) ? static_cast<float>(frame / 60.0) : static_cast<float>((120.0 - frame) / 60.0);
 
     const glm::vec3 rigTrans(-2.0f + 4.0f * t01, 0.5f, -2.5f);
     const float rigRotYDeg = static_cast<float>(frame * 3.0);
-    const glm::mat4 mRig =
-        glm::translate(glm::mat4(1.0f), rigTrans) *
-        glm::rotate(glm::mat4(1.0f), glm::radians(rigRotYDeg), glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 mRig = glm::translate(glm::mat4(1.0f), rigTrans) *
+                           glm::rotate(glm::mat4(1.0f), glm::radians(rigRotYDeg), glm::vec3(0.0f, 1.0f, 0.0f));
 
     // 2. Arm: translate (1.5, 0.5, 0), rotateZ interpolates -30 -> +30 -> -30
     const float armRotZDeg = -30.0f + 60.0f * t01;
-    const glm::mat4 mArm =
-        glm::translate(glm::mat4(1.0f), glm::vec3(1.5f, 0.5f, 0.0f)) *
-        glm::rotate(glm::mat4(1.0f), glm::radians(armRotZDeg), glm::vec3(0.0f, 0.0f, 1.0f));
+    const glm::mat4 mArm = glm::translate(glm::mat4(1.0f), glm::vec3(1.5f, 0.5f, 0.0f)) *
+                           glm::rotate(glm::mat4(1.0f), glm::radians(armRotZDeg), glm::vec3(0.0f, 0.0f, 1.0f));
 
     // 3. Spinner: translate (0, 0.25, 0), rotateXYZ (0, 45, 0), scale 0.8 -> 1.2 -> 0.8
     const float s = 0.8f + 0.4f * t01;
-    const glm::mat4 mSpinner =
-        glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.25f, 0.0f)) *
-        glm::rotate(glm::mat4(1.0f), glm::radians(45.0f), glm::vec3(0.0f, 1.0f, 0.0f)) *
-        glm::scale(glm::mat4(1.0f), glm::vec3(s, s, s));
+    const glm::mat4 mSpinner = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.25f, 0.0f)) *
+                               glm::rotate(glm::mat4(1.0f), glm::radians(45.0f), glm::vec3(0.0f, 1.0f, 0.0f)) *
+                               glm::scale(glm::mat4(1.0f), glm::vec3(s, s, s));
 
     return mRig * mArm * mSpinner;
 }
@@ -118,13 +113,11 @@ TEST_CASE("Transform extraction: Spinning cube and Scene 05 dynamic beacon & shu
         scene.updateAnimationAtTimeCode(25.0); // 90 deg around Y
         const MeshData* cube = scene.findMeshByPath("/Root/SpinningCubeXform/SpinningCube");
         REQUIRE(cube != nullptr);
-        const glm::mat4 expected90 =
-            glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::mat4 expected90 = glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         requireMat4Near(cube->transform, expected90, 1e-5f);
 
         scene.updateAnimation(50.0 / 24.0); // 180 deg around Y
-        const glm::mat4 expected180 =
-            glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::mat4 expected180 = glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         requireMat4Near(cube->transform, expected180, 1e-5f);
     }
 
@@ -156,24 +149,21 @@ TEST_CASE("Transform extraction: Spinning cube and Scene 05 dynamic beacon & shu
 }
 
 TEST_CASE("Transform extraction: Z-up and metersPerUnit canonical conversion", "[usd][transform]") {
-    TempUsda zupFile(
-        "usd_vk_test_zup_cm.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"World\"\n"
-        "    metersPerUnit = 0.01\n"
-        "    upAxis = \"Z\"\n"
-        ")\n"
-        "def Xform \"World\" {\n"
-        "    def Mesh \"Block\" {\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points = [(0, 0, 0), (100, 0, 0), (0, 0, 100)]\n"
-        "        float3 xformOp:translate = (100, 200, 300)\n"
-        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-        "    }\n"
-        "}\n"
-    );
+    TempUsda zupFile("usd_vk_test_zup_cm.usda", "#usda 1.0\n"
+                                                "(\n"
+                                                "    defaultPrim = \"World\"\n"
+                                                "    metersPerUnit = 0.01\n"
+                                                "    upAxis = \"Z\"\n"
+                                                ")\n"
+                                                "def Xform \"World\" {\n"
+                                                "    def Mesh \"Block\" {\n"
+                                                "        int[] faceVertexCounts = [3]\n"
+                                                "        int[] faceVertexIndices = [0, 1, 2]\n"
+                                                "        point3f[] points = [(0, 0, 0), (100, 0, 0), (0, 0, 100)]\n"
+                                                "        float3 xformOp:translate = (100, 200, 300)\n"
+                                                "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                                "    }\n"
+                                                "}\n");
 
     Scene scene;
     REQUIRE(scene.load(zupFile.path));
@@ -229,38 +219,36 @@ TEST_CASE("Scene: UsdLux lights and UsdGeomCamera extraction", "[usd][lights][ca
     }
 
     SECTION("Exact UsdGeomCamera fovY, fovX, verticalAperture & roll for landscape and portrait filmbacks") {
-        TempUsda camUsda(
-            "usd_vk_test_camera_fovy.usda",
-            "#usda 1.0\n"
-            "(\n"
-            "    defaultPrim = \"World\"\n"
-            "    metersPerUnit = 1.0\n"
-            "    upAxis = \"Y\"\n"
-            ")\n"
-            "def Xform \"World\" {\n"
-            "    def Camera \"Landscape3x2\" {\n"
-            "        float focalLength = 24.14\n"
-            "        float horizontalAperture = 36.0\n"
-            "        float verticalAperture = 24.0\n"
-            "        float2 clippingRange = (0.1, 500.0)\n"
-            "        double3 xformOp:translate = (0, 1.5, 4.0)\n"
-            "        float3 xformOp:rotateXYZ = (0, 0, 0.8)\n"
-            "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
-            "    }\n"
-            "    def Camera \"Landscape16x9\" {\n"
-            "        float focalLength = 24.14\n"
-            "        float horizontalAperture = 36.0\n"
-            "        float verticalAperture = 20.25\n"
-            "        float2 clippingRange = (0.05, 1000.0)\n"
-            "    }\n"
-            "    def Camera \"PortraitCam\" {\n"
-            "        float focalLength = 35.0\n"
-            "        float horizontalAperture = 20.0\n"
-            "        float verticalAperture = 36.0\n"
-            "        float2 clippingRange = (0.1, 200.0)\n"
-            "    }\n"
-            "}\n"
-        );
+        TempUsda camUsda("usd_vk_test_camera_fovy.usda",
+                         "#usda 1.0\n"
+                         "(\n"
+                         "    defaultPrim = \"World\"\n"
+                         "    metersPerUnit = 1.0\n"
+                         "    upAxis = \"Y\"\n"
+                         ")\n"
+                         "def Xform \"World\" {\n"
+                         "    def Camera \"Landscape3x2\" {\n"
+                         "        float focalLength = 24.14\n"
+                         "        float horizontalAperture = 36.0\n"
+                         "        float verticalAperture = 24.0\n"
+                         "        float2 clippingRange = (0.1, 500.0)\n"
+                         "        double3 xformOp:translate = (0, 1.5, 4.0)\n"
+                         "        float3 xformOp:rotateXYZ = (0, 0, 0.8)\n"
+                         "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+                         "    }\n"
+                         "    def Camera \"Landscape16x9\" {\n"
+                         "        float focalLength = 24.14\n"
+                         "        float horizontalAperture = 36.0\n"
+                         "        float verticalAperture = 20.25\n"
+                         "        float2 clippingRange = (0.05, 1000.0)\n"
+                         "    }\n"
+                         "    def Camera \"PortraitCam\" {\n"
+                         "        float focalLength = 35.0\n"
+                         "        float horizontalAperture = 20.0\n"
+                         "        float verticalAperture = 36.0\n"
+                         "        float2 clippingRange = (0.1, 200.0)\n"
+                         "    }\n"
+                         "}\n");
 
         Scene scene;
         REQUIRE(scene.load(camUsda.path));
@@ -331,34 +319,32 @@ TEST_CASE("Scene: UsdLux lights and UsdGeomCamera extraction", "[usd][lights][ca
     }
 
     SECTION("All UsdLux light types including SphereLight, DiskLight, DomeLight texture & exposure") {
-        TempUsda lightsFile(
-            "usd_vk_test_all_lights.usda",
-            "#usda 1.0\n"
-            "(\n"
-            "    defaultPrim = \"World\"\n"
-            "    metersPerUnit = 1.0\n"
-            "    upAxis = \"Y\"\n"
-            ")\n"
-            "def Xform \"World\" {\n"
-            "    def SphereLight \"OrbLight\" {\n"
-            "        color3f inputs:color = (1, 0.5, 0.25)\n"
-            "        float inputs:intensity = 10\n"
-            "        float inputs:exposure = 2\n"
-            "        float inputs:radius = 0.35\n"
-            "        bool inputs:normalize = true\n"
-            "        float3 xformOp:translate = (1, 2, 3)\n"
-            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-            "    }\n"
-            "    def DiskLight \"SpotDisk\" {\n"
-            "        float inputs:intensity = 5\n"
-            "        float inputs:radius = 0.8\n"
-            "    }\n"
-            "    def DomeLight \"EnvDome\" {\n"
-            "        float inputs:intensity = 1.5\n"
-            "        asset inputs:texture:file = @./studio_env.exr@\n"
-            "    }\n"
-            "}\n"
-        );
+        TempUsda lightsFile("usd_vk_test_all_lights.usda",
+                            "#usda 1.0\n"
+                            "(\n"
+                            "    defaultPrim = \"World\"\n"
+                            "    metersPerUnit = 1.0\n"
+                            "    upAxis = \"Y\"\n"
+                            ")\n"
+                            "def Xform \"World\" {\n"
+                            "    def SphereLight \"OrbLight\" {\n"
+                            "        color3f inputs:color = (1, 0.5, 0.25)\n"
+                            "        float inputs:intensity = 10\n"
+                            "        float inputs:exposure = 2\n"
+                            "        float inputs:radius = 0.35\n"
+                            "        bool inputs:normalize = true\n"
+                            "        float3 xformOp:translate = (1, 2, 3)\n"
+                            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                            "    }\n"
+                            "    def DiskLight \"SpotDisk\" {\n"
+                            "        float inputs:intensity = 5\n"
+                            "        float inputs:radius = 0.8\n"
+                            "    }\n"
+                            "    def DomeLight \"EnvDome\" {\n"
+                            "        float inputs:intensity = 1.5\n"
+                            "        asset inputs:texture:file = @./studio_env.exr@\n"
+                            "    }\n"
+                            "}\n");
 
         Scene scene;
         REQUIRE(scene.load(lightsFile.path));
@@ -429,37 +415,36 @@ TEST_CASE("Scene: UsdSkel 19-joint walk_cycle.usda query and skinning deformatio
     REQUIRE(maxReturnError <= 1e-5f);
 }
 
-TEST_CASE("Transform extraction: Animated PointInstancer with invisibleIds (no explicit ids)", "[usd][transform][instancing]") {
-    TempUsda animPI(
-        "usd_vk_test_anim_point_instancer.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"World\"\n"
-        "    startTimeCode = 0\n"
-        "    endTimeCode = 10\n"
-        "    timeCodesPerSecond = 24\n"
-        "    metersPerUnit = 1.0\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"World\" {\n"
-        "    def PointInstancer \"Particles\" {\n"
-        "        int[] protoIndices = [0, 0, 0]\n"
-        "        int64[] invisibleIds = [1]\n"
-        "        point3f[] positions.timeSamples = {\n"
-        "            0: [(0, 0, 0), (1, 0, 0), (2, 0, 0)],\n"
-        "            10: [(0, 5, 0), (1, 5, 0), (2, 10, 0)]\n"
-        "        }\n"
-        "        rel prototypes = [</World/Particles/Protos/Tri>]\n"
-        "        def Scope \"Protos\" {\n"
-        "            def Mesh \"Tri\" {\n"
-        "                int[] faceVertexCounts = [3]\n"
-        "                int[] faceVertexIndices = [0, 1, 2]\n"
-        "                point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "            }\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    );
+TEST_CASE("Transform extraction: Animated PointInstancer with invisibleIds (no explicit ids)",
+          "[usd][transform][instancing]") {
+    TempUsda animPI("usd_vk_test_anim_point_instancer.usda",
+                    "#usda 1.0\n"
+                    "(\n"
+                    "    defaultPrim = \"World\"\n"
+                    "    startTimeCode = 0\n"
+                    "    endTimeCode = 10\n"
+                    "    timeCodesPerSecond = 24\n"
+                    "    metersPerUnit = 1.0\n"
+                    "    upAxis = \"Y\"\n"
+                    ")\n"
+                    "def Xform \"World\" {\n"
+                    "    def PointInstancer \"Particles\" {\n"
+                    "        int[] protoIndices = [0, 0, 0]\n"
+                    "        int64[] invisibleIds = [1]\n"
+                    "        point3f[] positions.timeSamples = {\n"
+                    "            0: [(0, 0, 0), (1, 0, 0), (2, 0, 0)],\n"
+                    "            10: [(0, 5, 0), (1, 5, 0), (2, 10, 0)]\n"
+                    "        }\n"
+                    "        rel prototypes = [</World/Particles/Protos/Tri>]\n"
+                    "        def Scope \"Protos\" {\n"
+                    "            def Mesh \"Tri\" {\n"
+                    "                int[] faceVertexCounts = [3]\n"
+                    "                int[] faceVertexIndices = [0, 1, 2]\n"
+                    "                point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                    "            }\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n");
 
     Scene scene;
     REQUIRE(scene.load(animPI.path));

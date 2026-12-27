@@ -1,7 +1,5 @@
+#include "glfw_test_fixture.hpp"
 #include <catch2/catch_all.hpp>
-#include <render/vulkan_buffer.hpp>
-#include <render/vulkan_context.hpp>
-#include <render/vulkan_swapchain.hpp>
 #include <render/gi/accel_structure.hpp>
 #include <render/gi/command_pool_ring.hpp>
 #include <render/gi/gi_types.hpp>
@@ -9,7 +7,9 @@
 #include <render/gi/gpu_profiler.hpp>
 #include <render/gi/gpu_skinning.hpp>
 #include <render/gi/volumetric_pass.hpp>
-#include "glfw_test_fixture.hpp"
+#include <render/vulkan_buffer.hpp>
+#include <render/vulkan_context.hpp>
+#include <render/vulkan_swapchain.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/packing.hpp>
@@ -108,8 +108,7 @@ TEST_CASE("VulkanContext: Initialize with validation and Vulkan 1.3+ features",
     REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanContext: Initialize without validation",
-          "[render][vulkan][context][VulkanGPUTests]") {
+TEST_CASE("VulkanContext: Initialize without validation", "[render][vulkan][context][VulkanGPUTests]") {
     usd_vk::test::ScopedVulkanTestContext fx(800, 600, false);
     SKIP_IF_NO_DISPLAY(fx);
 
@@ -119,8 +118,7 @@ TEST_CASE("VulkanContext: Initialize without validation",
     REQUIRE(fx.context.getVmaAllocator() != VK_NULL_HANDLE);
 }
 
-TEST_CASE("VulkanContext: Double initialization rejected",
-          "[render][vulkan][context][VulkanGPUTests]") {
+TEST_CASE("VulkanContext: Double initialization rejected", "[render][vulkan][context][VulkanGPUTests]") {
     usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
     SKIP_IF_NO_DISPLAY(fx);
 
@@ -129,8 +127,7 @@ TEST_CASE("VulkanContext: Double initialization rejected",
     REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanContext: Shutdown and reinitialize",
-          "[render][vulkan][context][VulkanGPUTests]") {
+TEST_CASE("VulkanContext: Shutdown and reinitialize", "[render][vulkan][context][VulkanGPUTests]") {
     usd_vk::test::ScopedGlfwWindow window(800, 600, "ReinitTest");
     if (!window.valid()) {
         SKIP("No display/GLFW window available");
@@ -187,8 +184,7 @@ TEST_CASE("VulkanContext: Move semantics", "[render][vulkan][context][VulkanGPUT
     ctx3.shutdown();
 }
 
-TEST_CASE("VulkanContext: Multiple independent contexts",
-          "[render][vulkan][context][VulkanGPUTests]") {
+TEST_CASE("VulkanContext: Multiple independent contexts", "[render][vulkan][context][VulkanGPUTests]") {
     usd_vk::test::ScopedGlfwWindow window1(640, 480, "MultiCtx1");
     usd_vk::test::ScopedGlfwWindow window2(640, 480, "MultiCtx2");
     if (!window1.valid() || !window2.valid()) {
@@ -208,8 +204,7 @@ TEST_CASE("VulkanContext: Multiple independent contexts",
     ctx1.shutdown();
 }
 
-TEST_CASE("VulkanContext: Instance layers and extensions enumeration",
-          "[render][vulkan][context]") {
+TEST_CASE("VulkanContext: Instance layers and extensions enumeration", "[render][vulkan][context]") {
     std::vector<vk::ExtensionProperties> extensions = vk::enumerateInstanceExtensionProperties();
     REQUIRE_FALSE(extensions.empty());
 
@@ -226,8 +221,7 @@ TEST_CASE("VulkanContext: Instance layers and extensions enumeration",
     INFO("Instance layers available: " << layers.size());
 }
 
-TEST_CASE("VulkanContext: Device extensions and memory type lookup",
-          "[render][vulkan][context][VulkanGPUTests]") {
+TEST_CASE("VulkanContext: Device extensions and memory type lookup", "[render][vulkan][context][VulkanGPUTests]") {
     usd_vk::test::ScopedVulkanTestContext fx(800, 600, true);
     SKIP_IF_NO_DISPLAY(fx);
     REQUIRE(fx.context.isInitialized());
@@ -245,10 +239,8 @@ TEST_CASE("VulkanContext: Device extensions and memory type lookup",
     }
     REQUIRE(foundSwapchain);
 
-    uint32_t hostMem = fx.context.findMemoryType(
-        0xFFFFFFFFu,
-        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
-    );
+    uint32_t hostMem = fx.context.findMemoryType(0xFFFFFFFFu, vk::MemoryPropertyFlagBits::eHostVisible |
+                                                                  vk::MemoryPropertyFlagBits::eHostCoherent);
     REQUIRE(hostMem != UINT32_MAX);
     REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
@@ -287,11 +279,9 @@ TEST_CASE("AsyncComputeSync: Dedicated async compute queue and timeline semaphor
 
     // Allocate a device-local buffer filled on the compute queue
     usd_vk::VulkanBuffer dstBuf;
-    REQUIRE(dstBuf.createVma(
-        fx.context,
-        1024u,
-        vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
-        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
+    REQUIRE(dstBuf.createVma(fx.context, 1024u,
+                             vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+                             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
 
     uint64_t lastVal = 0ull;
     for (uint32_t frame = 0u; frame < 3u; ++frame) {
@@ -319,8 +309,8 @@ TEST_CASE("AsyncComputeSync: Dedicated async compute queue and timeline semaphor
     gfxCmd.end();
 
     uint64_t gfxSignaled = 0ull;
-    REQUIRE(asyncSync.submitGraphicsWaitCompute(
-        gfxCmd, lastVal, vk::PipelineStageFlagBits::eAllCommands, &gfxSignaled));
+    REQUIRE(
+        asyncSync.submitGraphicsWaitCompute(gfxCmd, lastVal, vk::PipelineStageFlagBits::eAllCommands, &gfxSignaled));
     REQUIRE(gfxSignaled > lastVal);
     REQUIRE(asyncSync.waitHost(gfxSignaled));
     REQUIRE(asyncSync.getCompletedTimelineValue() >= gfxSignaled);
@@ -337,8 +327,7 @@ TEST_CASE("AsyncComputeSync: Dedicated async compute queue and timeline semaphor
     REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("GpuProfiler: Ring-buffered Vulkan timestamp query capture",
-          "[render][vulkan][profiler][VulkanGPUTests]") {
+TEST_CASE("GpuProfiler: Ring-buffered Vulkan timestamp query capture", "[render][vulkan][profiler][VulkanGPUTests]") {
     usd_vk::test::ScopedVulkanTestContext fx(640, 480, true);
     SKIP_IF_NO_DISPLAY(fx);
     REQUIRE(fx.context.isInitialized());
@@ -355,14 +344,12 @@ TEST_CASE("GpuProfiler: Ring-buffered Vulkan timestamp query capture",
     constexpr vk::DeviceSize kWorkBytes = 16u * 1024u * 1024u;
     usd_vk::VulkanBuffer bufA;
     usd_vk::VulkanBuffer bufB;
-    REQUIRE(bufA.createVma(
-        fx.context, kWorkBytes,
-        vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
-        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
-    REQUIRE(bufB.createVma(
-        fx.context, kWorkBytes,
-        vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
-        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
+    REQUIRE(bufA.createVma(fx.context, kWorkBytes,
+                           vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+                           VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
+    REQUIRE(bufB.createVma(fx.context, kWorkBytes,
+                           vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+                           VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
 
     for (uint32_t frame = 0u; frame < 2u; ++frame) {
         vk::CommandBuffer cmd = fx.context.beginSingleTimeCommands();
@@ -379,10 +366,8 @@ TEST_CASE("GpuProfiler: Ring-buffered Vulkan timestamp query capture",
         vk::MemoryBarrier mb{};
         mb.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
         mb.setDstAccessMask(vk::AccessFlagBits::eTransferRead);
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eTransfer,
-            vk::PipelineStageFlagBits::eTransfer,
-            {}, 1u, &mb, 0u, nullptr, 0u, nullptr);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, {}, 1u, &mb, 0u,
+                            nullptr, 0u, nullptr);
 
         {
             usd_vk::ScopedGpuProfile scoped(profiler, cmd, frame, "BufferCopy");
@@ -430,42 +415,39 @@ TEST_CASE("GpuFrustumCuller: Compute frustum culling matches analytical frustum"
     // Standard Vulkan right-handed [0, 1] depth camera with Y flip
     glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 16.0f / 9.0f, 0.5f, 50.0f);
     proj[1][1] *= -1.0f;
-    const glm::mat4 view = glm::lookAt(
-        glm::vec3(0.0f, 0.0f, 5.0f),
-        glm::vec3(0.0f, 0.0f, 0.0f),
-        glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 view =
+        glm::lookAt(glm::vec3(0.0f, 0.0f, 5.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
     const glm::mat4 viewProj = proj * view;
 
     auto makeInst = [](glm::vec3 bmin, glm::vec3 bmax, uint32_t idx, uint32_t flags = 0u) {
         usd_vk::GpuCullInstance inst{};
-        inst.aabbMin       = bmin;
-        inst.aabbMax       = bmax;
-        inst.indexCount    = 36u + idx * 3u;
-        inst.firstIndex    = idx * 12u;
-        inst.vertexOffset  = static_cast<int32_t>(idx * 4u);
+        inst.aabbMin = bmin;
+        inst.aabbMax = bmax;
+        inst.indexCount = 36u + idx * 3u;
+        inst.firstIndex = idx * 12u;
+        inst.vertexOffset = static_cast<int32_t>(idx * 4u);
         inst.instanceIndex = idx;
         inst.instanceCount = 1u;
-        inst.flags         = flags;
+        inst.flags = flags;
         return inst;
     };
 
     const std::vector<usd_vk::GpuCullInstance> instances = {
         // Visible inside frustum
-        makeInst({-1.0f, -1.0f, -1.0f}, { 1.0f,  1.0f,  1.0f}, 0u),   // origin
-        makeInst({ 1.0f,  0.5f, -6.0f}, { 2.0f,  1.5f, -5.0f}, 1u),   // upper-right mid
-        makeInst({-2.0f, -1.5f, -20.0f},{ -1.0f,-0.5f, -18.0f},2u),   // deeper mid
-        makeInst({-0.5f, -0.5f,  4.2f}, { 0.5f,  0.5f,  4.8f}, 3u),   // intersecting near plane
-        makeInst({-1.0f, -1.0f, -43.0f},{ 1.0f,  1.0f, -41.0f},4u),   // inside far plane
+        makeInst({-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}, 0u),      // origin
+        makeInst({1.0f, 0.5f, -6.0f}, {2.0f, 1.5f, -5.0f}, 1u),       // upper-right mid
+        makeInst({-2.0f, -1.5f, -20.0f}, {-1.0f, -0.5f, -18.0f}, 2u), // deeper mid
+        makeInst({-0.5f, -0.5f, 4.2f}, {0.5f, 0.5f, 4.8f}, 3u),       // intersecting near plane
+        makeInst({-1.0f, -1.0f, -43.0f}, {1.0f, 1.0f, -41.0f}, 4u),   // inside far plane
         // Culled outside frustum
-        makeInst({-60.0f, -1.0f, -1.0f},{-58.0f, 1.0f,  1.0f}, 5u),   // far left
-        makeInst({ 58.0f, -1.0f, -1.0f},{ 60.0f, 1.0f,  1.0f}, 6u),   // far right
-        makeInst({ -1.0f, 50.0f, -1.0f},{  1.0f,52.0f,  1.0f}, 7u),   // far above
-        makeInst({ -1.0f,-52.0f, -1.0f},{  1.0f,-50.0f, 1.0f}, 8u),   // far below
-        makeInst({ -1.0f, -1.0f, 15.0f},{  1.0f, 1.0f, 17.0f}, 9u),   // behind camera
-        makeInst({ -1.0f, -1.0f,-90.0f},{  1.0f, 1.0f,-80.0f},10u),   // beyond far plane
+        makeInst({-60.0f, -1.0f, -1.0f}, {-58.0f, 1.0f, 1.0f}, 5u),  // far left
+        makeInst({58.0f, -1.0f, -1.0f}, {60.0f, 1.0f, 1.0f}, 6u),    // far right
+        makeInst({-1.0f, 50.0f, -1.0f}, {1.0f, 52.0f, 1.0f}, 7u),    // far above
+        makeInst({-1.0f, -52.0f, -1.0f}, {1.0f, -50.0f, 1.0f}, 8u),  // far below
+        makeInst({-1.0f, -1.0f, 15.0f}, {1.0f, 1.0f, 17.0f}, 9u),    // behind camera
+        makeInst({-1.0f, -1.0f, -90.0f}, {1.0f, 1.0f, -80.0f}, 10u), // beyond far plane
         // Off-frustum but marked always-visible
-        makeInst({ 90.0f, 90.0f, 90.0f},{ 92.0f,92.0f, 92.0f},11u, usd_vk::kCullFlagAlwaysVisible)
-    };
+        makeInst({90.0f, 90.0f, 90.0f}, {92.0f, 92.0f, 92.0f}, 11u, usd_vk::kCullFlagAlwaysVisible)};
 
     const auto planes = usd_vk::GpuFrustumCuller::extractFrustumPlanes(viewProj);
     std::unordered_set<uint32_t> expectedVisible;
@@ -535,35 +517,27 @@ TEST_CASE("GpuSkinner and AccelStructureManager: Compute skinning accuracy and i
 
     // Build a 4-vertex, 2-triangle quad mesh with distinct normals, tangents, handedness, UVs, colors
     std::vector<usd_vk::GpuVertex> restVerts(4);
-    restVerts[0] = {{ 0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f,  1.0f}, {1.0f, 0.2f, 0.1f, 1.0f}};
-    restVerts[1] = {{ 1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f, -1.0f}, {0.2f, 1.0f, 0.3f, 1.0f}};
-    restVerts[2] = {{ 1.0f, 1.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f,  1.0f}, {0.3f, 0.4f, 1.0f, 1.0f}};
-    restVerts[3] = {{ 0.0f, 1.0f, 0.5f, 0.0f}, glm::vec4(glm::normalize(glm::vec3(1.0f, 1.0f, 1.0f)), 1.0f),
-                    glm::vec4(glm::normalize(glm::vec3(1.0f, -1.0f, 0.0f)), -1.0f), {0.9f, 0.8f, 0.7f, 1.0f}};
+    restVerts[0] = {
+        {0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 1.0f}, {1.0f, 0.2f, 0.1f, 1.0f}};
+    restVerts[1] = {
+        {1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f, -1.0f}, {0.2f, 1.0f, 0.3f, 1.0f}};
+    restVerts[2] = {
+        {1.0f, 1.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 1.0f}, {0.3f, 0.4f, 1.0f, 1.0f}};
+    restVerts[3] = {{0.0f, 1.0f, 0.5f, 0.0f},
+                    glm::vec4(glm::normalize(glm::vec3(1.0f, 1.0f, 1.0f)), 1.0f),
+                    glm::vec4(glm::normalize(glm::vec3(1.0f, -1.0f, 0.0f)), -1.0f),
+                    {0.9f, 0.8f, 0.7f, 1.0f}};
 
     const std::vector<uint32_t> indices = {0u, 1u, 2u, 0u, 2u, 3u};
 
     const std::vector<glm::uvec4> jointIndices = {
-        {0u, 0u, 0u, 0u},
-        {0u, 1u, 0u, 0u},
-        {1u, 2u, 0u, 0u},
-        {0u, 1u, 2u, 3u}
-    };
+        {0u, 0u, 0u, 0u}, {0u, 1u, 0u, 0u}, {1u, 2u, 0u, 0u}, {0u, 1u, 2u, 3u}};
     const std::vector<glm::vec4> jointWeights = {
-        {1.0f, 0.0f, 0.0f, 0.0f},
-        {0.4f, 0.6f, 0.0f, 0.0f},
-        {0.25f, 0.75f, 0.0f, 0.0f},
-        {0.1f, 0.2f, 0.3f, 0.4f}
-    };
+        {1.0f, 0.0f, 0.0f, 0.0f}, {0.4f, 0.6f, 0.0f, 0.0f}, {0.25f, 0.75f, 0.0f, 0.0f}, {0.1f, 0.2f, 0.3f, 0.4f}};
 
-    vk::BufferUsageFlags vtxUsage =
-        vk::BufferUsageFlagBits::eVertexBuffer |
-        vk::BufferUsageFlagBits::eStorageBuffer |
-        vk::BufferUsageFlagBits::eTransferDst |
-        vk::BufferUsageFlagBits::eTransferSrc;
-    vk::BufferUsageFlags idxUsage =
-        vk::BufferUsageFlagBits::eIndexBuffer |
-        vk::BufferUsageFlagBits::eTransferDst;
+    vk::BufferUsageFlags vtxUsage = vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
+                                    vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc;
+    vk::BufferUsageFlags idxUsage = vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst;
     if (fx.context.supportsBufferDeviceAddress()) {
         vtxUsage |= vk::BufferUsageFlagBits::eShaderDeviceAddress;
         idxUsage |= vk::BufferUsageFlagBits::eShaderDeviceAddress;
@@ -587,13 +561,13 @@ TEST_CASE("GpuSkinner and AccelStructureManager: Compute skinning accuracy and i
     if (accel.isRayTracingActive()) {
         usd_vk::BlasSubMeshBuildInput sm{};
         sm.vertexBufferAddress = targetVtxBuf.getDeviceAddress(fx.context);
-        sm.indexBufferAddress  = idxBuf.getDeviceAddress(fx.context);
-        sm.vertexCount         = static_cast<uint32_t>(restVerts.size());
-        sm.vertexStride        = sizeof(usd_vk::GpuVertex);
-        sm.indexOffset         = 0u;
-        sm.indexCount          = static_cast<uint32_t>(indices.size());
-        sm.opaque              = true;
-        sm.allowUpdate         = true;
+        sm.indexBufferAddress = idxBuf.getDeviceAddress(fx.context);
+        sm.vertexCount = static_cast<uint32_t>(restVerts.size());
+        sm.vertexStride = sizeof(usd_vk::GpuVertex);
+        sm.indexOffset = 0u;
+        sm.indexCount = static_cast<uint32_t>(indices.size());
+        sm.opaque = true;
+        sm.allowUpdate = true;
         REQUIRE(accel.buildAllBLAS(fx.context, {{sm}}, {true}));
         REQUIRE(accel.hasValidBLAS(0u));
         REQUIRE(accel.isPrototypeDynamic(0u));
@@ -601,8 +575,8 @@ TEST_CASE("GpuSkinner and AccelStructureManager: Compute skinning accuracy and i
 
     usd_vk::GpuSkinner skinner;
     REQUIRE(skinner.initialize(fx.context, 16u));
-    REQUIRE(skinner.registerSkinnedMesh(
-        fx.context, 0u, restVerts, jointIndices, jointWeights, targetVtxBuf.getBuffer(), 16u));
+    REQUIRE(skinner.registerSkinnedMesh(fx.context, 0u, restVerts, jointIndices, jointWeights, targetVtxBuf.getBuffer(),
+                                        16u));
     REQUIRE(skinner.hasSkinnedMesh(0u));
     REQUIRE(skinner.getRegisteredMeshCount() == 1u);
 
@@ -614,8 +588,7 @@ TEST_CASE("GpuSkinner and AccelStructureManager: Compute skinning accuracy and i
                 glm::scale(glm::mat4(1.0f), glm::vec3(scaleX, 1.0f, 0.85f)) *
                 glm::rotate(glm::mat4(1.0f), glm::radians(angleDeg * 0.5f), glm::vec3(1.0f, 0.0f, 0.0f)),
             glm::rotate(glm::mat4(1.0f), glm::radians(-angleDeg * 0.75f), glm::vec3(0.0f, 0.0f, 1.0f)),
-            glm::translate(glm::mat4(1.0f), glm::vec3(0.1f, 0.2f, -0.4f))
-        };
+            glm::translate(glm::mat4(1.0f), glm::vec3(0.1f, 0.2f, -0.4f))};
 
         REQUIRE(skinner.uploadJointMatrices(fx.context, 0u, joints));
 
@@ -632,12 +605,9 @@ TEST_CASE("GpuSkinner and AccelStructureManager: Compute skinning accuracy and i
 
         for (size_t i = 0; i < restVerts.size(); ++i) {
             const glm::uvec4 ji = jointIndices[i];
-            const glm::vec4  jw = jointWeights[i];
+            const glm::vec4 jw = jointWeights[i];
             const glm::mat4 skinMat =
-                joints[ji.x] * jw.x +
-                joints[ji.y] * jw.y +
-                joints[ji.z] * jw.z +
-                joints[ji.w] * jw.w;
+                joints[ji.x] * jw.x + joints[ji.y] * jw.y + joints[ji.z] * jw.z + joints[ji.w] * jw.w;
 
             const glm::vec3 expectedPos = glm::vec3(skinMat * glm::vec4(glm::vec3(restVerts[i].posU), 1.0f));
             const glm::mat3 linearMat(skinMat);
@@ -662,9 +632,9 @@ TEST_CASE("GpuSkinner and AccelStructureManager: Compute skinning accuracy and i
 
     if (accel.isRayTracingActive()) {
         usd_vk::TlasInstanceInput ti{};
-        ti.transform           = glm::mat4(1.0f);
+        ti.transform = glm::mat4(1.0f);
         ti.instanceCustomIndex = 0u;
-        ti.blasIndex           = 0u;
+        ti.blasIndex = 0u;
         REQUIRE(accel.buildTLAS(fx.context, {ti}));
         REQUIRE(accel.hasValidTLAS());
     }
@@ -698,16 +668,15 @@ TEST_CASE("VolumetricPass: 3D R16_SFLOAT upload and depth-aware raymarch scatter
                 const float r = glm::length(uvw - glm::vec3(0.5f));
                 const size_t idx = (static_cast<size_t>(z) * kDim + y) * kDim + x;
                 if (r < 0.42f) {
-                    density[idx]  = (1.0f - r / 0.42f) * 2.5f;
+                    density[idx] = (1.0f - r / 0.42f) * 2.5f;
                     emission[idx] = (r < 0.2f) ? (1.0f - r / 0.2f) * 1.5f : 0.0f;
                 }
             }
         }
     }
 
-    REQUIRE(volPass.uploadVolumeData(
-        fx.context, kDim, kDim, kDim, density, emission,
-        glm::vec3(-1.0f, -1.0f, -1.0f), glm::vec3(1.0f, 1.0f, 1.0f)));
+    REQUIRE(volPass.uploadVolumeData(fx.context, kDim, kDim, kDim, density, emission, glm::vec3(-1.0f, -1.0f, -1.0f),
+                                     glm::vec3(1.0f, 1.0f, 1.0f)));
     REQUIRE(volPass.hasVolumeData());
     REQUIRE(volPass.getVolumeDimensions() == glm::uvec3(kDim, kDim, kDim));
 
@@ -715,21 +684,21 @@ TEST_CASE("VolumetricPass: 3D R16_SFLOAT upload and depth-aware raymarch scatter
     constexpr uint32_t kW = 64u;
     constexpr uint32_t kH = 64u;
     VmaAllocator alloc = fx.context.getVmaAllocator();
-    vk::Device   dev   = fx.context.getDevice();
+    vk::Device dev = fx.context.getDevice();
 
-    auto createImage2D = [&](vk::Format fmt, vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect,
-                             vk::Image& outImg, VmaAllocation& outAlloc, vk::ImageView& outView) {
+    auto createImage2D = [&](vk::Format fmt, vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect, vk::Image& outImg,
+                             VmaAllocation& outAlloc, vk::ImageView& outView) {
         VkImageCreateInfo ii{};
-        ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        ii.imageType     = VK_IMAGE_TYPE_2D;
-        ii.format        = static_cast<VkFormat>(fmt);
-        ii.extent        = {kW, kH, 1u};
-        ii.mipLevels     = 1u;
-        ii.arrayLayers   = 1u;
-        ii.samples       = VK_SAMPLE_COUNT_1_BIT;
-        ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-        ii.usage         = static_cast<VkImageUsageFlags>(usage);
-        ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+        ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ii.imageType = VK_IMAGE_TYPE_2D;
+        ii.format = static_cast<VkFormat>(fmt);
+        ii.extent = {kW, kH, 1u};
+        ii.mipLevels = 1u;
+        ii.arrayLayers = 1u;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = static_cast<VkImageUsageFlags>(usage);
+        ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
         VmaAllocationCreateInfo ai{};
@@ -750,16 +719,12 @@ TEST_CASE("VolumetricPass: 3D R16_SFLOAT upload and depth-aware raymarch scatter
     VmaAllocation hdrAlloc = VK_NULL_HANDLE, depthAlloc = VK_NULL_HANDLE;
     vk::ImageView hdrView, depthView;
 
-    createImage2D(
-        vk::Format::eR16G16B16A16Sfloat,
-        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst,
-        vk::ImageAspectFlagBits::eColor,
-        hdrImg, hdrAlloc, hdrView);
-    createImage2D(
-        vk::Format::eD32Sfloat,
-        vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
-        vk::ImageAspectFlagBits::eDepth,
-        depthImg, depthAlloc, depthView);
+    createImage2D(vk::Format::eR16G16B16A16Sfloat,
+                  vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferSrc |
+                      vk::ImageUsageFlagBits::eTransferDst,
+                  vk::ImageAspectFlagBits::eColor, hdrImg, hdrAlloc, hdrView);
+    createImage2D(vk::Format::eD32Sfloat, vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+                  vk::ImageAspectFlagBits::eDepth, depthImg, depthAlloc, depthView);
 
     glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(55.0f), 1.0f, 0.1f, 50.0f);
     proj[1][1] *= -1.0f;
@@ -770,20 +735,17 @@ TEST_CASE("VolumetricPass: 3D R16_SFLOAT upload and depth-aware raymarch scatter
     auto runRaymarchAndReadback = [&](float clearDepthVal) -> std::vector<glm::vec4> {
         usd_vk::VulkanBuffer readbackBuf;
         const vk::DeviceSize byteSize = static_cast<vk::DeviceSize>(kW) * kH * 4u * sizeof(uint16_t);
-        REQUIRE(readbackBuf.createVma(
-            fx.context, byteSize,
-            vk::BufferUsageFlagBits::eTransferDst,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-            vk::MemoryPropertyFlagBits::eHostVisible));
+        REQUIRE(readbackBuf.createVma(fx.context, byteSize, vk::BufferUsageFlagBits::eTransferDst,
+                                      VMA_MEMORY_USAGE_AUTO,
+                                      VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                      vk::MemoryPropertyFlagBits::eHostVisible));
 
         vk::CommandBuffer cmd = fx.context.beginSingleTimeCommands();
         REQUIRE(cmd != vk::CommandBuffer());
 
-        auto barrierImg = [&](vk::Image img, vk::ImageAspectFlags aspect,
-                              vk::ImageLayout oldL, vk::ImageLayout newL,
-                              vk::PipelineStageFlags srcS, vk::PipelineStageFlags dstS,
-                              vk::AccessFlags srcA, vk::AccessFlags dstA) {
+        auto barrierImg = [&](vk::Image img, vk::ImageAspectFlags aspect, vk::ImageLayout oldL, vk::ImageLayout newL,
+                              vk::PipelineStageFlags srcS, vk::PipelineStageFlags dstS, vk::AccessFlags srcA,
+                              vk::AccessFlags dstA) {
             vk::ImageMemoryBarrier b{};
             b.setOldLayout(oldL);
             b.setNewLayout(newL);
@@ -796,14 +758,12 @@ TEST_CASE("VolumetricPass: 3D R16_SFLOAT upload and depth-aware raymarch scatter
             cmd.pipelineBarrier(srcS, dstS, {}, 0u, nullptr, 0u, nullptr, 1u, &b);
         };
 
-        barrierImg(hdrImg, vk::ImageAspectFlagBits::eColor,
-                   vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-                   vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
-                   {}, vk::AccessFlagBits::eTransferWrite);
-        barrierImg(depthImg, vk::ImageAspectFlagBits::eDepth,
-                   vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-                   vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
-                   {}, vk::AccessFlagBits::eTransferWrite);
+        barrierImg(hdrImg, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
+                   vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits::eTopOfPipe,
+                   vk::PipelineStageFlagBits::eTransfer, {}, vk::AccessFlagBits::eTransferWrite);
+        barrierImg(depthImg, vk::ImageAspectFlagBits::eDepth, vk::ImageLayout::eUndefined,
+                   vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits::eTopOfPipe,
+                   vk::PipelineStageFlagBits::eTransfer, {}, vk::AccessFlagBits::eTransferWrite);
 
         const vk::ClearColorValue blackClear(std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f});
         const vk::ImageSubresourceRange colorRange{vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u};
@@ -813,25 +773,22 @@ TEST_CASE("VolumetricPass: 3D R16_SFLOAT upload and depth-aware raymarch scatter
         const vk::ImageSubresourceRange depthRange{vk::ImageAspectFlagBits::eDepth, 0u, 1u, 0u, 1u};
         cmd.clearDepthStencilImage(depthImg, vk::ImageLayout::eTransferDstOptimal, &depthClear, 1u, &depthRange);
 
-        barrierImg(hdrImg, vk::ImageAspectFlagBits::eColor,
-                   vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eGeneral,
-                   vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
-                   vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
-        barrierImg(depthImg, vk::ImageAspectFlagBits::eDepth,
-                   vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
-                   vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
-                   vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead);
+        barrierImg(hdrImg, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eTransferDstOptimal,
+                   vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eTransfer,
+                   vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eTransferWrite,
+                   vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
+        barrierImg(depthImg, vk::ImageAspectFlagBits::eDepth, vk::ImageLayout::eTransferDstOptimal,
+                   vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eTransfer,
+                   vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eTransferWrite,
+                   vk::AccessFlagBits::eShaderRead);
 
-        volPass.recordRaymarch(
-            cmd, hdrView, depthView, invViewProj, camPos,
-            glm::normalize(glm::vec3(0.6f, 0.8f, 0.5f)),
-            glm::vec3(4.0f, 3.6f, 3.2f),
-            kW, kH, 0u);
+        volPass.recordRaymarch(cmd, hdrView, depthView, invViewProj, camPos,
+                               glm::normalize(glm::vec3(0.6f, 0.8f, 0.5f)), glm::vec3(4.0f, 3.6f, 3.2f), kW, kH, 0u);
 
-        barrierImg(hdrImg, vk::ImageAspectFlagBits::eColor,
-                   vk::ImageLayout::eGeneral, vk::ImageLayout::eTransferSrcOptimal,
-                   vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer,
-                   vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead);
+        barrierImg(hdrImg, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
+                   vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits::eComputeShader,
+                   vk::PipelineStageFlagBits::eTransfer, vk::AccessFlagBits::eShaderWrite,
+                   vk::AccessFlagBits::eTransferRead);
 
         vk::BufferImageCopy region{};
         region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u});
@@ -847,11 +804,8 @@ TEST_CASE("VolumetricPass: 3D R16_SFLOAT upload and depth-aware raymarch scatter
         const auto* rawHalf = static_cast<const uint16_t*>(rbi.pMappedData);
         std::vector<glm::vec4> pixels(kW * kH);
         for (size_t i = 0; i < pixels.size(); ++i) {
-            pixels[i] = glm::vec4(
-                glm::unpackHalf1x16(rawHalf[i * 4u + 0u]),
-                glm::unpackHalf1x16(rawHalf[i * 4u + 1u]),
-                glm::unpackHalf1x16(rawHalf[i * 4u + 2u]),
-                glm::unpackHalf1x16(rawHalf[i * 4u + 3u]));
+            pixels[i] = glm::vec4(glm::unpackHalf1x16(rawHalf[i * 4u + 0u]), glm::unpackHalf1x16(rawHalf[i * 4u + 1u]),
+                                  glm::unpackHalf1x16(rawHalf[i * 4u + 2u]), glm::unpackHalf1x16(rawHalf[i * 4u + 3u]));
         }
         readbackBuf.cleanup(fx.context);
         return pixels;
@@ -894,8 +848,8 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
     REQUIRE(fx.context.isInitialized());
 
     constexpr uint32_t kWorkerCount = 4u;
-    constexpr uint32_t kBatchCount  = 8u;
-    constexpr uint32_t kImgSize     = 64u;
+    constexpr uint32_t kBatchCount = 8u;
+    constexpr uint32_t kImgSize = 64u;
 
     usd_vk::ThreadedCommandRecorder recorder;
     REQUIRE(recorder.initialize(fx.context, 2u, kWorkerCount));
@@ -904,19 +858,19 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
     REQUIRE(recorder.getFramesInFlight() == 2u);
 
     VmaAllocator alloc = fx.context.getVmaAllocator();
-    vk::Device   dev   = fx.context.getDevice();
+    vk::Device dev = fx.context.getDevice();
 
     VkImageCreateInfo ii{};
-    ii.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ii.imageType     = VK_IMAGE_TYPE_2D;
-    ii.format        = VK_FORMAT_R8G8B8A8_UNORM;
-    ii.extent        = {kImgSize, kImgSize, 1u};
-    ii.mipLevels     = 1u;
-    ii.arrayLayers   = 1u;
-    ii.samples       = VK_SAMPLE_COUNT_1_BIT;
-    ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage         = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    ii.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.extent = {kImgSize, kImgSize, 1u};
+    ii.mipLevels = 1u;
+    ii.arrayLayers = 1u;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     VmaAllocationCreateInfo ai{};
@@ -980,8 +934,7 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
         std::array<uint32_t, kBatchCount> batchWorkerIdx{};
 
         const auto secondaries = recorder.recordParallel(
-            frame, inherit, kBatchCount,
-            [&](vk::CommandBuffer secCmd, uint32_t batchIdx, uint32_t workerIdx) {
+            frame, inherit, kBatchCount, [&](vk::CommandBuffer secCmd, uint32_t batchIdx, uint32_t workerIdx) {
                 {
                     std::lock_guard<std::mutex> lk(threadSetMutex);
                     workerThreadIds.insert(std::this_thread::get_id());
@@ -992,9 +945,8 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
                 vk::ClearAttachment clearAtt{};
                 clearAtt.setAspectMask(vk::ImageAspectFlagBits::eColor);
                 clearAtt.setColorAttachment(0u);
-                clearAtt.setClearValue(vk::ClearColorValue(
-                    std::array<float, 4>{0.1f * static_cast<float>(batchIdx + 1u),
-                                         0.2f * static_cast<float>(workerIdx + 1u), 0.5f, 1.0f}));
+                clearAtt.setClearValue(vk::ClearColorValue(std::array<float, 4>{
+                    0.1f * static_cast<float>(batchIdx + 1u), 0.2f * static_cast<float>(workerIdx + 1u), 0.5f, 1.0f}));
 
                 const uint32_t tileH = kImgSize / kBatchCount;
                 vk::ClearRect clearRect{};
@@ -1010,11 +962,10 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
 
         const vk::DeviceSize readbackBytes = static_cast<vk::DeviceSize>(kImgSize) * kImgSize * 4u;
         usd_vk::VulkanBuffer staging;
-        REQUIRE(staging.createVma(
-            fx.context, readbackBytes,
-            vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
-            VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT));
+        REQUIRE(staging.createVma(fx.context, readbackBytes,
+                                  vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+                                  VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                  VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT));
 
         vk::CommandBuffer primary = fx.context.beginSingleTimeCommands();
         REQUIRE(primary != vk::CommandBuffer());
@@ -1039,10 +990,8 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
             .setDstAccessMask(vk::AccessFlagBits::eTransferRead)
             .setImage(colorImg)
             .setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
-        primary.pipelineBarrier(
-            vk::PipelineStageFlagBits::eColorAttachmentOutput,
-            vk::PipelineStageFlagBits::eTransfer,
-            {}, 0u, nullptr, 0u, nullptr, 1u, &barrier);
+        primary.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eTransfer,
+                                {}, 0u, nullptr, 0u, nullptr, 1u, &barrier);
 
         vk::BufferImageCopy copyRegion{};
         copyRegion.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u})
@@ -1078,8 +1027,7 @@ TEST_CASE("ThreadedCommandRecorder: Multi-threaded secondary command buffer reco
     REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("VulkanContext: Concurrent SingleTimeCommandScope external sync",
-          "[render][vulkan][sync][VulkanGPUTests]") {
+TEST_CASE("VulkanContext: Concurrent SingleTimeCommandScope external sync", "[render][vulkan][sync][VulkanGPUTests]") {
     usd_vk::test::ScopedVulkanTestContext fx(320, 240, /*enableValidation=*/true, "SyncTest");
     SKIP_IF_NO_DISPLAY(fx);
     REQUIRE(fx.ready());
@@ -1090,10 +1038,9 @@ TEST_CASE("VulkanContext: Concurrent SingleTimeCommandScope external sync",
     constexpr size_t kItersPerWorker = 6u;
     std::vector<usd_vk::VulkanBuffer> buffers(kWorkers);
     for (size_t w = 0; w < kWorkers; ++w) {
-        REQUIRE(buffers[w].createVma(
-            fx.context, 256u,
-            vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
-            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
+        REQUIRE(buffers[w].createVma(fx.context, 256u,
+                                     vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc,
+                                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
     }
 
     std::atomic<uint32_t> failures{0u};

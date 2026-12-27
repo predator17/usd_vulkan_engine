@@ -22,9 +22,7 @@ glm::vec3 safeViewUp(const glm::vec3& fwd, const glm::vec3& desiredUp) {
     if (isFiniteVec3(desiredUp) && glm::length(glm::cross(fwd, desiredUp)) > 1e-5f) {
         return glm::normalize(desiredUp);
     }
-    const glm::vec3 fallback = (std::abs(fwd.y) < 0.99f)
-                                   ? glm::vec3(0.0f, 1.0f, 0.0f)
-                                   : glm::vec3(0.0f, 0.0f, -1.0f);
+    const glm::vec3 fallback = (std::abs(fwd.y) < 0.99f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, -1.0f);
     return fallback;
 }
 
@@ -39,8 +37,7 @@ glm::mat4 Camera::getViewMatrix() const {
     return glm::lookAt(m_position, m_target, safeViewUp(fwd, m_up));
 }
 
-glm::mat4 Camera::getProjectionMatrix(float aspect, float fov,
-                                      float nearPlane, float farPlane) const {
+glm::mat4 Camera::getProjectionMatrix(float aspect, float fov, float nearPlane, float farPlane) const {
     const float safeAspect = (std::isfinite(aspect) && aspect > 1e-4f) ? aspect : 1.0f;
     const float safeFov = std::isfinite(fov) ? std::clamp(fov, 1.0f, 175.0f) : 45.0f;
     const float safeNear = (std::isfinite(nearPlane) && nearPlane > 1e-4f) ? nearPlane : 1e-4f;
@@ -82,11 +79,7 @@ void Camera::setPosition(const glm::vec3& pos) {
         const float maxElev = maxElevationRadians();
         m_radius = std::clamp(len, kMinRadius, kMaxRadius);
         m_azimuth = std::atan2(offset.x, offset.z);
-        m_elevation = std::clamp(
-            std::asin(std::clamp(offset.y / len, -1.0f, 1.0f)),
-            -maxElev,
-            maxElev
-        );
+        m_elevation = std::clamp(std::asin(std::clamp(offset.y / len, -1.0f, 1.0f)), -maxElev, maxElev);
     }
 }
 
@@ -108,9 +101,7 @@ void Camera::setUp(const glm::vec3& up) {
     }
 }
 
-void Camera::setFromPose(const glm::vec3& position,
-                         const glm::vec3& target,
-                         const glm::vec3& up) {
+void Camera::setFromPose(const glm::vec3& position, const glm::vec3& target, const glm::vec3& up) {
     if (!isFiniteVec3(position) || !isFiniteVec3(target)) {
         return;
     }
@@ -229,8 +220,7 @@ void Camera::dolly(float deltaPixelsX, float deltaPixelsY, float sensitivity) {
     zoom(combinedDelta);
 }
 
-void Camera::track(float deltaPixelsX, float deltaPixelsY,
-                   float viewportHeight, float fovYDegrees) {
+void Camera::track(float deltaPixelsX, float deltaPixelsY, float viewportHeight, float fovYDegrees) {
     if (!std::isfinite(deltaPixelsX) || !std::isfinite(deltaPixelsY)) {
         return;
     }
@@ -240,8 +230,7 @@ void Camera::track(float deltaPixelsX, float deltaPixelsY,
     //   dy > 0 -> rendered object shifts DOWN  -> camera & target move UP   (+cameraUp)
     const float safeHeight = (std::isfinite(viewportHeight) && viewportHeight > 1.0f) ? viewportHeight : 1.0f;
     const float clampedFov = std::isfinite(fovYDegrees) ? std::clamp(fovYDegrees, 5.0f, 165.0f) : 45.0f;
-    const float worldUnitsPerPixel =
-        (2.0f * m_radius * std::tan(glm::radians(clampedFov) * 0.5f)) / safeHeight;
+    const float worldUnitsPerPixel = (2.0f * m_radius * std::tan(glm::radians(clampedFov) * 0.5f)) / safeHeight;
 
     const glm::vec3 camRight = right();
     const glm::vec3 camUp = cameraUp();
@@ -252,9 +241,8 @@ void Camera::track(float deltaPixelsX, float deltaPixelsY,
 }
 
 void Camera::pan(float deltaX, float deltaY, float viewportHeight, float fovYDegrees) {
-    const float effectiveHeight = (viewportHeight > 0.0f)
-                                      ? viewportHeight
-                                      : static_cast<float>(std::max(1u, m_viewportHeight));
+    const float effectiveHeight =
+        (viewportHeight > 0.0f) ? viewportHeight : static_cast<float>(std::max(1u, m_viewportHeight));
     track(deltaX, deltaY, effectiveHeight, fovYDegrees);
 }
 

@@ -12,33 +12,27 @@ namespace usd_vk {
  * @brief Material binding purpose preference for UsdShadeMaterialBindingAPI queries.
  */
 enum class MaterialPurposeMode : uint32_t {
-    Full = 0,       ///< Try "full", fallback to "preview", fallback to allPurpose
-    Preview = 1,    ///< Try "preview", fallback to allPurpose
-    AllPurpose = 2  ///< Query allPurpose only
+    Full = 0,      ///< Try "full", fallback to "preview", fallback to allPurpose
+    Preview = 1,   ///< Try "preview", fallback to allPurpose
+    AllPurpose = 2 ///< Query allPurpose only
 };
 
 /**
  * @brief Color space hint for an extracted USD texture map.
  */
 enum class UsdTextureColorSpace : uint32_t {
-    Auto = 0,       ///< Authored as "auto" or unspecified; infer from file format / channel semantics
-    Raw = 1,        ///< Explicitly linear / raw data ("raw", or non-color data maps)
-    SRGB = 2,       ///< Explicitly sRGB encoded ("sRGB")
-    LinearHDR = 3,  ///< Floating-point linear HDR / EXR (candidate for ACEScg -> Linear Rec.709 conversion on color maps)
-    ACEScg = 4      ///< Explicitly authored ACEScg / lin_ap1 color space
+    Auto = 0, ///< Authored as "auto" or unspecified; infer from file format / channel semantics
+    Raw = 1,  ///< Explicitly linear / raw data ("raw", or non-color data maps)
+    SRGB = 2, ///< Explicitly sRGB encoded ("sRGB")
+    LinearHDR =
+        3,     ///< Floating-point linear HDR / EXR (candidate for ACEScg -> Linear Rec.709 conversion on color maps)
+    ACEScg = 4 ///< Explicitly authored ACEScg / lin_ap1 color space
 };
 
 /**
  * @brief Output channel / swizzle connected from a UsdUVTexture or MaterialX image node.
  */
-enum class UsdTextureChannel : uint32_t {
-    RGB = 0,
-    R = 1,
-    G = 2,
-    B = 3,
-    A = 4,
-    RGBA = 5
-};
+enum class UsdTextureChannel : uint32_t { RGB = 0, R = 1, G = 2, B = 3, A = 4, RGBA = 5 };
 
 /**
  * @brief Per-texture binding metadata (path, color space, channel, UDIM & EXR flags).
@@ -53,12 +47,13 @@ struct UsdTextureInfo {
     glm::vec4 bias{0.0f, 0.0f, 0.0f, 0.0f};  ///< UsdUVTexture inputs:bias (default 0,0,0,0)
     bool isUdim = false;
     bool isExr = false;
-    bool isAcesCgCandidate = false; ///< True for color-semantic EXR maps (baseColor/emission) unless marked raw/linear/sRGB/Rec.709
+    bool isAcesCgCandidate =
+        false; ///< True for color-semantic EXR maps (baseColor/emission) unless marked raw/linear/sRGB/Rec.709
 
     bool isValid() const { return !path.empty(); }
     bool hasScaleOrBias() const {
-        return scale.x != 1.0f || scale.y != 1.0f || scale.z != 1.0f || scale.w != 1.0f ||
-               bias.x != 0.0f || bias.y != 0.0f || bias.z != 0.0f || bias.w != 0.0f;
+        return scale.x != 1.0f || scale.y != 1.0f || scale.z != 1.0f || scale.w != 1.0f || bias.x != 0.0f ||
+               bias.y != 0.0f || bias.z != 0.0f || bias.w != 0.0f;
     }
 };
 
@@ -66,10 +61,10 @@ struct UsdTextureInfo {
  * @brief Provenance / authoring mode of an extracted USD material.
  */
 enum class UsdMaterialSourceType {
-    Default = 0,       ///< Fallback default material (no shader bound)
-    OpenPBR,           ///< Inline OpenPBR Surface v1.1.2 (ND_open_pbr_surface_surfaceshader)
-    MaterialXFile,     ///< External MaterialX .mtlx reference / UsdMtlx sourceAsset
-    UsdPreviewSurface  ///< UsdPreviewSurface fallback translated into OpenPBR parameters
+    Default = 0,      ///< Fallback default material (no shader bound)
+    OpenPBR,          ///< Inline OpenPBR Surface v1.1.2 (ND_open_pbr_surface_surfaceshader)
+    MaterialXFile,    ///< External MaterialX .mtlx reference / UsdMtlx sourceAsset
+    UsdPreviewSurface ///< UsdPreviewSurface fallback translated into OpenPBR parameters
 };
 
 /**
@@ -153,11 +148,11 @@ struct UsdMaterialData {
     // Geometry controls & transparency classification
     float geometryOpacity = 1.0f;
     bool geometryThinWalled = false;
-    float opacityThreshold = 0.0f;      ///< From UsdPreviewSurface alpha cutoff (0 = disabled)
-    bool isDielectricGlass = false;     ///< True for refractive/thin-walled dielectric glass (not binary cutout)
-    bool isAlphaCutout = false;         ///< True for binary alpha-cutout surfaces (opacityThreshold > 0 or OpenPBR presence)
-    bool isBacklitTranslucent = false;  ///< True for matte/satin thin-walled backlit translucent panels (e.g. skylights)
-    bool useVertexColor = false;        ///< True when mesh primvars:displayColor should modulate baseColor
+    float opacityThreshold = 0.0f;  ///< From UsdPreviewSurface alpha cutoff (0 = disabled)
+    bool isDielectricGlass = false; ///< True for refractive/thin-walled dielectric glass (not binary cutout)
+    bool isAlphaCutout = false; ///< True for binary alpha-cutout surfaces (opacityThreshold > 0 or OpenPBR presence)
+    bool isBacklitTranslucent = false; ///< True for matte/satin thin-walled backlit translucent panels (e.g. skylights)
+    bool useVertexColor = false;       ///< True when mesh primvars:displayColor should modulate baseColor
 
     // -------------------------------------------------------------------------
     // Resolved Texture File Paths (empty if unbound) & Detailed Metadata
@@ -194,17 +189,10 @@ struct UsdMaterialData {
      * @brief Returns true if any bound texture on this material uses a <UDIM> tile pattern.
      */
     bool hasAnyUdimTexture() const {
-        return baseColorTextureInfo.isUdim ||
-               metallicTextureInfo.isUdim ||
-               roughnessTextureInfo.isUdim ||
-               normalTextureInfo.isUdim ||
-               emissionTextureInfo.isUdim ||
-               coatRoughnessTextureInfo.isUdim ||
-               transmissionTextureInfo.isUdim ||
-               transmissionColorTextureInfo.isUdim ||
-               specularColorTextureInfo.isUdim ||
-               iorTextureInfo.isUdim ||
-               opacityTextureInfo.isUdim ||
+        return baseColorTextureInfo.isUdim || metallicTextureInfo.isUdim || roughnessTextureInfo.isUdim ||
+               normalTextureInfo.isUdim || emissionTextureInfo.isUdim || coatRoughnessTextureInfo.isUdim ||
+               transmissionTextureInfo.isUdim || transmissionColorTextureInfo.isUdim ||
+               specularColorTextureInfo.isUdim || iorTextureInfo.isUdim || opacityTextureInfo.isUdim ||
                occlusionTextureInfo.isUdim;
     }
 

@@ -6,10 +6,7 @@ using namespace usd_vk::gui_test;
 
 namespace {
 
-bool findPrimCenterScreen(const GuiHumanDriver& driver,
-                          const Scene& scene,
-                          const std::string& primPath,
-                          float& outX,
+bool findPrimCenterScreen(const GuiHumanDriver& driver, const Scene& scene, const std::string& primPath, float& outX,
                           float& outY) {
     for (const auto& inst : scene.getInstances()) {
         if (inst.visible && Scene::canonicalPrimPath(inst) == primPath && inst.worldBounds.isValid()) {
@@ -62,9 +59,9 @@ TEST_CASE("GUI Selection 1: Viewport LMB Pick, Outline vs Clean HDR, Shift+LMB U
     GuiHumanDriver driver(app);
     driver.step(6);
 
-    Scene* scene       = app.getScene();
-    Camera* cam        = app.getCamera();
-    Renderer* ren      = app.getRenderer();
+    Scene* scene = app.getScene();
+    Camera* cam = app.getCamera();
+    Renderer* ren = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
     REQUIRE(scene != nullptr);
     REQUIRE(cam != nullptr);
@@ -138,8 +135,8 @@ TEST_CASE("GUI Selection 1: Viewport LMB Pick, Outline vs Clean HDR, Shift+LMB U
     const glm::vec3 unionCenter = unionBounds.getCenter();
 
     // Pan camera away, press 'F' -> frames exact union bounds of TallBox U ShortBox!
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                               760.0, 360.0, +200.0, +120.0, 3, ViewportDragMode::Track);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, 760.0, 360.0, +200.0, +120.0, 3,
+                               ViewportDragMode::Track);
     driver.moveCursorToOpenViewport();
     driver.pressKey(GLFW_KEY_F);
     REQUIRE(cam->getTarget().x == Approx(unionCenter.x).margin(5e-3f));
@@ -158,8 +155,8 @@ TEST_CASE("GUI Selection 1: Viewport LMB Pick, Outline vs Clean HDR, Shift+LMB U
 
     // 5. Empty background click clears selection!
     // Dolly out slightly via Alt+RMB so the upper-right viewport corner is guaranteed open sky
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOD_ALT,
-                               760.0, 360.0, -320.0, 0.0, 4, ViewportDragMode::Dolly);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOD_ALT, 760.0, 360.0, -320.0, 0.0, 4,
+                               ViewportDragMode::Dolly);
     driver.step(3);
     const float skyX = 1230.0f;
     const float skyY = 80.0f;
@@ -187,8 +184,8 @@ TEST_CASE("GUI Selection 2: Marquee Box Select, Esc Mid-Drag Cancel, Layered Esc
     GuiHumanDriver driver(app);
     driver.step(6);
 
-    Scene* scene       = app.getScene();
-    Camera* cam        = app.getCamera();
+    Scene* scene = app.getScene();
+    Camera* cam = app.getCamera();
     VulkanContext* ctx = app.getVulkanContext();
 
     // Open Scene Outliner and ensure Geometry is collapsed (TallBox NOT visible)
@@ -289,8 +286,8 @@ TEST_CASE("GUI Selection 3: PointInstancer Sub-Instance Picking, [#idx] Outliner
     GuiHumanDriver driver(app);
     driver.step(6);
 
-    Scene* scene       = app.getScene();
-    Camera* cam        = app.getCamera();
+    Scene* scene = app.getScene();
+    Camera* cam = app.getCamera();
     VulkanContext* ctx = app.getVulkanContext();
 
     // Open Scene Outliner so bidirectional PointInstancer badge sync is live
@@ -385,8 +382,8 @@ TEST_CASE("GUI Selection 4: Outliner Multi-Select, Undo/Redo, Wireframe Pick & G
     GuiHumanDriver driver(app);
     driver.step(6);
 
-    Scene* scene       = app.getScene();
-    Renderer* ren      = app.getRenderer();
+    Scene* scene = app.getScene();
+    Renderer* ren = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
 
     // Part A: Outliner Shift+Click & Ctrl+Click multi-select + Undo/Redo (hotkeys & Edit menu)

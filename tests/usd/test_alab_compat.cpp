@@ -46,8 +46,7 @@ struct TempDir {
         return prefix + "_" + std::to_string(stamp) + "_" + std::to_string(++counter);
     }
 
-    explicit TempDir(const std::string& name)
-        : dir(std::filesystem::temp_directory_path() / makeUniqueName(name)) {
+    explicit TempDir(const std::string& name) : dir(std::filesystem::temp_directory_path() / makeUniqueName(name)) {
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
@@ -80,8 +79,7 @@ std::string resolveAlabAssetPath(const std::string& relFromAlabRoot) {
     if (std::filesystem::exists(dataCandidate)) {
         return dataCandidate.string();
     }
-    const std::filesystem::path relCandidate =
-        std::filesystem::path("data") / "external" / "alab" / relFromAlabRoot;
+    const std::filesystem::path relCandidate = std::filesystem::path("data") / "external" / "alab" / relFromAlabRoot;
     if (std::filesystem::exists(relCandidate)) {
         return relCandidate.string();
     }
@@ -111,73 +109,72 @@ void checkMeshValidity(const MeshData& mesh) {
 
 } // namespace
 
-TEST_CASE("ALab Compat: UsdGeomImageable Purpose Filtering (Render vs Proxy vs RenderAndProxy vs Guide)", "[usd][alab][purpose]") {
+TEST_CASE("ALab Compat: UsdGeomImageable Purpose Filtering (Render vs Proxy vs RenderAndProxy vs Guide)",
+          "[usd][alab][purpose]") {
     TempDir tmp("usd_vk_alab_purpose_test");
-    const std::string stagePath = tmp.writeFile(
-        "purpose_test.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"World\"\n"
-        "    metersPerUnit = 1.0\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"World\" {\n"
-        "    def Mesh \"DefaultMesh\" {\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "    }\n"
-        "    def Scope \"GEO\" {\n"
-        "        uniform token purpose = \"render\"\n"
-        "        def Mesh \"RenderMesh\" {\n"
-        "            int[] faceVertexCounts = [3]\n"
-        "            int[] faceVertexIndices = [0, 1, 2]\n"
-        "            point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "        }\n"
-        "    }\n"
-        "    def Scope \"GEO_PROXY\" {\n"
-        "        uniform token purpose = \"proxy\"\n"
-        "        def Mesh \"ProxyMesh\" {\n"
-        "            int[] faceVertexCounts = [3]\n"
-        "            int[] faceVertexIndices = [0, 1, 2]\n"
-        "            point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "        }\n"
-        "    }\n"
-        "    def Mesh \"GuideMesh\" {\n"
-        "        uniform token purpose = \"guide\"\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "    }\n"
-        "    def PointInstancer \"PI\" {\n"
-        "        int[] protoIndices = [0]\n"
-        "        point3f[] positions = [(5, 0, 0)]\n"
-        "        rel prototypes = [</World/PI/Protos/Asset>]\n"
-        "        def Scope \"Protos\" {\n"
-        "            def Xform \"Asset\" {\n"
-        "                def Mesh \"HiRes\" {\n"
-        "                    uniform token purpose = \"render\"\n"
-        "                    int[] faceVertexCounts = [3]\n"
-        "                    int[] faceVertexIndices = [0, 1, 2]\n"
-        "                    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "                }\n"
-        "                def Mesh \"LowProxy\" {\n"
-        "                    uniform token purpose = \"proxy\"\n"
-        "                    int[] faceVertexCounts = [3]\n"
-        "                    int[] faceVertexIndices = [0, 1, 2]\n"
-        "                    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "                }\n"
-        "                def Mesh \"HelperGuide\" {\n"
-        "                    uniform token purpose = \"guide\"\n"
-        "                    int[] faceVertexCounts = [3]\n"
-        "                    int[] faceVertexIndices = [0, 1, 2]\n"
-        "                    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "                }\n"
-        "            }\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    );
+    const std::string stagePath =
+        tmp.writeFile("purpose_test.usda", "#usda 1.0\n"
+                                           "(\n"
+                                           "    defaultPrim = \"World\"\n"
+                                           "    metersPerUnit = 1.0\n"
+                                           "    upAxis = \"Y\"\n"
+                                           ")\n"
+                                           "def Xform \"World\" {\n"
+                                           "    def Mesh \"DefaultMesh\" {\n"
+                                           "        int[] faceVertexCounts = [3]\n"
+                                           "        int[] faceVertexIndices = [0, 1, 2]\n"
+                                           "        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                                           "    }\n"
+                                           "    def Scope \"GEO\" {\n"
+                                           "        uniform token purpose = \"render\"\n"
+                                           "        def Mesh \"RenderMesh\" {\n"
+                                           "            int[] faceVertexCounts = [3]\n"
+                                           "            int[] faceVertexIndices = [0, 1, 2]\n"
+                                           "            point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                                           "        }\n"
+                                           "    }\n"
+                                           "    def Scope \"GEO_PROXY\" {\n"
+                                           "        uniform token purpose = \"proxy\"\n"
+                                           "        def Mesh \"ProxyMesh\" {\n"
+                                           "            int[] faceVertexCounts = [3]\n"
+                                           "            int[] faceVertexIndices = [0, 1, 2]\n"
+                                           "            point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                                           "        }\n"
+                                           "    }\n"
+                                           "    def Mesh \"GuideMesh\" {\n"
+                                           "        uniform token purpose = \"guide\"\n"
+                                           "        int[] faceVertexCounts = [3]\n"
+                                           "        int[] faceVertexIndices = [0, 1, 2]\n"
+                                           "        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                                           "    }\n"
+                                           "    def PointInstancer \"PI\" {\n"
+                                           "        int[] protoIndices = [0]\n"
+                                           "        point3f[] positions = [(5, 0, 0)]\n"
+                                           "        rel prototypes = [</World/PI/Protos/Asset>]\n"
+                                           "        def Scope \"Protos\" {\n"
+                                           "            def Xform \"Asset\" {\n"
+                                           "                def Mesh \"HiRes\" {\n"
+                                           "                    uniform token purpose = \"render\"\n"
+                                           "                    int[] faceVertexCounts = [3]\n"
+                                           "                    int[] faceVertexIndices = [0, 1, 2]\n"
+                                           "                    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                                           "                }\n"
+                                           "                def Mesh \"LowProxy\" {\n"
+                                           "                    uniform token purpose = \"proxy\"\n"
+                                           "                    int[] faceVertexCounts = [3]\n"
+                                           "                    int[] faceVertexIndices = [0, 1, 2]\n"
+                                           "                    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                                           "                }\n"
+                                           "                def Mesh \"HelperGuide\" {\n"
+                                           "                    uniform token purpose = \"guide\"\n"
+                                           "                    int[] faceVertexCounts = [3]\n"
+                                           "                    int[] faceVertexIndices = [0, 1, 2]\n"
+                                           "                    point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                                           "                }\n"
+                                           "            }\n"
+                                           "        }\n"
+                                           "    }\n"
+                                           "}\n");
 
     SECTION("Default Render mode skips proxy and guide everywhere") {
         Scene scene;
@@ -223,7 +220,8 @@ TEST_CASE("ALab Compat: UsdGeomImageable Purpose Filtering (Render vs Proxy vs R
     }
 }
 
-TEST_CASE("ALab Compat: Purpose-aware UsdShade bindings, perfuv vs st UV matching, and fallback", "[usd][alab][material][uv]") {
+TEST_CASE("ALab Compat: Purpose-aware UsdShade bindings, perfuv vs st UV matching, and fallback",
+          "[usd][alab][material][uv]") {
     TempDir tmp("usd_vk_alab_mat_uv_test");
     const std::string stagePath = tmp.writeFile(
         "mat_uv_test.usda",
@@ -251,8 +249,10 @@ TEST_CASE("ALab Compat: Purpose-aware UsdShade bindings, perfuv vs st UV matchin
         "            int[] faceVertexCounts = [3]\n"
         "            int[] faceVertexIndices = [0, 1, 2]\n"
         "            point3f[] points = [(2,0,0), (3,0,0), (2,1,0)]\n"
-        "            texCoord2f[] primvars:st = [(0.05, 0.05), (0.15, 0.05), (0.05, 0.15)] (interpolation = \"vertex\")\n"
-        "            float2[] primvars:perfuv = [(0.71, 0.72), (0.73, 0.74), (0.75, 0.76)] (interpolation = \"vertex\")\n"
+        "            texCoord2f[] primvars:st = [(0.05, 0.05), (0.15, 0.05), (0.05, 0.15)] (interpolation = "
+        "\"vertex\")\n"
+        "            float2[] primvars:perfuv = [(0.71, 0.72), (0.73, 0.74), (0.75, 0.76)] (interpolation = "
+        "\"vertex\")\n"
         "        }\n"
         "    }\n"
         "    def Xform \"AssetPreviewOnly\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
@@ -261,7 +261,8 @@ TEST_CASE("ALab Compat: Purpose-aware UsdShade bindings, perfuv vs st UV matchin
         "            int[] faceVertexCounts = [3]\n"
         "            int[] faceVertexIndices = [0, 1, 2]\n"
         "            point3f[] points = [(4,0,0), (5,0,0), (4,1,0)]\n"
-        "            float2[] primvars:perfuv = [(0.25, 0.75), (0.35, 0.75), (0.25, 0.85)] (interpolation = \"vertex\")\n"
+        "            float2[] primvars:perfuv = [(0.25, 0.75), (0.35, 0.75), (0.25, 0.85)] (interpolation = "
+        "\"vertex\")\n"
         "        }\n"
         "    }\n"
         "    def Xform \"AssetRiFullFallbackToPreview\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
@@ -340,8 +341,7 @@ TEST_CASE("ALab Compat: Purpose-aware UsdShade bindings, perfuv vs st UV matchin
         "            }\n"
         "        }\n"
         "    }\n"
-        "}\n"
-    );
+        "}\n");
 
     SECTION("Full mode binds full materials, falls back to preview when needed, and picks st vs perfuv per material") {
         SceneLoadOptions opts;
@@ -398,57 +398,56 @@ TEST_CASE("ALab Compat: Purpose-aware UsdShade bindings, perfuv vs st UV matchin
     }
 }
 
-TEST_CASE("ALab Compat: <UDIM> sublayer path anchoring, interface connections, color-space & channel metadata", "[usd][alab][udim]") {
+TEST_CASE("ALab Compat: <UDIM> sublayer path anchoring, interface connections, color-space & channel metadata",
+          "[usd][alab][udim]") {
     TempDir tmp("usd_vk_alab_udim_test");
     // Create textures dir so weakly_canonical resolves cleanly
     std::filesystem::create_directories(tmp.dir / "fragment/chair01/textures");
 
-    tmp.writeFile(
-        "fragment/chair01/lookdev/shader.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"ChairMat\"\n"
-        ")\n"
-        "def Material \"ChairMat\" {\n"
-        "    asset inputs:albedo_udim = @../textures/chair_albedo.<UDIM>.exr@\n"
-        "    token outputs:surface.connect = </ChairMat/PBR.outputs:surface>\n"
-        "    def Shader \"PBR\" {\n"
-        "        uniform token info:id = \"UsdPreviewSurface\"\n"
-        "        color3f inputs:diffuseColor.connect = </ChairMat/AlbedoTex.outputs:rgb>\n"
-        "        float inputs:roughness.connect = </ChairMat/RoughTex.outputs:r>\n"
-        "        float inputs:metallic.connect = </ChairMat/MetalTex.outputs:g>\n"
-        "        normal3f inputs:normal.connect = </ChairMat/NormTex.outputs:rgb>\n"
-        "        float inputs:opacity.connect = </ChairMat/OpacTex.outputs:r>\n"
-        "        token outputs:surface\n"
-        "    }\n"
-        "    def Shader \"AlbedoTex\" {\n"
-        "        uniform token info:id = \"UsdUVTexture\"\n"
-        "        asset inputs:file.connect = </ChairMat.inputs:albedo_udim>\n"
-        "        float3 outputs:rgb\n"
-        "    }\n"
-        "    def Shader \"RoughTex\" {\n"
-        "        uniform token info:id = \"UsdUVTexture\"\n"
-        "        asset inputs:file = @../textures/chair_rough.<udim>.exr@\n"
-        "        float outputs:r\n"
-        "    }\n"
-        "    def Shader \"MetalTex\" {\n"
-        "        uniform token info:id = \"UsdUVTexture\"\n"
-        "        asset inputs:file = @../textures/chair_metal.png@\n"
-        "        token inputs:sourceColorSpace = \"raw\"\n"
-        "        float outputs:g\n"
-        "    }\n"
-        "    def Shader \"NormTex\" {\n"
-        "        uniform token info:id = \"UsdUVTexture\"\n"
-        "        asset inputs:file = @../textures/chair_normal.<UDIM>.exr@\n"
-        "        float3 outputs:rgb\n"
-        "    }\n"
-        "    def Shader \"OpacTex\" {\n"
-        "        uniform token info:id = \"UsdUVTexture\"\n"
-        "        asset inputs:file = @../textures/chair_opac.<UDIM>.exr@\n"
-        "        float outputs:r\n"
-        "    }\n"
-        "}\n"
-    );
+    tmp.writeFile("fragment/chair01/lookdev/shader.usda",
+                  "#usda 1.0\n"
+                  "(\n"
+                  "    defaultPrim = \"ChairMat\"\n"
+                  ")\n"
+                  "def Material \"ChairMat\" {\n"
+                  "    asset inputs:albedo_udim = @../textures/chair_albedo.<UDIM>.exr@\n"
+                  "    token outputs:surface.connect = </ChairMat/PBR.outputs:surface>\n"
+                  "    def Shader \"PBR\" {\n"
+                  "        uniform token info:id = \"UsdPreviewSurface\"\n"
+                  "        color3f inputs:diffuseColor.connect = </ChairMat/AlbedoTex.outputs:rgb>\n"
+                  "        float inputs:roughness.connect = </ChairMat/RoughTex.outputs:r>\n"
+                  "        float inputs:metallic.connect = </ChairMat/MetalTex.outputs:g>\n"
+                  "        normal3f inputs:normal.connect = </ChairMat/NormTex.outputs:rgb>\n"
+                  "        float inputs:opacity.connect = </ChairMat/OpacTex.outputs:r>\n"
+                  "        token outputs:surface\n"
+                  "    }\n"
+                  "    def Shader \"AlbedoTex\" {\n"
+                  "        uniform token info:id = \"UsdUVTexture\"\n"
+                  "        asset inputs:file.connect = </ChairMat.inputs:albedo_udim>\n"
+                  "        float3 outputs:rgb\n"
+                  "    }\n"
+                  "    def Shader \"RoughTex\" {\n"
+                  "        uniform token info:id = \"UsdUVTexture\"\n"
+                  "        asset inputs:file = @../textures/chair_rough.<udim>.exr@\n"
+                  "        float outputs:r\n"
+                  "    }\n"
+                  "    def Shader \"MetalTex\" {\n"
+                  "        uniform token info:id = \"UsdUVTexture\"\n"
+                  "        asset inputs:file = @../textures/chair_metal.png@\n"
+                  "        token inputs:sourceColorSpace = \"raw\"\n"
+                  "        float outputs:g\n"
+                  "    }\n"
+                  "    def Shader \"NormTex\" {\n"
+                  "        uniform token info:id = \"UsdUVTexture\"\n"
+                  "        asset inputs:file = @../textures/chair_normal.<UDIM>.exr@\n"
+                  "        float3 outputs:rgb\n"
+                  "    }\n"
+                  "    def Shader \"OpacTex\" {\n"
+                  "        uniform token info:id = \"UsdUVTexture\"\n"
+                  "        asset inputs:file = @../textures/chair_opac.<UDIM>.exr@\n"
+                  "        float outputs:r\n"
+                  "    }\n"
+                  "}\n");
 
     const std::string entryPath = tmp.writeFile(
         "entry.usda",
@@ -466,8 +465,7 @@ TEST_CASE("ALab Compat: <UDIM> sublayer path anchoring, interface connections, c
         "        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
         "        rel material:binding:full = </World/ChairMat>\n"
         "    }\n"
-        "}\n"
-    );
+        "}\n");
 
     Scene scene;
     REQUIRE(scene.loadFromFile(entryPath));
@@ -517,49 +515,48 @@ TEST_CASE("ALab Compat: <UDIM> sublayer path anchoring, interface connections, c
     REQUIRE(mat->opacityTextureInfo.channel == UsdTextureChannel::R);
 }
 
-TEST_CASE("ALab Compat: UsdLux legacy pre-21.02, CylinderLight, blackbody, and metersPerUnit=0.01 scaling", "[usd][alab][lights]") {
+TEST_CASE("ALab Compat: UsdLux legacy pre-21.02, CylinderLight, blackbody, and metersPerUnit=0.01 scaling",
+          "[usd][alab][lights]") {
     TempDir tmp("usd_vk_alab_lights_test");
-    const std::string stagePath = tmp.writeFile(
-        "lights_cm.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"World\"\n"
-        "    metersPerUnit = 0.01\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"World\" {\n"
-        "    def RectLight \"LegacyRect\" {\n"
-        "        color3f color = (0.8, 0.9, 1.0)\n"
-        "        float intensity = 42.5\n"
-        "        float exposure = 1.0\n"
-        "        float width = 200.0\n"
-        "        float height = 50.0\n"
-        "        bool normalize = true\n"
-        "        asset texture:file = @./rect_tex.exr@\n"
-        "        double3 xformOp:translate = (100, 300, -200)\n"
-        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-        "    }\n"
-        "    def CylinderLight \"FluorescentTube\" {\n"
-        "        color3f inputs:color = (1.0, 1.0, 1.0)\n"
-        "        bool inputs:enableColorTemperature = true\n"
-        "        float inputs:colorTemperature = 3500.0\n"
-        "        float inputs:intensity = 120.0\n"
-        "        float inputs:exposure = 0.5\n"
-        "        float inputs:length = 150.0\n"
-        "        float inputs:radius = 4.0\n"
-        "        bool inputs:normalize = false\n"
-        "        double3 xformOp:translate = (0, 250, 0)\n"
-        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-        "    }\n"
-        "    def Camera \"ShotCam\" {\n"
-        "        float focalLength = 24.14\n"
-        "        float horizontalAperture = 36.0\n"
-        "        float2 clippingRange = (1, 10000)\n"
-        "        double3 xformOp:translate = (0, 150, 400)\n"
-        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-        "    }\n"
-        "}\n"
-    );
+    const std::string stagePath =
+        tmp.writeFile("lights_cm.usda", "#usda 1.0\n"
+                                        "(\n"
+                                        "    defaultPrim = \"World\"\n"
+                                        "    metersPerUnit = 0.01\n"
+                                        "    upAxis = \"Y\"\n"
+                                        ")\n"
+                                        "def Xform \"World\" {\n"
+                                        "    def RectLight \"LegacyRect\" {\n"
+                                        "        color3f color = (0.8, 0.9, 1.0)\n"
+                                        "        float intensity = 42.5\n"
+                                        "        float exposure = 1.0\n"
+                                        "        float width = 200.0\n"
+                                        "        float height = 50.0\n"
+                                        "        bool normalize = true\n"
+                                        "        asset texture:file = @./rect_tex.exr@\n"
+                                        "        double3 xformOp:translate = (100, 300, -200)\n"
+                                        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                        "    }\n"
+                                        "    def CylinderLight \"FluorescentTube\" {\n"
+                                        "        color3f inputs:color = (1.0, 1.0, 1.0)\n"
+                                        "        bool inputs:enableColorTemperature = true\n"
+                                        "        float inputs:colorTemperature = 3500.0\n"
+                                        "        float inputs:intensity = 120.0\n"
+                                        "        float inputs:exposure = 0.5\n"
+                                        "        float inputs:length = 150.0\n"
+                                        "        float inputs:radius = 4.0\n"
+                                        "        bool inputs:normalize = false\n"
+                                        "        double3 xformOp:translate = (0, 250, 0)\n"
+                                        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                        "    }\n"
+                                        "    def Camera \"ShotCam\" {\n"
+                                        "        float focalLength = 24.14\n"
+                                        "        float horizontalAperture = 36.0\n"
+                                        "        float2 clippingRange = (1, 10000)\n"
+                                        "        double3 xformOp:translate = (0, 150, 400)\n"
+                                        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                        "    }\n"
+                                        "}\n");
 
     Scene scene;
     REQUIRE(scene.loadFromFile(stagePath));
@@ -574,8 +571,8 @@ TEST_CASE("ALab Compat: UsdLux legacy pre-21.02, CylinderLight, blackbody, and m
     REQUIRE(rect->getEffectiveIntensity() == Approx(85.0f));
     REQUIRE(rect->normalize == true);
     REQUIRE(rect->color.r == Approx(0.8f));
-    REQUIRE(rect->width == Approx(2.0f).margin(1e-4f));   // 200 cm -> 2.0 m
-    REQUIRE(rect->height == Approx(0.5f).margin(1e-4f));  // 50 cm -> 0.5 m
+    REQUIRE(rect->width == Approx(2.0f).margin(1e-4f));  // 200 cm -> 2.0 m
+    REQUIRE(rect->height == Approx(0.5f).margin(1e-4f)); // 50 cm -> 0.5 m
     REQUIRE(rect->position.x == Approx(1.0f).margin(1e-4f));
     REQUIRE(rect->position.y == Approx(3.0f).margin(1e-4f));
     REQUIRE(rect->position.z == Approx(-2.0f).margin(1e-4f));
@@ -602,47 +599,46 @@ TEST_CASE("ALab Compat: UsdLux legacy pre-21.02, CylinderLight, blackbody, and m
     REQUIRE(cam->position.z == Approx(4.0f).margin(1e-4f));
     REQUIRE(cam->horizontalAperture == Approx(36.0f).margin(1e-4f));
     REQUIRE(cam->verticalAperture > 0.0f);
-    const float expectedShotFovY =
-        glm::degrees(2.0f * std::atan(cam->verticalAperture / (2.0f * cam->focalLength)));
-    const float expectedShotFovX =
-        glm::degrees(2.0f * std::atan(cam->horizontalAperture / (2.0f * cam->focalLength)));
+    const float expectedShotFovY = glm::degrees(2.0f * std::atan(cam->verticalAperture / (2.0f * cam->focalLength)));
+    const float expectedShotFovX = glm::degrees(2.0f * std::atan(cam->horizontalAperture / (2.0f * cam->focalLength)));
     REQUIRE(cam->fovYDegrees == Approx(expectedShotFovY).margin(0.05f));
     REQUIRE(cam->fovXDegrees == Approx(expectedShotFovX).margin(0.05f));
 }
 
-TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) compensation, and vertex budget guard", "[usd][alab][curves]") {
+TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) compensation, and vertex budget guard",
+          "[usd][alab][curves]") {
     TempDir tmp("usd_vk_alab_curves_test");
 
     SECTION("Direct Ribbon & CrossRibbon tessellation + strandStride width compensation") {
-        const std::string path = tmp.writeFile(
-            "ribbon_small.usda",
-            "#usda 1.0\n"
-            "(\n"
-            "    defaultPrim = \"World\"\n"
-            "    metersPerUnit = 1.0\n"
-            "    upAxis = \"Y\"\n"
-            ")\n"
-            "def Xform \"World\" {\n"
-            "    def BasisCurves \"Strands\" {\n"
-            "        uniform token type = \"linear\"\n"
-            "        int[] curveVertexCounts = [3, 3, 3, 3]\n"
-            "        point3f[] points = [\n"
-            "            (0,0,0), (0,1,0), (0,2,0),\n"
-            "            (1,0,0), (1,1,0), (1,2,0),\n"
-            "            (2,0,0), (2,1,0), (2,2,0),\n"
-            "            (3,0,0), (3,1,0), (3,2,0)\n"
-            "        ]\n"
-            "        float[] widths = [0.1] (interpolation = \"constant\")\n"
-            "    }\n"
-            "}\n"
-        );
+        const std::string path =
+            tmp.writeFile("ribbon_small.usda", "#usda 1.0\n"
+                                               "(\n"
+                                               "    defaultPrim = \"World\"\n"
+                                               "    metersPerUnit = 1.0\n"
+                                               "    upAxis = \"Y\"\n"
+                                               ")\n"
+                                               "def Xform \"World\" {\n"
+                                               "    def BasisCurves \"Strands\" {\n"
+                                               "        uniform token type = \"linear\"\n"
+                                               "        int[] curveVertexCounts = [3, 3, 3, 3]\n"
+                                               "        point3f[] points = [\n"
+                                               "            (0,0,0), (0,1,0), (0,2,0),\n"
+                                               "            (1,0,0), (1,1,0), (1,2,0),\n"
+                                               "            (2,0,0), (2,1,0), (2,2,0),\n"
+                                               "            (3,0,0), (3,1,0), (3,2,0)\n"
+                                               "        ]\n"
+                                               "        float[] widths = [0.1] (interpolation = \"constant\")\n"
+                                               "    }\n"
+                                               "}\n");
 
         USDStage stage;
         REQUIRE(stage.load(path));
-        const pxr::UsdGeomBasisCurves curves(usd_vk::USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/Strands")));
+        const pxr::UsdGeomBasisCurves curves(
+            usd_vk::USDStageInternal::getRawStage(stage)->GetPrimAtPath(pxr::SdfPath("/World/Strands")));
 
         Mesh flatMesh;
-        REQUIRE(MeshExtractor::extractBasisCurvesRibbon(curves, flatMesh, pxr::UsdTimeCode::Default(), nullptr, pxr::UsdPrim(), 1, 1, false));
+        REQUIRE(MeshExtractor::extractBasisCurvesRibbon(curves, flatMesh, pxr::UsdTimeCode::Default(), nullptr,
+                                                        pxr::UsdPrim(), 1, 1, false));
         // 4 strands * 3 rings * 2 verts = 24 verts; 4 strands * 2 segs * 2 tris = 16 tris
         REQUIRE(flatMesh.getVertexCount() == 24u);
         REQUIRE(flatMesh.getTriangleCount() == 16u);
@@ -650,7 +646,8 @@ TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) comp
         REQUIRE(widthStride1 == Approx(0.1f).margin(1e-4f));
 
         Mesh stridedMesh;
-        REQUIRE(MeshExtractor::extractBasisCurvesRibbon(curves, stridedMesh, pxr::UsdTimeCode::Default(), nullptr, pxr::UsdPrim(), 1, 4, false));
+        REQUIRE(MeshExtractor::extractBasisCurvesRibbon(curves, stridedMesh, pxr::UsdTimeCode::Default(), nullptr,
+                                                        pxr::UsdPrim(), 1, 4, false));
         // Stride=4 selects 1 strand (curve 0) -> 6 verts, 4 tris, width compensated by sqrt(4) = 2x -> 0.2!
         REQUIRE(stridedMesh.getVertexCount() == 6u);
         REQUIRE(stridedMesh.getTriangleCount() == 4u);
@@ -658,7 +655,8 @@ TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) comp
         REQUIRE(widthStride4 == Approx(0.2f).margin(1e-4f));
 
         Mesh crossMesh;
-        REQUIRE(MeshExtractor::extractBasisCurvesRibbon(curves, crossMesh, pxr::UsdTimeCode::Default(), nullptr, pxr::UsdPrim(), 1, 4, true));
+        REQUIRE(MeshExtractor::extractBasisCurvesRibbon(curves, crossMesh, pxr::UsdTimeCode::Default(), nullptr,
+                                                        pxr::UsdPrim(), 1, 4, true));
         REQUIRE(crossMesh.getVertexCount() == 12u);
         REQUIRE(crossMesh.getTriangleCount() == 8u);
     }
@@ -666,14 +664,16 @@ TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) comp
     SECTION("Auto mode switches >20,000 segments to Ribbon and enforces global maxCurveVerticesBudget") {
         // Generate 2 curve prims * 2,500 strands * 5 linear segments = 25,000 segments (> 20,000 threshold!)
         std::ostringstream oss;
-        oss << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1.0\n    upAxis = \"Y\"\n)\ndef Xform \"World\" {\n";
+        oss << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1.0\n    upAxis = \"Y\"\n)\ndef Xform "
+               "\"World\" {\n";
         for (int bundle = 0; bundle < 2; ++bundle) {
             oss << "    def BasisCurves \"FurBundle_" << bundle << "\" {\n"
                 << "        uniform token type = \"linear\"\n"
                 << "        int[] curveVertexCounts = [";
             constexpr int kStrands = 2500;
             for (int s = 0; s < kStrands; ++s) {
-                if (s > 0) oss << ", ";
+                if (s > 0)
+                    oss << ", ";
                 oss << "6";
             }
             oss << "]\n        point3f[] points = [";
@@ -682,7 +682,8 @@ TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) comp
                 const float x = static_cast<float>(bundle * 10) + static_cast<float>(s % 50) * 0.05f;
                 const float z = static_cast<float>(s / 50) * 0.05f;
                 for (int k = 0; k < 6; ++k) {
-                    if (!first) oss << ", ";
+                    if (!first)
+                        oss << ", ";
                     first = false;
                     oss << "(" << x << ", " << (static_cast<float>(k) * 0.04f) << ", " << z << ")";
                 }
@@ -710,70 +711,70 @@ TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) comp
     }
 }
 
-TEST_CASE("ALab Compat: Non-zero startTimeCode (1004..1057) geocache mesh/curves, camera animation, and findCameraByPathOrName", "[usd][alab][geocache]") {
+TEST_CASE("ALab Compat: Non-zero startTimeCode (1004..1057) geocache mesh/curves, camera animation, and "
+          "findCameraByPathOrName",
+          "[usd][alab][geocache]") {
     TempDir tmp("usd_vk_alab_geocache_test");
     const std::string stagePath = tmp.writeFile(
-        "alab_shot_1004_1057.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"root\"\n"
-        "    startTimeCode = 1004\n"
-        "    endTimeCode = 1057\n"
-        "    timeCodesPerSecond = 24\n"
-        "    metersPerUnit = 1.0\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"root\" {\n"
-        "    def Mesh \"CharGeocache\" {\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points.timeSamples = {\n"
-        "            1004: [(0, 0, 0), (1, 0, 0), (0, 1, 0)],\n"
-        "            1057: [(0, 2, 0), (1, 2, 0), (0, 3, 1)]\n"
-        "        }\n"
-        "    }\n"
-        "    def Mesh \"NormalAnimatedMesh\" {\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points.timeSamples = {\n"
-        "            1004: [(2, 0, 0), (3, 0, 0), (2, 1, 0)],\n"
-        "            1057: [(2, 0, 1), (3, 0, 1), (2, 1, 1)]\n"
-        "        }\n"
-        "        normal3f[] normals (\n"
-        "            interpolation = \"vertex\"\n"
-        "        )\n"
-        "        normal3f[] normals.timeSamples = {\n"
-        "            1004: [(0, 0, 1), (0, 0, 1), (0, 0, 1)],\n"
-        "            1057: [(0, 1, 0), (0, 1, 0), (0, 1, 0)]\n"
-        "        }\n"
-        "    }\n"
-        "    def BasisCurves \"CharFurCache\" {\n"
-        "        uniform token type = \"linear\"\n"
-        "        int[] curveVertexCounts = [2]\n"
-        "        point3f[] points.timeSamples = {\n"
-        "            1004: [(0, 0, 0), (0, 1, 0)],\n"
-        "            1057: [(0, 5, 0), (0, 6, 0)]\n"
-        "        }\n"
-        "        float[] widths = [0.05] (interpolation = \"constant\")\n"
-        "    }\n"
-        "    def Xform \"camera01\" {\n"
-        "        def Xform \"GEO\" {\n"
-        "            def Camera \"renderCam\" {\n"
-        "                float focalLength.timeSamples = {\n"
-        "                    1004: 24.14,\n"
-        "                    1057: 50.0\n"
-        "                }\n"
-        "                float horizontalAperture = 36.0\n"
-        "                double3 xformOp:translate.timeSamples = {\n"
-        "                    1004: (0, 1, 5),\n"
-        "                    1057: (2, 2, 10)\n"
-        "                }\n"
-        "                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-        "            }\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    );
+        "alab_shot_1004_1057.usda", "#usda 1.0\n"
+                                    "(\n"
+                                    "    defaultPrim = \"root\"\n"
+                                    "    startTimeCode = 1004\n"
+                                    "    endTimeCode = 1057\n"
+                                    "    timeCodesPerSecond = 24\n"
+                                    "    metersPerUnit = 1.0\n"
+                                    "    upAxis = \"Y\"\n"
+                                    ")\n"
+                                    "def Xform \"root\" {\n"
+                                    "    def Mesh \"CharGeocache\" {\n"
+                                    "        int[] faceVertexCounts = [3]\n"
+                                    "        int[] faceVertexIndices = [0, 1, 2]\n"
+                                    "        point3f[] points.timeSamples = {\n"
+                                    "            1004: [(0, 0, 0), (1, 0, 0), (0, 1, 0)],\n"
+                                    "            1057: [(0, 2, 0), (1, 2, 0), (0, 3, 1)]\n"
+                                    "        }\n"
+                                    "    }\n"
+                                    "    def Mesh \"NormalAnimatedMesh\" {\n"
+                                    "        int[] faceVertexCounts = [3]\n"
+                                    "        int[] faceVertexIndices = [0, 1, 2]\n"
+                                    "        point3f[] points.timeSamples = {\n"
+                                    "            1004: [(2, 0, 0), (3, 0, 0), (2, 1, 0)],\n"
+                                    "            1057: [(2, 0, 1), (3, 0, 1), (2, 1, 1)]\n"
+                                    "        }\n"
+                                    "        normal3f[] normals (\n"
+                                    "            interpolation = \"vertex\"\n"
+                                    "        )\n"
+                                    "        normal3f[] normals.timeSamples = {\n"
+                                    "            1004: [(0, 0, 1), (0, 0, 1), (0, 0, 1)],\n"
+                                    "            1057: [(0, 1, 0), (0, 1, 0), (0, 1, 0)]\n"
+                                    "        }\n"
+                                    "    }\n"
+                                    "    def BasisCurves \"CharFurCache\" {\n"
+                                    "        uniform token type = \"linear\"\n"
+                                    "        int[] curveVertexCounts = [2]\n"
+                                    "        point3f[] points.timeSamples = {\n"
+                                    "            1004: [(0, 0, 0), (0, 1, 0)],\n"
+                                    "            1057: [(0, 5, 0), (0, 6, 0)]\n"
+                                    "        }\n"
+                                    "        float[] widths = [0.05] (interpolation = \"constant\")\n"
+                                    "    }\n"
+                                    "    def Xform \"camera01\" {\n"
+                                    "        def Xform \"GEO\" {\n"
+                                    "            def Camera \"renderCam\" {\n"
+                                    "                float focalLength.timeSamples = {\n"
+                                    "                    1004: 24.14,\n"
+                                    "                    1057: 50.0\n"
+                                    "                }\n"
+                                    "                float horizontalAperture = 36.0\n"
+                                    "                double3 xformOp:translate.timeSamples = {\n"
+                                    "                    1004: (0, 1, 5),\n"
+                                    "                    1057: (2, 2, 10)\n"
+                                    "                }\n"
+                                    "                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                    "            }\n"
+                                    "        }\n"
+                                    "    }\n"
+                                    "}\n");
 
     Scene scene;
     REQUIRE(scene.loadFromFile(stagePath));
@@ -866,7 +867,8 @@ TEST_CASE("ALab Compat: Non-zero startTimeCode (1004..1057) geocache mesh/curves
     REQUIRE(sceneAt1057.findCameraByPathOrName("renderCam")->focalLength == Approx(50.0f).margin(1e-3f));
 }
 
-TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPreviewSurface", "[usd][alab][material][glass]") {
+TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPreviewSurface",
+          "[usd][alab][material][glass]") {
     TempDir tmp("usd_vk_alab_glass_cutout_test");
     const std::string stagePath = tmp.writeFile(
         "glass_vs_cutout.usda",
@@ -918,7 +920,8 @@ TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPr
         "            token outputs:surface.connect = </World/Looks/Mat_ALabTexturedGlass/PBR.outputs:surface>\n"
         "            def Shader \"PBR\" {\n"
         "                uniform token info:id = \"UsdPreviewSurface\"\n"
-        "                color3f inputs:diffuseColor.connect = </World/Looks/Mat_ALabTexturedGlass/Albedo.outputs:rgb>\n"
+        "                color3f inputs:diffuseColor.connect = "
+        "</World/Looks/Mat_ALabTexturedGlass/Albedo.outputs:rgb>\n"
         "                float inputs:metallic.connect = </World/Looks/Mat_ALabTexturedGlass/Metal.outputs:r>\n"
         "                float inputs:roughness.connect = </World/Looks/Mat_ALabTexturedGlass/Rough.outputs:r>\n"
         "                float inputs:ior.connect = </World/Looks/Mat_ALabTexturedGlass/Ior.outputs:r>\n"
@@ -1010,8 +1013,7 @@ TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPr
         "            }\n"
         "        }\n"
         "    }\n"
-        "}\n"
-    );
+        "}\n");
 
     Scene scene;
     REQUIRE(scene.loadFromFile(stagePath));
@@ -1072,7 +1074,8 @@ TEST_CASE("ALab Compat: Dielectric glass vs alpha-cutout classification on UsdPr
     REQUIRE_FALSE(metal->isAlphaCutout);
 }
 
-TEST_CASE("ALab Compat: Bare-relative <UDIM> anchoring, useVertexColor flag, and surfaceU/surfaceV UV synthesis", "[usd][alab][udim][vertexcolor]") {
+TEST_CASE("ALab Compat: Bare-relative <UDIM> anchoring, useVertexColor flag, and surfaceU/surfaceV UV synthesis",
+          "[usd][alab][udim][vertexcolor]") {
     TempDir tmp("usd_vk_alab_wave3_test");
     std::filesystem::create_directories(tmp.dir / "baked_procedurals/textures/stoat_outfit01");
 
@@ -1126,49 +1129,46 @@ TEST_CASE("ALab Compat: Bare-relative <UDIM> anchoring, useVertexColor flag, and
         "            token outputs:out\n"
         "        }\n"
         "    }\n"
-        "}\n"
-    );
+        "}\n");
 
     const std::string entryPath = tmp.writeFile(
-        "entry.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"World\"\n"
-        "    metersPerUnit = 1.0\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"World\" {\n"
-        "    def Scope \"Looks\" (prepend references = @./baked_procedurals/materials.usda@</Looks>) {}\n"
-        "    def BasisCurves \"FurWithSurfaceUV\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-        "        uniform token type = \"linear\"\n"
-        "        int[] curveVertexCounts = [3]\n"
-        "        point3f[] points = [(0,0,0), (0,0.5,0), (0,1.0,0)]\n"
-        "        float[] widths = [0.02] (interpolation = \"constant\")\n"
-        "        float[] primvars:surfaceU = [1.25, 1.50, 1.75] (interpolation = \"vertex\")\n"
-        "        float[] primvars:surfaceV = [0.10, 0.20, 0.30] (interpolation = \"vertex\")\n"
-        "        color3f[] primvars:displayColor = [(0.06, 0.52, 0.42)] (interpolation = \"constant\")\n"
-        "        rel material:binding = </World/Looks/Mat_TexturedFur>\n"
-        "    }\n"
-        "    def Mesh \"MeshDC\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points = [(1,0,0), (2,0,0), (1,1,0)]\n"
-        "        rel material:binding = </World/Looks/Mat_DisplayColorBound>\n"
-        "    }\n"
-        "    def Mesh \"MeshConst\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points = [(3,0,0), (4,0,0), (3,1,0)]\n"
-        "        rel material:binding = </World/Looks/Mat_AuthoredConstPreview>\n"
-        "    }\n"
-        "    def Mesh \"MeshOpenPBR\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points = [(5,0,0), (6,0,0), (5,1,0)]\n"
-        "        rel material:binding = </World/Looks/Mat_UntexturedOpenPBR>\n"
-        "    }\n"
-        "}\n"
-    );
+        "entry.usda", "#usda 1.0\n"
+                      "(\n"
+                      "    defaultPrim = \"World\"\n"
+                      "    metersPerUnit = 1.0\n"
+                      "    upAxis = \"Y\"\n"
+                      ")\n"
+                      "def Xform \"World\" {\n"
+                      "    def Scope \"Looks\" (prepend references = @./baked_procedurals/materials.usda@</Looks>) {}\n"
+                      "    def BasisCurves \"FurWithSurfaceUV\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                      "        uniform token type = \"linear\"\n"
+                      "        int[] curveVertexCounts = [3]\n"
+                      "        point3f[] points = [(0,0,0), (0,0.5,0), (0,1.0,0)]\n"
+                      "        float[] widths = [0.02] (interpolation = \"constant\")\n"
+                      "        float[] primvars:surfaceU = [1.25, 1.50, 1.75] (interpolation = \"vertex\")\n"
+                      "        float[] primvars:surfaceV = [0.10, 0.20, 0.30] (interpolation = \"vertex\")\n"
+                      "        color3f[] primvars:displayColor = [(0.06, 0.52, 0.42)] (interpolation = \"constant\")\n"
+                      "        rel material:binding = </World/Looks/Mat_TexturedFur>\n"
+                      "    }\n"
+                      "    def Mesh \"MeshDC\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                      "        int[] faceVertexCounts = [3]\n"
+                      "        int[] faceVertexIndices = [0, 1, 2]\n"
+                      "        point3f[] points = [(1,0,0), (2,0,0), (1,1,0)]\n"
+                      "        rel material:binding = </World/Looks/Mat_DisplayColorBound>\n"
+                      "    }\n"
+                      "    def Mesh \"MeshConst\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                      "        int[] faceVertexCounts = [3]\n"
+                      "        int[] faceVertexIndices = [0, 1, 2]\n"
+                      "        point3f[] points = [(3,0,0), (4,0,0), (3,1,0)]\n"
+                      "        rel material:binding = </World/Looks/Mat_AuthoredConstPreview>\n"
+                      "    }\n"
+                      "    def Mesh \"MeshOpenPBR\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                      "        int[] faceVertexCounts = [3]\n"
+                      "        int[] faceVertexIndices = [0, 1, 2]\n"
+                      "        point3f[] points = [(5,0,0), (6,0,0), (5,1,0)]\n"
+                      "        rel material:binding = </World/Looks/Mat_UntexturedOpenPBR>\n"
+                      "    }\n"
+                      "}\n");
 
     SceneLoadOptions opts;
     opts.curveMode = CurveTessellationMode::Ribbon;
@@ -1215,7 +1215,8 @@ TEST_CASE("ALab Compat: Bare-relative <UDIM> anchoring, useVertexColor flag, and
 TEST_CASE("ALab Live Stage-B Fur Playback Benchmark (hidden verification)", "[.alab_live_fur]") {
     const std::string alabTailored = resolveAlabAssetPath("alab_tailored/ALab/entry_tailored_realtime.usda");
     if (alabTailored.empty()) {
-        SKIP("ALab tailored Stage B entry_tailored_realtime.usda not present (set USD_VK_ALAB_DIR or link data/external/alab)");
+        SKIP("ALab tailored Stage B entry_tailored_realtime.usda not present (set USD_VK_ALAB_DIR or link "
+             "data/external/alab)");
     }
 
     SceneLoadOptions opts;
@@ -1255,12 +1256,10 @@ TEST_CASE("ALab Live Stage-B Fur Playback Benchmark (hidden verification)", "[.a
     REQUIRE(scene.setTimeCode(1006.0));
     const double step2Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
 
-    WARN("ALab Stage B (+fur/cloth) live playback CPU: step1(1004->1005)=" << step1Ms
-         << " ms, step2(1005->1006)=" << step2Ms
-         << " ms | curveSegs=" << scene.getTotalCurveSegmentCount()
-         << ", curveVerts=" << scene.getTotalCurveVertexCount()
-         << ", dynProtos=" << scene.getDynamicPrototypeIds().size()
-         << ", dirtyDyn=" << scene.getDirtyDynamicPrototypeIds().size()
+    WARN("ALab Stage B (+fur/cloth) live playback CPU: step1(1004->1005)="
+         << step1Ms << " ms, step2(1005->1006)=" << step2Ms << " ms | curveSegs=" << scene.getTotalCurveSegmentCount()
+         << ", curveVerts=" << scene.getTotalCurveVertexCount() << ", dynProtos="
+         << scene.getDynamicPrototypeIds().size() << ", dirtyDyn=" << scene.getDirtyDynamicPrototypeIds().size()
          << ", geomRevDelta=" << (scene.getGeometryRevision() - geomRev0));
 
     REQUIRE(scene.getGeometryRevision() == geomRev0);
@@ -1339,8 +1338,8 @@ TEST_CASE("ALab Live Smoke: Load real ALab Stage A entry.usda (hidden benchmark/
     for (int i = 0; i < 100; ++i) {
         REQUIRE_FALSE(scene.setTimeCode(1004.0));
     }
-    const double paused100Ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - tPause0).count();
+    const double paused100Ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPause0).count();
 
     // P1-3 benchmark: single live geocache frame step (1004 -> 1005)
     const uint64_t geomRev0 = scene.getGeometryRevision();
@@ -1348,22 +1347,22 @@ TEST_CASE("ALab Live Smoke: Load real ALab Stage A entry.usda (hidden benchmark/
     const uint64_t xfRev0 = scene.getTransformRevision();
     const auto tAnim0 = std::chrono::steady_clock::now();
     REQUIRE(scene.setTimeCode(1005.0));
-    const double animStepMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - tAnim0).count();
+    const double animStepMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tAnim0).count();
 
-    WARN("ALab Stage A loaded: meshes=" << scene.getMeshCount()
-         << ", prototypes=" << scene.getPrototypeCount()
-         << " (" << totalProtoVerts << " verts, " << totalProtoTris << " tris, dynProtos="
-         << scene.getDynamicPrototypeIds().size() << ")"
-         << ", instances=" << scene.getInstanceCount()
-         << ", materials=" << scene.getMaterialCount()
-         << " (udimMats=" << udimMatCount << ", relUdim=" << relativeUdimPaths
-         << ", acesCand=" << exrAcesCandidates << ", st=" << stUvMats << ", perfuv=" << perfUvMats
-         << ", glass=" << glassMats << ", cutout=" << cutoutMats << ")"
-         << ", lights=" << scene.getLightCount() << " (twoSided=" << twoSidedLights << ")"
-         << ", cameras=" << scene.getCameraCount()
-         << " | paused100=" << paused100Ms << " ms, liveStep(1004->1005)=" << animStepMs
-         << " ms (dirtyDynProtos=" << scene.getDirtyDynamicPrototypeIds().size() << ")");
+    WARN("ALab Stage A loaded: meshes=" << scene.getMeshCount() << ", prototypes=" << scene.getPrototypeCount() << " ("
+                                        << totalProtoVerts << " verts, " << totalProtoTris
+                                        << " tris, dynProtos=" << scene.getDynamicPrototypeIds().size() << ")"
+                                        << ", instances=" << scene.getInstanceCount()
+                                        << ", materials=" << scene.getMaterialCount() << " (udimMats=" << udimMatCount
+                                        << ", relUdim=" << relativeUdimPaths << ", acesCand=" << exrAcesCandidates
+                                        << ", st=" << stUvMats << ", perfuv=" << perfUvMats << ", glass=" << glassMats
+                                        << ", cutout=" << cutoutMats << ")"
+                                        << ", lights=" << scene.getLightCount() << " (twoSided=" << twoSidedLights
+                                        << ")"
+                                        << ", cameras=" << scene.getCameraCount() << " | paused100=" << paused100Ms
+                                        << " ms, liveStep(1004->1005)=" << animStepMs
+                                        << " ms (dirtyDynProtos=" << scene.getDirtyDynamicPrototypeIds().size() << ")");
 
     REQUIRE(udimMatCount > 500u);
     REQUIRE(relativeUdimPaths == 0u);

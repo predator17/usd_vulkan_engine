@@ -34,7 +34,8 @@ struct BitWriter128 {
     uint32_t pos = 0;
 
     inline void write(uint32_t val, uint32_t bits) {
-        if (bits == 0) return;
+        if (bits == 0)
+            return;
         const uint64_t mask = (bits >= 64) ? ~uint64_t(0) : ((uint64_t(1) << bits) - 1u);
         const uint64_t v = static_cast<uint64_t>(val) & mask;
         if (pos < 64) {
@@ -58,13 +59,16 @@ struct BitWriter128 {
 // Color Space & FP16 Helpers
 // ----------------------------------------------------------------------------
 inline float clamp01(float x) {
-    if (!std::isfinite(x) || x <= 0.0f) return 0.0f;
-    if (x >= 1.0f) return 1.0f;
+    if (!std::isfinite(x) || x <= 0.0f)
+        return 0.0f;
+    if (x >= 1.0f)
+        return 1.0f;
     return x;
 }
 
 inline float clampNonNeg(float x) {
-    if (!std::isfinite(x) || x <= 0.0f) return 0.0f;
+    if (!std::isfinite(x) || x <= 0.0f)
+        return 0.0f;
     return x;
 }
 
@@ -74,7 +78,7 @@ inline void acesCgToLinearRec709(float& r, float& g, float& b) {
     const float inR = std::isfinite(r) ? r : 0.0f;
     const float inG = std::isfinite(g) ? g : 0.0f;
     const float inB = std::isfinite(b) ? b : 0.0f;
-    const float outR =  1.70505099f * inR - 0.62179212f * inG - 0.08325887f * inB;
+    const float outR = 1.70505099f * inR - 0.62179212f * inG - 0.08325887f * inB;
     const float outG = -0.13025642f * inR + 1.14080474f * inG - 0.01054832f * inB;
     const float outB = -0.02400336f * inR - 0.12896898f * inG + 1.15297233f * inB;
     r = (outR > 0.0f) ? outR : 0.0f;
@@ -96,14 +100,17 @@ inline uint8_t linearToUnorm8(float c) {
 
 // Convert non-negative float to IEEE-754 unsigned FP16 bit pattern in [0x0000, 0x7BFF]
 inline uint16_t floatToUnsignedHalf(float f) {
-    if (!std::isfinite(f) || f <= 0.0f) return 0u;
-    if (f >= 65504.0f) return 0x7BFFu;
+    if (!std::isfinite(f) || f <= 0.0f)
+        return 0u;
+    if (f >= 65504.0f)
+        return 0x7BFFu;
     uint32_t bits = 0;
     std::memcpy(&bits, &f, 4);
     const int exp = static_cast<int>((bits >> 23) & 0xFFu) - 127 + 15;
     const uint32_t mant = bits & 0x7FFFFFu;
     if (exp <= 0) {
-        if (exp < -10) return 0u;
+        if (exp < -10)
+            return 0u;
         const uint32_t m = (mant | 0x800000u) >> static_cast<uint32_t>(1 - exp);
         return static_cast<uint16_t>((m + 0x1000u) >> 13);
     }
@@ -117,8 +124,8 @@ inline uint16_t floatToUnsignedHalf(float f) {
 // ----------------------------------------------------------------------------
 // High-Quality Area Resampling & Mipmap Generation
 // ----------------------------------------------------------------------------
-std::vector<float> resampleArea(const float* src, int srcW, int srcH, int dstW, int dstH,
-                                int channels, bool renormalizeNormal) {
+std::vector<float> resampleArea(const float* src, int srcW, int srcH, int dstW, int dstH, int channels,
+                                bool renormalizeNormal) {
     std::vector<float> dst(static_cast<size_t>(dstW) * dstH * channels, 0.0f);
     if (srcW == dstW && srcH == dstH) {
         std::memcpy(dst.data(), src, dst.size() * sizeof(float));
@@ -143,17 +150,20 @@ std::vector<float> resampleArea(const float* src, int srcW, int srcH, int dstW, 
             float wSum = 0.0f;
             for (int sy = iy0; sy < iy1; ++sy) {
                 const float wy = std::min(fy1, static_cast<float>(sy + 1)) - std::max(fy0, static_cast<float>(sy));
-                if (wy <= 0.0f) continue;
+                if (wy <= 0.0f)
+                    continue;
                 for (int sx = ix0; sx < ix1; ++sx) {
                     const float wx = std::min(fx1, static_cast<float>(sx + 1)) - std::max(fx0, static_cast<float>(sx));
-                    if (wx <= 0.0f) continue;
+                    if (wx <= 0.0f)
+                        continue;
                     const float w = wx * wy;
                     const size_t sIdx = (static_cast<size_t>(sy) * srcW + sx) * channels;
                     if (renormalizeNormal && channels >= 3) {
                         acc[0] += (src[sIdx + 0] * 2.0f - 1.0f) * w;
                         acc[1] += (src[sIdx + 1] * 2.0f - 1.0f) * w;
                         acc[2] += (src[sIdx + 2] * 2.0f - 1.0f) * w;
-                        if (channels == 4) acc[3] += src[sIdx + 3] * w;
+                        if (channels == 4)
+                            acc[3] += src[sIdx + 3] * w;
                     } else {
                         for (int c = 0; c < channels; ++c) {
                             acc[c] += src[sIdx + c] * w;
@@ -170,14 +180,19 @@ std::vector<float> resampleArea(const float* src, int srcW, int srcH, int dstW, 
                 float nz = acc[2] * invW;
                 float len = std::sqrt(nx * nx + ny * ny + nz * nz);
                 if (len > 1e-5f) {
-                    nx /= len; ny /= len; nz /= len;
+                    nx /= len;
+                    ny /= len;
+                    nz /= len;
                 } else {
-                    nx = 0.0f; ny = 0.0f; nz = 1.0f;
+                    nx = 0.0f;
+                    ny = 0.0f;
+                    nz = 1.0f;
                 }
                 dst[dIdx + 0] = clamp01(nx * 0.5f + 0.5f);
                 dst[dIdx + 1] = clamp01(ny * 0.5f + 0.5f);
                 dst[dIdx + 2] = clamp01(nz * 0.5f + 0.5f);
-                if (channels == 4) dst[dIdx + 3] = clamp01(acc[3] * invW);
+                if (channels == 4)
+                    dst[dIdx + 3] = clamp01(acc[3] * invW);
             } else {
                 for (int c = 0; c < channels; ++c) {
                     dst[dIdx + c] = acc[c] * invW;
@@ -188,15 +203,16 @@ std::vector<float> resampleArea(const float* src, int srcW, int srcH, int dstW, 
     return dst;
 }
 
-std::vector<float> downsample2x2(const float* src, int srcW, int srcH, int& dstW, int& dstH,
-                                 int channels, bool renormalizeNormal) {
+std::vector<float> downsample2x2(const float* src, int srcW, int srcH, int& dstW, int& dstH, int channels,
+                                 bool renormalizeNormal) {
     dstW = std::max(1, srcW >> 1);
     dstH = std::max(1, srcH >> 1);
     return resampleArea(src, srcW, srcH, dstW, dstH, channels, renormalizeNormal);
 }
 
 void flipRowsInPlace(float* data, int w, int h, int channels) {
-    if (h < 2) return;
+    if (h < 2)
+        return;
     const size_t rowFloats = static_cast<size_t>(w) * channels;
     std::vector<float> tmp(rowFloats);
     for (int y = 0; y < h / 2; ++y) {
@@ -221,38 +237,37 @@ uint32_t computeMipCount(int w, int h) {
 // ----------------------------------------------------------------------------
 // DDS DX10 Header Writer (148 bytes, matches TextureManager::loadCompressedFromMemory)
 // ----------------------------------------------------------------------------
-bool writeDdsDx10File(const char* outPath, uint32_t width, uint32_t height,
-                      uint32_t mipLevels, uint32_t dxgiFormat, uint32_t blockBytes,
-                      const std::vector<uint8_t>& payload) {
+bool writeDdsDx10File(const char* outPath, uint32_t width, uint32_t height, uint32_t mipLevels, uint32_t dxgiFormat,
+                      uint32_t blockBytes, const std::vector<uint8_t>& payload) {
     uint8_t hdr[148];
     std::memset(hdr, 0, sizeof(hdr));
     auto putU32 = [&](size_t off, uint32_t v) { std::memcpy(hdr + off, &v, 4); };
 
-    const uint32_t linearSize = ((std::max(1u, width) + 3u) / 4u) *
-                                ((std::max(1u, height) + 3u) / 4u) * blockBytes;
+    const uint32_t linearSize = ((std::max(1u, width) + 3u) / 4u) * ((std::max(1u, height) + 3u) / 4u) * blockBytes;
 
-    putU32(0,   0x20534444u); // "DDS "
-    putU32(4,   124u);        // dwSize
-    putU32(8,   0x1u | 0x2u | 0x4u | 0x1000u | 0x20000u | 0x80000u); // CAPS|HEIGHT|WIDTH|PF|MIPMAPCOUNT|LINEARSIZE
-    putU32(12,  height);
-    putU32(16,  width);
-    putU32(20,  linearSize);
-    putU32(24,  1u);          // dwDepth
-    putU32(28,  mipLevels);
-    putU32(76,  32u);         // ddspf.dwSize
-    putU32(80,  0x4u);        // DDPF_FOURCC
-    putU32(84,  0x30315844u); // "DX10"
+    putU32(0, 0x20534444u);                                        // "DDS "
+    putU32(4, 124u);                                               // dwSize
+    putU32(8, 0x1u | 0x2u | 0x4u | 0x1000u | 0x20000u | 0x80000u); // CAPS|HEIGHT|WIDTH|PF|MIPMAPCOUNT|LINEARSIZE
+    putU32(12, height);
+    putU32(16, width);
+    putU32(20, linearSize);
+    putU32(24, 1u); // dwDepth
+    putU32(28, mipLevels);
+    putU32(76, 32u);         // ddspf.dwSize
+    putU32(80, 0x4u);        // DDPF_FOURCC
+    putU32(84, 0x30315844u); // "DX10"
     putU32(108, (mipLevels > 1u) ? (0x1000u | 0x8u | 0x400000u) : 0x1000u);
 
     // DDS_HEADER_DXT10
     putU32(128, dxgiFormat);
-    putU32(132, 3u);          // D3D10_RESOURCE_DIMENSION_TEXTURE2D
-    putU32(136, 0u);          // miscFlag
-    putU32(140, 1u);          // arraySize
-    putU32(144, 0u);          // miscFlags2
+    putU32(132, 3u); // D3D10_RESOURCE_DIMENSION_TEXTURE2D
+    putU32(136, 0u); // miscFlag
+    putU32(140, 1u); // arraySize
+    putU32(144, 0u); // miscFlags2
 
     std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) return false;
+    if (!out.is_open())
+        return false;
     out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
     out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
     return out.good();
@@ -264,8 +279,10 @@ bool writeDdsDx10File(const char* outPath, uint32_t width, uint32_t height,
 void encodeBc4Block(const uint8_t px[16], uint8_t out[8]) {
     uint8_t mn = 255, mx = 0;
     for (int i = 0; i < 16; ++i) {
-        if (px[i] < mn) mn = px[i];
-        if (px[i] > mx) mx = px[i];
+        if (px[i] < mn)
+            mn = px[i];
+        if (px[i] > mx)
+            mx = px[i];
     }
 
     if (mn == mx) {
@@ -280,7 +297,8 @@ void encodeBc4Block(const uint8_t px[16], uint8_t out[8]) {
     uint8_t bestIdx[16] = {};
 
     auto eval8 = [&](uint8_t e0, uint8_t e1) {
-        if (e0 <= e1) return;
+        if (e0 <= e1)
+            return;
         int pal[8];
         pal[0] = e0;
         pal[1] = e1;
@@ -295,11 +313,15 @@ void encodeBc4Block(const uint8_t px[16], uint8_t out[8]) {
             for (int k = 0; k < 8; ++k) {
                 int d = p - pal[k];
                 int d2 = d * d;
-                if (d2 < bD) { bD = d2; bK = k; }
+                if (d2 < bD) {
+                    bD = d2;
+                    bK = k;
+                }
             }
             err += static_cast<uint64_t>(bD);
             idx[i] = static_cast<uint8_t>(bK);
-            if (err >= bestErr) return;
+            if (err >= bestErr)
+                return;
         }
         bestErr = err;
         bestE0 = e0;
@@ -308,7 +330,8 @@ void encodeBc4Block(const uint8_t px[16], uint8_t out[8]) {
     };
 
     auto eval6 = [&](uint8_t e0, uint8_t e1) {
-        if (e0 > e1) return;
+        if (e0 > e1)
+            return;
         int pal[8];
         pal[0] = e0;
         pal[1] = e1;
@@ -325,11 +348,15 @@ void encodeBc4Block(const uint8_t px[16], uint8_t out[8]) {
             for (int k = 0; k < 8; ++k) {
                 int d = p - pal[k];
                 int d2 = d * d;
-                if (d2 < bD) { bD = d2; bK = k; }
+                if (d2 < bD) {
+                    bD = d2;
+                    bK = k;
+                }
             }
             err += static_cast<uint64_t>(bD);
             idx[i] = static_cast<uint8_t>(bK);
-            if (err >= bestErr) return;
+            if (err >= bestErr)
+                return;
         }
         bestErr = err;
         bestE0 = e0;
@@ -341,22 +368,26 @@ void encodeBc4Block(const uint8_t px[16], uint8_t out[8]) {
     eval8(mx, mn);
     {
         // One LS pass on 8-level weights
-        static constexpr float kW8[8] = {
-            0.0f, 1.0f, 1.0f/7.0f, 2.0f/7.0f, 3.0f/7.0f, 4.0f/7.0f, 5.0f/7.0f, 6.0f/7.0f
-        };
+        static constexpr float kW8[8] = {0.0f,        1.0f,        1.0f / 7.0f, 2.0f / 7.0f,
+                                         3.0f / 7.0f, 4.0f / 7.0f, 5.0f / 7.0f, 6.0f / 7.0f};
         float a00 = 0, a01 = 0, a11 = 0, b0 = 0, b1 = 0;
         for (int i = 0; i < 16; ++i) {
             float w1 = kW8[bestIdx[i]];
             float w0 = 1.0f - w1;
-            a00 += w0 * w0; a01 += w0 * w1; a11 += w1 * w1;
-            b0 += w0 * px[i]; b1 += w1 * px[i];
+            a00 += w0 * w0;
+            a01 += w0 * w1;
+            a11 += w1 * w1;
+            b0 += w0 * px[i];
+            b1 += w1 * px[i];
         }
         float det = a00 * a11 - a01 * a01;
         if (det > 1e-4f) {
             int ne0 = std::clamp(static_cast<int>(std::lround((a11 * b0 - a01 * b1) / det)), 0, 255);
             int ne1 = std::clamp(static_cast<int>(std::lround((a00 * b1 - a01 * b0) / det)), 0, 255);
-            if (ne0 < ne1) std::swap(ne0, ne1);
-            if (ne0 > ne1) eval8(static_cast<uint8_t>(ne0), static_cast<uint8_t>(ne1));
+            if (ne0 < ne1)
+                std::swap(ne0, ne1);
+            if (ne0 > ne1)
+                eval8(static_cast<uint8_t>(ne0), static_cast<uint8_t>(ne1));
         }
     }
 
@@ -365,8 +396,10 @@ void encodeBc4Block(const uint8_t px[16], uint8_t out[8]) {
     bool hasIn = false;
     for (int i = 0; i < 16; ++i) {
         if (px[i] > 0 && px[i] < 255) {
-            if (px[i] < mnIn) mnIn = px[i];
-            if (px[i] > mxIn) mxIn = px[i];
+            if (px[i] < mnIn)
+                mnIn = px[i];
+            if (px[i] > mxIn)
+                mxIn = px[i];
             hasIn = true;
         }
     }
@@ -388,66 +421,65 @@ void encodeBc4Block(const uint8_t px[16], uint8_t out[8]) {
 // ============================================================================
 // BC7 Block Encoder (Mode 6 + Mode 1 with all 64 Khronos 2-subset partitions)
 // ============================================================================
-static constexpr uint32_t kBc7Weight3[8]  = {0, 9, 18, 27, 37, 46, 55, 64};
+static constexpr uint32_t kBc7Weight3[8] = {0, 9, 18, 27, 37, 46, 55, 64};
 static constexpr uint32_t kBc7Weight4[16] = {0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64};
 
 // Khronos Data Format Spec §17.2.10 Table 157: BC7 2-subset 64 partitions
 static constexpr uint8_t kBc7Partition2[64][16] = {
-    {0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1}, {0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,1},
-    {0,1,1,1,0,1,1,1,0,1,1,1,0,1,1,1}, {0,0,0,1,0,0,1,1,0,0,1,1,0,1,1,1},
-    {0,0,0,0,0,0,0,1,0,0,0,1,0,0,1,1}, {0,0,1,1,0,1,1,1,0,1,1,1,1,1,1,1},
-    {0,0,0,1,0,0,1,1,0,1,1,1,1,1,1,1}, {0,0,0,0,0,0,0,1,0,0,1,1,0,1,1,1},
-    {0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,1}, {0,0,1,1,0,1,1,1,1,1,1,1,1,1,1,1},
-    {0,0,0,0,0,0,0,1,0,1,1,1,1,1,1,1}, {0,0,0,0,0,0,0,0,0,0,0,1,0,1,1,1},
-    {0,0,0,1,0,1,1,1,1,1,1,1,1,1,1,1}, {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1},
-    {0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1}, {0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1},
-    {0,0,0,0,1,0,0,0,1,1,1,0,1,1,1,1}, {0,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0},
-    {0,0,0,0,0,0,0,0,1,0,0,0,1,1,1,0}, {0,1,1,1,0,0,1,1,0,0,0,1,0,0,0,0},
-    {0,0,1,1,0,0,0,1,0,0,0,0,0,0,0,0}, {0,0,0,0,1,0,0,0,1,1,0,0,1,1,1,0},
-    {0,0,0,0,0,0,0,0,1,0,0,0,1,1,0,0}, {0,1,1,1,0,0,1,1,0,0,1,1,0,0,0,1},
-    {0,0,1,1,0,0,0,1,0,0,0,1,0,0,0,0}, {0,0,0,0,1,0,0,0,1,0,0,0,1,1,0,0},
-    {0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0}, {0,0,1,1,0,1,1,0,0,1,1,0,1,1,0,0},
-    {0,0,0,1,0,1,1,1,1,1,1,0,1,0,0,0}, {0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0},
-    {0,1,1,1,0,0,0,1,1,0,0,0,1,1,1,0}, {0,0,1,1,1,0,0,1,1,0,0,1,1,1,0,0},
-    {0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1}, {0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1},
-    {0,1,0,1,1,0,1,0,0,1,0,1,1,0,1,0}, {0,0,1,1,0,0,1,1,1,1,0,0,1,1,0,0},
-    {0,0,1,1,1,1,0,0,0,0,1,1,1,1,0,0}, {0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0},
-    {0,1,1,0,1,0,0,1,0,1,1,0,1,0,0,1}, {0,1,0,1,1,0,1,0,1,0,1,0,0,1,0,1},
-    {0,1,1,1,0,0,1,1,1,1,0,0,1,1,1,0}, {0,0,0,1,0,0,1,1,1,1,0,0,1,0,0,0},
-    {0,0,1,1,0,0,1,0,0,1,0,0,1,1,0,0}, {0,0,1,1,1,0,1,1,1,1,0,1,1,1,0,0},
-    {0,1,1,0,1,0,0,1,1,0,0,1,0,1,1,0}, {0,0,1,1,1,1,0,0,1,1,0,0,0,0,1,1},
-    {0,1,1,0,0,1,1,0,1,0,0,1,1,0,0,1}, {0,0,0,0,0,1,1,0,0,1,1,0,0,0,0,0},
-    {0,1,0,0,1,1,1,0,0,1,0,0,0,0,0,0}, {0,0,1,0,0,1,1,1,0,0,1,0,0,0,0,0},
-    {0,0,0,0,0,0,1,0,0,1,1,1,0,0,1,0}, {0,0,0,0,0,1,0,0,1,1,1,0,0,1,0,0},
-    {0,1,1,0,1,1,0,0,1,0,0,1,0,0,1,1}, {0,0,1,1,0,1,1,0,1,1,0,0,1,0,0,1},
-    {0,1,1,0,0,0,1,1,1,0,0,1,1,1,0,0}, {0,0,1,1,1,0,0,1,1,1,0,0,0,1,1,0},
-    {0,1,1,0,1,1,0,0,1,1,0,0,1,0,0,1}, {0,1,1,0,0,0,1,1,0,0,1,1,1,0,0,1},
-    {0,1,1,1,1,1,1,0,1,0,0,0,0,0,0,1}, {0,0,0,1,1,0,0,0,1,1,1,0,0,1,1,1},
-    {0,0,0,0,1,1,1,1,0,0,1,1,0,0,1,1}, {0,0,1,1,0,0,1,1,1,1,1,1,0,0,0,0},
-    {0,0,1,0,0,0,1,0,1,1,1,0,1,1,1,0}, {0,1,0,0,0,1,0,0,0,1,1,1,0,1,1,1}
-};
+    {0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1}, {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1},
+    {0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1}, {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 1},
+    {0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1}, {0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1},
+    {0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1}, {0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1}, {0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+    {0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1},
+    {0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1},
+    {0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1},
+    {0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1}, {0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0}, {0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0},
+    {0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0}, {0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1},
+    {0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0}, {0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0},
+    {0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0}, {0, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0, 0},
+    {0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0}, {0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0},
+    {0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0}, {0, 0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0},
+    {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1}, {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1},
+    {0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0}, {0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0},
+    {0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0}, {0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0},
+    {0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1}, {0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1},
+    {0, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0}, {0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0},
+    {0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0}, {0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0},
+    {0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0}, {0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1},
+    {0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1}, {0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0},
+    {0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0}, {0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0},
+    {0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0}, {0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0},
+    {0, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1}, {0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1},
+    {0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0}, {0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0},
+    {0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1}, {0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1},
+    {0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1}, {0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1},
+    {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1}, {0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0},
+    {0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0}, {0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1}};
 
-static constexpr uint8_t kBc7Anchor2[64] = {
-    15,15,15,15,15,15,15,15, 15,15,15,15,15,15,15,15,
-    15, 2, 8, 2, 2, 8, 8,15,  2, 8, 2, 2, 8, 8, 2, 2,
-    15,15, 6, 8, 2, 8,15,15,  2, 8, 2, 2, 2,15,15, 6,
-     6, 2, 6, 8,15,15, 2, 2, 15,15,15,15,15, 2, 2,15
-};
+static constexpr uint8_t kBc7Anchor2[64] = {15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+                                            15, 2,  8,  2,  2,  8,  8,  15, 2,  8,  2,  2,  8,  8,  2,  2,
+                                            15, 15, 6,  8,  2,  8,  15, 15, 2,  8,  2,  2,  2,  15, 15, 6,
+                                            6,  2,  6,  8,  15, 15, 2,  2,  15, 15, 15, 15, 15, 2,  2,  15};
 
 inline int bc7Interp(int e0, int e1, uint32_t w) {
     return ((64 - static_cast<int>(w)) * e0 + static_cast<int>(w) * e1 + 32) >> 6;
 }
 
 // Compute PCA principal axis & min/max endpoints on a subset of RGBA pixels
-void fitSubsetEndpoints(const uint8_t px[16][4], const uint8_t* indices, int count,
-                        bool useAlpha, float outE0[4], float outE1[4]) {
+void fitSubsetEndpoints(const uint8_t px[16][4], const uint8_t* indices, int count, bool useAlpha, float outE0[4],
+                        float outE1[4]) {
     float mean[4] = {0, 0, 0, 0};
     for (int k = 0; k < count; ++k) {
         const uint8_t* p = px[indices[k]];
-        for (int c = 0; c < 4; ++c) mean[c] += p[c];
+        for (int c = 0; c < 4; ++c)
+            mean[c] += p[c];
     }
     const float invN = 1.0f / static_cast<float>(count);
-    for (int c = 0; c < 4; ++c) mean[c] *= invN;
+    for (int c = 0; c < 4; ++c)
+        mean[c] *= invN;
 
     // 4x4 covariance (only 3x3 if !useAlpha) and per-channel bounding box
     const int dims = useAlpha ? 4 : 3;
@@ -459,8 +491,10 @@ void fitSubsetEndpoints(const uint8_t px[16][4], const uint8_t* indices, int cou
         float d[4] = {p[0] - mean[0], p[1] - mean[1], p[2] - mean[2], useAlpha ? (p[3] - mean[3]) : 0.0f};
         for (int i = 0; i < dims; ++i) {
             const float pc = static_cast<float>(p[i]);
-            if (pc < minC[i]) minC[i] = pc;
-            if (pc > maxC[i]) maxC[i] = pc;
+            if (pc < minC[i])
+                minC[i] = pc;
+            if (pc > maxC[i])
+                maxC[i] = pc;
             for (int j = i; j < dims; ++j)
                 cov[i][j] += d[i] * d[j];
         }
@@ -475,34 +509,42 @@ void fitSubsetEndpoints(const uint8_t px[16][4], const uint8_t* indices, int cou
     float axis[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float bestScore = -1.0f;
     float cands[5][4] = {};
-    for (int i = 0; i < dims; ++i) cands[0][i] = maxC[i] - minC[i];
+    for (int i = 0; i < dims; ++i)
+        cands[0][i] = maxC[i] - minC[i];
     for (int k = 0; k < dims; ++k)
-        for (int i = 0; i < dims; ++i) cands[1 + k][i] = cov[i][k];
+        for (int i = 0; i < dims; ++i)
+            cands[1 + k][i] = cov[i][k];
 
     for (int c = 0; c <= dims; ++c) {
         float cNorm2 = 0.0f;
-        for (int i = 0; i < dims; ++i) cNorm2 += cands[c][i] * cands[c][i];
-        if (cNorm2 < 1e-8f) continue;
+        for (int i = 0; i < dims; ++i)
+            cNorm2 += cands[c][i] * cands[c][i];
+        if (cNorm2 < 1e-8f)
+            continue;
         float nxt[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         for (int i = 0; i < dims; ++i)
             for (int j = 0; j < dims; ++j)
                 nxt[i] += cov[i][j] * cands[c][j];
         float nNorm2 = 0.0f;
-        for (int i = 0; i < dims; ++i) nNorm2 += nxt[i] * nxt[i];
+        for (int i = 0; i < dims; ++i)
+            nNorm2 += nxt[i] * nxt[i];
         const float score = nNorm2 / cNorm2;
         if (score > bestScore && nNorm2 > 1e-12f) {
             bestScore = score;
             const float invN = 1.0f / std::sqrt(nNorm2);
-            for (int i = 0; i < dims; ++i) axis[i] = nxt[i] * invN;
+            for (int i = 0; i < dims; ++i)
+                axis[i] = nxt[i] * invN;
         }
     }
     if (bestScore <= 0.0f) {
         // Fallback to bbox diagonal (or unit X if constant)
         float dNorm2 = 0.0f;
-        for (int i = 0; i < dims; ++i) dNorm2 += cands[0][i] * cands[0][i];
+        for (int i = 0; i < dims; ++i)
+            dNorm2 += cands[0][i] * cands[0][i];
         if (dNorm2 > 1e-8f) {
             const float invN = 1.0f / std::sqrt(dNorm2);
-            for (int i = 0; i < dims; ++i) axis[i] = cands[0][i] * invN;
+            for (int i = 0; i < dims; ++i)
+                axis[i] = cands[0][i] * invN;
         } else {
             axis[0] = 1.0f;
         }
@@ -515,20 +557,29 @@ void fitSubsetEndpoints(const uint8_t px[16][4], const uint8_t* indices, int cou
             for (int j = 0; j < dims; ++j)
                 nxt[i] += cov[i][j] * axis[j];
         float norm = 0.0f;
-        for (int i = 0; i < dims; ++i) norm += nxt[i] * nxt[i];
-        if (norm < 1e-8f) break;
+        for (int i = 0; i < dims; ++i)
+            norm += nxt[i] * nxt[i];
+        if (norm < 1e-8f)
+            break;
         float invNorm = 1.0f / std::sqrt(norm);
-        for (int i = 0; i < dims; ++i) axis[i] = nxt[i] * invNorm;
+        for (int i = 0; i < dims; ++i)
+            axis[i] = nxt[i] * invNorm;
     }
 
     float minP = 1e30f, maxP = -1e30f;
     int minK = 0, maxK = 0;
     for (int k = 0; k < count; ++k) {
         const uint8_t* p = px[indices[k]];
-        float proj = (p[0] - mean[0]) * axis[0] + (p[1] - mean[1]) * axis[1] +
-                     (p[2] - mean[2]) * axis[2] + (useAlpha ? (p[3] - mean[3]) * axis[3] : 0.0f);
-        if (proj < minP) { minP = proj; minK = k; }
-        if (proj > maxP) { maxP = proj; maxK = k; }
+        float proj = (p[0] - mean[0]) * axis[0] + (p[1] - mean[1]) * axis[1] + (p[2] - mean[2]) * axis[2] +
+                     (useAlpha ? (p[3] - mean[3]) * axis[3] : 0.0f);
+        if (proj < minP) {
+            minP = proj;
+            minK = k;
+        }
+        if (proj > maxP) {
+            maxP = proj;
+            maxK = k;
+        }
     }
     for (int c = 0; c < 4; ++c) {
         outE0[c] = static_cast<float>(px[indices[minK]][c]);
@@ -540,34 +591,38 @@ void fitSubsetEndpoints(const uint8_t px[16][4], const uint8_t* indices, int cou
     }
 }
 
-void refineEndpointsLS(const uint8_t px[16][4], const uint8_t* subsetIdx, int count,
-                       const uint32_t* weightTable, int numLevels, bool useAlpha,
-                       float e0[4], float e1[4]) {
+void refineEndpointsLS(const uint8_t px[16][4], const uint8_t* subsetIdx, int count, const uint32_t* weightTable,
+                       int numLevels, bool useAlpha, float e0[4], float e1[4]) {
     const int dims = useAlpha ? 4 : 3;
     for (int iter = 0; iter < 2; ++iter) {
         float dir[4] = {e1[0] - e0[0], e1[1] - e0[1], e1[2] - e0[2], useAlpha ? (e1[3] - e0[3]) : 0.0f};
-        float len2 = dir[0]*dir[0] + dir[1]*dir[1] + dir[2]*dir[2] + dir[3]*dir[3];
-        if (len2 < 1e-4f) break;
+        float len2 = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] + dir[3] * dir[3];
+        if (len2 < 1e-4f)
+            break;
         float invLen2 = 1.0f / len2;
 
         float a00 = 0, a01 = 0, a11 = 0;
         float b0[4] = {}, b1[4] = {};
         for (int k = 0; k < count; ++k) {
             const uint8_t* p = px[subsetIdx[k]];
-            float t = ((p[0] - e0[0])*dir[0] + (p[1] - e0[1])*dir[1] +
-                       (p[2] - e0[2])*dir[2] + (useAlpha ? (p[3] - e0[3])*dir[3] : 0.0f)) * invLen2;
+            float t = ((p[0] - e0[0]) * dir[0] + (p[1] - e0[1]) * dir[1] + (p[2] - e0[2]) * dir[2] +
+                       (useAlpha ? (p[3] - e0[3]) * dir[3] : 0.0f)) *
+                      invLen2;
             t = std::clamp(t, 0.0f, 1.0f);
             int q = std::clamp(static_cast<int>(std::lround(t * (numLevels - 1))), 0, numLevels - 1);
             float w1 = static_cast<float>(weightTable[q]) * (1.0f / 64.0f);
             float w0 = 1.0f - w1;
-            a00 += w0 * w0; a01 += w0 * w1; a11 += w1 * w1;
+            a00 += w0 * w0;
+            a01 += w0 * w1;
+            a11 += w1 * w1;
             for (int c = 0; c < dims; ++c) {
                 b0[c] += w0 * p[c];
                 b1[c] += w1 * p[c];
             }
         }
         float det = a00 * a11 - a01 * a01;
-        if (det < 1e-4f) break;
+        if (det < 1e-4f)
+            break;
         float invDet = 1.0f / det;
         for (int c = 0; c < dims; ++c) {
             e0[c] = std::clamp((a11 * b0[c] - a01 * b1[c]) * invDet, 0.0f, 255.0f);
@@ -586,7 +641,7 @@ struct Mode6Result {
 };
 
 Mode6Result encodeBc7Mode6(const uint8_t px[16][4], bool useAlpha) {
-    static constexpr uint8_t kAll[16] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+    static constexpr uint8_t kAll[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 
     // Fast path: check constant block
     bool isConst = true;
@@ -603,8 +658,11 @@ Mode6Result encodeBc7Mode6(const uint8_t px[16][4], bool useAlpha) {
 
     float fe0[4], fe1[4];
     if (isConst) {
-        for (int c = 0; c < 4; ++c) fe0[c] = fe1[c] = static_cast<float>(px[0][c]);
-        if (!useAlpha) { fe0[3] = fe1[3] = 255.0f; }
+        for (int c = 0; c < 4; ++c)
+            fe0[c] = fe1[c] = static_cast<float>(px[0][c]);
+        if (!useAlpha) {
+            fe0[3] = fe1[3] = 255.0f;
+        }
     } else {
         fitSubsetEndpoints(px, kAll, 16, useAlpha, fe0, fe1);
         refineEndpointsLS(px, kAll, 16, kBc7Weight4, 16, useAlpha, fe0, fe1);
@@ -619,7 +677,10 @@ Mode6Result encodeBc7Mode6(const uint8_t px[16][4], bool useAlpha) {
             q0[c] = static_cast<uint8_t>(v7);
             d0[c] = static_cast<uint8_t>((v7 << 1) | p0);
         }
-        if (!useAlpha) { q0[3] = 127; d0[3] = static_cast<uint8_t>((127 << 1) | p0); }
+        if (!useAlpha) {
+            q0[3] = 127;
+            d0[3] = static_cast<uint8_t>((127 << 1) | p0);
+        }
 
         for (uint8_t p1 = 0; p1 <= 1; ++p1) {
             uint8_t q1[4], d1[4];
@@ -629,7 +690,10 @@ Mode6Result encodeBc7Mode6(const uint8_t px[16][4], bool useAlpha) {
                 q1[c] = static_cast<uint8_t>(v7);
                 d1[c] = static_cast<uint8_t>((v7 << 1) | p1);
             }
-            if (!useAlpha) { q1[3] = 127; d1[3] = static_cast<uint8_t>((127 << 1) | p1); }
+            if (!useAlpha) {
+                q1[3] = 127;
+                d1[3] = static_cast<uint8_t>((127 << 1) | p1);
+            }
 
             // Build 16-entry exact palette
             int pal[16][4];
@@ -647,16 +711,20 @@ Mode6Result encodeBc7Mode6(const uint8_t px[16][4], bool useAlpha) {
                     int dr = px[i][0] - pal[k][0];
                     int dg = px[i][1] - pal[k][1];
                     int db = px[i][2] - pal[k][2];
-                    int d2 = dr*dr + dg*dg + db*db;
+                    int d2 = dr * dr + dg * dg + db * db;
                     if (useAlpha) {
                         int da = px[i][3] - pal[k][3];
-                        d2 += da*da;
+                        d2 += da * da;
                     }
-                    if (d2 < bD) { bD = d2; bK = k; }
+                    if (d2 < bD) {
+                        bD = d2;
+                        bK = k;
+                    }
                 }
                 err += static_cast<uint64_t>(bD);
                 idx[i] = static_cast<uint8_t>(bK);
-                if (err >= best.err) break;
+                if (err >= best.err)
+                    break;
             }
             if (err < best.err) {
                 best.err = err;
@@ -674,9 +742,11 @@ Mode6Result encodeBc7Mode6(const uint8_t px[16][4], bool useAlpha) {
 void packBc7Mode6(Mode6Result& r, uint8_t out[16]) {
     // Anchor pixel 0 must have MSB == 0 (idx[0] < 8)
     if (r.idx[0] >= 8) {
-        for (int c = 0; c < 4; ++c) std::swap(r.ep0[c], r.ep1[c]);
+        for (int c = 0; c < 4; ++c)
+            std::swap(r.ep0[c], r.ep1[c]);
         std::swap(r.p0, r.p1);
-        for (int i = 0; i < 16; ++i) r.idx[i] = static_cast<uint8_t>(15 - r.idx[i]);
+        for (int i = 0; i < 16; ++i)
+            r.idx[i] = static_cast<uint8_t>(15 - r.idx[i]);
     }
     BitWriter128 bw;
     bw.write(0x40u, 7); // Mode 6
@@ -707,8 +777,8 @@ inline uint8_t decodeMode1Ep(uint8_t v6, uint8_t pbit) {
 }
 
 // Evaluate one subset in Mode 1 (6-bit endpoints + 1 shared P-bit, 3-bit indices)
-uint64_t evalMode1Subset(const uint8_t px[16][4], const uint8_t* subIdx, int count,
-                         uint8_t outEp0[3], uint8_t outEp1[3], uint8_t& outP, uint8_t outIdx[16]) {
+uint64_t evalMode1Subset(const uint8_t px[16][4], const uint8_t* subIdx, int count, uint8_t outEp0[3],
+                         uint8_t outEp1[3], uint8_t& outP, uint8_t outIdx[16]) {
     float fe0[4], fe1[4];
     fitSubsetEndpoints(px, subIdx, count, false, fe0, fe1);
     refineEndpointsLS(px, subIdx, count, kBc7Weight3, 8, false, fe0, fe1);
@@ -728,7 +798,10 @@ uint64_t evalMode1Subset(const uint8_t px[16][4], const uint8_t* subIdx, int cou
                 for (int v = std::max(0, est - 1); v <= std::min(63, est + 1); ++v) {
                     int dec = decodeMode1Ep(static_cast<uint8_t>(v), pbit);
                     int d = std::abs(target - dec);
-                    if (d < bestD) { bestD = d; bestV = v; }
+                    if (d < bestD) {
+                        bestD = d;
+                        bestV = v;
+                    }
                 }
                 return static_cast<uint8_t>(bestV);
             };
@@ -754,26 +827,32 @@ uint64_t evalMode1Subset(const uint8_t px[16][4], const uint8_t* subIdx, int cou
                 int dr = px[i][0] - pal[k][0];
                 int dg = px[i][1] - pal[k][1];
                 int db = px[i][2] - pal[k][2];
-                int d2 = dr*dr + dg*dg + db*db;
-                if (d2 < bD) { bD = d2; bK = k; }
+                int d2 = dr * dr + dg * dg + db * db;
+                if (d2 < bD) {
+                    bD = d2;
+                    bK = k;
+                }
             }
             err += static_cast<uint64_t>(bD);
             localI[m] = static_cast<uint8_t>(bK);
-            if (err >= bestErr) break;
+            if (err >= bestErr)
+                break;
         }
         if (err < bestErr) {
             bestErr = err;
             std::memcpy(bestQ0, q0, 3);
             std::memcpy(bestQ1, q1, 3);
             bestP = pbit;
-            for (int m = 0; m < count; ++m) bestI[m] = localI[m];
+            for (int m = 0; m < count; ++m)
+                bestI[m] = localI[m];
         }
     }
 
     std::memcpy(outEp0, bestQ0, 3);
     std::memcpy(outEp1, bestQ1, 3);
     outP = bestP;
-    for (int m = 0; m < count; ++m) outIdx[subIdx[m]] = bestI[m];
+    for (int m = 0; m < count; ++m)
+        outIdx[subIdx[m]] = bestI[m];
     return bestErr;
 }
 
@@ -782,7 +861,10 @@ Mode1Result encodeBc7Mode1(const uint8_t px[16][4], uint64_t currentBestErr) {
     best.err = currentBestErr;
 
     // Score all 64 partitions by within-subset RGB variance (super fast, exact 2-means score!)
-    struct PartScore { float score; uint8_t part; };
+    struct PartScore {
+        float score;
+        uint8_t part;
+    };
     PartScore scores[64];
 
     for (uint8_t p = 0; p < 64; ++p) {
@@ -790,15 +872,21 @@ Mode1Result encodeBc7Mode1(const uint8_t px[16][4], uint64_t currentBestErr) {
         int c0 = 0, c1 = 0;
         for (int i = 0; i < 16; ++i) {
             if (kBc7Partition2[p][i] == 0) {
-                s0[0] += px[i][0]; s0[1] += px[i][1]; s0[2] += px[i][2]; ++c0;
+                s0[0] += px[i][0];
+                s0[1] += px[i][1];
+                s0[2] += px[i][2];
+                ++c0;
             } else {
-                s1[0] += px[i][0]; s1[1] += px[i][1]; s1[2] += px[i][2]; ++c1;
+                s1[0] += px[i][0];
+                s1[1] += px[i][1];
+                s1[2] += px[i][2];
+                ++c1;
             }
         }
         // Maximize between-subset squared sum (equivalent to minimizing within-subset variance)
-        float b0 = (c0 > 0) ? (static_cast<float>(s0[0]*s0[0] + s0[1]*s0[1] + s0[2]*s0[2]) / c0) : 0.0f;
-        float b1 = (c1 > 0) ? (static_cast<float>(s1[0]*s1[0] + s1[1]*s1[1] + s1[2]*s1[2]) / c1) : 0.0f;
-        scores[p] = { -(b0 + b1), p };
+        float b0 = (c0 > 0) ? (static_cast<float>(s0[0] * s0[0] + s0[1] * s0[1] + s0[2] * s0[2]) / c0) : 0.0f;
+        float b1 = (c1 > 0) ? (static_cast<float>(s1[0] * s1[0] + s1[1] * s1[1] + s1[2] * s1[2]) / c1) : 0.0f;
+        scores[p] = {-(b0 + b1), p};
     }
 
     // Select top 8 candidate partitions
@@ -811,15 +899,19 @@ Mode1Result encodeBc7Mode1(const uint8_t px[16][4], uint64_t currentBestErr) {
         uint8_t s0[16], s1[16];
         int c0 = 0, c1 = 0;
         for (int i = 0; i < 16; ++i) {
-            if (kBc7Partition2[part][i] == 0) s0[c0++] = static_cast<uint8_t>(i);
-            else s1[c1++] = static_cast<uint8_t>(i);
+            if (kBc7Partition2[part][i] == 0)
+                s0[c0++] = static_cast<uint8_t>(i);
+            else
+                s1[c1++] = static_cast<uint8_t>(i);
         }
-        if (c0 == 0 || c1 == 0) continue;
+        if (c0 == 0 || c1 == 0)
+            continue;
 
         Mode1Result cand{};
         cand.partition = part;
         uint64_t e0 = evalMode1Subset(px, s0, c0, cand.ep[0], cand.ep[1], cand.p[0], cand.idx);
-        if (e0 >= best.err) continue;
+        if (e0 >= best.err)
+            continue;
         uint64_t e1 = evalMode1Subset(px, s1, c1, cand.ep[2], cand.ep[3], cand.p[1], cand.idx);
         if (e0 + e1 < best.err) {
             cand.err = e0 + e1;
@@ -832,14 +924,18 @@ Mode1Result encodeBc7Mode1(const uint8_t px[16][4], uint64_t currentBestErr) {
 void packBc7Mode1(Mode1Result& r, uint8_t out[16]) {
     const uint8_t a1 = kBc7Anchor2[r.partition];
     if (r.idx[0] >= 4) {
-        for (int c = 0; c < 3; ++c) std::swap(r.ep[0][c], r.ep[1][c]);
+        for (int c = 0; c < 3; ++c)
+            std::swap(r.ep[0][c], r.ep[1][c]);
         for (int i = 0; i < 16; ++i)
-            if (kBc7Partition2[r.partition][i] == 0) r.idx[i] = static_cast<uint8_t>(7 - r.idx[i]);
+            if (kBc7Partition2[r.partition][i] == 0)
+                r.idx[i] = static_cast<uint8_t>(7 - r.idx[i]);
     }
     if (r.idx[a1] >= 4) {
-        for (int c = 0; c < 3; ++c) std::swap(r.ep[2][c], r.ep[3][c]);
+        for (int c = 0; c < 3; ++c)
+            std::swap(r.ep[2][c], r.ep[3][c]);
         for (int i = 0; i < 16; ++i)
-            if (kBc7Partition2[r.partition][i] == 1) r.idx[i] = static_cast<uint8_t>(7 - r.idx[i]);
+            if (kBc7Partition2[r.partition][i] == 1)
+                r.idx[i] = static_cast<uint8_t>(7 - r.idx[i]);
     }
 
     BitWriter128 bw;
@@ -879,9 +975,12 @@ void encodeBc7Block(const uint8_t px[16][4], bool isOpaque, uint8_t out[16]) {
 // ============================================================================
 // Exact Khronos Data Format Spec §16.2.1 unsigned unquantize (output in [0..65535])
 inline int bc6hUnquantizeSpecU(int val, int bits) {
-    if (bits >= 15) return val;
-    if (val == 0) return 0;
-    if (val == ((1 << bits) - 1)) return 0xFFFF;
+    if (bits >= 15)
+        return val;
+    if (val == 0)
+        return 0;
+    if (val == ((1 << bits) - 1))
+        return 0xFFFF;
     return ((val << 15) + 0x4000) >> (bits - 1);
 }
 
@@ -898,7 +997,10 @@ inline int bc6hQuantizeU(int halfVal, int bits) {
         for (int q = std::max(0, pre - 2); q <= std::min(maxQ, pre + 2); ++q) {
             int h = bc6hFinishUnquantizeU(q);
             int d = std::abs(h - halfVal);
-            if (d < bestD) { bestD = d; bestQ = q; }
+            if (d < bestD) {
+                bestD = d;
+                bestQ = q;
+            }
         }
         return bestQ;
     }
@@ -908,7 +1010,10 @@ inline int bc6hQuantizeU(int halfVal, int bits) {
     for (int q = std::max(0, est - 1); q <= std::min(maxQ, est + 1); ++q) {
         int h = bc6hFinishUnquantizeU(bc6hUnquantizeSpecU(q, bits));
         int d = std::abs(h - halfVal);
-        if (d < bestD) { bestD = d; bestQ = q; }
+        if (d < bestD) {
+            bestD = d;
+            bestQ = q;
+        }
     }
     return bestQ;
 }
@@ -938,8 +1043,10 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
     // PCA principal axis in FP16 integer space
     float mean[3] = {0, 0, 0};
     for (int i = 0; i < 16; ++i)
-        for (int c = 0; c < 3; ++c) mean[c] += hp[i][c];
-    for (int c = 0; c < 3; ++c) mean[c] *= (1.0f / 16.0f);
+        for (int c = 0; c < 3; ++c)
+            mean[c] += hp[i][c];
+    for (int c = 0; c < 3; ++c)
+        mean[c] *= (1.0f / 16.0f);
 
     float cov[3][3] = {};
     float minC[3] = {31743.0f, 31743.0f, 31743.0f};
@@ -948,12 +1055,17 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
         float d[3] = {hp[i][0] - mean[0], hp[i][1] - mean[1], hp[i][2] - mean[2]};
         for (int a = 0; a < 3; ++a) {
             const float vc = static_cast<float>(hp[i][a]);
-            if (vc < minC[a]) minC[a] = vc;
-            if (vc > maxC[a]) maxC[a] = vc;
-            for (int b = a; b < 3; ++b) cov[a][b] += d[a] * d[b];
+            if (vc < minC[a])
+                minC[a] = vc;
+            if (vc > maxC[a])
+                maxC[a] = vc;
+            for (int b = a; b < 3; ++b)
+                cov[a][b] += d[a] * d[b];
         }
     }
-    cov[1][0] = cov[0][1]; cov[2][0] = cov[0][2]; cov[2][1] = cov[1][2];
+    cov[1][0] = cov[0][1];
+    cov[2][0] = cov[0][2];
+    cov[2][1] = cov[1][2];
 
     // Robust PCA seed: choose best non-degenerate vector from bbox diagonal (maxC - minC)
     // and covariance columns so dR+dG+dB==0 blocks never collapse to a solid color.
@@ -966,24 +1078,30 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
         {cov[0][2], cov[1][2], cov[2][2]},
     };
     for (int c = 0; c < 4; ++c) {
-        const float cNorm2 = cands[c][0]*cands[c][0] + cands[c][1]*cands[c][1] + cands[c][2]*cands[c][2];
-        if (cNorm2 < 1e-8f) continue;
+        const float cNorm2 = cands[c][0] * cands[c][0] + cands[c][1] * cands[c][1] + cands[c][2] * cands[c][2];
+        if (cNorm2 < 1e-8f)
+            continue;
         float nxt[3] = {0, 0, 0};
         for (int a = 0; a < 3; ++a)
-            for (int b = 0; b < 3; ++b) nxt[a] += cov[a][b] * cands[c][b];
-        const float nNorm2 = nxt[0]*nxt[0] + nxt[1]*nxt[1] + nxt[2]*nxt[2];
+            for (int b = 0; b < 3; ++b)
+                nxt[a] += cov[a][b] * cands[c][b];
+        const float nNorm2 = nxt[0] * nxt[0] + nxt[1] * nxt[1] + nxt[2] * nxt[2];
         const float score = nNorm2 / cNorm2;
         if (score > bestScore && nNorm2 > 1e-12f) {
             bestScore = score;
             const float invN = 1.0f / std::sqrt(nNorm2);
-            axis[0] = nxt[0]*invN; axis[1] = nxt[1]*invN; axis[2] = nxt[2]*invN;
+            axis[0] = nxt[0] * invN;
+            axis[1] = nxt[1] * invN;
+            axis[2] = nxt[2] * invN;
         }
     }
     if (bestScore <= 0.0f) {
-        const float dNorm2 = cands[0][0]*cands[0][0] + cands[0][1]*cands[0][1] + cands[0][2]*cands[0][2];
+        const float dNorm2 = cands[0][0] * cands[0][0] + cands[0][1] * cands[0][1] + cands[0][2] * cands[0][2];
         if (dNorm2 > 1e-8f) {
             const float invN = 1.0f / std::sqrt(dNorm2);
-            axis[0] = cands[0][0]*invN; axis[1] = cands[0][1]*invN; axis[2] = cands[0][2]*invN;
+            axis[0] = cands[0][0] * invN;
+            axis[1] = cands[0][1] * invN;
+            axis[2] = cands[0][2] * invN;
         } else {
             axis[0] = 1.0f;
         }
@@ -992,19 +1110,29 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
     for (int it = 0; it < 6; ++it) {
         float nxt[3] = {0, 0, 0};
         for (int a = 0; a < 3; ++a)
-            for (int b = 0; b < 3; ++b) nxt[a] += cov[a][b] * axis[b];
-        float norm = nxt[0]*nxt[0] + nxt[1]*nxt[1] + nxt[2]*nxt[2];
-        if (norm < 1e-8f) break;
+            for (int b = 0; b < 3; ++b)
+                nxt[a] += cov[a][b] * axis[b];
+        float norm = nxt[0] * nxt[0] + nxt[1] * nxt[1] + nxt[2] * nxt[2];
+        if (norm < 1e-8f)
+            break;
         float invN = 1.0f / std::sqrt(norm);
-        axis[0] = nxt[0]*invN; axis[1] = nxt[1]*invN; axis[2] = nxt[2]*invN;
+        axis[0] = nxt[0] * invN;
+        axis[1] = nxt[1] * invN;
+        axis[2] = nxt[2] * invN;
     }
 
     float minP = 1e30f, maxP = -1e30f;
     int minI = 0, maxI = 0;
     for (int i = 0; i < 16; ++i) {
-        float proj = (hp[i][0] - mean[0])*axis[0] + (hp[i][1] - mean[1])*axis[1] + (hp[i][2] - mean[2])*axis[2];
-        if (proj < minP) { minP = proj; minI = i; }
-        if (proj > maxP) { maxP = proj; maxI = i; }
+        float proj = (hp[i][0] - mean[0]) * axis[0] + (hp[i][1] - mean[1]) * axis[1] + (hp[i][2] - mean[2]) * axis[2];
+        if (proj < minP) {
+            minP = proj;
+            minI = i;
+        }
+        if (proj > maxP) {
+            maxP = proj;
+            maxI = i;
+        }
     }
 
     float fe0[3], fe1[3];
@@ -1016,25 +1144,33 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
     // 2 iterations of least-squares refinement in FP16 bit space
     for (int it = 0; it < 2; ++it) {
         float dir[3] = {fe1[0] - fe0[0], fe1[1] - fe0[1], fe1[2] - fe0[2]};
-        float len2 = dir[0]*dir[0] + dir[1]*dir[1] + dir[2]*dir[2];
-        if (len2 < 1e-3f) break;
+        float len2 = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
+        if (len2 < 1e-3f)
+            break;
         float invL = 1.0f / len2;
         float a00 = 0, a01 = 0, a11 = 0, b0[3] = {}, b1[3] = {};
         for (int i = 0; i < 16; ++i) {
-            float t = ((hp[i][0] - fe0[0])*dir[0] + (hp[i][1] - fe0[1])*dir[1] + (hp[i][2] - fe0[2])*dir[2]) * invL;
+            float t =
+                ((hp[i][0] - fe0[0]) * dir[0] + (hp[i][1] - fe0[1]) * dir[1] + (hp[i][2] - fe0[2]) * dir[2]) * invL;
             t = std::clamp(t, 0.0f, 1.0f);
             int q = std::clamp(static_cast<int>(std::lround(t * 15.0f)), 0, 15);
             float w1 = static_cast<float>(kBc7Weight4[q]) * (1.0f / 64.0f);
             float w0 = 1.0f - w1;
-            a00 += w0*w0; a01 += w0*w1; a11 += w1*w1;
-            for (int c = 0; c < 3; ++c) { b0[c] += w0 * hp[i][c]; b1[c] += w1 * hp[i][c]; }
+            a00 += w0 * w0;
+            a01 += w0 * w1;
+            a11 += w1 * w1;
+            for (int c = 0; c < 3; ++c) {
+                b0[c] += w0 * hp[i][c];
+                b1[c] += w1 * hp[i][c];
+            }
         }
-        float det = a00*a11 - a01*a01;
-        if (det < 1e-4f) break;
+        float det = a00 * a11 - a01 * a01;
+        if (det < 1e-4f)
+            break;
         float invD = 1.0f / det;
         for (int c = 0; c < 3; ++c) {
-            fe0[c] = std::clamp((a11*b0[c] - a01*b1[c]) * invD, 0.0f, 31743.0f);
-            fe1[c] = std::clamp((a00*b1[c] - a01*b0[c]) * invD, 0.0f, 31743.0f);
+            fe0[c] = std::clamp((a11 * b0[c] - a01 * b1[c]) * invD, 0.0f, 31743.0f);
+            fe1[c] = std::clamp((a00 * b1[c] - a01 * b0[c]) * invD, 0.0f, 31743.0f);
         }
     }
 
@@ -1043,13 +1179,14 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
     //   modeIdx 1: mode=0x07 (11-bit base + 9-bit signed delta)
     //   modeIdx 2: mode=0x0B (12-bit base + 8-bit signed delta)
     //   modeIdx 3: mode=0x0F (16-bit base + 4-bit signed delta)
-    struct ModeSpec { uint32_t modeBits; int epBits; int deltaBits; bool transformed; };
-    static constexpr ModeSpec kModes[4] = {
-        {0x03u, 10, 10, false},
-        {0x07u, 11,  9, true},
-        {0x0Bu, 12,  8, true},
-        {0x0Fu, 16,  4, true}
+    struct ModeSpec {
+        uint32_t modeBits;
+        int epBits;
+        int deltaBits;
+        bool transformed;
     };
+    static constexpr ModeSpec kModes[4] = {
+        {0x03u, 10, 10, false}, {0x07u, 11, 9, true}, {0x0Bu, 12, 8, true}, {0x0Fu, 16, 4, true}};
 
     uint64_t bestErr = std::numeric_limits<uint64_t>::max();
     uint8_t bestBlock[16] = {};
@@ -1058,7 +1195,7 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
         const auto& ms = kModes[m];
         const int epMask = (1 << ms.epBits) - 1;
         const int deltaMin = -(1 << (ms.deltaBits - 1));
-        const int deltaMax =  (1 << (ms.deltaBits - 1)) - 1;
+        const int deltaMax = (1 << (ms.deltaBits - 1)) - 1;
 
         // Try both orientations (fe0->fe1 and fe1->fe0) so anchor swap works cleanly for delta modes
         for (int flip = 0; flip < 2; ++flip) {
@@ -1083,7 +1220,8 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
                     rawDelta[c] = q1[c];
                 }
             }
-            if (!fits) continue;
+            if (!fits)
+                continue;
 
             // Unquantize endpoints & build 16-entry palette in FP16 integer space
             int u0[3], u1[3];
@@ -1108,14 +1246,19 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
                     int64_t dr = hp[i][0] - pal[k][0];
                     int64_t dg = hp[i][1] - pal[k][1];
                     int64_t db = hp[i][2] - pal[k][2];
-                    int64_t d2 = dr*dr + dg*dg + db*db;
-                    if (d2 < bD) { bD = d2; bK = k; }
+                    int64_t d2 = dr * dr + dg * dg + db * db;
+                    if (d2 < bD) {
+                        bD = d2;
+                        bK = k;
+                    }
                 }
                 err += static_cast<uint64_t>(bD);
                 idx[i] = static_cast<uint8_t>(bK);
-                if (err >= bestErr) break;
+                if (err >= bestErr)
+                    break;
             }
-            if (err >= bestErr) continue;
+            if (err >= bestErr)
+                continue;
 
             // Anchor pixel 0 MUST have MSB == 0 (idx[0] < 8)
             if (idx[0] >= 8) {
@@ -1123,8 +1266,10 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
                     // For delta modes, the other flip orientation handles this!
                     continue;
                 }
-                for (int c = 0; c < 3; ++c) std::swap(q0[c], rawDelta[c]);
-                for (int i = 0; i < 16; ++i) idx[i] = static_cast<uint8_t>(15 - idx[i]);
+                for (int c = 0; c < 3; ++c)
+                    std::swap(q0[c], rawDelta[c]);
+                for (int i = 0; i < 16; ++i)
+                    idx[i] = static_cast<uint8_t>(15 - idx[i]);
             }
 
             // Pack 128-bit BC6H block according to Khronos Data Format Spec §16.2 Table 122
@@ -1172,7 +1317,8 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
             }
             bestErr = err;
             bw.store(bestBlock);
-            if (!ms.transformed) break; // Mode 0x03 doesn't need flip retry
+            if (!ms.transformed)
+                break; // Mode 0x03 doesn't need flip retry
         }
     }
 
@@ -1185,14 +1331,8 @@ extern "C" {
 
 // Encode linear float RGB/RGBA image -> resized -> optional ACEScg->Rec709 -> flipped -> mipmapped BC7 DDS DX10
 // Returns 0 on success, non-zero on failure.
-int bc_encode_dds_bc7(const char* out_path,
-                      const float* src_pixels,
-                      int src_w, int src_h, int src_channels,
-                      int dst_w, int dst_h,
-                      int convert_acescg,
-                      int is_srgb,
-                      int is_normal,
-                      int flip_y) {
+int bc_encode_dds_bc7(const char* out_path, const float* src_pixels, int src_w, int src_h, int src_channels, int dst_w,
+                      int dst_h, int convert_acescg, int is_srgb, int is_normal, int flip_y) {
     if (!out_path || !src_pixels || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 ||
         (src_channels != 3 && src_channels != 4)) {
         return -1;
@@ -1227,9 +1367,13 @@ int bc_encode_dds_bc7(const char* out_path,
                 float nz = cb * 2.0f - 1.0f;
                 float len = std::sqrt(nx * nx + ny * ny + nz * nz);
                 if (len > 1e-5f) {
-                    nx /= len; ny /= len; nz /= len;
+                    nx /= len;
+                    ny /= len;
+                    nz /= len;
                 } else {
-                    nx = 0.0f; ny = 0.0f; nz = 1.0f;
+                    nx = 0.0f;
+                    ny = 0.0f;
+                    nz = 1.0f;
                 }
                 r = clamp01(nx * 0.5f + 0.5f);
                 g = clamp01(ny * 0.5f + 0.5f);
@@ -1323,15 +1467,14 @@ int bc_encode_dds_bc7(const char* out_path,
     }
 
     const uint32_t dxgiFmt = is_srgb ? 99u : 98u; // BC7_UNORM_SRGB or BC7_UNORM
-    return writeDdsDx10File(out_path, static_cast<uint32_t>(dst_w), static_cast<uint32_t>(dst_h),
-                            mipLevels, dxgiFmt, 16u, payload) ? 0 : -2;
+    return writeDdsDx10File(out_path, static_cast<uint32_t>(dst_w), static_cast<uint32_t>(dst_h), mipLevels, dxgiFmt,
+                            16u, payload)
+               ? 0
+               : -2;
 }
 
 // Encode single-channel scalar float [0,1] image -> resized -> flipped -> mipmapped BC4_UNORM DDS DX10
-int bc_encode_dds_bc4(const char* out_path,
-                      const float* src_pixels,
-                      int src_w, int src_h,
-                      int dst_w, int dst_h,
+int bc_encode_dds_bc4(const char* out_path, const float* src_pixels, int src_w, int src_h, int dst_w, int dst_h,
                       int flip_y) {
     if (!out_path || !src_pixels || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
         return -1;
@@ -1399,17 +1542,15 @@ int bc_encode_dds_bc4(const char* out_path,
         }
     }
 
-    return writeDdsDx10File(out_path, static_cast<uint32_t>(dst_w), static_cast<uint32_t>(dst_h),
-                            mipLevels, 80u /* DXGI_FORMAT_BC4_UNORM */, 8u, payload) ? 0 : -2;
+    return writeDdsDx10File(out_path, static_cast<uint32_t>(dst_w), static_cast<uint32_t>(dst_h), mipLevels,
+                            80u /* DXGI_FORMAT_BC4_UNORM */, 8u, payload)
+               ? 0
+               : -2;
 }
 
 // Encode HDR linear RGB float image -> resized -> optional ACEScg->Rec709 -> optional flip -> mipmapped BC6H_UF16 DDS DX10
-int bc_encode_dds_bc6h(const char* out_path,
-                       const float* src_pixels,
-                       int src_w, int src_h, int src_channels,
-                       int dst_w, int dst_h,
-                       int convert_acescg,
-                       int flip_y) {
+int bc_encode_dds_bc6h(const char* out_path, const float* src_pixels, int src_w, int src_h, int src_channels, int dst_w,
+                       int dst_h, int convert_acescg, int flip_y) {
     if (!out_path || !src_pixels || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 ||
         (src_channels != 3 && src_channels != 4)) {
         return -1;
@@ -1482,24 +1623,36 @@ int bc_encode_dds_bc6h(const char* out_path,
         }
     }
 
-    return writeDdsDx10File(out_path, static_cast<uint32_t>(dst_w), static_cast<uint32_t>(dst_h),
-                            mipLevels, 95u /* DXGI_FORMAT_BC6H_UF16 */, 16u, payload) ? 0 : -2;
+    return writeDdsDx10File(out_path, static_cast<uint32_t>(dst_w), static_cast<uint32_t>(dst_h), mipLevels,
+                            95u /* DXGI_FORMAT_BC6H_UF16 */, 16u, payload)
+               ? 0
+               : -2;
 }
 
 // Self-test helper: encode a single Mode 1 partition with subset 0 = (255,0,0), subset 1 = (0,0,255)
 int bc_selftest_mode1_partition(const char* out_path, int partition) {
-    if (!out_path || partition < 0 || partition >= 64) return -1;
+    if (!out_path || partition < 0 || partition >= 64)
+        return -1;
     Mode1Result r{};
     r.partition = static_cast<uint8_t>(partition);
     // subset 0: red (63,0,0), p=1 -> 255, 2, 2
-    r.ep[0][0] = 63; r.ep[0][1] = 0; r.ep[0][2] = 0;
-    r.ep[1][0] = 63; r.ep[1][1] = 0; r.ep[1][2] = 0;
+    r.ep[0][0] = 63;
+    r.ep[0][1] = 0;
+    r.ep[0][2] = 0;
+    r.ep[1][0] = 63;
+    r.ep[1][1] = 0;
+    r.ep[1][2] = 0;
     r.p[0] = 0;
     // subset 1: blue (0,0,63), p=0
-    r.ep[2][0] = 0;  r.ep[2][1] = 0; r.ep[2][2] = 63;
-    r.ep[3][0] = 0;  r.ep[3][1] = 0; r.ep[3][2] = 63;
+    r.ep[2][0] = 0;
+    r.ep[2][1] = 0;
+    r.ep[2][2] = 63;
+    r.ep[3][0] = 0;
+    r.ep[3][1] = 0;
+    r.ep[3][2] = 63;
     r.p[1] = 0;
-    for (int i = 0; i < 16; ++i) r.idx[i] = 0;
+    for (int i = 0; i < 16; ++i)
+        r.idx[i] = 0;
     std::vector<uint8_t> payload(16);
     packBc7Mode1(r, payload.data());
     return writeDdsDx10File(out_path, 4, 4, 1, 98u, 16u, payload) ? 0 : -2;

@@ -74,11 +74,9 @@ public:
     [[nodiscard]] bool arePayloadsLoaded() const noexcept { return m_payloadsLoaded; }
 
     // Variant control
-    [[nodiscard]] bool setVariantSelection(const std::string& primPath,
-                                           const std::string& variantSet,
+    [[nodiscard]] bool setVariantSelection(const std::string& primPath, const std::string& variantSet,
                                            const std::string& variantName);
-    [[nodiscard]] std::string getVariantSelection(const std::string& primPath,
-                                                  const std::string& variantSet) const;
+    [[nodiscard]] std::string getVariantSelection(const std::string& primPath, const std::string& variantSet) const;
     [[nodiscard]] std::vector<std::string> getVariantSetNames(const std::string& primPath) const;
     [[nodiscard]] std::vector<std::string> getVariantNames(const std::string& primPath,
                                                            const std::string& variantSet) const;

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include <vulkan/vulkan.hpp>
 
 #include <array>
 #include <chrono>
@@ -91,7 +91,7 @@ public:
     Renderer(Renderer&& other) noexcept;
     Renderer& operator=(Renderer&& other) noexcept;
 
-    using OverlayRenderCallback      = std::function<void(vk::CommandBuffer)>;
+    using OverlayRenderCallback = std::function<void(vk::CommandBuffer)>;
     using SwapchainRecreatedCallback = std::function<void(vk::RenderPass, uint32_t, uint32_t)>;
 
     [[nodiscard]] bool initialize(VulkanContext& context);
@@ -110,20 +110,12 @@ public:
     void requestPointPick(const GpuPickRequest& request);
     void requestMarqueePick(const GpuMarqueeRequest& request);
 
-    [[nodiscard]] GpuPickResult pickAtNormalizedSync(
-        VulkanContext& context,
-        float normU,
-        float normV,
-        bool forceRaycast = false,
-        bool skipTransparentGlass = false,
-        const std::vector<uint32_t>& excludeSceneInstances = {});
+    [[nodiscard]] GpuPickResult pickAtNormalizedSync(VulkanContext& context, float normU, float normV,
+                                                     bool forceRaycast = false, bool skipTransparentGlass = false,
+                                                     const std::vector<uint32_t>& excludeSceneInstances = {});
 
-    [[nodiscard]] GpuPickResult pickMarqueeNormalizedSync(
-        VulkanContext& context,
-        float normU0,
-        float normV0,
-        float normU1,
-        float normV1);
+    [[nodiscard]] GpuPickResult pickMarqueeNormalizedSync(VulkanContext& context, float normU0, float normV0,
+                                                          float normU1, float normV1);
 
     // Display & GI Controls
     void setWireframeMode(bool enabled);
@@ -212,29 +204,20 @@ public:
     void render(VulkanContext& context, float time = 0.0f);
 
     // Headless / Automated Radiometric & Visual Capture (pre-ImGui)
-    [[nodiscard]] bool captureLinearHDR(VulkanContext& context,
-                                        uint32_t& outWidth,
-                                        uint32_t& outHeight,
+    [[nodiscard]] bool captureLinearHDR(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
                                         std::vector<float>& outRgbaFloat) const;
 
-    [[nodiscard]] bool captureTonemappedRGBA8(VulkanContext& context,
-                                              uint32_t& outWidth,
-                                              uint32_t& outHeight,
+    [[nodiscard]] bool captureTonemappedRGBA8(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
                                               std::vector<uint8_t>& outRgba8) const;
 
-    [[nodiscard]] bool saveScreenshotPNG(VulkanContext& context,
-                                         const std::filesystem::path& outputPath) const;
-    [[nodiscard]] bool saveScreenshotEXR(VulkanContext& context,
-                                         const std::filesystem::path& outputPath) const;
+    [[nodiscard]] bool saveScreenshotPNG(VulkanContext& context, const std::filesystem::path& outputPath) const;
+    [[nodiscard]] bool saveScreenshotEXR(VulkanContext& context, const std::filesystem::path& outputPath) const;
 
     // Full-Window Composite Capture (Tonemap/Wireframe + Overlay, Vulkan §8.2 compatible)
-    [[nodiscard]] bool captureCompositeRGBA8(VulkanContext& context,
-                                             uint32_t& outWidth,
-                                             uint32_t& outHeight,
+    [[nodiscard]] bool captureCompositeRGBA8(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
                                              std::vector<uint8_t>& outRgba8);
 
-    [[nodiscard]] bool saveCompositeScreenshotPNG(VulkanContext& context,
-                                                  const std::filesystem::path& outputPath);
+    [[nodiscard]] bool saveCompositeScreenshotPNG(VulkanContext& context, const std::filesystem::path& outputPath);
 
     [[nodiscard]] uint32_t getCurrentFrame() const noexcept { return m_currentFrame; }
     [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
@@ -257,20 +240,15 @@ private:
     };
     static_assert(sizeof(DrawPushConstants) == 80, "DrawPushConstants must be 80 bytes");
 
-    enum class InFlightPickKind : uint8_t {
-        None         = 0,
-        PointGBuffer = 1,
-        PointRay     = 2,
-        Marquee      = 3
-    };
+    enum class InFlightPickKind : uint8_t { None = 0, PointGBuffer = 1, PointRay = 2, Marquee = 3 };
 
     struct InFlightPickSlot {
         InFlightPickKind kind = InFlightPickKind::None;
-        SelectionOp      op = SelectionOp::Replace;
-        uint64_t         userTag = 0;
-        uint64_t         mappingRevision = 0;
-        uint32_t         instanceCount = 0;
-        uint32_t         wordCount = 0;
+        SelectionOp op = SelectionOp::Replace;
+        uint64_t userTag = 0;
+        uint64_t mappingRevision = 0;
+        uint32_t instanceCount = 0;
+        uint32_t wordCount = 0;
     };
 
     struct MeshBuffers {
@@ -288,36 +266,20 @@ private:
     bool recreateSwapchain(VulkanContext& context);
 
     void updateFrameUniforms(VulkanContext& context, uint32_t frameIndex, float time);
-    usd_vk::GpuFrameUniforms buildGIFrameUniforms(vk::Extent2D renderExtent,
-                                                  vk::Extent2D displayExtent,
-                                                  float time,
+    usd_vk::GpuFrameUniforms buildGIFrameUniforms(vk::Extent2D renderExtent, vk::Extent2D displayExtent, float time,
                                                   glm::mat4& outUnjitteredViewProj);
     bool createMeshBuffers(VulkanContext& context, const Scene* scene);
     void destroyMeshBuffers(VulkanContext& context);
     void recordLegacyScenePass(vk::CommandBuffer cmd, vk::Extent2D extent, uint32_t frameSlot) const;
     void syncSelectionMask(VulkanContext& context);
     void collectCompletedPickSlot(VulkanContext& context, uint32_t slot);
-    void computeUnjitteredCameraRay(vk::Extent2D displayExtent,
-                                    float normU,
-                                    float normV,
-                                    glm::vec3& outOrigin,
-                                    glm::vec3& outDir,
-                                    float& outTMin,
-                                    float& outTMax) const;
-    GpuPickResult pickPointCPU(vk::Extent2D displayExtent,
-                               float normU,
-                               float normV,
-                               SelectionOp op,
-                               bool skipTransparentGlass,
-                               const std::vector<uint32_t>& excludeSceneInstances,
+    void computeUnjitteredCameraRay(vk::Extent2D displayExtent, float normU, float normV, glm::vec3& outOrigin,
+                                    glm::vec3& outDir, float& outTMin, float& outTMax) const;
+    GpuPickResult pickPointCPU(vk::Extent2D displayExtent, float normU, float normV, SelectionOp op,
+                               bool skipTransparentGlass, const std::vector<uint32_t>& excludeSceneInstances,
                                uint64_t userTag) const;
-    GpuPickResult pickMarqueeCPU(vk::Extent2D displayExtent,
-                                 float normU0,
-                                 float normV0,
-                                 float normU1,
-                                 float normV1,
-                                 SelectionOp op,
-                                 uint64_t userTag) const;
+    GpuPickResult pickMarqueeCPU(vk::Extent2D displayExtent, float normU0, float normV0, float normU1, float normV1,
+                                 SelectionOp op, uint64_t userTag) const;
     std::filesystem::path discoverShaderWatchDir() const;
 
     // Non-owning VulkanContext reference for RAII destructor/move-assign safety
@@ -331,10 +293,10 @@ private:
     std::vector<vk::CommandBuffer> m_commandBuffers;
 
     // Frame synchronization
-    std::vector<vk::Semaphore> m_imageAvailable;   // size: MAX_FRAMES_IN_FLIGHT
-    std::vector<vk::Fence> m_inFlightFences;       // size: MAX_FRAMES_IN_FLIGHT
-    std::vector<vk::Semaphore> m_renderFinished;   // size: swapchain image count
-    std::vector<vk::Fence> m_imagesInFlight;       // size: swapchain image count
+    std::vector<vk::Semaphore> m_imageAvailable; // size: MAX_FRAMES_IN_FLIGHT
+    std::vector<vk::Fence> m_inFlightFences;     // size: MAX_FRAMES_IN_FLIGHT
+    std::vector<vk::Semaphore> m_renderFinished; // size: swapchain image count
+    std::vector<vk::Fence> m_imagesInFlight;     // size: swapchain image count
 
     // Legacy wireframe UBO & descriptor sets
     vk::DescriptorSetLayout m_descriptorSetLayout;
@@ -354,36 +316,36 @@ private:
     std::vector<MeshBuffers> m_meshBuffers;
 
     // Hybrid Hardware-RT Lumen GI & Wave 2 Subsystems
-    std::unique_ptr<usd_vk::SceneGpuBridge>  m_sceneBridge;
+    std::unique_ptr<usd_vk::SceneGpuBridge> m_sceneBridge;
     std::unique_ptr<usd_vk::LumenGIPipeline> m_giPipeline;
-    std::unique_ptr<usd_vk::GpuProfiler>     m_gpuProfiler;
+    std::unique_ptr<usd_vk::GpuProfiler> m_gpuProfiler;
     std::unique_ptr<usd_vk::AsyncComputeSync> m_asyncCompute;
-    std::array<bool, MAX_FRAMES_IN_FLIGHT>   m_profilerSlotRecorded{};
-    uint64_t                                 m_lastGraphicsTimelineVal = 0ull;
+    std::array<bool, MAX_FRAMES_IN_FLIGHT> m_profilerSlotRecorded{};
+    uint64_t m_lastGraphicsTimelineVal = 0ull;
 
     usd_vk::LumenGISettings m_giSettings{};
     usd_vk::RenderMode m_prevNonWireframeMode = usd_vk::RenderMode::LumenGI;
     UpscalerConfig m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
 
     // Wave 2 Feature Toggle State
-    bool m_gpuSkinningEnabled          = false;
-    bool m_gpuCullingEnabled           = true;
-    bool m_gpuCullingOverridden        = false;
+    bool m_gpuSkinningEnabled = false;
+    bool m_gpuCullingEnabled = true;
+    bool m_gpuCullingOverridden = false;
     bool m_materialXLiveShadersEnabled = false;
-    bool m_volumetricsEnabled          = true;
-    bool m_multithreadedRecording      = false;
-    bool m_asyncComputeEnabled         = false;
-    bool m_upscalerConfigDirty         = false;
-    bool m_cullInstancesDirty          = true;
+    bool m_volumetricsEnabled = true;
+    bool m_multithreadedRecording = false;
+    bool m_asyncComputeEnabled = false;
+    bool m_upscalerConfigDirty = false;
+    bool m_cullInstancesDirty = true;
 
     // Texture Residency & ACEScg EXR Controls (forwarded to TextureManager)
-    uint32_t m_maxTextureDimension          = 0u;    // 0 = TextureManager default
-    uint64_t m_textureVramBudgetBytes       = 0ull;  // 0 = auto safe default (min(3.5 GiB, 35% VRAM))
-    bool     m_convertExrAcesCgToLinearSrgb = false;
+    uint32_t m_maxTextureDimension = 0u;      // 0 = TextureManager default
+    uint64_t m_textureVramBudgetBytes = 0ull; // 0 = auto safe default (min(3.5 GiB, 35% VRAM))
+    bool m_convertExrAcesCgToLinearSrgb = false;
 
     // Live Shader Hot-Reload File Watcher State
     bool m_shaderHotReloadEnabled = false;
-    bool m_shaderWatchSeeded      = false;
+    bool m_shaderWatchSeeded = false;
     std::filesystem::path m_shaderWatchDir;
     std::chrono::steady_clock::time_point m_lastHotReloadPoll{};
     std::unordered_map<std::string, std::filesystem::file_time_type> m_shaderWriteTimes;
@@ -410,12 +372,12 @@ private:
     // Viewport Selection Highlight & Async Picking State
     SelectionSet m_selection;
     uint64_t m_uploadedSelectionRevision = UINT64_MAX;
-    uint64_t m_uploadedMappingRevision   = UINT64_MAX;
+    uint64_t m_uploadedMappingRevision = UINT64_MAX;
     std::vector<uint32_t> m_selectionMaskWords;
-    std::vector<uint8_t>  m_wireframeMeshSelectionState;
-    bool m_selectionHasAny         = false;
+    std::vector<uint8_t> m_wireframeMeshSelectionState;
+    bool m_selectionHasAny = false;
     bool m_selectionOutlineEnabled = true;
-    bool m_selectionMaskDirty      = true;
+    bool m_selectionMaskDirty = true;
 
     PickResultCallback m_pickResultCallback;
     std::deque<GpuPickRequest> m_pendingPointPicks;

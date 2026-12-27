@@ -14,25 +14,22 @@ namespace {
 
 shaderc_shader_kind toShadercKind(Shader::Stage stage) {
     switch (stage) {
-        case Shader::Stage::Vertex:         return shaderc_glsl_vertex_shader;
-        case Shader::Stage::Fragment:       return shaderc_glsl_fragment_shader;
-        case Shader::Stage::Geometry:       return shaderc_glsl_geometry_shader;
-        case Shader::Stage::TessControl:    return shaderc_glsl_tess_control_shader;
-        case Shader::Stage::TessEvaluation: return shaderc_glsl_tess_evaluation_shader;
-        case Shader::Stage::Compute:        return shaderc_glsl_compute_shader;
-        default:                            return shaderc_glsl_vertex_shader;
+    case Shader::Stage::Vertex: return shaderc_glsl_vertex_shader;
+    case Shader::Stage::Fragment: return shaderc_glsl_fragment_shader;
+    case Shader::Stage::Geometry: return shaderc_glsl_geometry_shader;
+    case Shader::Stage::TessControl: return shaderc_glsl_tess_control_shader;
+    case Shader::Stage::TessEvaluation: return shaderc_glsl_tess_evaluation_shader;
+    case Shader::Stage::Compute: return shaderc_glsl_compute_shader;
+    default: return shaderc_glsl_vertex_shader;
     }
 }
 
 class FileIncluder final : public shaderc::CompileOptions::IncluderInterface {
 public:
-    explicit FileIncluder(std::vector<std::string> includeDirs)
-        : m_includeDirs(std::move(includeDirs)) {}
+    explicit FileIncluder(std::vector<std::string> includeDirs) : m_includeDirs(std::move(includeDirs)) {}
 
-    shaderc_include_result* GetInclude(const char* requestedSource,
-                                       shaderc_include_type type,
-                                       const char* requestingSource,
-                                       size_t /*includeDepth*/) override {
+    shaderc_include_result* GetInclude(const char* requestedSource, shaderc_include_type type,
+                                       const char* requestingSource, size_t /*includeDepth*/) override {
         namespace fs = std::filesystem;
 
         auto result = std::make_unique<shaderc_include_result>();
@@ -77,8 +74,8 @@ public:
             }
         }
 
-        storage->content = std::string("Shader include file not found: ") +
-                           (requestedSource ? requestedSource : "<null>");
+        storage->content =
+            std::string("Shader include file not found: ") + (requestedSource ? requestedSource : "<null>");
         result->source_name = "";
         result->source_name_length = 0;
         result->content = storage->content.c_str();
@@ -110,13 +107,9 @@ bool ShaderCompiler::isCompilerAvailable() {
     return compiler.IsValid();
 }
 
-ShaderCompiler::CompileResult ShaderCompiler::compileGLSL(
-    const std::string& glslCode,
-    Shader::Stage stage,
-    const std::string& sourceName,
-    const std::vector<std::string>& includeDirs,
-    bool optimize)
-{
+ShaderCompiler::CompileResult ShaderCompiler::compileGLSL(const std::string& glslCode, Shader::Stage stage,
+                                                          const std::string& sourceName,
+                                                          const std::vector<std::string>& includeDirs, bool optimize) {
     if (glslCode.empty()) {
         return CompileResult::error("Empty GLSL source");
     }
@@ -129,8 +122,7 @@ ShaderCompiler::CompileResult ShaderCompiler::compileGLSL(
     shaderc::CompileOptions options;
     options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
     options.SetTargetSpirv(shaderc_spirv_version_1_6);
-    options.SetOptimizationLevel(optimize ? shaderc_optimization_level_performance
-                                          : shaderc_optimization_level_zero);
+    options.SetOptimizationLevel(optimize ? shaderc_optimization_level_performance : shaderc_optimization_level_zero);
     if (!optimize) {
         options.SetGenerateDebugInfo();
     }
@@ -138,13 +130,7 @@ ShaderCompiler::CompileResult ShaderCompiler::compileGLSL(
 
     const std::string effectiveName = sourceName.empty() ? "inline_shader" : sourceName;
     shaderc::SpvCompilationResult result = compiler.CompileGlslToSpv(
-        glslCode.data(),
-        glslCode.size(),
-        toShadercKind(stage),
-        effectiveName.c_str(),
-        "main",
-        options
-    );
+        glslCode.data(), glslCode.size(), toShadercKind(stage), effectiveName.c_str(), "main", options);
 
     if (result.GetCompilationStatus() != shaderc_compilation_status_success) {
         std::string errMsg = result.GetErrorMessage();
@@ -156,8 +142,7 @@ ShaderCompiler::CompileResult ShaderCompiler::compileGLSL(
     }
 
     if (result.GetNumWarnings() > 0) {
-        SPDLOG_WARN("ShaderCompiler: Warnings compiling '{}':\n{}",
-                    effectiveName, result.GetErrorMessage());
+        SPDLOG_WARN("ShaderCompiler: Warnings compiling '{}':\n{}", effectiveName, result.GetErrorMessage());
     }
 
     std::vector<uint32_t> spirv(result.cbegin(), result.cend());
@@ -168,12 +153,9 @@ ShaderCompiler::CompileResult ShaderCompiler::compileGLSL(
     return CompileResult::ok(std::move(spirv));
 }
 
-ShaderCompiler::CompileResult ShaderCompiler::compileGLSLFile(
-    const std::string& path,
-    Shader::Stage stage,
-    const std::vector<std::string>& includeDirs,
-    bool optimize)
-{
+ShaderCompiler::CompileResult ShaderCompiler::compileGLSLFile(const std::string& path, Shader::Stage stage,
+                                                              const std::vector<std::string>& includeDirs,
+                                                              bool optimize) {
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
         return CompileResult::error("Failed to open GLSL file: " + path);
@@ -194,9 +176,7 @@ ShaderCompiler::CompileResult ShaderCompiler::compileGLSLFile(
     return compileGLSL(buffer.str(), stage, path, effectiveIncludes, optimize);
 }
 
-bool ShaderCompiler::compileAndSave(const std::string& glslPath,
-                                    const std::string& spirvPath,
-                                    Shader::Stage stage,
+bool ShaderCompiler::compileAndSave(const std::string& glslPath, const std::string& spirvPath, Shader::Stage stage,
                                     bool optimize) {
     CompileResult compiled = compileGLSLFile(glslPath, stage, {}, optimize);
     if (!compiled.success) {
@@ -222,20 +202,20 @@ bool ShaderCompiler::compileAndSave(const std::string& glslPath,
         return false;
     }
 
-    SPDLOG_INFO("ShaderCompiler: Compiled '{}' -> '{}' ({} bytes)",
-                glslPath, spirvPath, compiled.spirvCode.size() * sizeof(uint32_t));
+    SPDLOG_INFO("ShaderCompiler: Compiled '{}' -> '{}' ({} bytes)", glslPath, spirvPath,
+                compiled.spirvCode.size() * sizeof(uint32_t));
     return true;
 }
 
 std::string ShaderCompiler::getStageDefinition(Shader::Stage stage) {
     switch (stage) {
-        case Shader::Stage::Vertex:         return "#define VERTEX_STAGE\n";
-        case Shader::Stage::Fragment:       return "#define FRAGMENT_STAGE\n";
-        case Shader::Stage::Geometry:       return "#define GEOMETRY_STAGE\n";
-        case Shader::Stage::TessControl:    return "#define TESS_CONTROL_STAGE\n";
-        case Shader::Stage::TessEvaluation: return "#define TESS_EVALUATION_STAGE\n";
-        case Shader::Stage::Compute:        return "#define COMPUTE_STAGE\n";
-        default:                            return "";
+    case Shader::Stage::Vertex: return "#define VERTEX_STAGE\n";
+    case Shader::Stage::Fragment: return "#define FRAGMENT_STAGE\n";
+    case Shader::Stage::Geometry: return "#define GEOMETRY_STAGE\n";
+    case Shader::Stage::TessControl: return "#define TESS_CONTROL_STAGE\n";
+    case Shader::Stage::TessEvaluation: return "#define TESS_EVALUATION_STAGE\n";
+    case Shader::Stage::Compute: return "#define COMPUTE_STAGE\n";
+    default: return "";
     }
 }
 

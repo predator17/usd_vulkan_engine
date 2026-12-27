@@ -65,20 +65,20 @@ bool AccelStructureManager::initialize(VulkanContext& context, bool enableRT) {
         return false;
     }
 
-    m_device                 = context.getDevice();
-    m_initialized            = true;
-    m_rtActive               = false;
+    m_device = context.getDevice();
+    m_initialized = true;
+    m_rtActive = false;
     m_loggedInitialBlasBuild = false;
 
     if (!enableRT || !context.supportsRayTracing() || !context.supportsBufferDeviceAddress()) {
-        SPDLOG_INFO("AccelStructureManager: Running in non-RT mode (enableRT={}, hwRT={})",
-                    enableRT ? "true" : "false",
+        SPDLOG_INFO("AccelStructureManager: Running in non-RT mode (enableRT={}, hwRT={})", enableRT ? "true" : "false",
                     context.supportsRayTracing() ? "true" : "false");
         return true;
     }
 
     if (!loadDispatchTable(m_device)) {
-        SPDLOG_WARN("AccelStructureManager: Failed to resolve VK_KHR_acceleration_structure entry points; disabling RT");
+        SPDLOG_WARN(
+            "AccelStructureManager: Failed to resolve VK_KHR_acceleration_structure entry points; disabling RT");
         return true;
     }
 
@@ -91,23 +91,20 @@ bool AccelStructureManager::initialize(VulkanContext& context, bool enableRT) {
 
     m_rtActive = true;
     SPDLOG_INFO("AccelStructureManager: Hardware RT active (scratchAlign={} B, maxGeom={}, maxInst={})",
-                m_scratchAlignment,
-                asProps.maxGeometryCount,
-                asProps.maxInstanceCount);
+                m_scratchAlignment, asProps.maxGeometryCount, asProps.maxInstanceCount);
     return true;
 }
 
 void AccelStructureManager::destroyEntry(vk::Device device, AccelStructureEntry& entry) {
     if (entry.handle && device && m_dispatch.destroyAS) {
-        m_dispatch.destroyAS(static_cast<VkDevice>(device),
-                             static_cast<VkAccelerationStructureKHR>(entry.handle),
+        m_dispatch.destroyAS(static_cast<VkDevice>(device), static_cast<VkAccelerationStructureKHR>(entry.handle),
                              nullptr);
     }
-    entry.handle            = vk::AccelerationStructureKHR();
-    entry.deviceAddress     = 0;
-    entry.valid             = false;
-    entry.allowUpdate       = false;
-    entry.buildFlags        = 0;
+    entry.handle = vk::AccelerationStructureKHR();
+    entry.deviceAddress = 0;
+    entry.valid = false;
+    entry.allowUpdate = false;
+    entry.buildFlags = 0;
     entry.updateScratchSize = 0;
     entry.geometries.clear();
     entry.ranges.clear();
@@ -118,8 +115,8 @@ void AccelStructureManager::destroyTLAS(VulkanContext& context) {
     vk::Device dev = context.getDevice() ? context.getDevice() : m_device;
     destroyEntry(dev, m_tlas);
     m_tlas.buffer.cleanup(context);
-    m_tlasInstanceCount    = 0u;
-    m_tlasInstanceBDA      = 0;
+    m_tlasInstanceCount = 0u;
+    m_tlasInstanceBDA = 0;
     m_tlasBuildScratchSize = 0;
     for (uint32_t i = 0u; i < kUpdateScratchRingSize; ++i) {
         m_tlasUpdateScratchBuffers[i].cleanup(context);
@@ -154,25 +151,22 @@ void AccelStructureManager::cleanup(VulkanContext& context) {
     m_instanceBuffer.cleanup(context);
     m_scratchBuffer.cleanup(context);
 
-    m_dispatch               = DispatchTable{};
-    m_device                 = vk::Device();
-    m_rtActive               = false;
+    m_dispatch = DispatchTable{};
+    m_device = vk::Device();
+    m_rtActive = false;
     m_loggedInitialBlasBuild = false;
-    m_initialized            = false;
+    m_initialized = false;
 }
 
-bool AccelStructureManager::ensureScratchBuffer(VulkanContext& context,
-                                                vk::DeviceSize requiredSize,
+bool AccelStructureManager::ensureScratchBuffer(VulkanContext& context, vk::DeviceSize requiredSize,
                                                 vk::DeviceAddress& outAlignedAddr) {
     const vk::DeviceSize paddedSize = std::max<vk::DeviceSize>(requiredSize, 256u) + m_scratchAlignment;
     if (!m_scratchBuffer.isInitialized() || m_scratchBuffer.getSize() < paddedSize) {
         m_scratchBuffer.cleanup(context);
-        if (!m_scratchBuffer.createVma(
-                context,
-                paddedSize,
-                vk::BufferUsageFlagBits::eStorageBuffer |
-                    vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+        if (!m_scratchBuffer.createVma(context, paddedSize,
+                                       vk::BufferUsageFlagBits::eStorageBuffer |
+                                           vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                       VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
             SPDLOG_ERROR("AccelStructureManager: Failed to allocate scratch buffer ({} bytes)",
                          static_cast<uint64_t>(paddedSize));
             return false;
@@ -188,21 +182,18 @@ bool AccelStructureManager::ensureScratchBuffer(VulkanContext& context,
     return true;
 }
 
-bool AccelStructureManager::ensureUpdateScratchBuffers(VulkanContext& context,
-                                                       vk::DeviceSize requiredSize) {
+bool AccelStructureManager::ensureUpdateScratchBuffers(VulkanContext& context, vk::DeviceSize requiredSize) {
     const vk::DeviceSize paddedSize = std::max<vk::DeviceSize>(requiredSize, 256u) + m_scratchAlignment;
     for (uint32_t i = 0u; i < kUpdateScratchRingSize; ++i) {
         if (!m_updateScratchBuffers[i].isInitialized() || m_updateScratchBuffers[i].getSize() < paddedSize) {
             m_updateScratchBuffers[i].cleanup(context);
             m_updateScratchAddrs[i] = 0;
-            if (!m_updateScratchBuffers[i].createVma(
-                    context,
-                    paddedSize,
-                    vk::BufferUsageFlagBits::eStorageBuffer |
-                        vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
-                SPDLOG_ERROR("AccelStructureManager: Failed to allocate BLAS update scratch buffer {} ({} bytes)",
-                             i, static_cast<uint64_t>(paddedSize));
+            if (!m_updateScratchBuffers[i].createVma(context, paddedSize,
+                                                     vk::BufferUsageFlagBits::eStorageBuffer |
+                                                         vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+                SPDLOG_ERROR("AccelStructureManager: Failed to allocate BLAS update scratch buffer {} ({} bytes)", i,
+                             static_cast<uint64_t>(paddedSize));
                 return false;
             }
         }
@@ -216,21 +207,18 @@ bool AccelStructureManager::ensureUpdateScratchBuffers(VulkanContext& context,
     return true;
 }
 
-bool AccelStructureManager::ensureTlasUpdateScratchBuffers(VulkanContext& context,
-                                                           vk::DeviceSize requiredSize) {
+bool AccelStructureManager::ensureTlasUpdateScratchBuffers(VulkanContext& context, vk::DeviceSize requiredSize) {
     const vk::DeviceSize paddedSize = std::max<vk::DeviceSize>(requiredSize, 256u) + m_scratchAlignment;
     for (uint32_t i = 0u; i < kUpdateScratchRingSize; ++i) {
         if (!m_tlasUpdateScratchBuffers[i].isInitialized() || m_tlasUpdateScratchBuffers[i].getSize() < paddedSize) {
             m_tlasUpdateScratchBuffers[i].cleanup(context);
             m_tlasUpdateScratchAddrs[i] = 0;
-            if (!m_tlasUpdateScratchBuffers[i].createVma(
-                    context,
-                    paddedSize,
-                    vk::BufferUsageFlagBits::eStorageBuffer |
-                        vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
-                SPDLOG_ERROR("AccelStructureManager: Failed to allocate TLAS update scratch buffer {} ({} bytes)",
-                             i, static_cast<uint64_t>(paddedSize));
+            if (!m_tlasUpdateScratchBuffers[i].createVma(context, paddedSize,
+                                                         vk::BufferUsageFlagBits::eStorageBuffer |
+                                                             vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                                         VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+                SPDLOG_ERROR("AccelStructureManager: Failed to allocate TLAS update scratch buffer {} ({} bytes)", i,
+                             static_cast<uint64_t>(paddedSize));
                 return false;
             }
         }
@@ -279,11 +267,9 @@ uint64_t AccelStructureManager::getTotalAccelStructureBytes() const {
     return total;
 }
 
-bool AccelStructureManager::buildAllBLAS(
-    VulkanContext& context,
-    const std::vector<std::vector<BlasSubMeshBuildInput>>& prototypeSubMeshes,
-    const std::vector<bool>& dynamicPrototypes)
-{
+bool AccelStructureManager::buildAllBLAS(VulkanContext& context,
+                                         const std::vector<std::vector<BlasSubMeshBuildInput>>& prototypeSubMeshes,
+                                         const std::vector<bool>& dynamicPrototypes) {
     if (!m_rtActive) {
         return true;
     }
@@ -312,7 +298,7 @@ bool AccelStructureManager::buildAllBLAS(
 
     std::vector<PendingBuild> builds;
     builds.reserve(protoCount);
-    VkDeviceSize maxScratchSize       = 0;
+    VkDeviceSize maxScratchSize = 0;
     VkDeviceSize maxUpdateScratchSize = 0;
 
     VkDevice rawDev = static_cast<VkDevice>(m_device);
@@ -332,46 +318,44 @@ bool AccelStructureManager::buildAllBLAS(
         }
 
         PendingBuild pb{};
-        pb.protoIndex  = p;
+        pb.protoIndex = p;
         pb.allowUpdate = isDynamic;
-        pb.buildFlags  = isDynamic
-            ? static_cast<VkBuildAccelerationStructureFlagsKHR>(
-                  VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR |
-                  VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR)
-            : static_cast<VkBuildAccelerationStructureFlagsKHR>(
-                  VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR);
+        pb.buildFlags = isDynamic ? static_cast<VkBuildAccelerationStructureFlagsKHR>(
+                                        VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR |
+                                        VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR)
+                                  : static_cast<VkBuildAccelerationStructureFlagsKHR>(
+                                        VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR);
         pb.geometries.reserve(subMeshes.size());
         pb.primitiveCounts.reserve(subMeshes.size());
         pb.ranges.reserve(subMeshes.size());
 
         for (const auto& sm : subMeshes) {
             const uint32_t triCount = sm.indexCount / 3u;
-            if (triCount == 0 || sm.vertexCount == 0 ||
-                sm.vertexBufferAddress == 0 || sm.indexBufferAddress == 0) {
+            if (triCount == 0 || sm.vertexCount == 0 || sm.vertexBufferAddress == 0 || sm.indexBufferAddress == 0) {
                 continue;
             }
 
             VkAccelerationStructureGeometryTrianglesDataKHR triData{};
-            triData.sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-            triData.vertexFormat  = VK_FORMAT_R32G32B32_SFLOAT;
+            triData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+            triData.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
             triData.vertexData.deviceAddress = sm.vertexBufferAddress;
-            triData.vertexStride  = sm.vertexStride;
-            triData.maxVertex     = sm.vertexCount - 1u;
-            triData.indexType     = VK_INDEX_TYPE_UINT32;
+            triData.vertexStride = sm.vertexStride;
+            triData.maxVertex = sm.vertexCount - 1u;
+            triData.indexType = VK_INDEX_TYPE_UINT32;
             triData.indexData.deviceAddress =
                 sm.indexBufferAddress + static_cast<VkDeviceAddress>(sm.indexOffset) * sizeof(uint32_t);
 
             VkAccelerationStructureGeometryKHR geom{};
-            geom.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-            geom.geometryType       = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-            geom.flags              = sm.opaque ? static_cast<VkGeometryFlagsKHR>(VK_GEOMETRY_OPAQUE_BIT_KHR)
-                                                : VkGeometryFlagsKHR{0};
+            geom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+            geom.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+            geom.flags =
+                sm.opaque ? static_cast<VkGeometryFlagsKHR>(VK_GEOMETRY_OPAQUE_BIT_KHR) : VkGeometryFlagsKHR{0};
             geom.geometry.triangles = triData;
 
             VkAccelerationStructureBuildRangeInfoKHR range{};
-            range.primitiveCount  = triCount;
+            range.primitiveCount = triCount;
             range.primitiveOffset = 0;
-            range.firstVertex     = 0;
+            range.firstVertex = 0;
             range.transformOffset = 0;
 
             pb.geometries.push_back(geom);
@@ -384,74 +368,68 @@ bool AccelStructureManager::buildAllBLAS(
         }
 
         VkAccelerationStructureBuildGeometryInfoKHR sizeQueryInfo{};
-        sizeQueryInfo.sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-        sizeQueryInfo.type          = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        sizeQueryInfo.flags         = pb.buildFlags;
-        sizeQueryInfo.mode          = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+        sizeQueryInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+        sizeQueryInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        sizeQueryInfo.flags = pb.buildFlags;
+        sizeQueryInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
         sizeQueryInfo.geometryCount = static_cast<uint32_t>(pb.geometries.size());
-        sizeQueryInfo.pGeometries   = pb.geometries.data();
+        sizeQueryInfo.pGeometries = pb.geometries.data();
 
         VkAccelerationStructureBuildSizesInfoKHR buildSizes{};
         buildSizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-        m_dispatch.getBuildSizes(
-            rawDev,
-            VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-            &sizeQueryInfo,
-            pb.primitiveCounts.data(),
-            &buildSizes);
+        m_dispatch.getBuildSizes(rawDev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &sizeQueryInfo,
+                                 pb.primitiveCounts.data(), &buildSizes);
 
         if (buildSizes.accelerationStructureSize == 0) {
             continue;
         }
 
         auto& entry = m_blases[p];
-        if (!entry.buffer.createVma(
-                context,
-                buildSizes.accelerationStructureSize,
-                vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR |
-                    vk::BufferUsageFlagBits::eShaderDeviceAddress,
-                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+        if (!entry.buffer.createVma(context, buildSizes.accelerationStructureSize,
+                                    vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR |
+                                        vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
             SPDLOG_ERROR("AccelStructureManager: Failed to allocate BLAS buffer for prototype {}", p);
             destroyAllBLAS(context);
             return false;
         }
 
         VkAccelerationStructureCreateInfoKHR createInfo{};
-        createInfo.sType  = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+        createInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
         createInfo.buffer = static_cast<VkBuffer>(entry.buffer.getBuffer());
         createInfo.offset = 0;
-        createInfo.size   = buildSizes.accelerationStructureSize;
-        createInfo.type   = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        createInfo.size = buildSizes.accelerationStructureSize;
+        createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
 
         VkAccelerationStructureKHR rawAS = VK_NULL_HANDLE;
         VkResult res = m_dispatch.createAS(rawDev, &createInfo, nullptr, &rawAS);
         if (res != VK_SUCCESS) {
-            SPDLOG_ERROR("AccelStructureManager: vkCreateAccelerationStructureKHR failed for BLAS {}: {}",
-                         p, static_cast<int>(res));
+            SPDLOG_ERROR("AccelStructureManager: vkCreateAccelerationStructureKHR failed for BLAS {}: {}", p,
+                         static_cast<int>(res));
             destroyAllBLAS(context);
             return false;
         }
         entry.handle = vk::AccelerationStructureKHR(rawAS);
 
         VkAccelerationStructureDeviceAddressInfoKHR addrInfo{};
-        addrInfo.sType                 = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+        addrInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
         addrInfo.accelerationStructure = rawAS;
-        entry.deviceAddress            = m_dispatch.getDeviceAddr(rawDev, &addrInfo);
-        entry.valid                    = false; // Marked valid strictly AFTER GPU build submission succeeds
-        entry.allowUpdate              = pb.allowUpdate;
-        entry.buildFlags               = pb.buildFlags;
-        entry.updateScratchSize        = buildSizes.updateScratchSize;
+        entry.deviceAddress = m_dispatch.getDeviceAddr(rawDev, &addrInfo);
+        entry.valid = false; // Marked valid strictly AFTER GPU build submission succeeds
+        entry.allowUpdate = pb.allowUpdate;
+        entry.buildFlags = pb.buildFlags;
+        entry.updateScratchSize = buildSizes.updateScratchSize;
 
         if (pb.allowUpdate) {
             entry.geometries = pb.geometries;
-            entry.ranges     = pb.ranges;
+            entry.ranges = pb.ranges;
             maxUpdateScratchSize = std::max(maxUpdateScratchSize, buildSizes.updateScratchSize);
-            m_hasDynamicBlas     = true;
+            m_hasDynamicBlas = true;
         }
 
-        pb.scratchSize       = buildSizes.buildScratchSize;
+        pb.scratchSize = buildSizes.buildScratchSize;
         pb.updateScratchSize = buildSizes.updateScratchSize;
-        maxScratchSize       = std::max(maxScratchSize, pb.scratchSize);
+        maxScratchSize = std::max(maxScratchSize, pb.scratchSize);
         builds.push_back(std::move(pb));
     }
 
@@ -485,17 +463,17 @@ bool AccelStructureManager::buildAllBLAS(
 
     VkCommandBuffer rawCmd = static_cast<VkCommandBuffer>(cmd);
     for (size_t i = 0; i < builds.size(); ++i) {
-        auto& pb    = builds[i];
+        auto& pb = builds[i];
         auto& entry = m_blases[pb.protoIndex];
 
         VkAccelerationStructureBuildGeometryInfoKHR buildInfo{};
-        buildInfo.sType                     = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-        buildInfo.type                      = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        buildInfo.flags                     = pb.buildFlags;
-        buildInfo.mode                      = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-        buildInfo.dstAccelerationStructure  = static_cast<VkAccelerationStructureKHR>(entry.handle);
-        buildInfo.geometryCount             = static_cast<uint32_t>(pb.geometries.size());
-        buildInfo.pGeometries               = pb.geometries.data();
+        buildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+        buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        buildInfo.flags = pb.buildFlags;
+        buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+        buildInfo.dstAccelerationStructure = static_cast<VkAccelerationStructureKHR>(entry.handle);
+        buildInfo.geometryCount = static_cast<uint32_t>(pb.geometries.size());
+        buildInfo.pGeometries = pb.geometries.data();
         buildInfo.scratchData.deviceAddress = scratchAddr;
 
         const VkAccelerationStructureBuildRangeInfoKHR* pRange = pb.ranges.data();
@@ -504,13 +482,11 @@ bool AccelStructureManager::buildAllBLAS(
         // Synchronize scratch buffer reuse & BLAS visibility before next build or TLAS
         vk::MemoryBarrier barrier{};
         barrier.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureWriteKHR);
-        barrier.setDstAccessMask(
-            vk::AccessFlagBits::eAccelerationStructureReadKHR |
-            vk::AccessFlagBits::eAccelerationStructureWriteKHR);
-        cmd.pipelineBarrier(
-            vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-            vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-            {}, 1, &barrier, 0, nullptr, 0, nullptr);
+        barrier.setDstAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                                 vk::AccessFlagBits::eAccelerationStructureWriteKHR);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                            vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR, {}, 1, &barrier, 0, nullptr, 0,
+                            nullptr);
     }
 
     const bool submitted = cmdScope.submitAndWait();
@@ -528,8 +504,8 @@ bool AccelStructureManager::buildAllBLAS(
     }
 
     if (!m_loggedInitialBlasBuild) {
-        SPDLOG_INFO("AccelStructureManager: Built {} BLASes cleanly (dynamicUpdateScratch={} B)",
-                    builds.size(), static_cast<uint64_t>(maxUpdateScratchSize));
+        SPDLOG_INFO("AccelStructureManager: Built {} BLASes cleanly (dynamicUpdateScratch={} B)", builds.size(),
+                    static_cast<uint64_t>(maxUpdateScratchSize));
         m_loggedInitialBlasBuild = true;
     } else {
         SPDLOG_DEBUG("AccelStructureManager: Rebuilt {} BLASes", builds.size());
@@ -542,16 +518,15 @@ bool AccelStructureManager::refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t p
         return false;
     }
     if (prototypeId >= m_blases.size()) {
-        SPDLOG_WARN("AccelStructureManager::refitPrototypeBLAS: prototypeId {} out of range ({})",
-                    prototypeId, m_blases.size());
+        SPDLOG_WARN("AccelStructureManager::refitPrototypeBLAS: prototypeId {} out of range ({})", prototypeId,
+                    m_blases.size());
         return false;
     }
 
     const AccelStructureEntry& entry = m_blases[prototypeId];
-    if (!entry.valid || !entry.handle || !entry.allowUpdate ||
-        entry.geometries.empty() || entry.ranges.size() != entry.geometries.size()) {
-        SPDLOG_WARN("AccelStructureManager::refitPrototypeBLAS: prototype {} is not updatable",
-                    prototypeId);
+    if (!entry.valid || !entry.handle || !entry.allowUpdate || entry.geometries.empty() ||
+        entry.ranges.size() != entry.geometries.size()) {
+        SPDLOG_WARN("AccelStructureManager::refitPrototypeBLAS: prototype {} is not updatable", prototypeId);
         return false;
     }
 
@@ -562,14 +537,14 @@ bool AccelStructureManager::refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t p
     }
 
     VkAccelerationStructureBuildGeometryInfoKHR updateInfo{};
-    updateInfo.sType                     = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-    updateInfo.type                      = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-    updateInfo.flags                     = entry.buildFlags;
-    updateInfo.mode                      = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
-    updateInfo.srcAccelerationStructure  = static_cast<VkAccelerationStructureKHR>(entry.handle);
-    updateInfo.dstAccelerationStructure  = static_cast<VkAccelerationStructureKHR>(entry.handle);
-    updateInfo.geometryCount             = static_cast<uint32_t>(entry.geometries.size());
-    updateInfo.pGeometries               = entry.geometries.data();
+    updateInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    updateInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    updateInfo.flags = entry.buildFlags;
+    updateInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+    updateInfo.srcAccelerationStructure = static_cast<VkAccelerationStructureKHR>(entry.handle);
+    updateInfo.dstAccelerationStructure = static_cast<VkAccelerationStructureKHR>(entry.handle);
+    updateInfo.geometryCount = static_cast<uint32_t>(entry.geometries.size());
+    updateInfo.pGeometries = entry.geometries.data();
     updateInfo.scratchData.deviceAddress = m_updateScratchAddrs[slot];
 
     const VkAccelerationStructureBuildRangeInfoKHR* pRange = entry.ranges.data();
@@ -578,23 +553,19 @@ bool AccelStructureManager::refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t p
     // Synchronize scratch reuse and make refitted BLAS visible to subsequent refits, TLAS build, and compute/fragment shaders
     vk::MemoryBarrier barrier{};
     barrier.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureWriteKHR);
-    barrier.setDstAccessMask(
-        vk::AccessFlagBits::eAccelerationStructureReadKHR |
-        vk::AccessFlagBits::eAccelerationStructureWriteKHR |
-        vk::AccessFlagBits::eShaderRead);
-    cmd.pipelineBarrier(
-        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR |
-            vk::PipelineStageFlagBits::eComputeShader |
-            vk::PipelineStageFlagBits::eFragmentShader,
-        {}, 1, &barrier, 0, nullptr, 0, nullptr);
+    barrier.setDstAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                             vk::AccessFlagBits::eAccelerationStructureWriteKHR | vk::AccessFlagBits::eShaderRead);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR |
+                            vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
+                        {}, 1, &barrier, 0, nullptr, 0, nullptr);
 
     return true;
 }
 
 bool AccelStructureManager::recordTLASUpdate(vk::CommandBuffer cmd, uint32_t frameSlot) {
-    if (!m_rtActive || !cmd || !m_dispatch.cmdBuildAS || !m_tlas.valid || !m_tlas.handle ||
-        m_tlasInstanceCount == 0u || m_tlasInstanceBDA == 0) {
+    if (!m_rtActive || !cmd || !m_dispatch.cmdBuildAS || !m_tlas.valid || !m_tlas.handle || m_tlasInstanceCount == 0u ||
+        m_tlasInstanceBDA == 0) {
         return false;
     }
 
@@ -605,45 +576,40 @@ bool AccelStructureManager::recordTLASUpdate(vk::CommandBuffer cmd, uint32_t fra
 
     // WAR barrier: ensure any prior ray-query shaders finish reading m_tlas before in-place rebuild
     vk::MemoryBarrier preBarrier{};
-    preBarrier.setSrcAccessMask(
-        vk::AccessFlagBits::eAccelerationStructureReadKHR |
-        vk::AccessFlagBits::eAccelerationStructureWriteKHR |
-        vk::AccessFlagBits::eShaderRead);
-    preBarrier.setDstAccessMask(
-        vk::AccessFlagBits::eAccelerationStructureReadKHR |
-        vk::AccessFlagBits::eAccelerationStructureWriteKHR);
-    cmd.pipelineBarrier(
-        vk::PipelineStageFlagBits::eComputeShader |
-            vk::PipelineStageFlagBits::eFragmentShader |
-            vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-        {}, 1, &preBarrier, 0, nullptr, 0, nullptr);
+    preBarrier.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                                vk::AccessFlagBits::eAccelerationStructureWriteKHR | vk::AccessFlagBits::eShaderRead);
+    preBarrier.setDstAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                                vk::AccessFlagBits::eAccelerationStructureWriteKHR);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
+                            vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR, {}, 1, &preBarrier, 0, nullptr, 0,
+                        nullptr);
 
     VkAccelerationStructureGeometryInstancesDataKHR instData{};
-    instData.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-    instData.arrayOfPointers    = VK_FALSE;
+    instData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    instData.arrayOfPointers = VK_FALSE;
     instData.data.deviceAddress = m_tlasInstanceBDA;
 
     VkAccelerationStructureGeometryKHR geom{};
-    geom.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-    geom.geometryType       = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-    geom.flags              = 0;
+    geom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+    geom.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    geom.flags = 0;
     geom.geometry.instances = instData;
 
     VkAccelerationStructureBuildGeometryInfoKHR buildInfo{};
-    buildInfo.sType                     = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-    buildInfo.type                      = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-    buildInfo.flags                     = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-    buildInfo.mode                      = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-    buildInfo.dstAccelerationStructure  = static_cast<VkAccelerationStructureKHR>(m_tlas.handle);
-    buildInfo.geometryCount             = 1;
-    buildInfo.pGeometries               = &geom;
+    buildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    buildInfo.dstAccelerationStructure = static_cast<VkAccelerationStructureKHR>(m_tlas.handle);
+    buildInfo.geometryCount = 1;
+    buildInfo.pGeometries = &geom;
     buildInfo.scratchData.deviceAddress = m_tlasUpdateScratchAddrs[slot];
 
     VkAccelerationStructureBuildRangeInfoKHR range{};
-    range.primitiveCount  = m_tlasInstanceCount;
+    range.primitiveCount = m_tlasInstanceCount;
     range.primitiveOffset = 0;
-    range.firstVertex     = 0;
+    range.firstVertex = 0;
     range.transformOffset = 0;
     const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
 
@@ -651,19 +617,14 @@ bool AccelStructureManager::recordTLASUpdate(vk::CommandBuffer cmd, uint32_t fra
 
     vk::MemoryBarrier postBarrier{};
     postBarrier.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureWriteKHR);
-    postBarrier.setDstAccessMask(
-        vk::AccessFlagBits::eAccelerationStructureReadKHR |
-        vk::AccessFlagBits::eShaderRead);
-    cmd.pipelineBarrier(
-        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
-        {}, 1, &postBarrier, 0, nullptr, 0, nullptr);
+    postBarrier.setDstAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR | vk::AccessFlagBits::eShaderRead);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader, {}, 1,
+                        &postBarrier, 0, nullptr, 0, nullptr);
     return true;
 }
 
-bool AccelStructureManager::buildTLAS(VulkanContext& context,
-                                      const std::vector<TlasInstanceInput>& instances)
-{
+bool AccelStructureManager::buildTLAS(VulkanContext& context, const std::vector<TlasInstanceInput>& instances) {
     if (!m_rtActive) {
         return true;
     }
@@ -679,12 +640,12 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
             continue;
         }
         VkAccelerationStructureInstanceKHR vkInst{};
-        vkInst.transform                              = glmToVkTransformMatrix(inst.transform);
-        vkInst.instanceCustomIndex                    = inst.instanceCustomIndex & 0x00FFFFFFu;
-        vkInst.mask                                   = inst.mask;
+        vkInst.transform = glmToVkTransformMatrix(inst.transform);
+        vkInst.instanceCustomIndex = inst.instanceCustomIndex & 0x00FFFFFFu;
+        vkInst.mask = inst.mask;
         vkInst.instanceShaderBindingTableRecordOffset = 0;
-        vkInst.flags                                  = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-        vkInst.accelerationStructureReference         = m_blases[inst.blasIndex].deviceAddress;
+        vkInst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        vkInst.accelerationStructureReference = m_blases[inst.blasIndex].deviceAddress;
         vkInstances.push_back(vkInst);
     }
 
@@ -696,13 +657,11 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
     const vk::DeviceSize instBytes = sizeof(VkAccelerationStructureInstanceKHR) * vkInstances.size();
     if (!m_instanceBuffer.isInitialized() || m_instanceBuffer.getSize() < instBytes) {
         m_instanceBuffer.cleanup(context);
-        if (!m_instanceBuffer.createVma(
-                context,
-                std::max<vk::DeviceSize>(instBytes, 64u),
-                vk::BufferUsageFlagBits::eTransferDst |
-                    vk::BufferUsageFlagBits::eShaderDeviceAddress |
-                    vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR,
-                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+        if (!m_instanceBuffer.createVma(context, std::max<vk::DeviceSize>(instBytes, 64u),
+                                        vk::BufferUsageFlagBits::eTransferDst |
+                                            vk::BufferUsageFlagBits::eShaderDeviceAddress |
+                                            vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR,
+                                        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
             SPDLOG_ERROR("AccelStructureManager: Failed to create TLAS instance buffer");
             return false;
         }
@@ -720,53 +679,47 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
     }
 
     VkAccelerationStructureGeometryInstancesDataKHR instData{};
-    instData.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-    instData.arrayOfPointers    = VK_FALSE;
+    instData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    instData.arrayOfPointers = VK_FALSE;
     instData.data.deviceAddress = instBDA;
 
     VkAccelerationStructureGeometryKHR geom{};
-    geom.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-    geom.geometryType       = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-    geom.flags              = 0; // Per-BLAS geometry VK_GEOMETRY_OPAQUE_BIT_KHR controls opaque vs non-opaque
+    geom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+    geom.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    geom.flags = 0; // Per-BLAS geometry VK_GEOMETRY_OPAQUE_BIT_KHR controls opaque vs non-opaque
     geom.geometry.instances = instData;
 
     const uint32_t primitiveCount = static_cast<uint32_t>(vkInstances.size());
 
     VkAccelerationStructureBuildGeometryInfoKHR buildInfo{};
-    buildInfo.sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-    buildInfo.type          = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-    buildInfo.flags         = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-    buildInfo.mode          = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    buildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    buildInfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
     buildInfo.geometryCount = 1;
-    buildInfo.pGeometries   = &geom;
+    buildInfo.pGeometries = &geom;
 
     VkDevice rawDev = static_cast<VkDevice>(m_device);
     VkAccelerationStructureBuildSizesInfoKHR buildSizes{};
     buildSizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-    m_dispatch.getBuildSizes(
-        rawDev,
-        VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-        &buildInfo,
-        &primitiveCount,
-        &buildSizes);
+    m_dispatch.getBuildSizes(rawDev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, &primitiveCount,
+                             &buildSizes);
 
-    if (!m_tlas.buffer.createVma(
-            context,
-            buildSizes.accelerationStructureSize,
-            vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR |
-                vk::BufferUsageFlagBits::eShaderDeviceAddress,
-            VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+    if (!m_tlas.buffer.createVma(context, buildSizes.accelerationStructureSize,
+                                 vk::BufferUsageFlagBits::eAccelerationStructureStorageKHR |
+                                     vk::BufferUsageFlagBits::eShaderDeviceAddress,
+                                 VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
         SPDLOG_ERROR("AccelStructureManager: Failed to allocate TLAS buffer");
         destroyTLAS(context);
         return false;
     }
 
     VkAccelerationStructureCreateInfoKHR createInfo{};
-    createInfo.sType  = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+    createInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
     createInfo.buffer = static_cast<VkBuffer>(m_tlas.buffer.getBuffer());
     createInfo.offset = 0;
-    createInfo.size   = buildSizes.accelerationStructureSize;
-    createInfo.type   = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    createInfo.size = buildSizes.accelerationStructureSize;
+    createInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
 
     VkAccelerationStructureKHR rawTLAS = VK_NULL_HANDLE;
     VkResult res = m_dispatch.createAS(rawDev, &createInfo, nullptr, &rawTLAS);
@@ -779,10 +732,10 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
     m_tlas.handle = vk::AccelerationStructureKHR(rawTLAS);
 
     VkAccelerationStructureDeviceAddressInfoKHR addrInfo{};
-    addrInfo.sType                 = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+    addrInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
     addrInfo.accelerationStructure = rawTLAS;
-    m_tlas.deviceAddress           = m_dispatch.getDeviceAddr(rawDev, &addrInfo);
-    m_tlas.valid                   = false; // Marked valid strictly AFTER GPU build submission succeeds
+    m_tlas.deviceAddress = m_dispatch.getDeviceAddr(rawDev, &addrInfo);
+    m_tlas.valid = false; // Marked valid strictly AFTER GPU build submission succeeds
 
     vk::DeviceAddress scratchAddr = 0;
     if (!ensureScratchBuffer(context, buildSizes.buildScratchSize, scratchAddr)) {
@@ -790,13 +743,13 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
         return false;
     }
 
-    buildInfo.dstAccelerationStructure  = rawTLAS;
+    buildInfo.dstAccelerationStructure = rawTLAS;
     buildInfo.scratchData.deviceAddress = scratchAddr;
 
     VkAccelerationStructureBuildRangeInfoKHR range{};
-    range.primitiveCount  = primitiveCount;
+    range.primitiveCount = primitiveCount;
     range.primitiveOffset = 0;
-    range.firstVertex     = 0;
+    range.firstVertex = 0;
     range.transformOffset = 0;
     const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
 
@@ -812,13 +765,10 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
 
     vk::MemoryBarrier barrier{};
     barrier.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureWriteKHR);
-    barrier.setDstAccessMask(
-        vk::AccessFlagBits::eAccelerationStructureReadKHR |
-        vk::AccessFlagBits::eShaderRead);
-    cmd.pipelineBarrier(
-        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
-        {}, 1, &barrier, 0, nullptr, 0, nullptr);
+    barrier.setDstAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR | vk::AccessFlagBits::eShaderRead);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader, {}, 1,
+                        &barrier, 0, nullptr, 0, nullptr);
 
     const bool submitted = cmdScope.submitAndWait();
     // Free transient build scratch buffer immediately (P1-1)
@@ -829,9 +779,9 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context,
         return false;
     }
 
-    m_tlas.valid           = (m_tlas.deviceAddress != 0 && static_cast<bool>(m_tlas.handle));
-    m_tlasInstanceCount    = primitiveCount;
-    m_tlasInstanceBDA      = instBDA;
+    m_tlas.valid = (m_tlas.deviceAddress != 0 && static_cast<bool>(m_tlas.handle));
+    m_tlasInstanceCount = primitiveCount;
+    m_tlasInstanceBDA = instBDA;
     m_tlasBuildScratchSize = buildSizes.buildScratchSize;
 
     // Allocate persistent TLAS update scratch ONLY when dynamic BLASes exist (for post-skinning TLAS update)

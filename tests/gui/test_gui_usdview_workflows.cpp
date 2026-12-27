@@ -21,9 +21,9 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     driver.step(6);
 
     VulkanContext* ctx = app.getVulkanContext();
-    Renderer* ren      = app.getRenderer();
-    Scene* scene       = app.getScene();
-    Camera* cam        = app.getCamera();
+    Renderer* ren = app.getRenderer();
+    Scene* scene = app.getScene();
+    Camera* cam = app.getCamera();
 
     // Open Scene Outliner via View menu and verify zero default overlap with Stats!
     REQUIRE_FALSE(app.getUI()->isSceneOutlinerVisible());
@@ -78,8 +78,8 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     REQUIRE(glm::length(tallBoxCenter - shortBoxCenter) > 0.2f);
 
     // 3. Move camera away, click "Frame (F)" SmallButton -> frames TallBox bounds!
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                               760.0, 360.0, +240.0, +120.0, 3, ViewportDragMode::Track);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, 760.0, 360.0, +240.0, +120.0, 3,
+                               ViewportDragMode::Track);
     REQUIRE(glm::length(cam->getTarget() - tallBoxCenter) > 0.2f);
 
     driver.clickWidget("Scene Outliner", "Frame (F)");
@@ -89,8 +89,8 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     REQUIRE(cam->getTarget().z == Approx(tallBoxCenter.z).margin(5e-3f));
 
     // 4. Move camera away, press F hotkey -> frames selected TallBox bounds!
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                               760.0, 360.0, -240.0, -100.0, 3, ViewportDragMode::Track);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, 760.0, 360.0, -240.0, -100.0, 3,
+                               ViewportDragMode::Track);
     driver.moveCursorToOpenViewport();
     driver.pressKey(GLFW_KEY_F);
     REQUIRE(cam->getTarget().x == Approx(tallBoxCenter.x).margin(5e-3f));
@@ -98,8 +98,8 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     REQUIRE(cam->getTarget().z == Approx(tallBoxCenter.z).margin(5e-3f));
 
     // 4b. Move camera away, invoke Edit -> Frame Selected menu -> frames selected TallBox bounds!
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                               760.0, 360.0, +200.0, +90.0, 3, ViewportDragMode::Track);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, 760.0, 360.0, +200.0, +90.0, 3,
+                               ViewportDragMode::Track);
     REQUIRE(glm::length(cam->getTarget() - tallBoxCenter) > 0.2f);
     driver.openMenuPath({"Edit", "Frame Selected"});
     driver.step(1);
@@ -135,8 +135,8 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdrHidden));
     const float visDelta = meanAbsDiffHDR(hdrVisible, hdrHidden);
     const bool rtActive = ren->isRayTracingActive();
-    SPDLOG_INFO("GUI usdview 1 Outliner ##vis hide '{}' meanAbsDiffHDR = {:.5f} (RT={})",
-                tallBoxPath, visDelta, rtActive ? "ON" : "OFF");
+    SPDLOG_INFO("GUI usdview 1 Outliner ##vis hide '{}' meanAbsDiffHDR = {:.5f} (RT={})", tallBoxPath, visDelta,
+                rtActive ? "ON" : "OFF");
     const float minVisDelta = rtActive ? 0.015f : 0.008f;
     REQUIRE(visDelta > minVisDelta);
 
@@ -162,8 +162,8 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     driver.step(1);
     REQUIRE(app.getSelection().empty());
     const glm::vec3 sceneCenter = scene->getBounds().getCenter();
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
-                               760.0, 360.0, +260.0, +120.0, 3, ViewportDragMode::Track);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT, 760.0, 360.0, +260.0, +120.0, 3,
+                               ViewportDragMode::Track);
     REQUIRE(glm::length(cam->getTarget() - sceneCenter) > 0.2f);
     driver.openMenuPath({"Edit", "Frame Selected"});
     driver.step(1);
@@ -190,14 +190,14 @@ TEST_CASE("GUI usdview 2: USD Variants Menu (Deferred UAF-Free), Scene Cameras M
 
     GuiHumanDriver driver(app);
     VulkanContext* ctx = app.getVulkanContext();
-    Renderer* ren      = app.getRenderer();
-    Scene* scene       = app.getScene();
+    Renderer* ren = app.getRenderer();
+    Scene* scene = app.getScene();
 
     // Part A: Real View -> USD Variants -> /World/ReferencedHero : lodVariant switching
     REQUIRE(app.loadScene(scenePath("04_usd_composition_instancing.usda").string()));
     driver.step(4);
 
-    const size_t highTris    = totalSceneTriangles(*scene);
+    const size_t highTris = totalSceneTriangles(*scene);
     const uint64_t revBefore = scene->getGeometryRevision();
 
     driver.openMenuPath({"View", "USD Variants", "/World/ReferencedHero : lodVariant", "low"});
@@ -254,8 +254,7 @@ TEST_CASE("GUI usdview 2: USD Variants Menu (Deferred UAF-Free), Scene Cameras M
     {
         namespace fs = std::filesystem;
         static std::atomic<uint64_t> camTmpCnt{0};
-        const fs::path camDir =
-            fs::temp_directory_path() / ("usd_vk_gui_cam_fovy_" + std::to_string(++camTmpCnt));
+        const fs::path camDir = fs::temp_directory_path() / ("usd_vk_gui_cam_fovy_" + std::to_string(++camTmpCnt));
         ScopedTempDir camGuard(camDir);
         const fs::path camUsda = camDir / "camera_fovy_roll.usda";
         {
@@ -315,8 +314,8 @@ def Xform "World" {
         REQUIRE(app.getCamera()->getUp().y == Approx(std::cos(rollRad)).margin(1e-3f));
 
         // Maya tumble levels authored roll to world +Y
-        driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                                   760.0, 360.0, +40.0, 0.0, 3, ViewportDragMode::Tumble);
+        driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, 760.0, 360.0, +40.0, 0.0, 3,
+                                   ViewportDragMode::Tumble);
         REQUIRE(app.getCamera()->getUp().x == Approx(0.0f).margin(1e-4f));
         REQUIRE(app.getCamera()->getUp().y == Approx(1.0f).margin(1e-4f));
         REQUIRE(app.getCamera()->getUp().z == Approx(0.0f).margin(1e-4f));
@@ -340,7 +339,8 @@ def Xform "World" {
 // PlaybackControls Complete Timeline + Skeleton Inspector Complete Workflow
 // ============================================================================
 
-TEST_CASE("GUI usdview 3: PlaybackControls (Play/Pause, <</>>, Slider, Speed +/- & Ctrl+Click, Loop, Repeat) & Skeleton Inspector",
+TEST_CASE("GUI usdview 3: PlaybackControls (Play/Pause, <</>>, Slider, Speed +/- & Ctrl+Click, Loop, Repeat) & "
+          "Skeleton Inspector",
           "[gui][usdview][playback][skeleton][widgets]") {
     Application app;
     INIT_APP_OR_SKIP(app, "GUI_Test_PlaybackSkel", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
@@ -351,8 +351,8 @@ TEST_CASE("GUI usdview 3: PlaybackControls (Play/Pause, <</>>, Slider, Speed +/-
     driver.step(2, kAnimDt);
 
     VulkanContext* ctx = app.getVulkanContext();
-    Renderer* ren      = app.getRenderer();
-    Scene* scene       = app.getScene();
+    Renderer* ren = app.getRenderer();
+    Scene* scene = app.getScene();
 
     // 1. Play / Pause button (">" / "||") & Space hotkey
     const bool playingInitially = app.isPlaying();

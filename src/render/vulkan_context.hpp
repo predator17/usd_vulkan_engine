@@ -1,7 +1,5 @@
 #pragma once
 
-#include <vulkan/vulkan.hpp>
-#include <vk_mem_alloc.h>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -10,6 +8,8 @@
 #include <optional>
 #include <span>
 #include <vector>
+#include <vk_mem_alloc.h>
+#include <vulkan/vulkan.hpp>
 
 // Forward declaration for GLFWwindow
 struct GLFWwindow;
@@ -23,9 +23,7 @@ struct VulkanQueueFamilyIndices {
     std::optional<uint32_t> computeFamily;
     bool hasDedicatedCompute = false;
 
-    bool isComplete() const {
-        return graphicsFamily.has_value() && presentFamily.has_value();
-    }
+    bool isComplete() const { return graphicsFamily.has_value() && presentFamily.has_value(); }
 };
 
 class VulkanContext {
@@ -66,8 +64,7 @@ public:
 
     private:
         friend class VulkanContext;
-        SingleTimeCommandScope(const VulkanContext* ctx,
-                               std::unique_lock<std::mutex> poolLock,
+        SingleTimeCommandScope(const VulkanContext* ctx, std::unique_lock<std::mutex> poolLock,
                                vk::CommandBuffer cmd) noexcept;
 
         const VulkanContext* m_context = nullptr;
@@ -92,7 +89,9 @@ public:
     bool supportsDescriptorIndexing() const { return m_supportsDescriptorIndexing; }
     bool supportsNonUniformSampledImageIndexing() const { return m_supportsNonUniformSampledImageIndexing; }
     bool supportsDescriptorBindingPartiallyBound() const { return m_supportsDescriptorBindingPartiallyBound; }
-    bool supportsDescriptorBindingSampledImageUpdateAfterBind() const { return m_supportsDescriptorBindingSampledImageUpdateAfterBind; }
+    bool supportsDescriptorBindingSampledImageUpdateAfterBind() const {
+        return m_supportsDescriptorBindingSampledImageUpdateAfterBind;
+    }
     bool supportsRuntimeDescriptorArray() const { return m_supportsRuntimeDescriptorArray; }
     uint32_t getMaxBindlessTextures() const { return m_maxBindlessTextures; }
     uint64_t getDeviceLocalVramBytes() const { return m_deviceLocalVramBytes; }
@@ -113,15 +112,9 @@ public:
     vk::Queue getGraphicsQueue() const { return m_graphicsQueue; }
     vk::Queue getPresentQueue() const { return m_presentQueue; }
     vk::Queue getComputeQueue() const { return m_computeQueue; }
-    uint32_t getGraphicsQueueFamilyIndex() const {
-        return m_queueFamilyIndices.graphicsFamily.value_or(UINT32_MAX);
-    }
-    uint32_t getPresentQueueFamilyIndex() const {
-        return m_queueFamilyIndices.presentFamily.value_or(UINT32_MAX);
-    }
-    uint32_t getComputeQueueFamilyIndex() const {
-        return m_queueFamilyIndices.computeFamily.value_or(UINT32_MAX);
-    }
+    uint32_t getGraphicsQueueFamilyIndex() const { return m_queueFamilyIndices.graphicsFamily.value_or(UINT32_MAX); }
+    uint32_t getPresentQueueFamilyIndex() const { return m_queueFamilyIndices.presentFamily.value_or(UINT32_MAX); }
+    uint32_t getComputeQueueFamilyIndex() const { return m_queueFamilyIndices.computeFamily.value_or(UINT32_MAX); }
     bool hasDedicatedComputeQueue() const { return m_hasDedicatedComputeQueue; }
     float getTimestampPeriodNs() const { return m_timestampPeriodNs; }
     uint32_t getGraphicsTimestampValidBits() const { return m_graphicsTimestampValidBits; }
@@ -151,8 +144,7 @@ public:
     /**
      * @brief Thread-safe submission to the graphics queue (externally synchronized).
      */
-    [[nodiscard]] vk::Result submitGraphicsQueue(uint32_t submitCount,
-                                                 const vk::SubmitInfo* submits,
+    [[nodiscard]] vk::Result submitGraphicsQueue(uint32_t submitCount, const vk::SubmitInfo* submits,
                                                  vk::Fence fence) const;
 
     /**
@@ -177,9 +169,7 @@ private:
         std::atomic<uint32_t> errorCount{0};
     };
 
-    static constexpr std::array<const char*, 1> s_requiredDeviceExtensions = {
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME
-    };
+    static constexpr std::array<const char*, 1> s_requiredDeviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 
     bool createInstance(bool enableValidationLayers);
     bool setupDebugMessenger();
@@ -189,8 +179,7 @@ private:
     bool createCommandPool();
     bool createVmaAllocator();
     VulkanQueueFamilyIndices findQueueFamilies(vk::PhysicalDevice device) const;
-    bool checkDeviceExtensionSupport(vk::PhysicalDevice device,
-                                     std::span<const char* const> requiredExtensions) const;
+    bool checkDeviceExtensionSupport(vk::PhysicalDevice device, std::span<const char* const> requiredExtensions) const;
     bool submitAndFreeSingleTimeCommandLocked(vk::CommandBuffer commandBuffer) const;
 
     vk::Instance m_instance;

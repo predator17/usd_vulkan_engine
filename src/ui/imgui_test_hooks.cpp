@@ -6,23 +6,15 @@
 #include <cstdarg>
 #include <cstdio>
 
-void ImGuiTestEngineHook_ItemAdd(ImGuiContext* ctx,
-                                 ImGuiID id,
-                                 const ImRect& bb,
-                                 const ImGuiLastItemData* item_data) {
+void ImGuiTestEngineHook_ItemAdd(ImGuiContext* ctx, ImGuiID id, const ImRect& bb, const ImGuiLastItemData* item_data) {
     if (ctx && ctx->TestEngine) {
-        static_cast<usd_vk::IImGuiWidgetRecorder*>(ctx->TestEngine)
-            ->onItemAdd(ctx, id, bb, item_data);
+        static_cast<usd_vk::IImGuiWidgetRecorder*>(ctx->TestEngine)->onItemAdd(ctx, id, bb, item_data);
     }
 }
 
-void ImGuiTestEngineHook_ItemInfo(ImGuiContext* ctx,
-                                  ImGuiID id,
-                                  const char* label,
-                                  ImGuiItemStatusFlags flags) {
+void ImGuiTestEngineHook_ItemInfo(ImGuiContext* ctx, ImGuiID id, const char* label, ImGuiItemStatusFlags flags) {
     if (ctx && ctx->TestEngine) {
-        static_cast<usd_vk::IImGuiWidgetRecorder*>(ctx->TestEngine)
-            ->onItemInfo(ctx, id, label, flags);
+        static_cast<usd_vk::IImGuiWidgetRecorder*>(ctx->TestEngine)->onItemInfo(ctx, id, label, flags);
     }
 }
 
@@ -48,8 +40,7 @@ void ImGuiTestEngineHook_Log(ImGuiContext* ctx, const char* fmt, ...) {
 
 const char* ImGuiTestEngine_FindItemDebugLabel(ImGuiContext* ctx, ImGuiID id) {
     if (ctx && ctx->TestEngine) {
-        return static_cast<usd_vk::IImGuiWidgetRecorder*>(ctx->TestEngine)
-            ->findItemDebugLabel(ctx, id);
+        return static_cast<usd_vk::IImGuiWidgetRecorder*>(ctx->TestEngine)->findItemDebugLabel(ctx, id);
     }
     return nullptr;
 }

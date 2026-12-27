@@ -14,14 +14,12 @@ VulkanDescriptor::~VulkanDescriptor() {
 }
 
 VulkanDescriptor::VulkanDescriptor(VulkanDescriptor&& other) noexcept
-    : m_device(std::exchange(other.m_device, vk::Device()))
-    , m_descriptorPool(std::exchange(other.m_descriptorPool, vk::DescriptorPool()))
-    , m_descriptorSetLayout(std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout()))
-    , m_descriptorSet(std::exchange(other.m_descriptorSet, vk::DescriptorSet()))
-    , m_hasPool(std::exchange(other.m_hasPool, false))
-    , m_hasLayout(std::exchange(other.m_hasLayout, false))
-    , m_hasDescriptorSet(std::exchange(other.m_hasDescriptorSet, false))
-{}
+    : m_device(std::exchange(other.m_device, vk::Device())),
+      m_descriptorPool(std::exchange(other.m_descriptorPool, vk::DescriptorPool())),
+      m_descriptorSetLayout(std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout())),
+      m_descriptorSet(std::exchange(other.m_descriptorSet, vk::DescriptorSet())),
+      m_hasPool(std::exchange(other.m_hasPool, false)), m_hasLayout(std::exchange(other.m_hasLayout, false)),
+      m_hasDescriptorSet(std::exchange(other.m_hasDescriptorSet, false)) {}
 
 VulkanDescriptor& VulkanDescriptor::operator=(VulkanDescriptor&& other) noexcept {
     if (this != &other) {
@@ -41,8 +39,7 @@ VulkanDescriptor& VulkanDescriptor::operator=(VulkanDescriptor&& other) noexcept
 }
 
 bool VulkanDescriptor::createDescriptorPool(VulkanContext& context,
-                                            const std::vector<vk::DescriptorPoolSize>& poolSizes,
-                                            uint32_t maxSets) {
+                                            const std::vector<vk::DescriptorPoolSize>& poolSizes, uint32_t maxSets) {
     if (poolSizes.empty() || maxSets == 0 || m_hasPool) {
         return false;
     }
@@ -118,8 +115,8 @@ bool VulkanDescriptor::allocateDescriptorSet(VulkanContext& context) {
     return false;
 }
 
-bool VulkanDescriptor::updateUniformBuffer(VulkanContext& context, uint32_t binding,
-                                           vk::Buffer buffer, vk::DeviceSize offset, vk::DeviceSize range) {
+bool VulkanDescriptor::updateUniformBuffer(VulkanContext& context, uint32_t binding, vk::Buffer buffer,
+                                           vk::DeviceSize offset, vk::DeviceSize range) {
     if (!m_hasDescriptorSet || !buffer) {
         return false;
     }

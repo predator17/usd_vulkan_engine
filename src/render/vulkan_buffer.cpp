@@ -1,8 +1,8 @@
 #include "vulkan_buffer.hpp"
 #include "vulkan_context.hpp"
 
-#include <spdlog/spdlog.h>
 #include <cstring>
+#include <spdlog/spdlog.h>
 #include <utility>
 
 namespace usd_vk {
@@ -12,15 +12,13 @@ VulkanBuffer::~VulkanBuffer() {
 }
 
 VulkanBuffer::VulkanBuffer(VulkanBuffer&& other) noexcept
-    : m_allocator(std::exchange(other.m_allocator, VK_NULL_HANDLE))
-    , m_buffer(std::exchange(other.m_buffer, vk::Buffer()))
-    , m_allocation(std::exchange(other.m_allocation, VK_NULL_HANDLE))
-    , m_allocInfo(std::exchange(other.m_allocInfo, VmaAllocationInfo{}))
-    , m_size(std::exchange(other.m_size, 0))
-    , m_mapped(std::exchange(other.m_mapped, nullptr))
-    , m_persistentlyMapped(std::exchange(other.m_persistentlyMapped, false))
-    , m_initialized(std::exchange(other.m_initialized, false))
-{}
+    : m_allocator(std::exchange(other.m_allocator, VK_NULL_HANDLE)),
+      m_buffer(std::exchange(other.m_buffer, vk::Buffer())),
+      m_allocation(std::exchange(other.m_allocation, VK_NULL_HANDLE)),
+      m_allocInfo(std::exchange(other.m_allocInfo, VmaAllocationInfo{})), m_size(std::exchange(other.m_size, 0)),
+      m_mapped(std::exchange(other.m_mapped, nullptr)),
+      m_persistentlyMapped(std::exchange(other.m_persistentlyMapped, false)),
+      m_initialized(std::exchange(other.m_initialized, false)) {}
 
 VulkanBuffer& VulkanBuffer::operator=(VulkanBuffer&& other) noexcept {
     if (this != &other) {
@@ -56,8 +54,7 @@ void VulkanBuffer::destroyInternal() {
     m_initialized = false;
 }
 
-bool VulkanBuffer::create(VulkanContext& context, vk::DeviceSize size,
-                          vk::BufferUsageFlags usage,
+bool VulkanBuffer::create(VulkanContext& context, vk::DeviceSize size, vk::BufferUsageFlags usage,
                           vk::MemoryPropertyFlags properties) {
     if (m_initialized) {
         return false;
@@ -65,12 +62,9 @@ bool VulkanBuffer::create(VulkanContext& context, vk::DeviceSize size,
     return createBuffer(context, size, usage, properties);
 }
 
-bool VulkanBuffer::createVma(VulkanContext& context, vk::DeviceSize size,
-                             vk::BufferUsageFlags usage,
-                             VmaMemoryUsage memoryUsage,
-                             VmaAllocationCreateFlags allocFlags,
-                             vk::MemoryPropertyFlags requiredFlags,
-                             vk::MemoryPropertyFlags preferredFlags,
+bool VulkanBuffer::createVma(VulkanContext& context, vk::DeviceSize size, vk::BufferUsageFlags usage,
+                             VmaMemoryUsage memoryUsage, VmaAllocationCreateFlags allocFlags,
+                             vk::MemoryPropertyFlags requiredFlags, vk::MemoryPropertyFlags preferredFlags,
                              const std::vector<uint32_t>& concurrentQueueFamilies) {
     if (m_initialized || size == 0) {
         return false;
@@ -101,11 +95,10 @@ bool VulkanBuffer::createVma(VulkanContext& context, vk::DeviceSize size,
     allocCreateInfo.preferredFlags = static_cast<VkMemoryPropertyFlags>(preferredFlags);
 
     VkBuffer rawBuffer = VK_NULL_HANDLE;
-    VkResult res = vmaCreateBuffer(allocator, &bufferInfo, &allocCreateInfo,
-                                   &rawBuffer, &m_allocation, &m_allocInfo);
+    VkResult res = vmaCreateBuffer(allocator, &bufferInfo, &allocCreateInfo, &rawBuffer, &m_allocation, &m_allocInfo);
     if (res != VK_SUCCESS) {
-        SPDLOG_ERROR("VulkanBuffer: vmaCreateBuffer failed (size={}, VkResult={})",
-                     static_cast<uint64_t>(size), static_cast<int>(res));
+        SPDLOG_ERROR("VulkanBuffer: vmaCreateBuffer failed (size={}, VkResult={})", static_cast<uint64_t>(size),
+                     static_cast<int>(res));
         m_allocation = VK_NULL_HANDLE;
         m_allocInfo = VmaAllocationInfo{};
         return false;
@@ -120,8 +113,7 @@ bool VulkanBuffer::createVma(VulkanContext& context, vk::DeviceSize size,
     return true;
 }
 
-bool VulkanBuffer::createBuffer(VulkanContext& context, vk::DeviceSize size,
-                                vk::BufferUsageFlags usage,
+bool VulkanBuffer::createBuffer(VulkanContext& context, vk::DeviceSize size, vk::BufferUsageFlags usage,
                                 vk::MemoryPropertyFlags properties) {
     if (size == 0) {
         return false;
@@ -135,10 +127,9 @@ bool VulkanBuffer::createBuffer(VulkanContext& context, vk::DeviceSize size,
     const bool wantsHost = static_cast<bool>(properties & vk::MemoryPropertyFlagBits::eHostVisible);
     if (wantsHost) {
         memUsage = VMA_MEMORY_USAGE_AUTO;
-        const bool isReadback =
-            static_cast<bool>(properties & vk::MemoryPropertyFlagBits::eHostCached) ||
-            (static_cast<bool>(usage & vk::BufferUsageFlagBits::eTransferDst) &&
-             !static_cast<bool>(usage & vk::BufferUsageFlagBits::eTransferSrc));
+        const bool isReadback = static_cast<bool>(properties & vk::MemoryPropertyFlagBits::eHostCached) ||
+                                (static_cast<bool>(usage & vk::BufferUsageFlagBits::eTransferDst) &&
+                                 !static_cast<bool>(usage & vk::BufferUsageFlagBits::eTransferSrc));
         allocFlags = (isReadback ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
                                  : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT) |
                      VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -151,23 +142,19 @@ bool VulkanBuffer::createBuffer(VulkanContext& context, vk::DeviceSize size,
     return createVma(context, size, usage, memUsage, allocFlags, requiredFlags, preferredFlags);
 }
 
-bool VulkanBuffer::uploadViaStaging(VulkanContext& context, const void* data,
-                                    vk::DeviceSize size, vk::DeviceSize dstOffset) {
+bool VulkanBuffer::uploadViaStaging(VulkanContext& context, const void* data, vk::DeviceSize size,
+                                    vk::DeviceSize dstOffset) {
     if (!m_initialized || !data || size == 0 || dstOffset > m_size || size > (m_size - dstOffset)) {
         SPDLOG_ERROR("VulkanBuffer::uploadViaStaging: invalid parameters (init={}, size={}, offset={}, capacity={})",
-                     m_initialized, static_cast<uint64_t>(size),
-                     static_cast<uint64_t>(dstOffset), static_cast<uint64_t>(m_size));
+                     m_initialized, static_cast<uint64_t>(size), static_cast<uint64_t>(dstOffset),
+                     static_cast<uint64_t>(m_size));
         return false;
     }
 
     VulkanBuffer staging;
-    if (!staging.createVma(
-            context,
-            size,
-            vk::BufferUsageFlagBits::eTransferSrc,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-            vk::MemoryPropertyFlagBits::eHostVisible)) {
+    if (!staging.createVma(context, size, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO,
+                           VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                           vk::MemoryPropertyFlagBits::eHostVisible)) {
         SPDLOG_ERROR("VulkanBuffer::uploadViaStaging: failed to create staging buffer");
         return false;
     }
@@ -202,20 +189,16 @@ bool VulkanBuffer::uploadViaStaging(VulkanContext& context, const void* data,
     return submitted;
 }
 
-bool VulkanBuffer::readback(VulkanContext& context, void* outData,
-                            vk::DeviceSize size, vk::DeviceSize srcOffset) const {
+bool VulkanBuffer::readback(VulkanContext& context, void* outData, vk::DeviceSize size,
+                            vk::DeviceSize srcOffset) const {
     if (!m_initialized || !outData || size == 0 || srcOffset > m_size || size > (m_size - srcOffset)) {
         return false;
     }
 
     VulkanBuffer readbackStaging;
-    if (!readbackStaging.createVma(
-            context,
-            size,
-            vk::BufferUsageFlagBits::eTransferDst,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-            vk::MemoryPropertyFlagBits::eHostVisible)) {
+    if (!readbackStaging.createVma(context, size, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                                   VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                   vk::MemoryPropertyFlagBits::eHostVisible)) {
         SPDLOG_ERROR("VulkanBuffer::readback: failed to create readback staging buffer");
         return false;
     }
@@ -276,14 +259,10 @@ bool VertexBuffer::create(VulkanContext& context, vk::DeviceSize size) {
     if (m_initialized || size == 0) {
         return false;
     }
-    return createVma(
-        context,
-        size,
-        vk::BufferUsageFlagBits::eVertexBuffer |
-            vk::BufferUsageFlagBits::eTransferDst |
-            vk::BufferUsageFlagBits::eTransferSrc,
-        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE
-    );
+    return createVma(context, size,
+                     vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eTransferDst |
+                         vk::BufferUsageFlagBits::eTransferSrc,
+                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
 }
 
 bool VertexBuffer::create(VulkanContext& context, const void* data, vk::DeviceSize size) {
@@ -303,8 +282,7 @@ bool VertexBuffer::create(VulkanContext& context, const void* data, vk::DeviceSi
     return true;
 }
 
-bool VertexBuffer::update(VulkanContext& context, const void* data,
-                          vk::DeviceSize size, vk::DeviceSize offset) {
+bool VertexBuffer::update(VulkanContext& context, const void* data, vk::DeviceSize size, vk::DeviceSize offset) {
     return uploadViaStaging(context, data, size, offset);
 }
 
@@ -313,9 +291,7 @@ bool VertexBuffer::update(VulkanContext& context, const void* data,
 // ============================================================================
 
 IndexBuffer::IndexBuffer(IndexBuffer&& other) noexcept
-    : VulkanBuffer(static_cast<VulkanBuffer&&>(other))
-    , m_indexCount(std::exchange(other.m_indexCount, 0u))
-{}
+    : VulkanBuffer(static_cast<VulkanBuffer&&>(other)), m_indexCount(std::exchange(other.m_indexCount, 0u)) {}
 
 IndexBuffer& IndexBuffer::operator=(IndexBuffer&& other) noexcept {
     if (this != &other) {
@@ -331,18 +307,13 @@ bool IndexBuffer::create(VulkanContext& context, vk::DeviceSize size) {
         return false;
     }
     m_indexCount = 0;
-    return createVma(
-        context,
-        size,
-        vk::BufferUsageFlagBits::eIndexBuffer |
-            vk::BufferUsageFlagBits::eTransferDst |
-            vk::BufferUsageFlagBits::eTransferSrc,
-        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE
-    );
+    return createVma(context, size,
+                     vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eTransferDst |
+                         vk::BufferUsageFlagBits::eTransferSrc,
+                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
 }
 
-bool IndexBuffer::create(VulkanContext& context, const void* data,
-                         vk::DeviceSize size, uint32_t indexCount) {
+bool IndexBuffer::create(VulkanContext& context, const void* data, vk::DeviceSize size, uint32_t indexCount) {
     if (m_initialized || !data || size == 0) {
         return false;
     }
@@ -360,8 +331,7 @@ bool IndexBuffer::create(VulkanContext& context, const void* data,
     return true;
 }
 
-bool IndexBuffer::update(VulkanContext& context, const void* data,
-                         vk::DeviceSize size, vk::DeviceSize offset) {
+bool IndexBuffer::update(VulkanContext& context, const void* data, vk::DeviceSize size, vk::DeviceSize offset) {
     return uploadViaStaging(context, data, size, offset);
 }
 
@@ -375,9 +345,8 @@ void IndexBuffer::cleanup(VulkanContext& context) {
 // ============================================================================
 
 UniformBuffer::UniformBuffer(UniformBuffer&& other) noexcept
-    : VulkanBuffer(static_cast<VulkanBuffer&&>(other))
-    , m_manuallyMapped(std::exchange(other.m_manuallyMapped, false))
-{}
+    : VulkanBuffer(static_cast<VulkanBuffer&&>(other)), m_manuallyMapped(std::exchange(other.m_manuallyMapped, false)) {
+}
 
 UniformBuffer& UniformBuffer::operator=(UniformBuffer&& other) noexcept {
     if (this != &other) {
@@ -393,22 +362,15 @@ bool UniformBuffer::create(VulkanContext& context, vk::DeviceSize size) {
         return false;
     }
 
-    return createVma(
-        context,
-        size,
-        vk::BufferUsageFlagBits::eUniformBuffer,
-        VMA_MEMORY_USAGE_AUTO,
-        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent
-    );
+    return createVma(context, size, vk::BufferUsageFlagBits::eUniformBuffer, VMA_MEMORY_USAGE_AUTO,
+                     VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                     vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
 }
 
-bool UniformBuffer::setData(VulkanContext& /*context*/, const void* data,
-                            vk::DeviceSize size, vk::DeviceSize offset) {
+bool UniformBuffer::setData(VulkanContext& /*context*/, const void* data, vk::DeviceSize size, vk::DeviceSize offset) {
     if (!m_initialized || !data || size == 0 || offset > m_size || size > (m_size - offset)) {
-        SPDLOG_ERROR("UniformBuffer::setData: invalid bounds (init={}, size={}, offset={}, capacity={})",
-                     m_initialized, static_cast<uint64_t>(size),
-                     static_cast<uint64_t>(offset), static_cast<uint64_t>(m_size));
+        SPDLOG_ERROR("UniformBuffer::setData: invalid bounds (init={}, size={}, offset={}, capacity={})", m_initialized,
+                     static_cast<uint64_t>(size), static_cast<uint64_t>(offset), static_cast<uint64_t>(m_size));
         return false;
     }
 

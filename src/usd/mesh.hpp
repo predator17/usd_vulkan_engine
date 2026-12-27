@@ -15,7 +15,8 @@ namespace usd_vk {
  * @brief Tessellation strategy for OpenUSD UsdGeomBasisCurves prims.
  */
 enum class CurveTessellationMode : uint32_t {
-    Auto = 0,    ///< Tubular for small curve bundles (<= 20k segments within budget), lean Ribbon + stride for large fur/hair
+    Auto =
+        0, ///< Tubular for small curve bundles (<= 20k segments within budget), lean Ribbon + stride for large fur/hair
     Tubular = 1, ///< Closed 3D tubular cross-section tessellation (clamped if exceeding vertex budget)
     Ribbon = 2   ///< Lean flat ribbon strips (2 tris/step) with width-compensated strand striding
 };
@@ -36,9 +37,7 @@ struct SubMesh {
  *
  * Handles reflections (negative determinant) safely so rotation stays a proper right-handed rotation.
  */
-void decomposeTransformMatrix(const glm::mat4& matrix,
-                              glm::vec3& outTranslation,
-                              glm::quat& outRotation,
+void decomposeTransformMatrix(const glm::mat4& matrix, glm::vec3& outTranslation, glm::quat& outRotation,
                               glm::vec3& outScale);
 
 /**

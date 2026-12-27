@@ -9,14 +9,11 @@
 
 namespace usd_vk {
 
-Color::Color(float r, float g, float b, float a)
-    : m_r(r), m_g(g), m_b(b), m_a(a) {}
+Color::Color(float r, float g, float b, float a) : m_r(r), m_g(g), m_b(b), m_a(a) {}
 
-Color::Color(const glm::vec3& rgb)
-    : m_r(rgb.r), m_g(rgb.g), m_b(rgb.b), m_a(1.0f) {}
+Color::Color(const glm::vec3& rgb) : m_r(rgb.r), m_g(rgb.g), m_b(rgb.b), m_a(1.0f) {}
 
-Color::Color(const glm::vec4& rgba)
-    : m_r(rgba.r), m_g(rgba.g), m_b(rgba.b), m_a(rgba.a) {}
+Color::Color(const glm::vec4& rgba) : m_r(rgba.r), m_g(rgba.g), m_b(rgba.b), m_a(rgba.a) {}
 
 Color Color::fromHex(uint32_t hex) {
     const float r = static_cast<float>((hex >> 24) & 0xFFu) / 255.0f;
@@ -101,19 +98,13 @@ float Color::luminance() const {
 }
 
 Color Color::toLinear() const {
-    const glm::vec3 safeRgb(
-        clampNonNegativeFinite(m_r),
-        clampNonNegativeFinite(m_g),
-        clampNonNegativeFinite(m_b));
+    const glm::vec3 safeRgb(clampNonNegativeFinite(m_r), clampNonNegativeFinite(m_g), clampNonNegativeFinite(m_b));
     const glm::vec3 linear = glm::convertSRGBToLinear(safeRgb);
     return Color(linear.r, linear.g, linear.b, clampUnitSanitized(m_a));
 }
 
 Color Color::toSRGB() const {
-    const glm::vec3 safeRgb(
-        clampNonNegativeFinite(m_r),
-        clampNonNegativeFinite(m_g),
-        clampNonNegativeFinite(m_b));
+    const glm::vec3 safeRgb(clampNonNegativeFinite(m_r), clampNonNegativeFinite(m_g), clampNonNegativeFinite(m_b));
     const glm::vec3 srgb = glm::convertLinearToSRGB(safeRgb);
     return Color(srgb.r, srgb.g, srgb.b, clampUnitSanitized(m_a));
 }
@@ -123,21 +114,13 @@ Color Color::clamped() const {
 }
 
 Color Color::lerp(const Color& a, const Color& b, float t) {
-    return Color(
-        a.m_r + (b.m_r - a.m_r) * t,
-        a.m_g + (b.m_g - a.m_g) * t,
-        a.m_b + (b.m_b - a.m_b) * t,
-        a.m_a + (b.m_a - a.m_a) * t
-    );
+    return Color(a.m_r + (b.m_r - a.m_r) * t, a.m_g + (b.m_g - a.m_g) * t, a.m_b + (b.m_b - a.m_b) * t,
+                 a.m_a + (b.m_a - a.m_a) * t);
 }
 
 Color Color::clamp(const Color& c) {
-    return Color(
-        clampUnitSanitized(c.m_r),
-        clampUnitSanitized(c.m_g),
-        clampUnitSanitized(c.m_b),
-        clampUnitSanitized(c.m_a)
-    );
+    return Color(clampUnitSanitized(c.m_r), clampUnitSanitized(c.m_g), clampUnitSanitized(c.m_b),
+                 clampUnitSanitized(c.m_a));
 }
 
 Color Color::gray(float value) {

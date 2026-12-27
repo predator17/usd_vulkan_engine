@@ -1,13 +1,13 @@
 #include "renderer.hpp"
-#include "vulkan_context.hpp"
-#include "vulkan_swapchain.hpp"
-#include "vulkan_pipeline.hpp"
-#include "shader.hpp"
-#include "core/path_utils.hpp"
-#include "gi/scene_gpu_bridge.hpp"
-#include "gi/lumen_gi_pipeline.hpp"
-#include "scene/scene.hpp"
 #include "camera/camera.hpp"
+#include "core/path_utils.hpp"
+#include "gi/lumen_gi_pipeline.hpp"
+#include "gi/scene_gpu_bridge.hpp"
+#include "scene/scene.hpp"
+#include "shader.hpp"
+#include "vulkan_context.hpp"
+#include "vulkan_pipeline.hpp"
+#include "vulkan_swapchain.hpp"
 
 #include <GLFW/glfw3.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -140,89 +140,78 @@ Renderer::~Renderer() {
 }
 
 Renderer::Renderer(Renderer&& other) noexcept
-    : m_context(std::exchange(other.m_context, nullptr))
-    , m_renderPass(std::exchange(other.m_renderPass, vk::RenderPass()))
-    , m_framebuffers(std::move(other.m_framebuffers))
-    , m_commandBuffers(std::move(other.m_commandBuffers))
-    , m_imageAvailable(std::move(other.m_imageAvailable))
-    , m_inFlightFences(std::move(other.m_inFlightFences))
-    , m_renderFinished(std::move(other.m_renderFinished))
-    , m_imagesInFlight(std::move(other.m_imagesInFlight))
-    , m_descriptorSetLayout(std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout()))
-    , m_descriptorPool(std::exchange(other.m_descriptorPool, vk::DescriptorPool()))
-    , m_descriptorSets(std::move(other.m_descriptorSets))
-    , m_frameUniformBuffers(std::move(other.m_frameUniformBuffers))
-    , m_vertexShader(std::move(other.m_vertexShader))
-    , m_fragmentShader(std::move(other.m_fragmentShader))
-    , m_pipeline(std::move(other.m_pipeline))
-    , m_wireframePipeline(std::move(other.m_wireframePipeline))
-    , m_fillPipelineConfig(std::move(other.m_fillPipelineConfig))
-    , m_wireframePipelineConfig(std::move(other.m_wireframePipelineConfig))
-    , m_meshBuffers(std::move(other.m_meshBuffers))
-    , m_sceneBridge(std::move(other.m_sceneBridge))
-    , m_giPipeline(std::move(other.m_giPipeline))
-    , m_gpuProfiler(std::move(other.m_gpuProfiler))
-    , m_asyncCompute(std::move(other.m_asyncCompute))
-    , m_profilerSlotRecorded(std::exchange(other.m_profilerSlotRecorded, {}))
-    , m_lastGraphicsTimelineVal(std::exchange(other.m_lastGraphicsTimelineVal, 0ull))
-    , m_giSettings(std::exchange(other.m_giSettings, usd_vk::LumenGISettings{}))
-    , m_prevNonWireframeMode(std::exchange(other.m_prevNonWireframeMode, usd_vk::RenderMode::LumenGI))
-    , m_upscalerConfig(std::exchange(other.m_upscalerConfig, UpscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true}))
-    , m_gpuSkinningEnabled(std::exchange(other.m_gpuSkinningEnabled, false))
-    , m_gpuCullingEnabled(std::exchange(other.m_gpuCullingEnabled, true))
-    , m_gpuCullingOverridden(std::exchange(other.m_gpuCullingOverridden, false))
-    , m_materialXLiveShadersEnabled(std::exchange(other.m_materialXLiveShadersEnabled, false))
-    , m_volumetricsEnabled(std::exchange(other.m_volumetricsEnabled, true))
-    , m_multithreadedRecording(std::exchange(other.m_multithreadedRecording, false))
-    , m_asyncComputeEnabled(std::exchange(other.m_asyncComputeEnabled, false))
-    , m_upscalerConfigDirty(std::exchange(other.m_upscalerConfigDirty, false))
-    , m_cullInstancesDirty(std::exchange(other.m_cullInstancesDirty, true))
-    , m_maxTextureDimension(std::exchange(other.m_maxTextureDimension, 0u))
-    , m_textureVramBudgetBytes(std::exchange(other.m_textureVramBudgetBytes, 0ull))
-    , m_convertExrAcesCgToLinearSrgb(std::exchange(other.m_convertExrAcesCgToLinearSrgb, false))
-    , m_shaderHotReloadEnabled(std::exchange(other.m_shaderHotReloadEnabled, false))
-    , m_shaderWatchSeeded(std::exchange(other.m_shaderWatchSeeded, false))
-    , m_shaderWatchDir(std::move(other.m_shaderWatchDir))
-    , m_lastHotReloadPoll(std::exchange(other.m_lastHotReloadPoll, {}))
-    , m_shaderWriteTimes(std::move(other.m_shaderWriteTimes))
-    , m_shaderReloadCount(std::exchange(other.m_shaderReloadCount, 0u))
-    , m_lastShaderReloadStatus(std::move(other.m_lastShaderReloadStatus))
-    , m_prevViewProj(std::exchange(other.m_prevViewProj, glm::mat4(1.0f)))
-    , m_prevCameraPos(std::exchange(other.m_prevCameraPos, glm::vec3(0.0f)))
-    , m_prevCameraForward(std::exchange(other.m_prevCameraForward, glm::vec3(0.0f, 0.0f, -1.0f)))
-    , m_prevJitterUV(std::exchange(other.m_prevJitterUV, glm::vec2(0.0f)))
-    , m_hasPrevViewProj(std::exchange(other.m_hasPrevViewProj, false))
-    , m_cameraFovY(std::exchange(other.m_cameraFovY, 45.0f))
-    , m_cameraNearClip(std::exchange(other.m_cameraNearClip, 0.05f))
-    , m_cameraFarClip(std::exchange(other.m_cameraFarClip, 500.0f))
-    , m_scene(std::exchange(other.m_scene, nullptr))
-    , m_camera(std::exchange(other.m_camera, nullptr))
-    , m_overlayRenderCallback(std::move(other.m_overlayRenderCallback))
-    , m_swapchainRecreatedCallback(std::move(other.m_swapchainRecreatedCallback))
-    , m_selection(std::move(other.m_selection))
-    , m_uploadedSelectionRevision(std::exchange(other.m_uploadedSelectionRevision, UINT64_MAX))
-    , m_uploadedMappingRevision(std::exchange(other.m_uploadedMappingRevision, UINT64_MAX))
-    , m_selectionMaskWords(std::move(other.m_selectionMaskWords))
-    , m_wireframeMeshSelectionState(std::move(other.m_wireframeMeshSelectionState))
-    , m_selectionHasAny(std::exchange(other.m_selectionHasAny, false))
-    , m_selectionOutlineEnabled(std::exchange(other.m_selectionOutlineEnabled, true))
-    , m_selectionMaskDirty(std::exchange(other.m_selectionMaskDirty, true))
-    , m_pickResultCallback(std::move(other.m_pickResultCallback))
-    , m_pendingPointPicks(std::move(other.m_pendingPointPicks))
-    , m_pendingMarqueePicks(std::move(other.m_pendingMarqueePicks))
-    , m_inFlightPicks(std::exchange(other.m_inFlightPicks, {}))
-    , m_currentFrame(std::exchange(other.m_currentFrame, 0u))
-    , m_pendingWidth(std::exchange(other.m_pendingWidth, 0u))
-    , m_pendingHeight(std::exchange(other.m_pendingHeight, 0u))
-    , m_initialized(std::exchange(other.m_initialized, false))
-    , m_sceneDirty(std::exchange(other.m_sceneDirty, false))
-    , m_wireframeSceneDirty(std::exchange(other.m_wireframeSceneDirty, false))
-    , m_rtModeDirty(std::exchange(other.m_rtModeDirty, false))
-    , m_descriptorsDirty(std::exchange(other.m_descriptorsDirty, true))
-    , m_framebufferResized(std::exchange(other.m_framebufferResized, false))
-    , m_minimized(std::exchange(other.m_minimized, false))
-    , m_wireframeMode(std::exchange(other.m_wireframeMode, false))
-{}
+    : m_context(std::exchange(other.m_context, nullptr)),
+      m_renderPass(std::exchange(other.m_renderPass, vk::RenderPass())),
+      m_framebuffers(std::move(other.m_framebuffers)), m_commandBuffers(std::move(other.m_commandBuffers)),
+      m_imageAvailable(std::move(other.m_imageAvailable)), m_inFlightFences(std::move(other.m_inFlightFences)),
+      m_renderFinished(std::move(other.m_renderFinished)), m_imagesInFlight(std::move(other.m_imagesInFlight)),
+      m_descriptorSetLayout(std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout())),
+      m_descriptorPool(std::exchange(other.m_descriptorPool, vk::DescriptorPool())),
+      m_descriptorSets(std::move(other.m_descriptorSets)),
+      m_frameUniformBuffers(std::move(other.m_frameUniformBuffers)), m_vertexShader(std::move(other.m_vertexShader)),
+      m_fragmentShader(std::move(other.m_fragmentShader)), m_pipeline(std::move(other.m_pipeline)),
+      m_wireframePipeline(std::move(other.m_wireframePipeline)),
+      m_fillPipelineConfig(std::move(other.m_fillPipelineConfig)),
+      m_wireframePipelineConfig(std::move(other.m_wireframePipelineConfig)),
+      m_meshBuffers(std::move(other.m_meshBuffers)), m_sceneBridge(std::move(other.m_sceneBridge)),
+      m_giPipeline(std::move(other.m_giPipeline)), m_gpuProfiler(std::move(other.m_gpuProfiler)),
+      m_asyncCompute(std::move(other.m_asyncCompute)),
+      m_profilerSlotRecorded(std::exchange(other.m_profilerSlotRecorded, {})),
+      m_lastGraphicsTimelineVal(std::exchange(other.m_lastGraphicsTimelineVal, 0ull)),
+      m_giSettings(std::exchange(other.m_giSettings, usd_vk::LumenGISettings{})),
+      m_prevNonWireframeMode(std::exchange(other.m_prevNonWireframeMode, usd_vk::RenderMode::LumenGI)),
+      m_upscalerConfig(std::exchange(other.m_upscalerConfig, UpscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true})),
+      m_gpuSkinningEnabled(std::exchange(other.m_gpuSkinningEnabled, false)),
+      m_gpuCullingEnabled(std::exchange(other.m_gpuCullingEnabled, true)),
+      m_gpuCullingOverridden(std::exchange(other.m_gpuCullingOverridden, false)),
+      m_materialXLiveShadersEnabled(std::exchange(other.m_materialXLiveShadersEnabled, false)),
+      m_volumetricsEnabled(std::exchange(other.m_volumetricsEnabled, true)),
+      m_multithreadedRecording(std::exchange(other.m_multithreadedRecording, false)),
+      m_asyncComputeEnabled(std::exchange(other.m_asyncComputeEnabled, false)),
+      m_upscalerConfigDirty(std::exchange(other.m_upscalerConfigDirty, false)),
+      m_cullInstancesDirty(std::exchange(other.m_cullInstancesDirty, true)),
+      m_maxTextureDimension(std::exchange(other.m_maxTextureDimension, 0u)),
+      m_textureVramBudgetBytes(std::exchange(other.m_textureVramBudgetBytes, 0ull)),
+      m_convertExrAcesCgToLinearSrgb(std::exchange(other.m_convertExrAcesCgToLinearSrgb, false)),
+      m_shaderHotReloadEnabled(std::exchange(other.m_shaderHotReloadEnabled, false)),
+      m_shaderWatchSeeded(std::exchange(other.m_shaderWatchSeeded, false)),
+      m_shaderWatchDir(std::move(other.m_shaderWatchDir)),
+      m_lastHotReloadPoll(std::exchange(other.m_lastHotReloadPoll, {})),
+      m_shaderWriteTimes(std::move(other.m_shaderWriteTimes)),
+      m_shaderReloadCount(std::exchange(other.m_shaderReloadCount, 0u)),
+      m_lastShaderReloadStatus(std::move(other.m_lastShaderReloadStatus)),
+      m_prevViewProj(std::exchange(other.m_prevViewProj, glm::mat4(1.0f))),
+      m_prevCameraPos(std::exchange(other.m_prevCameraPos, glm::vec3(0.0f))),
+      m_prevCameraForward(std::exchange(other.m_prevCameraForward, glm::vec3(0.0f, 0.0f, -1.0f))),
+      m_prevJitterUV(std::exchange(other.m_prevJitterUV, glm::vec2(0.0f))),
+      m_hasPrevViewProj(std::exchange(other.m_hasPrevViewProj, false)),
+      m_cameraFovY(std::exchange(other.m_cameraFovY, 45.0f)),
+      m_cameraNearClip(std::exchange(other.m_cameraNearClip, 0.05f)),
+      m_cameraFarClip(std::exchange(other.m_cameraFarClip, 500.0f)), m_scene(std::exchange(other.m_scene, nullptr)),
+      m_camera(std::exchange(other.m_camera, nullptr)),
+      m_overlayRenderCallback(std::move(other.m_overlayRenderCallback)),
+      m_swapchainRecreatedCallback(std::move(other.m_swapchainRecreatedCallback)),
+      m_selection(std::move(other.m_selection)),
+      m_uploadedSelectionRevision(std::exchange(other.m_uploadedSelectionRevision, UINT64_MAX)),
+      m_uploadedMappingRevision(std::exchange(other.m_uploadedMappingRevision, UINT64_MAX)),
+      m_selectionMaskWords(std::move(other.m_selectionMaskWords)),
+      m_wireframeMeshSelectionState(std::move(other.m_wireframeMeshSelectionState)),
+      m_selectionHasAny(std::exchange(other.m_selectionHasAny, false)),
+      m_selectionOutlineEnabled(std::exchange(other.m_selectionOutlineEnabled, true)),
+      m_selectionMaskDirty(std::exchange(other.m_selectionMaskDirty, true)),
+      m_pickResultCallback(std::move(other.m_pickResultCallback)),
+      m_pendingPointPicks(std::move(other.m_pendingPointPicks)),
+      m_pendingMarqueePicks(std::move(other.m_pendingMarqueePicks)),
+      m_inFlightPicks(std::exchange(other.m_inFlightPicks, {})),
+      m_currentFrame(std::exchange(other.m_currentFrame, 0u)), m_pendingWidth(std::exchange(other.m_pendingWidth, 0u)),
+      m_pendingHeight(std::exchange(other.m_pendingHeight, 0u)),
+      m_initialized(std::exchange(other.m_initialized, false)), m_sceneDirty(std::exchange(other.m_sceneDirty, false)),
+      m_wireframeSceneDirty(std::exchange(other.m_wireframeSceneDirty, false)),
+      m_rtModeDirty(std::exchange(other.m_rtModeDirty, false)),
+      m_descriptorsDirty(std::exchange(other.m_descriptorsDirty, true)),
+      m_framebufferResized(std::exchange(other.m_framebufferResized, false)),
+      m_minimized(std::exchange(other.m_minimized, false)),
+      m_wireframeMode(std::exchange(other.m_wireframeMode, false)) {}
 
 Renderer& Renderer::operator=(Renderer&& other) noexcept {
     if (this != &other) {
@@ -261,7 +250,8 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_lastGraphicsTimelineVal = std::exchange(other.m_lastGraphicsTimelineVal, 0ull);
         m_giSettings = std::exchange(other.m_giSettings, usd_vk::LumenGISettings{});
         m_prevNonWireframeMode = std::exchange(other.m_prevNonWireframeMode, usd_vk::RenderMode::LumenGI);
-        m_upscalerConfig = std::exchange(other.m_upscalerConfig, UpscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true});
+        m_upscalerConfig =
+            std::exchange(other.m_upscalerConfig, UpscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true});
         m_gpuSkinningEnabled = std::exchange(other.m_gpuSkinningEnabled, false);
         m_gpuCullingEnabled = std::exchange(other.m_gpuCullingEnabled, true);
         m_gpuCullingOverridden = std::exchange(other.m_gpuCullingOverridden, false);
@@ -386,8 +376,7 @@ bool Renderer::initialize(VulkanContext& context) {
     if (m_gpuCullingOverridden) {
         m_giPipeline->setGpuCullingEnabled(m_gpuCullingEnabled);
     } else {
-        m_gpuCullingEnabled = context.supportsDrawIndirectCount() &&
-                              context.supportsDrawIndirectFirstInstance();
+        m_gpuCullingEnabled = context.supportsDrawIndirectCount() && context.supportsDrawIndirectFirstInstance();
     }
     m_giPipeline->setVolumetricsEnabled(m_volumetricsEnabled);
     m_giPipeline->setMultithreadedRecording(m_multithreadedRecording);
@@ -422,11 +411,11 @@ bool Renderer::initialize(VulkanContext& context) {
     m_lastGraphicsTimelineVal = 0ull;
 
     m_giPipeline->updateSceneDescriptors(context, *m_sceneBridge);
-    m_descriptorsDirty    = false;
-    m_cullInstancesDirty  = true;
+    m_descriptorsDirty = false;
+    m_cullInstancesDirty = true;
     m_upscalerConfigDirty = false;
-    m_rtModeDirty         = false;
-    m_hasPrevViewProj     = false;
+    m_rtModeDirty = false;
+    m_hasPrevViewProj = false;
 
     m_initialized = true;
     if (m_scene != nullptr) {
@@ -435,11 +424,8 @@ bool Renderer::initialize(VulkanContext& context) {
     }
 
     SPDLOG_INFO("Renderer: Initialized ({} frames in flight, {} swapchain images, RT={}, AsyncCompute={}, GpuCull={})",
-                MAX_FRAMES_IN_FLIGHT,
-                swapchain.getImageCount(),
-                isRayTracingActive() ? "active" : "fallback",
-                isUsingDedicatedComputeQueue() ? "dedicated" : "shared",
-                isGpuCullingEnabled() ? "ON" : "OFF");
+                MAX_FRAMES_IN_FLIGHT, swapchain.getImageCount(), isRayTracingActive() ? "active" : "fallback",
+                isUsingDedicatedComputeQueue() ? "dedicated" : "shared", isGpuCullingEnabled() ? "ON" : "OFF");
     return true;
 }
 
@@ -507,18 +493,14 @@ void Renderer::requestMarqueePick(const GpuMarqueeRequest& request) {
 void Renderer::syncSelectionMask(VulkanContext& context) {
     const uint64_t selRev = m_selection.revision();
     const uint64_t mapRev = m_sceneBridge ? m_sceneBridge->getInstanceMappingRevision() : 0u;
-    if (!m_selectionMaskDirty &&
-        selRev == m_uploadedSelectionRevision &&
-        mapRev == m_uploadedMappingRevision) {
+    if (!m_selectionMaskDirty && selRev == m_uploadedSelectionRevision && mapRev == m_uploadedMappingRevision) {
         return;
     }
 
     if (m_scene && m_sceneBridge) {
         m_sceneBridge->buildSelectionMaskWords(*m_scene, m_selection, m_selectionMaskWords, m_selectionHasAny);
         if (m_giPipeline && m_giPipeline->isInitialized()) {
-            m_giPipeline->updateSelectionMask(context,
-                                              m_selectionMaskWords,
-                                              m_sceneBridge->getInstanceCount(),
+            m_giPipeline->updateSelectionMask(context, m_selectionMaskWords, m_sceneBridge->getInstanceCount(),
                                               m_selectionHasAny);
         }
     } else {
@@ -545,17 +527,12 @@ void Renderer::syncSelectionMask(VulkanContext& context) {
     }
 
     m_uploadedSelectionRevision = selRev;
-    m_uploadedMappingRevision   = mapRev;
-    m_selectionMaskDirty        = false;
+    m_uploadedMappingRevision = mapRev;
+    m_selectionMaskDirty = false;
 }
 
-void Renderer::computeUnjitteredCameraRay(vk::Extent2D displayExtent,
-                                          float normU,
-                                          float normV,
-                                          glm::vec3& outOrigin,
-                                          glm::vec3& outDir,
-                                          float& outTMin,
-                                          float& outTMax) const {
+void Renderer::computeUnjitteredCameraRay(vk::Extent2D displayExtent, float normU, float normV, glm::vec3& outOrigin,
+                                          glm::vec3& outDir, float& outTMin, float& outTMax) const {
     const float dw = static_cast<float>(std::max(1u, displayExtent.width));
     const float dh = static_cast<float>(std::max(1u, displayExtent.height));
     const float aspect = dw / dh;
@@ -580,29 +557,26 @@ void Renderer::computeUnjitteredCameraRay(vk::Extent2D displayExtent,
 
     const glm::mat4 invVP = glm::inverse(proj * view);
     glm::vec4 nearH = invVP * glm::vec4(ndcX, ndcY, 0.0f, 1.0f);
-    glm::vec4 farH  = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
+    glm::vec4 farH = invVP * glm::vec4(ndcX, ndcY, 1.0f, 1.0f);
     const glm::vec3 nearW = (std::abs(nearH.w) > 1e-6f) ? (glm::vec3(nearH) / nearH.w) : camPos;
-    const glm::vec3 farW  = (std::abs(farH.w) > 1e-6f)  ? (glm::vec3(farH) / farH.w)   : (camPos + glm::vec3(0.0f, 0.0f, -1.0f));
+    const glm::vec3 farW =
+        (std::abs(farH.w) > 1e-6f) ? (glm::vec3(farH) / farH.w) : (camPos + glm::vec3(0.0f, 0.0f, -1.0f));
 
     const glm::vec3 span = farW - nearW;
-    const float spanLen  = glm::length(span);
+    const float spanLen = glm::length(span);
     outOrigin = nearW;
-    outDir    = (spanLen > 1e-6f) ? (span / spanLen) : glm::vec3(0.0f, 0.0f, -1.0f);
-    outTMin   = 1e-4f;
-    outTMax   = std::max(spanLen, m_cameraFarClip);
+    outDir = (spanLen > 1e-6f) ? (span / spanLen) : glm::vec3(0.0f, 0.0f, -1.0f);
+    outTMin = 1e-4f;
+    outTMax = std::max(spanLen, m_cameraFarClip);
 }
 
-GpuPickResult Renderer::pickPointCPU(vk::Extent2D displayExtent,
-                                     float normU,
-                                     float normV,
-                                     SelectionOp op,
-                                     bool skipTransparentGlass,
-                                     const std::vector<uint32_t>& excludeSceneInstances,
+GpuPickResult Renderer::pickPointCPU(vk::Extent2D displayExtent, float normU, float normV, SelectionOp op,
+                                     bool skipTransparentGlass, const std::vector<uint32_t>& excludeSceneInstances,
                                      uint64_t userTag) const {
     GpuPickResult res{};
     res.isMarquee = false;
-    res.op        = op;
-    res.userTag   = userTag;
+    res.op = op;
+    res.userTag = userTag;
 
     if (!m_scene || !m_scene->isLoaded()) {
         return res;
@@ -615,34 +589,28 @@ GpuPickResult Renderer::pickPointCPU(vk::Extent2D displayExtent,
     computeUnjitteredCameraRay(displayExtent, normU, normV, origin, dir, tMin, tMax);
 
     RaycastPickFilter filter{};
-    filter.skipTransparentGlass  = skipTransparentGlass;
+    filter.skipTransparentGlass = skipTransparentGlass;
     filter.excludeSceneInstances = excludeSceneInstances;
 
     if (const auto hit = m_scene->raycastPickCPU(origin, dir, filter); hit.has_value()) {
-        res.hit                = true;
+        res.hit = true;
         res.sceneInstanceIndex = hit->sceneInstanceIndex;
-        res.triangleIndex      = hit->triangleIndex;
+        res.triangleIndex = hit->triangleIndex;
     }
     return res;
 }
 
-GpuPickResult Renderer::pickMarqueeCPU(vk::Extent2D displayExtent,
-                                       float normU0,
-                                       float normV0,
-                                       float normU1,
-                                       float normV1,
-                                       SelectionOp op,
-                                       uint64_t userTag) const {
+GpuPickResult Renderer::pickMarqueeCPU(vk::Extent2D displayExtent, float normU0, float normV0, float normU1,
+                                       float normV1, SelectionOp op, uint64_t userTag) const {
     GpuPickResult res{};
     res.isMarquee = true;
-    res.op        = op;
-    res.userTag   = userTag;
+    res.op = op;
+    res.userTag = userTag;
 
     if (!m_scene || !m_scene->isLoaded()) {
         return res;
     }
-    if (!std::isfinite(normU0) || !std::isfinite(normV0) ||
-        !std::isfinite(normU1) || !std::isfinite(normV1)) {
+    if (!std::isfinite(normU0) || !std::isfinite(normV0) || !std::isfinite(normU1) || !std::isfinite(normV1)) {
         return res;
     }
 
@@ -670,7 +638,7 @@ GpuPickResult Renderer::pickMarqueeCPU(vk::Extent2D displayExtent,
     }
     const glm::mat4 vp = proj * view;
 
-    const auto& instances  = m_scene->getInstances();
+    const auto& instances = m_scene->getInstances();
     const auto& prototypes = m_scene->getPrototypes();
     for (size_t i = 0; i < instances.size(); ++i) {
         const SceneInstance& inst = instances[i];
@@ -686,10 +654,7 @@ GpuPickResult Renderer::pickMarqueeCPU(vk::Extent2D displayExtent,
         uint32_t behindCount = 0u;
 
         for (int c = 0; c < 8; ++c) {
-            const glm::vec3 corner(
-                (c & 1) ? bMax.x : bMin.x,
-                (c & 2) ? bMax.y : bMin.y,
-                (c & 4) ? bMax.z : bMin.z);
+            const glm::vec3 corner((c & 1) ? bMax.x : bMin.x, (c & 2) ? bMax.y : bMin.y, (c & 4) ? bMax.z : bMin.z);
             const glm::vec4 clip = vp * glm::vec4(corner, 1.0f);
             if (clip.w > 1e-5f) {
                 const float invW = 1.0f / clip.w;
@@ -708,8 +673,10 @@ GpuPickResult Renderer::pickMarqueeCPU(vk::Extent2D displayExtent,
             continue;
         }
         if (behindCount > 0u) {
-            minU = 0.0f; maxU = 1.0f;
-            minV = 0.0f; maxV = 1.0f;
+            minU = 0.0f;
+            maxU = 1.0f;
+            minV = 0.0f;
+            maxV = 1.0f;
         }
 
         if (maxU < uMin || minU > uMax || maxV < vMin || minV > vMax) {
@@ -772,8 +739,8 @@ void Renderer::collectCompletedPickSlot(VulkanContext& context, uint32_t slot) {
     }
 
     GpuPickResult result{};
-    result.op        = info.op;
-    result.userTag   = info.userTag;
+    result.op = info.op;
+    result.userTag = info.userTag;
     result.isMarquee = (info.kind == InFlightPickKind::Marquee);
 
     const bool mappingFresh = (info.mappingRevision == m_sceneBridge->getInstanceMappingRevision());
@@ -781,12 +748,11 @@ void Renderer::collectCompletedPickSlot(VulkanContext& context, uint32_t slot) {
         if (info.kind == InFlightPickKind::PointGBuffer) {
             uint32_t gpuInstPlusOne = 0u;
             uint32_t triIdx = 0u;
-            if (m_giPipeline->collectPointPickResult(context, slot, gpuInstPlusOne, triIdx) &&
-                gpuInstPlusOne > 0u) {
+            if (m_giPipeline->collectPointPickResult(context, slot, gpuInstPlusOne, triIdx) && gpuInstPlusOne > 0u) {
                 if (const auto sceneIdx = m_sceneBridge->mapGpuInstanceToSceneIndex(gpuInstPlusOne - 1u)) {
-                    result.hit                = true;
+                    result.hit = true;
                     result.sceneInstanceIndex = *sceneIdx;
-                    result.triangleIndex      = triIdx;
+                    result.triangleIndex = triIdx;
                 }
             }
         } else if (info.kind == InFlightPickKind::PointRay) {
@@ -796,9 +762,9 @@ void Renderer::collectCompletedPickSlot(VulkanContext& context, uint32_t slot) {
             if (m_giPipeline->collectRayPickResult(context, slot, gpuInstPlusOne, triIdx, hitT) &&
                 gpuInstPlusOne > 0u) {
                 if (const auto sceneIdx = m_sceneBridge->mapGpuInstanceToSceneIndex(gpuInstPlusOne - 1u)) {
-                    result.hit                = true;
+                    result.hit = true;
                     result.sceneInstanceIndex = *sceneIdx;
-                    result.triangleIndex      = triIdx;
+                    result.triangleIndex = triIdx;
                 }
             }
         } else if (info.kind == InFlightPickKind::Marquee) {
@@ -823,38 +789,28 @@ void Renderer::collectCompletedPickSlot(VulkanContext& context, uint32_t slot) {
     }
 }
 
-GpuPickResult Renderer::pickAtNormalizedSync(VulkanContext& context,
-                                             float normU,
-                                             float normV,
-                                             bool forceRaycast,
+GpuPickResult Renderer::pickAtNormalizedSync(VulkanContext& context, float normU, float normV, bool forceRaycast,
                                              bool skipTransparentGlass,
                                              const std::vector<uint32_t>& excludeSceneInstances) {
     GpuPickResult res{};
     res.isMarquee = false;
-    res.op        = SelectionOp::Replace;
+    res.op = SelectionOp::Replace;
     if (!m_initialized || !m_scene || !m_scene->isLoaded()) {
         return res;
     }
 
-    const bool useGBuffer =
-        !m_wireframeMode &&
-        !forceRaycast &&
-        !skipTransparentGlass &&
-        excludeSceneInstances.empty() &&
-        m_giPipeline &&
-        m_giPipeline->hasValidCaptureFrame() &&
-        m_sceneBridge &&
-        m_sceneBridge->getInstanceCount() > 0u;
+    const bool useGBuffer = !m_wireframeMode && !forceRaycast && !skipTransparentGlass &&
+                            excludeSceneInstances.empty() && m_giPipeline && m_giPipeline->hasValidCaptureFrame() &&
+                            m_sceneBridge && m_sceneBridge->getInstanceCount() > 0u;
 
     if (useGBuffer) {
         uint32_t gpuInstPlusOne = 0u;
         uint32_t triIdx = 0u;
-        if (m_giPipeline->readPointPickSync(context, normU, normV, gpuInstPlusOne, triIdx) &&
-            gpuInstPlusOne > 0u) {
+        if (m_giPipeline->readPointPickSync(context, normU, normV, gpuInstPlusOne, triIdx) && gpuInstPlusOne > 0u) {
             if (const auto sceneIdx = m_sceneBridge->mapGpuInstanceToSceneIndex(gpuInstPlusOne - 1u)) {
-                res.hit                = true;
+                res.hit = true;
                 res.sceneInstanceIndex = *sceneIdx;
-                res.triangleIndex      = triIdx;
+                res.triangleIndex = triIdx;
             }
         }
         return res;
@@ -881,17 +837,14 @@ GpuPickResult Renderer::pickAtNormalizedSync(VulkanContext& context,
             uint32_t gpuInstPlusOne = 0u;
             uint32_t triIdx = 0u;
             float hitT = 0.0f;
-            if (m_giPipeline->executeRayPickSync(
-                    context, origin, dir, tMin, tMax,
-                    skipTransparentGlass, excludeGpuIds,
-                    m_sceneBridge->getInstanceCount(),
-                    m_sceneBridge->getMaterialCount(),
-                    gpuInstPlusOne, triIdx, hitT)) {
+            if (m_giPipeline->executeRayPickSync(context, origin, dir, tMin, tMax, skipTransparentGlass, excludeGpuIds,
+                                                 m_sceneBridge->getInstanceCount(), m_sceneBridge->getMaterialCount(),
+                                                 gpuInstPlusOne, triIdx, hitT)) {
                 if (gpuInstPlusOne > 0u) {
                     if (const auto sceneIdx = m_sceneBridge->mapGpuInstanceToSceneIndex(gpuInstPlusOne - 1u)) {
-                        res.hit                = true;
+                        res.hit = true;
                         res.sceneInstanceIndex = *sceneIdx;
-                        res.triangleIndex      = triIdx;
+                        res.triangleIndex = triIdx;
                     }
                 }
                 return res;
@@ -899,28 +852,23 @@ GpuPickResult Renderer::pickAtNormalizedSync(VulkanContext& context,
         }
     }
 
-    return pickPointCPU(extent, normU, normV, SelectionOp::Replace,
-                        skipTransparentGlass, excludeSceneInstances, 0u);
+    return pickPointCPU(extent, normU, normV, SelectionOp::Replace, skipTransparentGlass, excludeSceneInstances, 0u);
 }
 
-GpuPickResult Renderer::pickMarqueeNormalizedSync(VulkanContext& context,
-                                                  float normU0,
-                                                  float normV0,
-                                                  float normU1,
+GpuPickResult Renderer::pickMarqueeNormalizedSync(VulkanContext& context, float normU0, float normV0, float normU1,
                                                   float normV1) {
     GpuPickResult res{};
     res.isMarquee = true;
-    res.op        = SelectionOp::Replace;
+    res.op = SelectionOp::Replace;
     if (!m_initialized || !m_scene || !m_scene->isLoaded()) {
         return res;
     }
 
-    if (!m_wireframeMode && m_giPipeline && m_giPipeline->hasValidCaptureFrame() &&
-        m_sceneBridge && m_sceneBridge->getInstanceCount() > 0u) {
+    if (!m_wireframeMode && m_giPipeline && m_giPipeline->hasValidCaptureFrame() && m_sceneBridge &&
+        m_sceneBridge->getInstanceCount() > 0u) {
         std::vector<uint32_t> gpuIds;
-        if (m_giPipeline->executeMarqueePickSync(
-                context, normU0, normV0, normU1, normV1,
-                m_sceneBridge->getInstanceCount(), gpuIds)) {
+        if (m_giPipeline->executeMarqueePickSync(context, normU0, normV0, normU1, normV1,
+                                                 m_sceneBridge->getInstanceCount(), gpuIds)) {
             res.marqueeSceneInstances.reserve(gpuIds.size());
             for (uint32_t gpuId : gpuIds) {
                 if (const auto sceneIdx = m_sceneBridge->mapGpuInstanceToSceneIndex(gpuId)) {
@@ -937,8 +885,7 @@ GpuPickResult Renderer::pickMarqueeNormalizedSync(VulkanContext& context,
         return res;
     }
 
-    return pickMarqueeCPU(context.getSwapchain().getExtent(),
-                          normU0, normV0, normU1, normV1, SelectionOp::Replace, 0u);
+    return pickMarqueeCPU(context.getSwapchain().getExtent(), normU0, normV0, normU1, normV1, SelectionOp::Replace, 0u);
 }
 
 void Renderer::setWireframeMode(bool enabled) {
@@ -1004,9 +951,7 @@ void Renderer::setForceDisableRT(bool disable) {
 }
 
 bool Renderer::isRayTracingActive() const {
-    return m_sceneBridge &&
-           m_sceneBridge->isRayTracingActive() &&
-           !m_giSettings.forceDisableRT;
+    return m_sceneBridge && m_sceneBridge->isRayTracingActive() && !m_giSettings.forceDisableRT;
 }
 
 void Renderer::setGpuSkinningEnabled(bool enabled) {
@@ -1018,7 +963,7 @@ void Renderer::setGpuSkinningEnabled(bool enabled) {
 
 void Renderer::setGpuCullingEnabled(bool enabled) {
     m_gpuCullingOverridden = true;
-    m_gpuCullingEnabled    = enabled;
+    m_gpuCullingEnabled = enabled;
     if (m_giPipeline) {
         m_giPipeline->setGpuCullingEnabled(enabled);
     }
@@ -1054,14 +999,13 @@ uint32_t Renderer::getVolumeCount() const {
 void Renderer::setUpscalerConfig(const UpscalerConfig& config) {
     UpscalerConfig clamped = config;
     clamped.renderScale = std::clamp(clamped.renderScale, 0.5f, 1.0f);
-    clamped.sharpness   = std::clamp(clamped.sharpness, 0.0f, 1.0f);
-    m_upscalerConfig      = clamped;
+    clamped.sharpness = std::clamp(clamped.sharpness, 0.0f, 1.0f);
+    m_upscalerConfig = clamped;
     m_upscalerConfigDirty = true;
 }
 
 bool Renderer::isUpscalerActive() const {
-    return m_giPipeline ? m_giPipeline->isUpscalerActive()
-                        : (m_upscalerConfig.backend != UpscalerBackend::None);
+    return m_giPipeline ? m_giPipeline->isUpscalerActive() : (m_upscalerConfig.backend != UpscalerBackend::None);
 }
 
 UpscalerBackend Renderer::getActiveUpscalerBackend() const {
@@ -1147,7 +1091,8 @@ std::filesystem::path Renderer::discoverShaderWatchDir() const {
         fs::path d = exe.parent_path();
         for (int i = 0; i < 6 && !d.empty(); ++i) {
             roots.push_back(d);
-            if (d == d.parent_path()) break;
+            if (d == d.parent_path())
+                break;
             d = d.parent_path();
         }
     }
@@ -1189,8 +1134,7 @@ bool Renderer::pollShaderHotReload(VulkanContext& context, bool forceImmediate) 
     }
 
     const auto now = std::chrono::steady_clock::now();
-    if (!forceImmediate && m_shaderWatchSeeded &&
-        (now - m_lastHotReloadPoll) < std::chrono::milliseconds(250)) {
+    if (!forceImmediate && m_shaderWatchSeeded && (now - m_lastHotReloadPoll) < std::chrono::milliseconds(250)) {
         return false;
     }
     m_lastHotReloadPoll = now;
@@ -1208,13 +1152,17 @@ bool Renderer::pollShaderHotReload(VulkanContext& context, bool forceImmediate) 
     std::vector<fs::path> changedFiles;
 
     for (const auto& entry : fs::recursive_directory_iterator(m_shaderWatchDir, ec)) {
-        if (ec) break;
-        if (!entry.is_regular_file(ec) || ec) continue;
+        if (ec)
+            break;
+        if (!entry.is_regular_file(ec) || ec)
+            continue;
         const fs::path& p = entry.path();
-        if (!isWatchedShaderExtension(p)) continue;
+        if (!isWatchedShaderExtension(p))
+            continue;
 
         const auto wt = fs::last_write_time(p, ec);
-        if (ec) continue;
+        if (ec)
+            continue;
 
         const std::string key = p.string();
         auto it = m_shaderWriteTimes.find(key);
@@ -1322,8 +1270,7 @@ void Renderer::setCameraLens(float fovYDegrees, float nearClip, float farClip) {
     const float clampedFov = std::clamp(fovYDegrees, 10.0f, 150.0f);
     const float clampedNear = std::max(nearClip, 1e-4f);
     const float clampedFar = std::max(farClip, clampedNear + 1.0f);
-    if (std::abs(m_cameraFovY - clampedFov) > 1e-3f ||
-        std::abs(m_cameraNearClip - clampedNear) > 1e-5f ||
+    if (std::abs(m_cameraFovY - clampedFov) > 1e-3f || std::abs(m_cameraNearClip - clampedNear) > 1e-5f ||
         std::abs(m_cameraFarClip - clampedFar) > 1e-2f) {
         m_cameraFovY = clampedFov;
         m_cameraNearClip = clampedNear;
@@ -1344,9 +1291,7 @@ bool Renderer::handleResize(VulkanContext& context) {
     return recreateSwapchain(context);
 }
 
-bool Renderer::captureLinearHDR(VulkanContext& context,
-                                uint32_t& outWidth,
-                                uint32_t& outHeight,
+bool Renderer::captureLinearHDR(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
                                 std::vector<float>& outRgbaFloat) const {
     if (!m_initialized || !m_giPipeline) {
         return false;
@@ -1354,9 +1299,7 @@ bool Renderer::captureLinearHDR(VulkanContext& context,
     return m_giPipeline->captureLinearHDR(context, outWidth, outHeight, outRgbaFloat);
 }
 
-bool Renderer::captureTonemappedRGBA8(VulkanContext& context,
-                                      uint32_t& outWidth,
-                                      uint32_t& outHeight,
+bool Renderer::captureTonemappedRGBA8(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
                                       std::vector<uint8_t>& outRgba8) const {
     if (!m_initialized || !m_giPipeline) {
         return false;
@@ -1379,10 +1322,9 @@ bool Renderer::saveScreenshotEXR(VulkanContext& context, const std::filesystem::
 }
 
 void Renderer::recordLegacyScenePass(vk::CommandBuffer cmd, vk::Extent2D extent, uint32_t frameSlot) const {
-    VulkanPipeline* activePipeline =
-        (m_wireframeMode && m_wireframePipeline && m_wireframePipeline->getPipeline())
-            ? m_wireframePipeline.get()
-            : m_pipeline.get();
+    VulkanPipeline* activePipeline = (m_wireframeMode && m_wireframePipeline && m_wireframePipeline->getPipeline())
+                                         ? m_wireframePipeline.get()
+                                         : m_pipeline.get();
 
     if (!activePipeline || !activePipeline->getPipeline()) {
         return;
@@ -1406,15 +1348,8 @@ void Renderer::recordLegacyScenePass(vk::CommandBuffer cmd, vk::Extent2D extent,
     cmd.setScissor(0, 1, &scissor);
 
     if (frameSlot < m_descriptorSets.size()) {
-        cmd.bindDescriptorSets(
-            vk::PipelineBindPoint::eGraphics,
-            activePipeline->getPipelineLayout(),
-            0,
-            1,
-            &m_descriptorSets[frameSlot],
-            0,
-            nullptr
-        );
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, activePipeline->getPipelineLayout(), 0, 1,
+                               &m_descriptorSets[frameSlot], 0, nullptr);
     }
 
     if (m_scene && !m_meshBuffers.empty()) {
@@ -1434,10 +1369,9 @@ void Renderer::recordLegacyScenePass(vk::CommandBuffer cmd, vk::Extent2D extent,
 
             DrawPushConstants push{};
             push.model = meshes[i].transform;
-            const uint8_t selState =
-                (m_selectionOutlineEnabled && i < m_wireframeMeshSelectionState.size())
-                    ? m_wireframeMeshSelectionState[i]
-                    : 0u;
+            const uint8_t selState = (m_selectionOutlineEnabled && i < m_wireframeMeshSelectionState.size())
+                                         ? m_wireframeMeshSelectionState[i]
+                                         : 0u;
             if (selState == 2u) {
                 push.highlightColor = kPrimaryHighlightLinear;
             } else if (selState == 1u) {
@@ -1446,22 +1380,15 @@ void Renderer::recordLegacyScenePass(vk::CommandBuffer cmd, vk::Extent2D extent,
                 push.highlightColor = glm::vec4(0.0f);
             }
 
-            cmd.pushConstants(
-                activePipeline->getPipelineLayout(),
-                vk::ShaderStageFlagBits::eVertex,
-                0,
-                sizeof(DrawPushConstants),
-                &push
-            );
+            cmd.pushConstants(activePipeline->getPipelineLayout(), vk::ShaderStageFlagBits::eVertex, 0,
+                              sizeof(DrawPushConstants), &push);
 
             cmd.drawIndexed(meshBuf.indexBuffer.getIndexCount(), 1, 0, 0, 0);
         }
     }
 }
 
-bool Renderer::captureCompositeRGBA8(VulkanContext& context,
-                                     uint32_t& outWidth,
-                                     uint32_t& outHeight,
+bool Renderer::captureCompositeRGBA8(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
                                      std::vector<uint8_t>& outRgba8) {
     if (!m_initialized) {
         return false;
@@ -1479,29 +1406,22 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context,
     const vk::Format depthFormat = swapchain.getDepthFormat();
     const vk::ImageView depthView = swapchain.getDepthImageView();
 
-    if (extent.width == 0u || extent.height == 0u ||
-        colorFormat == vk::Format::eUndefined ||
-        depthFormat == vk::Format::eUndefined ||
-        !depthView) {
+    if (extent.width == 0u || extent.height == 0u || colorFormat == vk::Format::eUndefined ||
+        depthFormat == vk::Format::eUndefined || !depthView) {
         return false;
     }
 
     bool swizzleBgra = false;
     switch (colorFormat) {
-        case vk::Format::eB8G8R8A8Srgb:
-        case vk::Format::eB8G8R8A8Unorm:
-            swizzleBgra = true;
-            break;
-        case vk::Format::eR8G8B8A8Srgb:
-        case vk::Format::eR8G8B8A8Unorm:
-        case vk::Format::eA8B8G8R8SrgbPack32:
-        case vk::Format::eA8B8G8R8UnormPack32:
-            swizzleBgra = false;
-            break;
-        default:
-            SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Unsupported swapchain format {}",
-                         vk::to_string(colorFormat));
-            return false;
+    case vk::Format::eB8G8R8A8Srgb:
+    case vk::Format::eB8G8R8A8Unorm: swizzleBgra = true; break;
+    case vk::Format::eR8G8B8A8Srgb:
+    case vk::Format::eR8G8B8A8Unorm:
+    case vk::Format::eA8B8G8R8SrgbPack32:
+    case vk::Format::eA8B8G8R8UnormPack32: swizzleBgra = false; break;
+    default:
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Unsupported swapchain format {}", vk::to_string(colorFormat));
+        return false;
     }
 
     context.waitIdle();
@@ -1554,11 +1474,10 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context,
     VmaAllocationCreateInfo allocCreateInfo{};
     allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
-    const VkResult vmaRes = vmaCreateImage(allocator, &rawImgInfo, &allocCreateInfo,
-                                           &temp.offscreenImage, &temp.offscreenAlloc, nullptr);
+    const VkResult vmaRes =
+        vmaCreateImage(allocator, &rawImgInfo, &allocCreateInfo, &temp.offscreenImage, &temp.offscreenAlloc, nullptr);
     if (vmaRes != VK_SUCCESS) {
-        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: vmaCreateImage failed ({})",
-                     static_cast<int>(vmaRes));
+        SPDLOG_ERROR("Renderer::captureCompositeRGBA8: vmaCreateImage failed ({})", static_cast<int>(vmaRes));
         return false;
     }
 
@@ -1566,9 +1485,7 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context,
     viewInfo.setImage(vk::Image(temp.offscreenImage));
     viewInfo.setViewType(vk::ImageViewType::e2D);
     viewInfo.setFormat(colorFormat);
-    viewInfo.setSubresourceRange(vk::ImageSubresourceRange{
-        vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u
-    });
+    viewInfo.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
     if (device.createImageView(&viewInfo, nullptr, &temp.offscreenView) != vk::Result::eSuccess) {
         SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Failed to create offscreen image view");
         return false;
@@ -1610,19 +1527,16 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context,
     vk::SubpassDependency dependency{};
     dependency.setSrcSubpass(VK_SUBPASS_EXTERNAL);
     dependency.setDstSubpass(0u);
-    dependency.setSrcStageMask(
-        vk::PipelineStageFlagBits::eColorAttachmentOutput |
-        vk::PipelineStageFlagBits::eEarlyFragmentTests |
-        vk::PipelineStageFlagBits::eLateFragmentTests);
+    dependency.setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                               vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                               vk::PipelineStageFlagBits::eLateFragmentTests);
     dependency.setSrcAccessMask(vk::AccessFlagBits::eDepthStencilAttachmentWrite);
-    dependency.setDstStageMask(
-        vk::PipelineStageFlagBits::eColorAttachmentOutput |
-        vk::PipelineStageFlagBits::eEarlyFragmentTests |
-        vk::PipelineStageFlagBits::eLateFragmentTests);
-    dependency.setDstAccessMask(
-        vk::AccessFlagBits::eColorAttachmentWrite |
-        vk::AccessFlagBits::eDepthStencilAttachmentRead |
-        vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+    dependency.setDstStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                               vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                               vk::PipelineStageFlagBits::eLateFragmentTests);
+    dependency.setDstAccessMask(vk::AccessFlagBits::eColorAttachmentWrite |
+                                vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                                vk::AccessFlagBits::eDepthStencilAttachmentWrite);
 
     const std::array<vk::AttachmentDescription, 2> attachments = {colorAttachment, depthAttachment};
     vk::RenderPassCreateInfo rpInfo{};
@@ -1655,13 +1569,9 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context,
     // 3. Allocate mapped staging buffer for CPU readback
     const size_t pixelCount = static_cast<size_t>(extent.width) * extent.height;
     const vk::DeviceSize byteSize = pixelCount * 4u;
-    if (!temp.staging.createVma(
-            context,
-            byteSize,
-            vk::BufferUsageFlagBits::eTransferDst,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-            vk::MemoryPropertyFlagBits::eHostVisible)) {
+    if (!temp.staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                                VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                vk::MemoryPropertyFlagBits::eHostVisible)) {
         SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Failed to create staging buffer");
         return false;
     }
@@ -1710,24 +1620,15 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context,
     toTransferSrc.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
     toTransferSrc.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
     toTransferSrc.setImage(vk::Image(temp.offscreenImage));
-    toTransferSrc.setSubresourceRange(vk::ImageSubresourceRange{
-        vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u
-    });
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
-                        vk::PipelineStageFlagBits::eTransfer,
-                        vk::DependencyFlags{},
-                        {},
-                        {},
-                        toTransferSrc);
+    toTransferSrc.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eTransfer,
+                        vk::DependencyFlags{}, {}, {}, toTransferSrc);
 
     vk::BufferImageCopy region{};
     region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u});
     region.setImageExtent(vk::Extent3D{extent.width, extent.height, 1u});
-    cmd.copyImageToBuffer(vk::Image(temp.offscreenImage),
-                          vk::ImageLayout::eTransferSrcOptimal,
-                          temp.staging.getBuffer(),
-                          1u,
-                          &region);
+    cmd.copyImageToBuffer(vk::Image(temp.offscreenImage), vk::ImageLayout::eTransferSrcOptimal,
+                          temp.staging.getBuffer(), 1u, &region);
 
     if (!cmdScope.submitAndWait()) {
         SPDLOG_ERROR("Renderer::captureCompositeRGBA8: submitAndWait failed");
@@ -1745,7 +1646,7 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context,
         return false;
     }
 
-    outWidth  = extent.width;
+    outWidth = extent.width;
     outHeight = extent.height;
     outRgba8.resize(pixelCount * 4u);
 
@@ -1770,8 +1671,7 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context,
     return true;
 }
 
-bool Renderer::saveCompositeScreenshotPNG(VulkanContext& context,
-                                          const std::filesystem::path& outputPath) {
+bool Renderer::saveCompositeScreenshotPNG(VulkanContext& context, const std::filesystem::path& outputPath) {
     uint32_t w = 0u;
     uint32_t h = 0u;
     std::vector<uint8_t> rgba8;
@@ -1782,12 +1682,8 @@ bool Renderer::saveCompositeScreenshotPNG(VulkanContext& context,
         std::error_code ec;
         std::filesystem::create_directories(outputPath.parent_path(), ec);
     }
-    const int ok = stbi_write_png(outputPath.string().c_str(),
-                                  static_cast<int>(w),
-                                  static_cast<int>(h),
-                                  4,
-                                  rgba8.data(),
-                                  static_cast<int>(w * 4u));
+    const int ok = stbi_write_png(outputPath.string().c_str(), static_cast<int>(w), static_cast<int>(h), 4,
+                                  rgba8.data(), static_cast<int>(w * 4u));
     if (ok == 0) {
         SPDLOG_ERROR("Renderer: stbi_write_png failed for '{}'", outputPath.string());
         return false;
@@ -1796,10 +1692,8 @@ bool Renderer::saveCompositeScreenshotPNG(VulkanContext& context,
     return true;
 }
 
-usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExtent,
-                                                        vk::Extent2D displayExtent,
-                                                        float time,
-                                                        glm::mat4& outUnjitteredViewProj) {
+usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExtent, vk::Extent2D displayExtent,
+                                                        float time, glm::mat4& outUnjitteredViewProj) {
     usd_vk::GpuFrameUniforms ubo{};
 
     const float rw = static_cast<float>(std::max(1u, renderExtent.width));
@@ -1815,11 +1709,7 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
         projUnjittered = m_camera->getProjectionMatrix(aspect, m_cameraFovY, m_cameraNearClip, m_cameraFarClip);
         cameraPos = m_camera->getPosition();
     } else {
-        ubo.view = glm::lookAt(
-            cameraPos,
-            glm::vec3(0.0f, 0.0f, 0.0f),
-            glm::vec3(0.0f, 1.0f, 0.0f)
-        );
+        ubo.view = glm::lookAt(cameraPos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         projUnjittered = glm::perspectiveRH_ZO(glm::radians(m_cameraFovY), aspect, m_cameraNearClip, m_cameraFarClip);
         projUnjittered[1][1] *= -1.0f;
     }
@@ -1834,14 +1724,14 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
         const uint32_t frameIdx = m_giPipeline->getAccumulatedFrameIndex();
         const glm::vec2 jitterPx = TemporalUpscaler::computeJitterPixels(frameIdx);
         currJitterUV = glm::vec2(jitterPx.x / rw, jitterPx.y / rh);
-        const glm::vec2 jitterNDC = TemporalUpscaler::computeJitterNDC(
-            frameIdx, renderExtent.width, renderExtent.height);
+        const glm::vec2 jitterNDC =
+            TemporalUpscaler::computeJitterNDC(frameIdx, renderExtent.width, renderExtent.height);
         ubo.proj[2][0] += jitterNDC.x;
         ubo.proj[2][1] += jitterNDC.y;
     }
 
-    ubo.invView  = glm::inverse(ubo.view);
-    ubo.invProj  = glm::inverse(ubo.proj);
+    ubo.invView = glm::inverse(ubo.view);
+    ubo.invProj = glm::inverse(ubo.proj);
     ubo.viewProj = ubo.proj * ubo.view;
 
     glm::vec3 camFwd(-ubo.view[0][2], -ubo.view[1][2], -ubo.view[2][2]);
@@ -1850,14 +1740,13 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
 
     // Scene-scaled camera-cut threshold prevents false history resets during normal large-scene camera orbits
     const float sceneExtent = m_sceneBridge ? std::max(m_sceneBridge->getSceneExtent(), 1.0f) : 5.0f;
-    const float cutDist     = std::max(sceneExtent * 1.25f, 15.0f);
-    const bool cameraCut = !m_hasPrevViewProj ||
-                           (glm::length(cameraPos - m_prevCameraPos) > cutDist) ||
+    const float cutDist = std::max(sceneExtent * 1.25f, 15.0f);
+    const bool cameraCut = !m_hasPrevViewProj || (glm::length(cameraPos - m_prevCameraPos) > cutDist) ||
                            (glm::dot(camFwd, m_prevCameraForward) < 0.7071f);
 
     if (cameraCut) {
-        ubo.prevViewProj  = unjitteredVP;
-        m_prevJitterUV    = currJitterUV;
+        ubo.prevViewProj = unjitteredVP;
+        m_prevJitterUV = currJitterUV;
         m_hasPrevViewProj = true;
         if (m_giPipeline) {
             m_giPipeline->resetTemporalHistory();
@@ -1866,24 +1755,21 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
         ubo.prevViewProj = m_prevViewProj;
     }
 
-    ubo.jitterParams    = glm::vec4(currJitterUV, m_prevJitterUV);
-    m_prevViewProj      = unjitteredVP;
-    m_prevCameraPos     = cameraPos;
+    ubo.jitterParams = glm::vec4(currJitterUV, m_prevJitterUV);
+    m_prevViewProj = unjitteredVP;
+    m_prevCameraPos = cameraPos;
     m_prevCameraForward = camFwd;
-    m_prevJitterUV      = currJitterUV;
+    m_prevJitterUV = currJitterUV;
 
-    ubo.cameraPosTime  = glm::vec4(cameraPos, time);
+    ubo.cameraPosTime = glm::vec4(cameraPos, time);
     ubo.viewportParams = glm::vec4(rw, rh, 1.0f / rw, 1.0f / rh);
 
     if (m_sceneBridge) {
         const glm::vec3 center = m_sceneBridge->getSceneCenter();
         ubo.sceneCenterCell = glm::vec4(center, m_sceneBridge->getSurfaceCacheCellSize());
-        ubo.counts = glm::uvec4(
-            m_sceneBridge->getLightCount(),
-            m_sceneBridge->getMaterialCount(),
-            m_sceneBridge->getInstanceCount(),
-            m_giPipeline ? m_giPipeline->getAccumulatedFrameIndex() : 0u
-        );
+        ubo.counts =
+            glm::uvec4(m_sceneBridge->getLightCount(), m_sceneBridge->getMaterialCount(),
+                       m_sceneBridge->getInstanceCount(), m_giPipeline ? m_giPipeline->getAccumulatedFrameIndex() : 0u);
     } else {
         ubo.sceneCenterCell = glm::vec4(0.0f, 0.0f, 0.0f, 0.075f);
         ubo.counts = glm::uvec4(0u, 0u, 0u, 0u);
@@ -1891,23 +1777,15 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
 
     float effectiveNormalBias = std::clamp(m_giSettings.normalBias, 0.0005f, 0.05f);
     if (m_sceneBridge && m_sceneBridge->getSceneExtent() < 0.5f) {
-        effectiveNormalBias = std::min(
-            effectiveNormalBias,
-            std::max(m_sceneBridge->getSceneExtent() * 0.002f, 1e-5f));
+        effectiveNormalBias = std::min(effectiveNormalBias, std::max(m_sceneBridge->getSceneExtent() * 0.002f, 1e-5f));
     }
 
-    ubo.giParams0 = glm::vec4(
-        std::clamp(m_giSettings.giIntensity, 0.0f, 8.0f),
-        std::clamp(m_giSettings.maxTraceDistance, 1.0f, 500.0f),
-        std::clamp(m_giSettings.temporalBlendAlpha, 0.01f, 1.0f),
-        effectiveNormalBias
-    );
-    ubo.giParams1 = glm::vec4(
-        std::clamp(m_giSettings.exposure, 1e-5f, 1000.0f),
-        static_cast<float>(std::clamp(m_giSettings.giBounceCount, 0u, 8u)),
-        m_cameraNearClip,
-        m_cameraFarClip
-    );
+    ubo.giParams0 = glm::vec4(std::clamp(m_giSettings.giIntensity, 0.0f, 8.0f),
+                              std::clamp(m_giSettings.maxTraceDistance, 1.0f, 500.0f),
+                              std::clamp(m_giSettings.temporalBlendAlpha, 0.01f, 1.0f), effectiveNormalBias);
+    ubo.giParams1 = glm::vec4(std::clamp(m_giSettings.exposure, 1e-5f, 1000.0f),
+                              static_cast<float>(std::clamp(m_giSettings.giBounceCount, 0u, 8u)), m_cameraNearClip,
+                              m_cameraFarClip);
 
     uint32_t bitFlags = 0u;
     if (isRayTracingActive()) {
@@ -1924,16 +1802,12 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
     }
 
     const float renderScale = std::clamp(rw / std::max(dw, 1.0f), 0.5f, 1.0f);
-    const uint32_t rsFixed  = static_cast<uint32_t>(std::lround(renderScale * 1024.0f));
+    const uint32_t rsFixed = static_cast<uint32_t>(std::lround(renderScale * 1024.0f));
     const uint32_t packedRaysAndScale =
         (std::clamp(m_giSettings.raysPerPixel, 1u, 8u) & 0xFFu) | ((rsFixed & 0xFFFFu) << 8u);
 
-    ubo.flags = glm::uvec4(
-        static_cast<uint32_t>(m_giSettings.renderMode),
-        static_cast<uint32_t>(m_giSettings.debugView),
-        bitFlags,
-        packedRaysAndScale
-    );
+    ubo.flags = glm::uvec4(static_cast<uint32_t>(m_giSettings.renderMode),
+                           static_cast<uint32_t>(m_giSettings.debugView), bitFlags, packedRaysAndScale);
 
     return ubo;
 }
@@ -2024,8 +1898,7 @@ void Renderer::render(VulkanContext& context, float time) {
     }
 
     // Rebuild legacy VMA mesh buffers lazily when Wireframe mode is active
-    if (m_wireframeMode &&
-        (m_wireframeSceneDirty || (m_scene && m_meshBuffers.size() != m_scene->getMeshCount()))) {
+    if (m_wireframeMode && (m_wireframeSceneDirty || (m_scene && m_meshBuffers.size() != m_scene->getMeshCount()))) {
         context.waitIdle();
         if (m_scene) {
             createMeshBuffers(context, m_scene);
@@ -2057,9 +1930,8 @@ void Renderer::render(VulkanContext& context, float time) {
 
     // Acquire next swapchain image
     uint32_t imageIndex = 0;
-    vk::Result acquireRes = swapchain.acquireNextImage(
-        context, m_imageAvailable[m_currentFrame], imageIndex, UINT64_MAX
-    );
+    vk::Result acquireRes =
+        swapchain.acquireNextImage(context, m_imageAvailable[m_currentFrame], imageIndex, UINT64_MAX);
 
     if (acquireRes == vk::Result::eErrorOutOfDateKHR) {
         SPDLOG_DEBUG("Renderer: acquireNextImageKHR returned eErrorOutOfDateKHR; recreating swapchain");
@@ -2110,10 +1982,9 @@ void Renderer::render(VulkanContext& context, float time) {
         vk::CommandBuffer computeCmd = m_asyncCompute->beginComputeCommands(m_currentFrame);
         if (computeCmd) {
             m_giPipeline->recordAsyncComputeCull(computeCmd, context, unjitteredViewProj, m_currentFrame);
-            asyncComputeSignalVal = m_asyncCompute->submitCompute(
-                m_currentFrame,
-                m_lastGraphicsTimelineVal,
-                vk::PipelineStageFlagBits::eTransfer | vk::PipelineStageFlagBits::eComputeShader);
+            asyncComputeSignalVal = m_asyncCompute->submitCompute(m_currentFrame, m_lastGraphicsTimelineVal,
+                                                                  vk::PipelineStageFlagBits::eTransfer |
+                                                                      vk::PipelineStageFlagBits::eComputeShader);
             asyncCullSubmitted = (asyncComputeSignalVal > 0ull);
         }
     }
@@ -2136,10 +2007,8 @@ void Renderer::render(VulkanContext& context, float time) {
     }
 
     if (useGIPipeline) {
-        m_giPipeline->recordPreSwapchainPasses(
-            cmd, context, m_currentFrame, *m_sceneBridge, giUbo, unjitteredViewProj,
-            m_giSettings, m_gpuProfiler.get(), asyncCullSubmitted
-        );
+        m_giPipeline->recordPreSwapchainPasses(cmd, context, m_currentFrame, *m_sceneBridge, giUbo, unjitteredViewProj,
+                                               m_giSettings, m_gpuProfiler.get(), asyncCullSubmitted);
     }
 
     // Record at most ONE async GPU pick or marquee pass into this frame-in-flight slot (0 waitIdle!)
@@ -2148,23 +2017,19 @@ void Renderer::render(VulkanContext& context, float time) {
         GpuPickRequest req = std::move(m_pendingPointPicks.front());
         m_pendingPointPicks.pop_front();
 
-        const bool useGBufferPick =
-            useGIPipeline &&
-            !req.forceRaycast &&
-            !req.skipTransparentGlass &&
-            req.excludeSceneInstances.empty() &&
-            m_sceneBridge->getInstanceCount() > 0u;
+        const bool useGBufferPick = useGIPipeline && !req.forceRaycast && !req.skipTransparentGlass &&
+                                    req.excludeSceneInstances.empty() && m_sceneBridge->getInstanceCount() > 0u;
 
         if (useGBufferPick &&
             m_giPipeline->recordPointPickCopy(cmd, m_currentFrame, req.normU, req.normV, m_gpuProfiler.get())) {
             InFlightPickSlot& slotInfo = m_inFlightPicks[m_currentFrame];
-            slotInfo.kind            = InFlightPickKind::PointGBuffer;
-            slotInfo.op              = req.op;
-            slotInfo.userTag         = req.userTag;
+            slotInfo.kind = InFlightPickKind::PointGBuffer;
+            slotInfo.op = req.op;
+            slotInfo.userTag = req.userTag;
             slotInfo.mappingRevision = m_sceneBridge->getInstanceMappingRevision();
-            slotInfo.instanceCount   = m_sceneBridge->getInstanceCount();
-            slotInfo.wordCount       = 0u;
-            recordedGpuPick          = true;
+            slotInfo.instanceCount = m_sceneBridge->getInstanceCount();
+            slotInfo.wordCount = 0u;
+            recordedGpuPick = true;
             break;
         }
 
@@ -2184,28 +2049,24 @@ void Renderer::render(VulkanContext& context, float time) {
                 float tMax = m_cameraFarClip;
                 computeUnjitteredCameraRay(extent, req.normU, req.normV, origin, dir, tMin, tMax);
 
-                if (m_giPipeline->recordRayPick(
-                        cmd, m_currentFrame, origin, dir, tMin, tMax,
-                        req.skipTransparentGlass, excludeGpuIds,
-                        m_sceneBridge->getInstanceCount(),
-                        m_sceneBridge->getMaterialCount(),
-                        m_gpuProfiler.get())) {
+                if (m_giPipeline->recordRayPick(cmd, m_currentFrame, origin, dir, tMin, tMax, req.skipTransparentGlass,
+                                                excludeGpuIds, m_sceneBridge->getInstanceCount(),
+                                                m_sceneBridge->getMaterialCount(), m_gpuProfiler.get())) {
                     InFlightPickSlot& slotInfo = m_inFlightPicks[m_currentFrame];
-                    slotInfo.kind            = InFlightPickKind::PointRay;
-                    slotInfo.op              = req.op;
-                    slotInfo.userTag         = req.userTag;
+                    slotInfo.kind = InFlightPickKind::PointRay;
+                    slotInfo.op = req.op;
+                    slotInfo.userTag = req.userTag;
                     slotInfo.mappingRevision = m_sceneBridge->getInstanceMappingRevision();
-                    slotInfo.instanceCount   = m_sceneBridge->getInstanceCount();
-                    slotInfo.wordCount       = 0u;
-                    recordedGpuPick          = true;
+                    slotInfo.instanceCount = m_sceneBridge->getInstanceCount();
+                    slotInfo.wordCount = 0u;
+                    recordedGpuPick = true;
                     break;
                 }
             }
         }
 
-        const GpuPickResult cpuRes = pickPointCPU(
-            extent, req.normU, req.normV, req.op,
-            req.skipTransparentGlass, req.excludeSceneInstances, req.userTag);
+        const GpuPickResult cpuRes = pickPointCPU(extent, req.normU, req.normV, req.op, req.skipTransparentGlass,
+                                                  req.excludeSceneInstances, req.userTag);
         if (m_pickResultCallback) {
             m_pickResultCallback(cpuRes);
         }
@@ -2220,23 +2081,22 @@ void Renderer::render(VulkanContext& context, float time) {
 
         if (useGIPipeline && m_sceneBridge->getInstanceCount() > 0u) {
             uint32_t wordCount = 0u;
-            if (m_giPipeline->recordMarqueePick(
-                    cmd, m_currentFrame, req.normU0, req.normV0, req.normU1, req.normV1,
-                    m_sceneBridge->getInstanceCount(), wordCount, m_gpuProfiler.get())) {
+            if (m_giPipeline->recordMarqueePick(cmd, m_currentFrame, req.normU0, req.normV0, req.normU1, req.normV1,
+                                                m_sceneBridge->getInstanceCount(), wordCount, m_gpuProfiler.get())) {
                 InFlightPickSlot& slotInfo = m_inFlightPicks[m_currentFrame];
-                slotInfo.kind            = InFlightPickKind::Marquee;
-                slotInfo.op              = req.op;
-                slotInfo.userTag         = req.userTag;
+                slotInfo.kind = InFlightPickKind::Marquee;
+                slotInfo.op = req.op;
+                slotInfo.userTag = req.userTag;
                 slotInfo.mappingRevision = m_sceneBridge->getInstanceMappingRevision();
-                slotInfo.instanceCount   = m_sceneBridge->getInstanceCount();
-                slotInfo.wordCount       = wordCount;
-                recordedGpuPick          = true;
+                slotInfo.instanceCount = m_sceneBridge->getInstanceCount();
+                slotInfo.wordCount = wordCount;
+                recordedGpuPick = true;
                 break;
             }
             GpuPickResult emptyRes{};
             emptyRes.isMarquee = true;
-            emptyRes.op        = req.op;
-            emptyRes.userTag   = req.userTag;
+            emptyRes.op = req.op;
+            emptyRes.userTag = req.userTag;
             if (m_pickResultCallback) {
                 m_pickResultCallback(emptyRes);
             }
@@ -2246,8 +2106,8 @@ void Renderer::render(VulkanContext& context, float time) {
             continue;
         }
 
-        const GpuPickResult cpuRes = pickMarqueeCPU(
-            extent, req.normU0, req.normV0, req.normU1, req.normV1, req.op, req.userTag);
+        const GpuPickResult cpuRes =
+            pickMarqueeCPU(extent, req.normU0, req.normV0, req.normU1, req.normV1, req.op, req.userTag);
         if (m_pickResultCallback) {
             m_pickResultCallback(cpuRes);
         }
@@ -2272,17 +2132,19 @@ void Renderer::render(VulkanContext& context, float time) {
 
     if (useGIPipeline) {
         m_giPipeline->recordTonemapPass(cmd, extent, m_giSettings, m_gpuProfiler.get(), m_currentFrame);
-        m_giPipeline->recordSelectionHighlightPass(
-            cmd, context, extent, m_currentFrame, m_selectionOutlineEnabled, m_gpuProfiler.get());
+        m_giPipeline->recordSelectionHighlightPass(cmd, context, extent, m_currentFrame, m_selectionOutlineEnabled,
+                                                   m_gpuProfiler.get());
     } else {
         recordLegacyScenePass(cmd, extent, m_currentFrame);
     }
 
     // Record injected UI overlay inside the shared swapchain render pass
     if (m_overlayRenderCallback) {
-        if (m_gpuProfiler) m_gpuProfiler->beginScope(cmd, m_currentFrame, "ImGui");
+        if (m_gpuProfiler)
+            m_gpuProfiler->beginScope(cmd, m_currentFrame, "ImGui");
         m_overlayRenderCallback(cmd);
-        if (m_gpuProfiler) m_gpuProfiler->endScope(cmd, m_currentFrame, "ImGui");
+        if (m_gpuProfiler)
+            m_gpuProfiler->endScope(cmd, m_currentFrame, "ImGui");
     }
 
     cmd.endRenderPass();
@@ -2292,22 +2154,16 @@ void Renderer::render(VulkanContext& context, float time) {
     vk::Result submitRes = vk::Result::eSuccess;
     if (asyncCullSubmitted && m_asyncCompute) {
         const uint64_t graphicsSignalVal = m_asyncCompute->allocateNextTimelineValue();
-        std::array<vk::Semaphore, 2> waitSemaphores = {
-            m_imageAvailable[m_currentFrame],
-            m_asyncCompute->getTimelineSemaphore()
-        };
-        std::array<vk::PipelineStageFlags, 2> waitStages = {
-            vk::PipelineStageFlagBits::eColorAttachmentOutput,
-            vk::PipelineStageFlagBits::eDrawIndirect |
-                vk::PipelineStageFlagBits::eTransfer |
-                vk::PipelineStageFlagBits::eComputeShader
-        };
+        std::array<vk::Semaphore, 2> waitSemaphores = {m_imageAvailable[m_currentFrame],
+                                                       m_asyncCompute->getTimelineSemaphore()};
+        std::array<vk::PipelineStageFlags, 2> waitStages = {vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                                                            vk::PipelineStageFlagBits::eDrawIndirect |
+                                                                vk::PipelineStageFlagBits::eTransfer |
+                                                                vk::PipelineStageFlagBits::eComputeShader};
         std::array<uint64_t, 2> waitValues = {0ull, asyncComputeSignalVal};
 
-        std::array<vk::Semaphore, 2> signalSemaphores = {
-            m_renderFinished[imageIndex],
-            m_asyncCompute->getTimelineSemaphore()
-        };
+        std::array<vk::Semaphore, 2> signalSemaphores = {m_renderFinished[imageIndex],
+                                                         m_asyncCompute->getTimelineSemaphore()};
         std::array<uint64_t, 2> signalValues = {0ull, graphicsSignalVal};
 
         vk::TimelineSemaphoreSubmitInfo timelineInfo{};
@@ -2363,7 +2219,7 @@ void Renderer::render(VulkanContext& context, float time) {
 
     // Present swapchain image
     vk::SwapchainKHR swapchainHandle = swapchain.getSwapchain();
-    vk::Semaphore presentWaitSem     = m_renderFinished[imageIndex];
+    vk::Semaphore presentWaitSem = m_renderFinished[imageIndex];
     vk::PresentInfoKHR presentInfo{};
     presentInfo.setWaitSemaphoreCount(1);
     presentInfo.setPWaitSemaphores(&presentWaitSem);
@@ -2372,9 +2228,7 @@ void Renderer::render(VulkanContext& context, float time) {
     presentInfo.setPImageIndices(&imageIndex);
 
     vk::Result presentRes = context.getPresentQueue().presentKHR(&presentInfo);
-    if (presentRes == vk::Result::eErrorOutOfDateKHR ||
-        m_framebufferResized ||
-        context.getFramebufferResized()) {
+    if (presentRes == vk::Result::eErrorOutOfDateKHR || m_framebufferResized || context.getFramebufferResized()) {
         // Defer swapchain recreation to the start of the next render() so the freshly
         // rendered HDR/tonemap frame remains intact for readbacks and captures.
         m_framebufferResized = true;
@@ -2450,11 +2304,8 @@ void Renderer::cleanup(VulkanContext& context) {
         destroySwapchainSyncObjects(device);
 
         if (!m_commandBuffers.empty() && context.getCommandPool()) {
-            device.freeCommandBuffers(
-                context.getCommandPool(),
-                static_cast<uint32_t>(m_commandBuffers.size()),
-                m_commandBuffers.data()
-            );
+            device.freeCommandBuffers(context.getCommandPool(), static_cast<uint32_t>(m_commandBuffers.size()),
+                                      m_commandBuffers.data());
         }
     }
 
@@ -2507,9 +2358,9 @@ void Renderer::cleanup(VulkanContext& context) {
     m_pendingMarqueePicks.clear();
     m_inFlightPicks.fill(InFlightPickSlot{});
     m_uploadedSelectionRevision = UINT64_MAX;
-    m_uploadedMappingRevision   = UINT64_MAX;
-    m_selectionHasAny           = false;
-    m_selectionMaskDirty        = true;
+    m_uploadedMappingRevision = UINT64_MAX;
+    m_selectionHasAny = false;
+    m_selectionMaskDirty = true;
 
     m_currentFrame = 0;
     m_pendingWidth = 0;
@@ -2635,8 +2486,7 @@ bool Renderer::createSwapchainSyncObjects(VulkanContext& context) {
     for (uint32_t i = 0; i < imageCount; ++i) {
         vk::Result res = device.createSemaphore(&semaphoreInfo, nullptr, &m_renderFinished[i]);
         if (res != vk::Result::eSuccess) {
-            SPDLOG_ERROR("Renderer: Failed to create renderFinished semaphore {}: {}",
-                         i, vk::to_string(res));
+            SPDLOG_ERROR("Renderer: Failed to create renderFinished semaphore {}: {}", i, vk::to_string(res));
             return false;
         }
     }
@@ -2823,11 +2673,7 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
     }
 
     if (m_swapchainRecreatedCallback) {
-        m_swapchainRecreatedCallback(
-            m_renderPass,
-            swapchain.getMinImageCount(),
-            swapchain.getImageCount()
-        );
+        m_swapchainRecreatedCallback(m_renderPass, swapchain.getMinImageCount(), swapchain.getImageCount());
     }
 
     if (m_camera) {
@@ -2835,12 +2681,12 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
     }
 
     m_hasPrevViewProj = false;
-    m_prevJitterUV    = glm::vec2(0.0f);
+    m_prevJitterUV = glm::vec2(0.0f);
     m_minimized = false;
     m_framebufferResized = false;
     context.setFramebufferResized(false);
-    SPDLOG_INFO("Renderer: Recreated swapchain ({}x{}, {} images)",
-                newExtent.width, newExtent.height, swapchain.getImageCount());
+    SPDLOG_INFO("Renderer: Recreated swapchain ({}x{}, {} images)", newExtent.width, newExtent.height,
+                swapchain.getImageCount());
     return true;
 }
 
@@ -2848,9 +2694,7 @@ void Renderer::updateFrameUniforms(VulkanContext& context, uint32_t frameIndex, 
     FrameUniforms ubo{};
 
     vk::Extent2D extent = context.getSwapchain().getExtent();
-    float aspect = (extent.height > 0)
-                       ? static_cast<float>(extent.width) / static_cast<float>(extent.height)
-                       : 1.0f;
+    float aspect = (extent.height > 0) ? static_cast<float>(extent.width) / static_cast<float>(extent.height) : 1.0f;
 
     glm::vec3 cameraPos{2.0f, 2.0f, 2.0f};
     if (m_camera) {
@@ -2858,11 +2702,7 @@ void Renderer::updateFrameUniforms(VulkanContext& context, uint32_t frameIndex, 
         ubo.proj = m_camera->getProjectionMatrix(aspect, m_cameraFovY, m_cameraNearClip, m_cameraFarClip);
         cameraPos = m_camera->getPosition();
     } else {
-        ubo.view = glm::lookAt(
-            cameraPos,
-            glm::vec3(0.0f, 0.0f, 0.0f),
-            glm::vec3(0.0f, 1.0f, 0.0f)
-        );
+        ubo.view = glm::lookAt(cameraPos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         ubo.proj = glm::perspectiveRH_ZO(glm::radians(m_cameraFovY), aspect, m_cameraNearClip, m_cameraFarClip);
         ubo.proj[1][1] *= -1.0f;
     }
@@ -2921,9 +2761,8 @@ bool Renderer::createMeshBuffers(VulkanContext& context, const Scene* scene) {
             continue;
         }
 
-        if (!m_meshBuffers[meshIdx].indexBuffer.create(
-                context, srcIndices.data(), indexSize,
-                static_cast<uint32_t>(srcIndices.size()))) {
+        if (!m_meshBuffers[meshIdx].indexBuffer.create(context, srcIndices.data(), indexSize,
+                                                       static_cast<uint32_t>(srcIndices.size()))) {
             SPDLOG_ERROR("Renderer: Failed to create IndexBuffer for mesh {}", meshIdx);
             m_meshBuffers[meshIdx].vertexBuffer.cleanup(context);
             m_meshBuffers[meshIdx].valid = false;

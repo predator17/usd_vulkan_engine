@@ -8,9 +8,7 @@ namespace usd_vk {
 namespace {
 
 glm::vec3 buildOrthogonalTangent(const glm::vec3& normal) {
-    const glm::vec3 up = (std::abs(normal.y) < 0.999f)
-                             ? glm::vec3(0.0f, 1.0f, 0.0f)
-                             : glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 up = (std::abs(normal.y) < 0.999f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
     glm::vec3 t = glm::cross(up, normal);
     const float len = glm::length(t);
     return (len > 1e-6f) ? (t / len) : glm::vec3(1.0f, 0.0f, 0.0f);
@@ -18,9 +16,7 @@ glm::vec3 buildOrthogonalTangent(const glm::vec3& normal) {
 
 } // namespace
 
-void decomposeTransformMatrix(const glm::mat4& matrix,
-                              glm::vec3& outTranslation,
-                              glm::quat& outRotation,
+void decomposeTransformMatrix(const glm::mat4& matrix, glm::vec3& outTranslation, glm::quat& outRotation,
                               glm::vec3& outScale) {
     outTranslation = glm::vec3(matrix[3]);
 
@@ -74,12 +70,7 @@ usd_vk::Bounds transformBounds(const usd_vk::Bounds& localBounds, const glm::mat
     const glm::vec3 mx = localBounds.getMax();
 
     for (int corner = 0; corner < 8; ++corner) {
-        const glm::vec4 pt(
-            (corner & 1) ? mx.x : mn.x,
-            (corner & 2) ? mx.y : mn.y,
-            (corner & 4) ? mx.z : mn.z,
-            1.0f
-        );
+        const glm::vec4 pt((corner & 1) ? mx.x : mn.x, (corner & 2) ? mx.y : mn.y, (corner & 4) ? mx.z : mn.z, 1.0f);
         const glm::vec4 transformed = matrix * pt;
         world.expand(glm::vec3(transformed));
     }
@@ -194,9 +185,8 @@ void Mesh::computeTangents() {
     }
 
     for (size_t i = 0; i < vertCount; ++i) {
-        const glm::vec3 n = (glm::length(m_normals[i]) > 1e-6f)
-                                ? glm::normalize(m_normals[i])
-                                : glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 n =
+            (glm::length(m_normals[i]) > 1e-6f) ? glm::normalize(m_normals[i]) : glm::vec3(0.0f, 1.0f, 0.0f);
         const glm::vec3& t = tan1[i];
 
         // Gram-Schmidt orthogonalize T against N

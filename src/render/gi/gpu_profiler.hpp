@@ -13,8 +13,8 @@ class VulkanContext;
 
 struct GpuPassTiming {
     std::string name;
-    double      durationMs = 0.0;
-    uint32_t    depth      = 0u;
+    double durationMs = 0.0;
+    uint32_t depth = 0u;
 };
 
 /**
@@ -35,9 +35,7 @@ public:
     GpuProfiler(GpuProfiler&&) = delete;
     GpuProfiler& operator=(GpuProfiler&&) = delete;
 
-    bool initialize(VulkanContext& context,
-                    uint32_t framesInFlight = 2u,
-                    uint32_t maxTimestampsPerFrame = 64u,
+    bool initialize(VulkanContext& context, uint32_t framesInFlight = 2u, uint32_t maxTimestampsPerFrame = 64u,
                     bool useComputeQueue = false);
 
     void cleanup(VulkanContext& context);
@@ -85,9 +83,7 @@ public:
      * Returns per-pass timings (`name`, `durationMs`, `depth`) and updates `getTotalGpuMs()`.
      * When `outTotalGpuMs` is non-null, writes the frame's total GPU elapsed time in ms.
      */
-    std::vector<GpuPassTiming> collectResults(vk::Device device,
-                                              uint32_t frameIdx,
-                                              double* outTotalGpuMs = nullptr,
+    std::vector<GpuPassTiming> collectResults(vk::Device device, uint32_t frameIdx, double* outTotalGpuMs = nullptr,
                                               bool waitForResults = true);
 
     double getTotalGpuMs() const { return m_totalGpuMs; }
@@ -96,34 +92,34 @@ public:
 private:
     struct RecordedScope {
         std::string name;
-        uint32_t    startQuery = UINT32_MAX;
-        uint32_t    endQuery   = UINT32_MAX;
-        uint32_t    depth      = 0u;
+        uint32_t startQuery = UINT32_MAX;
+        uint32_t endQuery = UINT32_MAX;
+        uint32_t depth = 0u;
     };
 
     struct FrameSlot {
-        vk::QueryPool              queryPool;
+        vk::QueryPool queryPool;
         std::vector<RecordedScope> scopes;
-        std::vector<uint32_t>      openStack;
-        uint32_t                   nextQuery  = 0u;
-        bool                       frameBegun = false;
-        bool                       submitted  = false;
+        std::vector<uint32_t> openStack;
+        uint32_t nextQuery = 0u;
+        bool frameBegun = false;
+        bool submitted = false;
     };
 
     void destroyPools(vk::Device device);
     double ticksToMs(uint64_t startTick, uint64_t endTick) const;
 
-    vk::Device             m_device;
+    vk::Device m_device;
     std::vector<FrameSlot> m_slots;
-    uint32_t               m_framesInFlight      = 0u;
-    uint32_t               m_maxTimestampsPerFrame = 0u;
-    float                  m_timestampPeriodNs   = 0.0f;
-    uint32_t               m_timestampValidBits  = 0u;
-    bool                   m_initialized         = false;
-    bool                   m_supported           = false;
-    bool                   m_requireExplicitSubmit = false;
+    uint32_t m_framesInFlight = 0u;
+    uint32_t m_maxTimestampsPerFrame = 0u;
+    float m_timestampPeriodNs = 0.0f;
+    uint32_t m_timestampValidBits = 0u;
+    bool m_initialized = false;
+    bool m_supported = false;
+    bool m_requireExplicitSubmit = false;
 
-    double                     m_totalGpuMs = 0.0;
+    double m_totalGpuMs = 0.0;
     std::vector<GpuPassTiming> m_lastResults;
 };
 
@@ -132,15 +128,8 @@ private:
  */
 class ScopedGpuProfile {
 public:
-    ScopedGpuProfile(GpuProfiler& profiler,
-                     vk::CommandBuffer cmd,
-                     uint32_t frameIdx,
-                     std::string_view name)
-        : m_profiler(&profiler)
-        , m_cmd(cmd)
-        , m_frameIdx(frameIdx)
-        , m_name(name)
-    {
+    ScopedGpuProfile(GpuProfiler& profiler, vk::CommandBuffer cmd, uint32_t frameIdx, std::string_view name)
+        : m_profiler(&profiler), m_cmd(cmd), m_frameIdx(frameIdx), m_name(name) {
         m_profiler->beginScope(m_cmd, m_frameIdx, m_name);
     }
 
@@ -154,10 +143,10 @@ public:
     ScopedGpuProfile& operator=(const ScopedGpuProfile&) = delete;
 
 private:
-    GpuProfiler*      m_profiler = nullptr;
+    GpuProfiler* m_profiler = nullptr;
     vk::CommandBuffer m_cmd;
-    uint32_t          m_frameIdx = 0u;
-    std::string       m_name;
+    uint32_t m_frameIdx = 0u;
+    std::string m_name;
 };
 
 } // namespace usd_vk

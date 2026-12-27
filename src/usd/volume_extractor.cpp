@@ -49,21 +49,17 @@ uint32_t hashString(const std::string& s) {
 }
 
 uint32_t hashInt3(int x, int y, int z, uint32_t seed) {
-    return hashU32(static_cast<uint32_t>(x) * 374761393u +
-                   static_cast<uint32_t>(y) * 668265263u +
-                   static_cast<uint32_t>(z) * 2147483647u +
-                   seed * 1597334677u);
+    return hashU32(static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u +
+                   static_cast<uint32_t>(z) * 2147483647u + seed * 1597334677u);
 }
 
 glm::vec3 hashGrad3(int x, int y, int z, uint32_t seed) {
     const uint32_t h0 = hashInt3(x, y, z, seed);
     const uint32_t h1 = hashU32(h0 ^ 0x9e3779b9u);
     const uint32_t h2 = hashU32(h1 ^ 0x85ebca6bu);
-    glm::vec3 g(
-        static_cast<float>(h0 & 0x00FFFFFFu) / 8388608.0f - 1.0f,
-        static_cast<float>(h1 & 0x00FFFFFFu) / 8388608.0f - 1.0f,
-        static_cast<float>(h2 & 0x00FFFFFFu) / 8388608.0f - 1.0f
-    );
+    glm::vec3 g(static_cast<float>(h0 & 0x00FFFFFFu) / 8388608.0f - 1.0f,
+                static_cast<float>(h1 & 0x00FFFFFFu) / 8388608.0f - 1.0f,
+                static_cast<float>(h2 & 0x00FFFFFFu) / 8388608.0f - 1.0f);
     const float len = glm::length(g);
     return (len > 1e-4f) ? (g / len) : glm::vec3(0.0f, 1.0f, 0.0f);
 }
@@ -89,13 +85,13 @@ float perlinNoise3D(const glm::vec3& p, uint32_t seed) {
         return g.x * dx + g.y * dy + g.z * dz;
     };
 
-    const float c000 = dotGrad(x0,     y0,     z0,     fx,        fy,        fz);
-    const float c100 = dotGrad(x0 + 1, y0,     z0,     fx - 1.0f, fy,        fz);
-    const float c010 = dotGrad(x0,     y0 + 1, z0,     fx,        fy - 1.0f, fz);
-    const float c110 = dotGrad(x0 + 1, y0 + 1, z0,     fx - 1.0f, fy - 1.0f, fz);
-    const float c001 = dotGrad(x0,     y0,     z0 + 1, fx,        fy,        fz - 1.0f);
-    const float c101 = dotGrad(x0 + 1, y0,     z0 + 1, fx - 1.0f, fy,        fz - 1.0f);
-    const float c011 = dotGrad(x0,     y0 + 1, z0 + 1, fx,        fy - 1.0f, fz - 1.0f);
+    const float c000 = dotGrad(x0, y0, z0, fx, fy, fz);
+    const float c100 = dotGrad(x0 + 1, y0, z0, fx - 1.0f, fy, fz);
+    const float c010 = dotGrad(x0, y0 + 1, z0, fx, fy - 1.0f, fz);
+    const float c110 = dotGrad(x0 + 1, y0 + 1, z0, fx - 1.0f, fy - 1.0f, fz);
+    const float c001 = dotGrad(x0, y0, z0 + 1, fx, fy, fz - 1.0f);
+    const float c101 = dotGrad(x0 + 1, y0, z0 + 1, fx - 1.0f, fy, fz - 1.0f);
+    const float c011 = dotGrad(x0, y0 + 1, z0 + 1, fx, fy - 1.0f, fz - 1.0f);
     const float c111 = dotGrad(x0 + 1, y0 + 1, z0 + 1, fx - 1.0f, fy - 1.0f, fz - 1.0f);
 
     const float x00 = glm::mix(c000, c100, u);
@@ -195,10 +191,8 @@ std::string resolveAssetAttributePath(const pxr::UsdAttribute& attr, pxr::UsdTim
     return raw;
 }
 
-bool readFloatAttrAny(const pxr::UsdPrim& prim,
-                      const std::initializer_list<const char*>& names,
-                      pxr::UsdTimeCode timeCode,
-                      float& outVal) {
+bool readFloatAttrAny(const pxr::UsdPrim& prim, const std::initializer_list<const char*>& names,
+                      pxr::UsdTimeCode timeCode, float& outVal) {
     for (const char* name : names) {
         const pxr::UsdAttribute attr = prim.GetAttribute(pxr::TfToken(name));
         if (attr && attr.HasValue()) {
@@ -217,16 +211,13 @@ bool readFloatAttrAny(const pxr::UsdPrim& prim,
     return false;
 }
 
-bool readVec3AttrAny(const pxr::UsdPrim& prim,
-                     const std::initializer_list<const char*>& names,
-                     pxr::UsdTimeCode timeCode,
-                     glm::vec3& outVal) {
+bool readVec3AttrAny(const pxr::UsdPrim& prim, const std::initializer_list<const char*>& names,
+                     pxr::UsdTimeCode timeCode, glm::vec3& outVal) {
     for (const char* name : names) {
         const pxr::UsdAttribute attr = prim.GetAttribute(pxr::TfToken(name));
         if (attr && attr.HasValue()) {
             pxr::GfVec3f v(0.0f);
-            if (attr.Get(&v, timeCode) &&
-                std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2])) {
+            if (attr.Get(&v, timeCode) && std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2])) {
                 outVal = glm::vec3(v[0], v[1], v[2]);
                 return true;
             }
@@ -235,10 +226,8 @@ bool readVec3AttrAny(const pxr::UsdPrim& prim,
     return false;
 }
 
-bool readIntAttrAny(const pxr::UsdPrim& prim,
-                    const std::initializer_list<const char*>& names,
-                    pxr::UsdTimeCode timeCode,
-                    int& outVal) {
+bool readIntAttrAny(const pxr::UsdPrim& prim, const std::initializer_list<const char*>& names,
+                    pxr::UsdTimeCode timeCode, int& outVal) {
     for (const char* name : names) {
         const pxr::UsdAttribute attr = prim.GetAttribute(pxr::TfToken(name));
         if (attr && attr.HasValue()) {
@@ -252,8 +241,7 @@ bool readIntAttrAny(const pxr::UsdPrim& prim,
     return false;
 }
 
-std::string readStringOrTokenAttrAny(const pxr::UsdPrim& prim,
-                                     const std::initializer_list<const char*>& names,
+std::string readStringOrTokenAttrAny(const pxr::UsdPrim& prim, const std::initializer_list<const char*>& names,
                                      pxr::UsdTimeCode timeCode) {
     for (const char* name : names) {
         const pxr::UsdAttribute attr = prim.GetAttribute(pxr::TfToken(name));
@@ -271,9 +259,7 @@ std::string readStringOrTokenAttrAny(const pxr::UsdPrim& prim,
     return {};
 }
 
-void synthesizeProceduralVolume(SceneVolume& volume,
-                                uint32_t seed,
-                                const std::string& plumeStyle,
+void synthesizeProceduralVolume(SceneVolume& volume, uint32_t seed, const std::string& plumeStyle,
                                 bool hasEmissionField) {
     const uint32_t dx = volume.dimX;
     const uint32_t dy = volume.dimY;
@@ -289,17 +275,17 @@ void synthesizeProceduralVolume(SceneVolume& volume,
 
     // Multi-lobe offsets for realistic billowing plume/cloud silhouette
     const std::array<glm::vec4, 4> plumeLobes = {{
-        glm::vec4( 0.00f, -0.30f,  0.00f, 0.52f),
-        glm::vec4(-0.18f,  0.08f,  0.12f, 0.56f),
-        glm::vec4( 0.22f,  0.18f, -0.10f, 0.54f),
-        glm::vec4( 0.02f,  0.42f,  0.05f, 0.48f),
+        glm::vec4(0.00f, -0.30f, 0.00f, 0.52f),
+        glm::vec4(-0.18f, 0.08f, 0.12f, 0.56f),
+        glm::vec4(0.22f, 0.18f, -0.10f, 0.54f),
+        glm::vec4(0.02f, 0.42f, 0.05f, 0.48f),
     }};
 
     const std::array<glm::vec4, 4> cloudLobes = {{
-        glm::vec4(-0.32f, -0.08f,  0.04f, 0.50f),
-        glm::vec4( 0.00f,  0.10f, -0.04f, 0.62f),
-        glm::vec4( 0.34f, -0.05f,  0.06f, 0.48f),
-        glm::vec4( 0.08f, -0.16f,  0.22f, 0.44f),
+        glm::vec4(-0.32f, -0.08f, 0.04f, 0.50f),
+        glm::vec4(0.00f, 0.10f, -0.04f, 0.62f),
+        glm::vec4(0.34f, -0.05f, 0.06f, 0.48f),
+        glm::vec4(0.08f, -0.16f, 0.22f, 0.44f),
     }};
 
     float maxDensity = 0.0f;
@@ -324,11 +310,9 @@ void synthesizeProceduralVolume(SceneVolume& volume,
                 }
 
                 // Domain-warped 3D FBM turbulence
-                const glm::vec3 warp(
-                    fbm3D(p * 1.9f + glm::vec3(1.7f, 0.3f, 2.1f), seed + 13u, 3),
-                    fbm3D(p * 1.9f + glm::vec3(4.2f, 2.8f, 0.9f), seed + 37u, 3),
-                    fbm3D(p * 1.9f + glm::vec3(0.6f, 5.1f, 3.4f), seed + 71u, 3)
-                );
+                const glm::vec3 warp(fbm3D(p * 1.9f + glm::vec3(1.7f, 0.3f, 2.1f), seed + 13u, 3),
+                                     fbm3D(p * 1.9f + glm::vec3(4.2f, 2.8f, 0.9f), seed + 37u, 3),
+                                     fbm3D(p * 1.9f + glm::vec3(0.6f, 5.1f, 3.4f), seed + 71u, 3));
                 const glm::vec3 warpedP = p + warp * 0.28f;
                 const float fbm = fbm3D(warpedP * 2.4f, seed, 4); // ~[-0.7, 0.7]
                 const float detail = 0.5f + 0.5f * std::clamp(fbm * 1.4f, -1.0f, 1.0f);
@@ -356,19 +340,19 @@ void synthesizeProceduralVolume(SceneVolume& volume,
 
                 const float density = std::max(0.0f, baseShape * boxFade * densityScale);
                 const size_t idx = static_cast<size_t>(x) +
-                                   static_cast<size_t>(dx) * (static_cast<size_t>(y) +
-                                                              static_cast<size_t>(dy) * static_cast<size_t>(z));
+                                   static_cast<size_t>(dx) *
+                                       (static_cast<size_t>(y) + static_cast<size_t>(dy) * static_cast<size_t>(z));
                 volume.densityGrid[idx] = std::isfinite(density) ? density : 0.0f;
                 maxDensity = std::max(maxDensity, volume.densityGrid[idx]);
 
                 // Decouple emission from density so pure-emissive volumes (densityScale == 0) still emit
                 if (wantEmission && (density > 1e-4f || densityScale <= 1e-6f)) {
                     // Warm inner emissive core concentrated toward the lower/center plume
-                    const float coreDist = glm::length((warpedP - glm::vec3(0.0f, -0.18f, 0.0f)) *
-                                                       glm::vec3(1.25f, 1.1f, 1.25f));
+                    const float coreDist =
+                        glm::length((warpedP - glm::vec3(0.0f, -0.18f, 0.0f)) * glm::vec3(1.25f, 1.1f, 1.25f));
                     const float coreMask = 1.0f - smoothstep01(0.15f, 0.78f, coreDist);
-                    const float em = std::max(0.0f, coreMask * coreMask * (0.4f + 0.8f * detail) *
-                                                    boxFade * emissionScale);
+                    const float em =
+                        std::max(0.0f, coreMask * coreMask * (0.4f + 0.8f * detail) * boxFade * emissionScale);
                     volume.emissionGrid[idx] = std::isfinite(em) ? em : 0.0f;
                 }
             }
@@ -380,17 +364,16 @@ void synthesizeProceduralVolume(SceneVolume& volume,
         const uint32_t cx = dx / 2;
         const uint32_t cy = dy / 2;
         const uint32_t cz = dz / 2;
-        const size_t centerIdx = static_cast<size_t>(cx) +
-                                 static_cast<size_t>(dx) * (static_cast<size_t>(cy) +
-                                                            static_cast<size_t>(dy) * static_cast<size_t>(cz));
+        const size_t centerIdx =
+            static_cast<size_t>(cx) +
+            static_cast<size_t>(dx) * (static_cast<size_t>(cy) + static_cast<size_t>(dy) * static_cast<size_t>(cz));
         volume.densityGrid[centerIdx] = densityScale;
     }
 }
 
 } // namespace
 
-bool VolumeExtractor::validateOpenVDBHeader(const std::string& filePath,
-                                            uint32_t* outFileVersion) {
+bool VolumeExtractor::validateOpenVDBHeader(const std::string& filePath, uint32_t* outFileVersion) {
     if (filePath.empty()) {
         return false;
     }
@@ -411,9 +394,7 @@ bool VolumeExtractor::validateOpenVDBHeader(const std::string& filePath,
     }
 
     // Official OpenVDB binary magic: " BDV\0\0\0\0" (0x20, 'B', 'D', 'V', 0, 0, 0, 0)
-    static constexpr std::array<unsigned char, 8> kVdbMagic = {
-        0x20u, 0x42u, 0x44u, 0x56u, 0x00u, 0x00u, 0x00u, 0x00u
-    };
+    static constexpr std::array<unsigned char, 8> kVdbMagic = {0x20u, 0x42u, 0x44u, 0x56u, 0x00u, 0x00u, 0x00u, 0x00u};
     if (std::memcmp(header.data(), kVdbMagic.data(), kVdbMagic.size()) != 0) {
         return false;
     }
@@ -426,11 +407,8 @@ bool VolumeExtractor::validateOpenVDBHeader(const std::string& filePath,
     return fileVersion >= 200u && fileVersion <= 1000u;
 }
 
-bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume,
-                              SceneVolume& outVolume,
-                              const glm::mat4& worldTransform,
-                              pxr::UsdTimeCode timeCode,
-                              uint32_t defaultResolution) {
+bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume, SceneVolume& outVolume,
+                              const glm::mat4& worldTransform, pxr::UsdTimeCode timeCode, uint32_t defaultResolution) {
     if (!usdVolume || !usdVolume.GetPrim().IsValid()) {
         return false;
     }
@@ -443,9 +421,8 @@ bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume,
     outVolume.primPath = prim.GetPath().GetString();
     outVolume.transform = worldTransform;
     const float det = glm::determinant(worldTransform);
-    outVolume.invTransform = (std::isfinite(det) && std::abs(det) > 1e-12f)
-                                 ? glm::inverse(worldTransform)
-                                 : glm::mat4(1.0f);
+    outVolume.invTransform =
+        (std::isfinite(det) && std::abs(det) > 1e-12f) ? glm::inverse(worldTransform) : glm::mat4(1.0f);
 
     // 1. Extract local bounds from extent attribute (fallback to [-1, 1]^3)
     usd_vk::Bounds localBounds;
@@ -464,7 +441,7 @@ bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume,
 
     if (!localBounds.isValid()) {
         localBounds.expand(glm::vec3(-1.0f, -1.0f, -1.0f));
-        localBounds.expand(glm::vec3( 1.0f,  1.0f,  1.0f));
+        localBounds.expand(glm::vec3(1.0f, 1.0f, 1.0f));
     }
 
     outVolume.localBounds = localBounds;
@@ -525,10 +502,8 @@ bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume,
         if (fInfo.relationshipName == "density" || fInfo.fieldName == "density") {
             outVolume.densityFilePath = fInfo.filePath;
         }
-        if (fInfo.relationshipName == "emission" ||
-            fInfo.relationshipName == "temperature" ||
-            fInfo.fieldName == "emission" ||
-            fInfo.fieldName == "temperature") {
+        if (fInfo.relationshipName == "emission" || fInfo.relationshipName == "temperature" ||
+            fInfo.fieldName == "emission" || fInfo.fieldName == "temperature") {
             outVolume.emissionFilePath = fInfo.filePath;
             hasEmissionField = true;
         }
@@ -537,39 +512,26 @@ bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume,
     }
 
     // 3. Extract volume scattering, absorption, anisotropy, and emission metadata
-    readVec3AttrAny(prim,
-                    {"vol:scatteringAlbedo", "inputs:scatteringColor", "scatteringAlbedo"},
-                    timeCode,
+    readVec3AttrAny(prim, {"vol:scatteringAlbedo", "inputs:scatteringColor", "scatteringAlbedo"}, timeCode,
                     outVolume.scatteringAlbedo);
     outVolume.scatteringAlbedo = glm::clamp(outVolume.scatteringAlbedo, glm::vec3(0.0f), glm::vec3(1.0f));
 
-    readVec3AttrAny(prim,
-                    {"vol:emissionColor", "inputs:emissionColor", "emissionColor"},
-                    timeCode,
+    readVec3AttrAny(prim, {"vol:emissionColor", "inputs:emissionColor", "emissionColor"}, timeCode,
                     outVolume.emissionColor);
     outVolume.emissionColor = glm::max(outVolume.emissionColor, glm::vec3(0.0f));
 
-    readFloatAttrAny(prim,
-                     {"vol:densityScale", "vol:extinctionScale", "inputs:density", "densityScale"},
-                     timeCode,
+    readFloatAttrAny(prim, {"vol:densityScale", "vol:extinctionScale", "inputs:density", "densityScale"}, timeCode,
                      outVolume.densityScale);
     outVolume.densityScale = std::max(outVolume.densityScale, 0.0f);
 
-    readFloatAttrAny(prim,
-                     {"vol:absorptionScale", "inputs:absorption", "absorptionScale"},
-                     timeCode,
+    readFloatAttrAny(prim, {"vol:absorptionScale", "inputs:absorption", "absorptionScale"}, timeCode,
                      outVolume.absorptionScale);
     outVolume.absorptionScale = std::max(outVolume.absorptionScale, 0.0f);
 
-    readFloatAttrAny(prim,
-                     {"vol:anisotropy", "inputs:anisotropy", "anisotropy"},
-                     timeCode,
-                     outVolume.anisotropy);
+    readFloatAttrAny(prim, {"vol:anisotropy", "inputs:anisotropy", "anisotropy"}, timeCode, outVolume.anisotropy);
     outVolume.anisotropy = std::clamp(outVolume.anisotropy, -0.95f, 0.95f);
 
-    readFloatAttrAny(prim,
-                     {"vol:emissionIntensity", "inputs:emissionIntensity", "emissionIntensity"},
-                     timeCode,
+    readFloatAttrAny(prim, {"vol:emissionIntensity", "inputs:emissionIntensity", "emissionIntensity"}, timeCode,
                      outVolume.emissionIntensity);
     outVolume.emissionIntensity = std::max(outVolume.emissionIntensity, 0.0f);
 
@@ -590,16 +552,14 @@ bool VolumeExtractor::extract(const pxr::UsdVolVolume& usdVolume,
         return static_cast<uint32_t>(scaled);
     };
     const glm::vec3 bSize = localBounds.getSize();
-    seed ^= hashU32(safeScaledU32(bSize.x) * 73856093u ^
-                    safeScaledU32(bSize.y) * 19349663u ^
+    seed ^= hashU32(safeScaledU32(bSize.x) * 73856093u ^ safeScaledU32(bSize.y) * 19349663u ^
                     safeScaledU32(bSize.z) * 83492791u);
     int authoredSeed = 0;
     if (readIntAttrAny(prim, {"vol:seed", "seed"}, timeCode, authoredSeed)) {
         seed = hashU32(static_cast<uint32_t>(authoredSeed));
     }
 
-    const std::string plumeStyle = readStringOrTokenAttrAny(
-        prim, {"vol:plumeStyle", "plumeStyle"}, timeCode);
+    const std::string plumeStyle = readStringOrTokenAttrAny(prim, {"vol:plumeStyle", "plumeStyle"}, timeCode);
 
     // 4. Populate dense 3D density & emission voxel grids
     synthesizeProceduralVolume(outVolume, seed, plumeStyle.empty() ? "plume" : plumeStyle, hasEmissionField);

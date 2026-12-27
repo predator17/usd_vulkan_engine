@@ -17,8 +17,8 @@ struct UpscalePushConstants {
     uint32_t renderHeight;
     uint32_t displayWidth;
     uint32_t displayHeight;
-    float    jitterPxX;
-    float    jitterPxY;
+    float jitterPxX;
+    float jitterPxY;
     uint32_t frameIndex;
     uint32_t flags;
 };
@@ -26,16 +26,16 @@ struct UpscalePushConstants {
 struct RcasPushConstants {
     uint32_t displayWidth;
     uint32_t displayHeight;
-    float    sharpness;
+    float sharpness;
     uint32_t flags;
 };
 
 static_assert(sizeof(UpscalePushConstants) == 32);
 static_assert(sizeof(RcasPushConstants) == 16);
 
-constexpr uint32_t kUpscaleFlagResetHistory   = 1u << 0;
+constexpr uint32_t kUpscaleFlagResetHistory = 1u << 0;
 constexpr uint32_t kUpscaleFlagBypassTemporal = 1u << 1;
-constexpr uint32_t kUpscaleFlagHasCurveMask   = 1u << 2;
+constexpr uint32_t kUpscaleFlagHasCurveMask = 1u << 2;
 
 float haltonSequence(uint32_t index, uint32_t base) {
     float f = 1.0f;
@@ -49,23 +49,16 @@ float haltonSequence(uint32_t index, uint32_t base) {
     return r;
 }
 
-void cmdImageBarrier(vk::CommandBuffer cmd,
-                     vk::Image image,
-                     vk::ImageLayout oldLayout,
-                     vk::ImageLayout newLayout,
-                     vk::PipelineStageFlags srcStage,
-                     vk::PipelineStageFlags dstStage,
-                     vk::AccessFlags srcAccess,
-                     vk::AccessFlags dstAccess)
-{
+void cmdImageBarrier(vk::CommandBuffer cmd, vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout,
+                     vk::PipelineStageFlags srcStage, vk::PipelineStageFlags dstStage, vk::AccessFlags srcAccess,
+                     vk::AccessFlags dstAccess) {
     vk::ImageMemoryBarrier barrier{};
     barrier.setOldLayout(oldLayout);
     barrier.setNewLayout(newLayout);
     barrier.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
     barrier.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
     barrier.setImage(image);
-    barrier.setSubresourceRange(vk::ImageSubresourceRange{
-        vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
+    barrier.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
     barrier.setSrcAccessMask(srcAccess);
     barrier.setDstAccessMask(dstAccess);
     cmd.pipelineBarrier(srcStage, dstStage, {}, 0, nullptr, 0, nullptr, 1, &barrier);
@@ -108,18 +101,16 @@ UpscalerBackend TemporalUpscaler::resolveEffectiveBackend(UpscalerBackend reques
 
 const char* TemporalUpscaler::getBackendName(UpscalerBackend backend) {
     switch (backend) {
-        case UpscalerBackend::None:        return "None";
-        case UpscalerBackend::BuiltinTAAU: return "BuiltinTAAU";
-        case UpscalerBackend::DLSS:        return "DLSS";
-        case UpscalerBackend::FSR:         return "FSR";
-        case UpscalerBackend::XeSS:        return "XeSS";
-        default:                           return "Unknown";
+    case UpscalerBackend::None: return "None";
+    case UpscalerBackend::BuiltinTAAU: return "BuiltinTAAU";
+    case UpscalerBackend::DLSS: return "DLSS";
+    case UpscalerBackend::FSR: return "FSR";
+    case UpscalerBackend::XeSS: return "XeSS";
+    default: return "Unknown";
     }
 }
 
-vk::Extent2D TemporalUpscaler::computeRenderExtent(
-    uint32_t displayW, uint32_t displayH, float renderScale)
-{
+vk::Extent2D TemporalUpscaler::computeRenderExtent(uint32_t displayW, uint32_t displayH, float renderScale) {
     const float clampedScale = std::clamp(renderScale, 0.5f, 1.0f);
     const uint32_t rw = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(displayW) * clampedScale)));
     const uint32_t rh = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(displayH) * clampedScale)));
@@ -129,21 +120,15 @@ vk::Extent2D TemporalUpscaler::computeRenderExtent(
 glm::vec2 TemporalUpscaler::computeJitterPixels(uint32_t frameIndex) {
     // 1-based 16-phase Halton (2, 3) sequence centered in [-0.5, +0.5] pixels
     const uint32_t phase = (frameIndex % kJitterPhaseCount) + 1u;
-    return glm::vec2(
-        haltonSequence(phase, 2u) - 0.5f,
-        haltonSequence(phase, 3u) - 0.5f);
+    return glm::vec2(haltonSequence(phase, 2u) - 0.5f, haltonSequence(phase, 3u) - 0.5f);
 }
 
-glm::vec2 TemporalUpscaler::computeJitterNDC(
-    uint32_t frameIndex, uint32_t renderW, uint32_t renderH)
-{
+glm::vec2 TemporalUpscaler::computeJitterNDC(uint32_t frameIndex, uint32_t renderW, uint32_t renderH) {
     if (renderW == 0u || renderH == 0u) {
         return glm::vec2(0.0f);
     }
     const glm::vec2 px = computeJitterPixels(frameIndex);
-    return glm::vec2(
-        (2.0f * px.x) / static_cast<float>(renderW),
-        (2.0f * px.y) / static_cast<float>(renderH));
+    return glm::vec2((2.0f * px.x) / static_cast<float>(renderW), (2.0f * px.y) / static_cast<float>(renderH));
 }
 
 // ============================================================================
@@ -156,13 +141,8 @@ TemporalUpscaler::~TemporalUpscaler() {
     }
 }
 
-bool TemporalUpscaler::initialize(VulkanContext& ctx,
-                                  uint32_t renderW,
-                                  uint32_t renderH,
-                                  uint32_t displayW,
-                                  uint32_t displayH,
-                                  const UpscalerConfig& config)
-{
+bool TemporalUpscaler::initialize(VulkanContext& ctx, uint32_t renderW, uint32_t renderH, uint32_t displayW,
+                                  uint32_t displayH, const UpscalerConfig& config) {
     if (m_initialized) {
         cleanup(ctx);
     }
@@ -171,20 +151,18 @@ bool TemporalUpscaler::initialize(VulkanContext& ctx,
         return false;
     }
     if (renderW == 0u || renderH == 0u || displayW == 0u || displayH == 0u) {
-        SPDLOG_ERROR("TemporalUpscaler::initialize: Invalid dimensions ({}x{} -> {}x{})",
-                     renderW, renderH, displayW, displayH);
+        SPDLOG_ERROR("TemporalUpscaler::initialize: Invalid dimensions ({}x{} -> {}x{})", renderW, renderH, displayW,
+                     displayH);
         return false;
     }
 
-    m_device        = ctx.getDevice();
-    m_allocator     = ctx.getVmaAllocator();
-    m_renderExtent  = vk::Extent2D{renderW, renderH};
+    m_device = ctx.getDevice();
+    m_allocator = ctx.getVmaAllocator();
+    m_renderExtent = vk::Extent2D{renderW, renderH};
     m_displayExtent = vk::Extent2D{displayW, displayH};
     setConfig(config);
 
-    if (!createSamplers() ||
-        !createDescriptors() ||
-        !createPipelines(ctx) ||
+    if (!createSamplers() || !createDescriptors() || !createPipelines(ctx) ||
         !createDisplayImages(ctx, displayW, displayH)) {
         SPDLOG_ERROR("TemporalUpscaler::initialize: Resource creation failed");
         destroyAllInternal();
@@ -193,26 +171,20 @@ bool TemporalUpscaler::initialize(VulkanContext& ctx,
 
     updateRcasDescriptorSets();
 
-    m_historyParity       = 0u;
-    m_dispatchSerial      = 0u;
+    m_historyParity = 0u;
+    m_dispatchSerial = 0u;
     m_historyResetPending = true;
-    m_lastOutputImage     = m_config.enableRCAS ? m_rcasOutput.image : m_history[0].image;
-    m_lastOutputView      = m_config.enableRCAS ? m_rcasOutput.view : m_history[0].view;
-    m_initialized         = true;
+    m_lastOutputImage = m_config.enableRCAS ? m_rcasOutput.image : m_history[0].image;
+    m_lastOutputView = m_config.enableRCAS ? m_rcasOutput.view : m_history[0].view;
+    m_initialized = true;
 
-    SPDLOG_INFO("TemporalUpscaler: Initialized ({} -> {}x{} to {}x{}, RCAS={})",
-                getBackendName(m_activeBackend),
-                renderW, renderH, displayW, displayH,
-                m_config.enableRCAS ? "on" : "off");
+    SPDLOG_INFO("TemporalUpscaler: Initialized ({} -> {}x{} to {}x{}, RCAS={})", getBackendName(m_activeBackend),
+                renderW, renderH, displayW, displayH, m_config.enableRCAS ? "on" : "off");
     return true;
 }
 
-bool TemporalUpscaler::resize(VulkanContext& ctx,
-                              uint32_t renderW,
-                              uint32_t renderH,
-                              uint32_t displayW,
-                              uint32_t displayH)
-{
+bool TemporalUpscaler::resize(VulkanContext& ctx, uint32_t renderW, uint32_t renderH, uint32_t displayW,
+                              uint32_t displayH) {
     if (!m_initialized) {
         return initialize(ctx, renderW, renderH, displayW, displayH, m_config);
     }
@@ -220,8 +192,7 @@ bool TemporalUpscaler::resize(VulkanContext& ctx,
         return false;
     }
 
-    const bool displayChanged =
-        (displayW != m_displayExtent.width) || (displayH != m_displayExtent.height);
+    const bool displayChanged = (displayW != m_displayExtent.width) || (displayH != m_displayExtent.height);
 
     m_renderExtent = vk::Extent2D{renderW, renderH};
     if (!displayChanged) {
@@ -234,16 +205,15 @@ bool TemporalUpscaler::resize(VulkanContext& ctx,
 
     m_displayExtent = vk::Extent2D{displayW, displayH};
     if (!createDisplayImages(ctx, displayW, displayH)) {
-        SPDLOG_ERROR("TemporalUpscaler::resize: Failed to recreate {}x{} display targets",
-                     displayW, displayH);
+        SPDLOG_ERROR("TemporalUpscaler::resize: Failed to recreate {}x{} display targets", displayW, displayH);
         return false;
     }
 
     updateRcasDescriptorSets();
-    m_historyParity       = 0u;
+    m_historyParity = 0u;
     m_historyResetPending = true;
-    m_lastOutputImage     = m_config.enableRCAS ? m_rcasOutput.image : m_history[0].image;
-    m_lastOutputView      = m_config.enableRCAS ? m_rcasOutput.view : m_history[0].view;
+    m_lastOutputImage = m_config.enableRCAS ? m_rcasOutput.image : m_history[0].image;
+    m_lastOutputView = m_config.enableRCAS ? m_rcasOutput.view : m_history[0].view;
     return true;
 }
 
@@ -252,9 +222,9 @@ void TemporalUpscaler::resetHistory() {
 }
 
 void TemporalUpscaler::setConfig(const UpscalerConfig& config) {
-    m_config             = config;
+    m_config = config;
     m_config.renderScale = std::clamp(m_config.renderScale, 0.5f, 1.0f);
-    m_config.sharpness   = std::clamp(m_config.sharpness, 0.0f, 1.0f);
+    m_config.sharpness = std::clamp(m_config.sharpness, 0.0f, 1.0f);
 
     const UpscalerBackend resolved = resolveEffectiveBackend(m_config.backend);
     if (resolved != m_config.backend) {
@@ -306,7 +276,7 @@ bool TemporalUpscaler::createDescriptors() {
         {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
         {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
         {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-        {4, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+        {4, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
         {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
     }};
     vk::DescriptorSetLayoutCreateInfo upscaleLayoutInfo{};
@@ -321,7 +291,7 @@ bool TemporalUpscaler::createDescriptors() {
     //   1: sharpenedOutput (storage image rgba16f)
     const std::array<vk::DescriptorSetLayoutBinding, 2> rcasBindings = {{
         {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-        {1, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+        {1, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
     }};
     vk::DescriptorSetLayoutCreateInfo rcasLayoutInfo{};
     rcasLayoutInfo.setBindingCount(static_cast<uint32_t>(rcasBindings.size()));
@@ -332,7 +302,7 @@ bool TemporalUpscaler::createDescriptors() {
 
     const std::array<vk::DescriptorPoolSize, 2> poolSizes = {{
         {vk::DescriptorType::eCombinedImageSampler, kDescriptorRingSize * 5u + 4u},
-        {vk::DescriptorType::eStorageImage,         kDescriptorRingSize + 4u},
+        {vk::DescriptorType::eStorageImage, kDescriptorRingSize + 4u},
     }};
     vk::DescriptorPoolCreateInfo poolInfo{};
     poolInfo.setMaxSets(kDescriptorRingSize + 4u);
@@ -366,10 +336,8 @@ bool TemporalUpscaler::createDescriptors() {
 }
 
 vk::ShaderModule TemporalUpscaler::loadComputeShader(const std::string& relGlslPath,
-                                                     const std::string& relSpvPath) const
-{
-    return loadShaderModule(m_device, relGlslPath, relSpvPath,
-                            Shader::Stage::Compute, "TemporalUpscaler");
+                                                     const std::string& relSpvPath) const {
+    return loadShaderModule(m_device, relGlslPath, relSpvPath, Shader::Stage::Compute, "TemporalUpscaler");
 }
 
 bool TemporalUpscaler::createPipelines(VulkanContext& /*ctx*/) {
@@ -385,9 +353,8 @@ bool TemporalUpscaler::createPipelines(VulkanContext& /*ctx*/) {
             return false;
         }
 
-        vk::ShaderModule mod = loadComputeShader(
-            "src/shaders/gi/temporal_upscale.comp",
-            "shaders/gi/temporal_upscale.comp.spv");
+        vk::ShaderModule mod =
+            loadComputeShader("src/shaders/gi/temporal_upscale.comp", "shaders/gi/temporal_upscale.comp.spv");
         if (!mod) {
             return false;
         }
@@ -415,9 +382,8 @@ bool TemporalUpscaler::createPipelines(VulkanContext& /*ctx*/) {
             return false;
         }
 
-        vk::ShaderModule mod = loadComputeShader(
-            "src/shaders/gi/temporal_rcas.comp",
-            "shaders/gi/temporal_rcas.comp.spv");
+        vk::ShaderModule mod =
+            loadComputeShader("src/shaders/gi/temporal_rcas.comp", "shaders/gi/temporal_rcas.comp.spv");
         if (!mod) {
             return false;
         }
@@ -445,10 +411,8 @@ bool TemporalUpscaler::createImage2D(uint32_t width, uint32_t height, InternalIm
     ci.setFormat(vk::Format::eR16G16B16A16Sfloat);
     ci.setTiling(vk::ImageTiling::eOptimal);
     ci.setInitialLayout(vk::ImageLayout::eUndefined);
-    ci.setUsage(vk::ImageUsageFlagBits::eStorage |
-                vk::ImageUsageFlagBits::eSampled |
-                vk::ImageUsageFlagBits::eTransferSrc |
-                vk::ImageUsageFlagBits::eTransferDst);
+    ci.setUsage(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst);
     ci.setSamples(vk::SampleCountFlagBits::e1);
     ci.setSharingMode(vk::SharingMode::eExclusive);
     const VkImageCreateInfo rawCi = static_cast<VkImageCreateInfo>(ci);
@@ -460,8 +424,8 @@ bool TemporalUpscaler::createImage2D(uint32_t width, uint32_t height, InternalIm
     if (vmaCreateImage(m_allocator, &rawCi, &ai, &rawImg, &outImg.allocation, nullptr) != VK_SUCCESS) {
         return false;
     }
-    outImg.image  = vk::Image(rawImg);
-    outImg.width  = width;
+    outImg.image = vk::Image(rawImg);
+    outImg.width = width;
     outImg.height = height;
 
     vk::ImageViewCreateInfo vi{};
@@ -487,8 +451,7 @@ void TemporalUpscaler::destroyImage2D(InternalImage& img) {
 }
 
 bool TemporalUpscaler::createDisplayImages(VulkanContext& ctx, uint32_t displayW, uint32_t displayH) {
-    if (!createImage2D(displayW, displayH, m_history[0]) ||
-        !createImage2D(displayW, displayH, m_history[1]) ||
+    if (!createImage2D(displayW, displayH, m_history[0]) || !createImage2D(displayW, displayH, m_history[1]) ||
         !createImage2D(displayW, displayH, m_rcasOutput)) {
         destroyDisplayImages();
         return false;
@@ -506,13 +469,11 @@ bool TemporalUpscaler::createDisplayImages(VulkanContext& ctx, uint32_t displayW
     const vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
 
     auto initImage = [&](const InternalImage& img) {
-        cmdImageBarrier(cmd, img.image,
-                        vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-                        vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
-                        {}, vk::AccessFlagBits::eTransferWrite);
+        cmdImageBarrier(cmd, img.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                        vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {},
+                        vk::AccessFlagBits::eTransferWrite);
         cmd.clearColorImage(img.image, vk::ImageLayout::eTransferDstOptimal, &zeroClear, 1, &range);
-        cmdImageBarrier(cmd, img.image,
-                        vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+        cmdImageBarrier(cmd, img.image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::PipelineStageFlagBits::eTransfer,
                         vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
                         vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead);
@@ -534,15 +495,13 @@ void TemporalUpscaler::destroyDisplayImages() {
     destroyImage2D(m_history[1]);
     destroyImage2D(m_rcasOutput);
     m_lastOutputImage = vk::Image();
-    m_lastOutputView  = vk::ImageView();
+    m_lastOutputView = vk::ImageView();
 }
 
 void TemporalUpscaler::updateRcasDescriptorSets() {
     for (uint32_t i = 0; i < 2u; ++i) {
-        vk::DescriptorImageInfo inInfo{
-            m_nearestSampler, m_history[i].view, vk::ImageLayout::eShaderReadOnlyOptimal};
-        vk::DescriptorImageInfo outInfo{
-            vk::Sampler(), m_rcasOutput.view, vk::ImageLayout::eGeneral};
+        vk::DescriptorImageInfo inInfo{m_nearestSampler, m_history[i].view, vk::ImageLayout::eShaderReadOnlyOptimal};
+        vk::DescriptorImageInfo outInfo{vk::Sampler(), m_rcasOutput.view, vk::ImageLayout::eGeneral};
 
         std::array<vk::WriteDescriptorSet, 2> writes{};
         writes[0].setDstSet(m_rcasSets[i]);
@@ -561,14 +520,9 @@ void TemporalUpscaler::updateRcasDescriptorSets() {
     }
 }
 
-void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
-                                     vk::ImageView inputColorHDR,
-                                     vk::ImageView depthView,
-                                     vk::ImageView motionVectorsView,
-                                     uint32_t frameIndex,
-                                     float sharpness,
-                                     vk::ImageView emissiveMatIdView)
-{
+void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd, vk::ImageView inputColorHDR, vk::ImageView depthView,
+                                     vk::ImageView motionVectorsView, uint32_t frameIndex, float sharpness,
+                                     vk::ImageView emissiveMatIdView) {
     if (!m_initialized || !cmd || !inputColorHDR || !depthView || !motionVectorsView) {
         return;
     }
@@ -582,12 +536,12 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
 
     // Update current ring descriptor set with caller's input views + ping-pong history views
     const std::array<vk::DescriptorImageInfo, 6> imgInfos = {{
-        {m_linearSampler,  inputColorHDR,           vk::ImageLayout::eShaderReadOnlyOptimal},
-        {m_nearestSampler, depthView,               vk::ImageLayout::eShaderReadOnlyOptimal},
-        {m_nearestSampler, motionVectorsView,       vk::ImageLayout::eShaderReadOnlyOptimal},
-        {m_linearSampler,  m_history[prevIdx].view, vk::ImageLayout::eShaderReadOnlyOptimal},
-        {vk::Sampler(),    m_history[currIdx].view, vk::ImageLayout::eGeneral},
-        {m_nearestSampler, curveMaskView,           vk::ImageLayout::eShaderReadOnlyOptimal},
+        {m_linearSampler, inputColorHDR, vk::ImageLayout::eShaderReadOnlyOptimal},
+        {m_nearestSampler, depthView, vk::ImageLayout::eShaderReadOnlyOptimal},
+        {m_nearestSampler, motionVectorsView, vk::ImageLayout::eShaderReadOnlyOptimal},
+        {m_linearSampler, m_history[prevIdx].view, vk::ImageLayout::eShaderReadOnlyOptimal},
+        {vk::Sampler(), m_history[currIdx].view, vk::ImageLayout::eGeneral},
+        {m_nearestSampler, curveMaskView, vk::ImageLayout::eShaderReadOnlyOptimal},
     }};
 
     std::array<vk::WriteDescriptorSet, 6> writes{};
@@ -602,11 +556,9 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
     m_device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
     // 1. Transition destination history image -> eGeneral for compute write
-    cmdImageBarrier(cmd, m_history[currIdx].image,
-                    vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
+    cmdImageBarrier(cmd, m_history[currIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                     vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
-                    vk::PipelineStageFlagBits::eComputeShader,
-                    vk::AccessFlagBits::eShaderRead,
+                    vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
                     vk::AccessFlagBits::eShaderWrite);
 
     // 2. Dispatch Temporal Super-Resolution Upscale compute shader
@@ -622,30 +574,27 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
         flags |= kUpscaleFlagHasCurveMask;
     }
 
-    const UpscalePushConstants upPush{
-        m_renderExtent.width,
-        m_renderExtent.height,
-        m_displayExtent.width,
-        m_displayExtent.height,
-        jitterPx.x,
-        jitterPx.y,
-        frameIndex,
-        flags
-    };
+    const UpscalePushConstants upPush{m_renderExtent.width,
+                                      m_renderExtent.height,
+                                      m_displayExtent.width,
+                                      m_displayExtent.height,
+                                      jitterPx.x,
+                                      jitterPx.y,
+                                      frameIndex,
+                                      flags};
 
     const uint32_t gx = (m_displayExtent.width + 7u) / 8u;
     const uint32_t gy = (m_displayExtent.height + 7u) / 8u;
 
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_upscalePipeline);
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_upscalePipelineLayout,
-                           0, 1, &m_upscaleSets[ringIdx], 0, nullptr);
-    cmd.pushConstants(m_upscalePipelineLayout, vk::ShaderStageFlagBits::eCompute,
-                      0, sizeof(UpscalePushConstants), &upPush);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_upscalePipelineLayout, 0, 1, &m_upscaleSets[ringIdx], 0,
+                           nullptr);
+    cmd.pushConstants(m_upscalePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(UpscalePushConstants),
+                      &upPush);
     cmd.dispatch(gx, gy, 1u);
 
     // 3. Transition written history image -> eShaderReadOnlyOptimal
-    cmdImageBarrier(cmd, m_history[currIdx].image,
-                    vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+    cmdImageBarrier(cmd, m_history[currIdx].image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
                     vk::PipelineStageFlagBits::eComputeShader,
                     vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
                         vk::PipelineStageFlagBits::eTransfer,
@@ -654,30 +603,24 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
 
     // 4. Optional FidelityFX-style RCAS sharpening pass
     if (m_config.enableRCAS) {
-        cmdImageBarrier(cmd, m_rcasOutput.image,
-                        vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
+        cmdImageBarrier(cmd, m_rcasOutput.image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                         vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
                             vk::PipelineStageFlagBits::eTransfer,
                         vk::PipelineStageFlagBits::eComputeShader,
                         vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead,
                         vk::AccessFlagBits::eShaderWrite);
 
-        const RcasPushConstants rcasPush{
-            m_displayExtent.width,
-            m_displayExtent.height,
-            std::clamp(sharpness, 0.0f, 1.0f),
-            0u
-        };
+        const RcasPushConstants rcasPush{m_displayExtent.width, m_displayExtent.height,
+                                         std::clamp(sharpness, 0.0f, 1.0f), 0u};
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_rcasPipeline);
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_rcasPipelineLayout,
-                               0, 1, &m_rcasSets[currIdx], 0, nullptr);
-        cmd.pushConstants(m_rcasPipelineLayout, vk::ShaderStageFlagBits::eCompute,
-                          0, sizeof(RcasPushConstants), &rcasPush);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_rcasPipelineLayout, 0, 1, &m_rcasSets[currIdx], 0,
+                               nullptr);
+        cmd.pushConstants(m_rcasPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(RcasPushConstants),
+                          &rcasPush);
         cmd.dispatch(gx, gy, 1u);
 
-        cmdImageBarrier(cmd, m_rcasOutput.image,
-                        vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+        cmdImageBarrier(cmd, m_rcasOutput.image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::PipelineStageFlagBits::eComputeShader,
                         vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
                             vk::PipelineStageFlagBits::eTransfer,
@@ -685,13 +628,13 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd,
                         vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead);
 
         m_lastOutputImage = m_rcasOutput.image;
-        m_lastOutputView  = m_rcasOutput.view;
+        m_lastOutputView = m_rcasOutput.view;
     } else {
         m_lastOutputImage = m_history[currIdx].image;
-        m_lastOutputView  = m_history[currIdx].view;
+        m_lastOutputView = m_history[currIdx].view;
     }
 
-    m_historyParity       = currIdx;
+    m_historyParity = currIdx;
     m_historyResetPending = false;
 }
 
@@ -699,34 +642,43 @@ void TemporalUpscaler::destroyAllInternal() {
     destroyDisplayImages();
 
     if (m_device) {
-        if (m_upscalePipeline)       m_device.destroyPipeline(m_upscalePipeline);
-        if (m_upscalePipelineLayout) m_device.destroyPipelineLayout(m_upscalePipelineLayout);
-        if (m_rcasPipeline)          m_device.destroyPipeline(m_rcasPipeline);
-        if (m_rcasPipelineLayout)    m_device.destroyPipelineLayout(m_rcasPipelineLayout);
-        if (m_descriptorPool)        m_device.destroyDescriptorPool(m_descriptorPool);
-        if (m_upscaleSetLayout)      m_device.destroyDescriptorSetLayout(m_upscaleSetLayout);
-        if (m_rcasSetLayout)         m_device.destroyDescriptorSetLayout(m_rcasSetLayout);
-        if (m_linearSampler)         m_device.destroySampler(m_linearSampler);
-        if (m_nearestSampler)        m_device.destroySampler(m_nearestSampler);
+        if (m_upscalePipeline)
+            m_device.destroyPipeline(m_upscalePipeline);
+        if (m_upscalePipelineLayout)
+            m_device.destroyPipelineLayout(m_upscalePipelineLayout);
+        if (m_rcasPipeline)
+            m_device.destroyPipeline(m_rcasPipeline);
+        if (m_rcasPipelineLayout)
+            m_device.destroyPipelineLayout(m_rcasPipelineLayout);
+        if (m_descriptorPool)
+            m_device.destroyDescriptorPool(m_descriptorPool);
+        if (m_upscaleSetLayout)
+            m_device.destroyDescriptorSetLayout(m_upscaleSetLayout);
+        if (m_rcasSetLayout)
+            m_device.destroyDescriptorSetLayout(m_rcasSetLayout);
+        if (m_linearSampler)
+            m_device.destroySampler(m_linearSampler);
+        if (m_nearestSampler)
+            m_device.destroySampler(m_nearestSampler);
     }
 
-    m_upscalePipeline       = vk::Pipeline();
+    m_upscalePipeline = vk::Pipeline();
     m_upscalePipelineLayout = vk::PipelineLayout();
-    m_rcasPipeline          = vk::Pipeline();
-    m_rcasPipelineLayout    = vk::PipelineLayout();
-    m_descriptorPool        = vk::DescriptorPool();
-    m_upscaleSetLayout      = vk::DescriptorSetLayout();
-    m_rcasSetLayout         = vk::DescriptorSetLayout();
-    m_linearSampler         = vk::Sampler();
-    m_nearestSampler        = vk::Sampler();
-    m_device                = vk::Device();
-    m_allocator             = VK_NULL_HANDLE;
-    m_renderExtent          = vk::Extent2D{0, 0};
-    m_displayExtent         = vk::Extent2D{0, 0};
-    m_historyParity         = 0u;
-    m_dispatchSerial        = 0u;
-    m_historyResetPending   = true;
-    m_initialized           = false;
+    m_rcasPipeline = vk::Pipeline();
+    m_rcasPipelineLayout = vk::PipelineLayout();
+    m_descriptorPool = vk::DescriptorPool();
+    m_upscaleSetLayout = vk::DescriptorSetLayout();
+    m_rcasSetLayout = vk::DescriptorSetLayout();
+    m_linearSampler = vk::Sampler();
+    m_nearestSampler = vk::Sampler();
+    m_device = vk::Device();
+    m_allocator = VK_NULL_HANDLE;
+    m_renderExtent = vk::Extent2D{0, 0};
+    m_displayExtent = vk::Extent2D{0, 0};
+    m_historyParity = 0u;
+    m_dispatchSerial = 0u;
+    m_historyResetPending = true;
+    m_initialized = false;
 }
 
 void TemporalUpscaler::cleanup(VulkanContext& ctx) {

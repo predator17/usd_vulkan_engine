@@ -9,13 +9,13 @@
 #include <string>
 
 #if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace {
@@ -31,15 +31,14 @@ void signalHandler(int sig) noexcept {
 #if defined(_WIN32)
 BOOL WINAPI win32ConsoleCtrlHandler(DWORD ctrlType) {
     switch (ctrlType) {
-        case CTRL_C_EVENT:
-        case CTRL_BREAK_EVENT:
-        case CTRL_CLOSE_EVENT:
-        case CTRL_SHUTDOWN_EVENT:
-            g_receivedSignal = static_cast<std::sig_atomic_t>(SIGINT);
-            usd_vk::Application::requestGlobalShutdown();
-            return TRUE;
-        default:
-            return FALSE;
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+    case CTRL_CLOSE_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+        g_receivedSignal = static_cast<std::sig_atomic_t>(SIGINT);
+        usd_vk::Application::requestGlobalShutdown();
+        return TRUE;
+    default: return FALSE;
     }
 }
 #endif
@@ -52,8 +51,7 @@ struct LoggerScopeGuard {
 } // namespace
 
 int main(int argc, char* argv[]) {
-    const char* programName =
-        (argc > 0 && argv && argv[0] && argv[0][0] != '\0') ? argv[0] : "usd_vulkan_engine";
+    const char* programName = (argc > 0 && argv && argv[0] && argv[0][0] != '\0') ? argv[0] : "usd_vulkan_engine";
 
     usd_vk::CliOptions opts;
     if (!usd_vk::parseCommandLineArgs(argc, argv, opts)) {
@@ -120,21 +118,14 @@ int main(int argc, char* argv[]) {
         app.setExrOutputPath(opts.exrOutPath);
     }
     if (opts.uiPanels.customized) {
-        app.setInitialUiPanels(opts.uiPanels.stats,
-                               opts.uiPanels.gi,
-                               opts.uiPanels.outliner,
-                               opts.uiPanels.skeleton,
+        app.setInitialUiPanels(opts.uiPanels.stats, opts.uiPanels.gi, opts.uiPanels.outliner, opts.uiPanels.skeleton,
                                opts.uiPanels.profiler);
     }
     if (!opts.selectPrimPath.empty()) {
         app.setSelectedPrimPath(opts.selectPrimPath);
     }
 
-    if (!app.initialize("USD Vulkan Engine",
-                        opts.width,
-                        opts.height,
-                        opts.enableValidation,
-                        opts.headless)) {
+    if (!app.initialize("USD Vulkan Engine", opts.width, opts.height, opts.enableValidation, opts.headless)) {
         SPDLOG_ERROR("Failed to initialize application");
         return 1;
     }

@@ -3,15 +3,15 @@
 #include "usd/usd_material_data.hpp"
 
 #if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wcpp"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcpp"
 #endif
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/timeCode.h>
 #include <pxr/usd/usdShade/material.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 #if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic pop
+#pragma GCC diagnostic pop
 #endif
 
 #include <string>
@@ -45,38 +45,34 @@ public:
      * @brief Resolve the bound UsdShadeMaterial for a prim using cached binding queries
      *        and purpose fallback semantics.
      */
-    static pxr::UsdShadeMaterial computeBoundMaterial(
-        const pxr::UsdPrim& prim,
-        pxr::UsdShadeMaterialBindingAPI::BindingsCache* bindingsCache = nullptr,
-        pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache* collectionCache = nullptr,
-        MaterialPurposeMode purposeMode = MaterialPurposeMode::Full);
+    static pxr::UsdShadeMaterial
+    computeBoundMaterial(const pxr::UsdPrim& prim,
+                         pxr::UsdShadeMaterialBindingAPI::BindingsCache* bindingsCache = nullptr,
+                         pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache* collectionCache = nullptr,
+                         MaterialPurposeMode purposeMode = MaterialPurposeMode::Full);
 
     /**
      * @brief Resolve the bound UsdShadeMaterial using dedicated per-purpose binding caches.
      */
-    static pxr::UsdShadeMaterial computeBoundMaterial(
-        const pxr::UsdPrim& prim,
-        MaterialBindingCaches* caches,
-        MaterialPurposeMode purposeMode = MaterialPurposeMode::Full);
+    static pxr::UsdShadeMaterial computeBoundMaterial(const pxr::UsdPrim& prim, MaterialBindingCaches* caches,
+                                                      MaterialPurposeMode purposeMode = MaterialPurposeMode::Full);
 
     /**
      * @brief Alias for computeBoundMaterial with explicit purpose-aware resolution.
      */
-    static pxr::UsdShadeMaterial resolveBoundMaterial(
-        const pxr::UsdPrim& prim,
-        pxr::UsdShadeMaterialBindingAPI::BindingsCache* bindingsCache = nullptr,
-        pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache* collectionCache = nullptr,
-        MaterialPurposeMode purposeMode = MaterialPurposeMode::Full) {
+    static pxr::UsdShadeMaterial
+    resolveBoundMaterial(const pxr::UsdPrim& prim,
+                         pxr::UsdShadeMaterialBindingAPI::BindingsCache* bindingsCache = nullptr,
+                         pxr::UsdShadeMaterialBindingAPI::CollectionQueryCache* collectionCache = nullptr,
+                         MaterialPurposeMode purposeMode = MaterialPurposeMode::Full) {
         return computeBoundMaterial(prim, bindingsCache, collectionCache, purposeMode);
     }
 
     /**
      * @brief Alias for computeBoundMaterial using dedicated per-purpose binding caches.
      */
-    static pxr::UsdShadeMaterial resolveBoundMaterial(
-        const pxr::UsdPrim& prim,
-        MaterialBindingCaches* caches,
-        MaterialPurposeMode purposeMode = MaterialPurposeMode::Full) {
+    static pxr::UsdShadeMaterial resolveBoundMaterial(const pxr::UsdPrim& prim, MaterialBindingCaches* caches,
+                                                      MaterialPurposeMode purposeMode = MaterialPurposeMode::Full) {
         return computeBoundMaterial(prim, caches, purposeMode);
     }
 
@@ -84,16 +80,14 @@ public:
      * @brief Inspect a UsdShadeMaterial's texture graph for its primary UV primvar name
      *        (e.g. "st", "perfuv", "UVMap") without running full material extraction.
      */
-    static std::string extractUvPrimvarName(
-        const pxr::UsdShadeMaterial& material,
-        pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default());
+    static std::string extractUvPrimvarName(const pxr::UsdShadeMaterial& material,
+                                            pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default());
 
     /**
      * @brief Extract full UsdMaterialData from a UsdShadeMaterial prim.
      */
-    static UsdMaterialData extract(
-        const pxr::UsdShadeMaterial& material,
-        pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default());
+    static UsdMaterialData extract(const pxr::UsdShadeMaterial& material,
+                                   pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default());
 
     /**
      * @brief Create a default neutral UsdMaterialData with an optional name.

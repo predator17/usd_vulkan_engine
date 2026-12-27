@@ -1,8 +1,8 @@
 #pragma once
 
+#include <GLFW/glfw3.h>
 #include <catch2/catch_all.hpp>
 #include <render/vulkan_context.hpp>
-#include <GLFW/glfw3.h>
 #include <string>
 #include <utility>
 
@@ -72,8 +72,7 @@ public:
     ScopedGlfwWindow(const ScopedGlfwWindow&) = delete;
     ScopedGlfwWindow& operator=(const ScopedGlfwWindow&) = delete;
 
-    ScopedGlfwWindow(ScopedGlfwWindow&& other) noexcept
-        : m_window(std::exchange(other.m_window, nullptr)) {}
+    ScopedGlfwWindow(ScopedGlfwWindow&& other) noexcept : m_window(std::exchange(other.m_window, nullptr)) {}
 
     ScopedGlfwWindow& operator=(ScopedGlfwWindow&& other) noexcept {
         if (this != &other) {
@@ -103,12 +102,9 @@ struct ScopedVulkanTestContext {
     ScopedGlfwWindow window;
     VulkanContext context;
 
-    explicit ScopedVulkanTestContext(int width = 800,
-                                     int height = 600,
-                                     bool enableValidation = true,
+    explicit ScopedVulkanTestContext(int width = 800, int height = 600, bool enableValidation = true,
                                      const char* title = "usd_vk_test")
-        : window(width, height, title)
-    {
+        : window(width, height, title) {
         if (window.valid()) {
             static_cast<void>(context.initialize(window.get(), enableValidation));
         }
@@ -129,9 +125,9 @@ struct ScopedVulkanTestContext {
 
 } // namespace usd_vk::test
 
-#define SKIP_IF_NO_DISPLAY(fixture)                                                    \
-    do {                                                                               \
-        if (!(fixture).hasDisplay()) {                                                 \
-            SKIP("No display/GLFW Vulkan surface available in headless environment");  \
-        }                                                                              \
+#define SKIP_IF_NO_DISPLAY(fixture)                                                                                    \
+    do {                                                                                                               \
+        if (!(fixture).hasDisplay()) {                                                                                 \
+            SKIP("No display/GLFW Vulkan surface available in headless environment");                                  \
+        }                                                                                                              \
     } while (0)

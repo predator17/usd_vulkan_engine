@@ -27,9 +27,7 @@ public:
     ImGuiContext(ImGuiContext&&) = delete;
     ImGuiContext& operator=(ImGuiContext&&) = delete;
 
-    [[nodiscard]] bool initialize(GLFWwindow* window,
-                                  bool enableIniPersistence = true,
-                                  bool srgbSwapchain = false);
+    [[nodiscard]] bool initialize(GLFWwindow* window, bool enableIniPersistence = true, bool srgbSwapchain = false);
     void shutdown();
 
     [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }

@@ -3,8 +3,8 @@
 #include "render/gi/gi_types.hpp"
 #include "render/vulkan_buffer.hpp"
 
-#include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include <vulkan/vulkan.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +23,7 @@ class VulkanContext;
  */
 struct alignas(16) GpuSkinInfluence {
     glm::uvec4 jointIndices{0u, 0u, 0u, 0u};
-    glm::vec4  jointWeights{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec4 jointWeights{1.0f, 0.0f, 0.0f, 0.0f};
 };
 
 static_assert(std::is_trivially_copyable_v<GpuSkinInfluence>);
@@ -58,13 +58,9 @@ public:
      * @brief Register a skinned prototype mesh with rest vertices, 4-bone influences, and
      *        caller-owned destination GPU vertex buffer (`eStorageBuffer` required).
      */
-    bool registerSkinnedMesh(VulkanContext& context,
-                             uint32_t prototypeId,
-                             const std::vector<GpuVertex>& restVertices,
-                             const std::vector<glm::uvec4>& jointIndices,
-                             const std::vector<glm::vec4>& jointWeights,
-                             vk::Buffer targetVertexBuffer,
-                             uint32_t maxJoints = 256u);
+    bool registerSkinnedMesh(VulkanContext& context, uint32_t prototypeId, const std::vector<GpuVertex>& restVertices,
+                             const std::vector<glm::uvec4>& jointIndices, const std::vector<glm::vec4>& jointWeights,
+                             vk::Buffer targetVertexBuffer, uint32_t maxJoints = 256u);
 
     void unregisterSkinnedMesh(VulkanContext& context, uint32_t prototypeId);
     void clearMeshes(VulkanContext& context);
@@ -73,9 +69,7 @@ public:
      * @brief Upload current frame's skinning joint matrices (`skinMat = worldJoint * invBind`)
      *        for `prototypeId` via ring-buffered persistently mapped host-visible SSBO.
      */
-    bool uploadJointMatrices(VulkanContext& context,
-                             uint32_t prototypeId,
-                             const std::vector<glm::mat4>& matrices,
+    bool uploadJointMatrices(VulkanContext& context, uint32_t prototypeId, const std::vector<glm::mat4>& matrices,
                              uint32_t frameSlot = 0u);
 
     /**
@@ -95,18 +89,18 @@ public:
 
 private:
     struct JointSlot {
-        VulkanBuffer      jointMatrixBuffer;
+        VulkanBuffer jointMatrixBuffer;
         vk::DescriptorSet descriptorSet;
-        uint32_t          jointCapacity = 0u;
-        uint32_t          jointCount    = 0u;
-        void*             mappedJoints  = nullptr;
+        uint32_t jointCapacity = 0u;
+        uint32_t jointCount = 0u;
+        void* mappedJoints = nullptr;
     };
 
     struct SkinnedMeshEntry {
-        VulkanBuffer           restVertexBuffer;
-        VulkanBuffer           influenceBuffer;
-        vk::Buffer             targetVertexBuffer;
-        uint32_t               vertexCount = 0u;
+        VulkanBuffer restVertexBuffer;
+        VulkanBuffer influenceBuffer;
+        vk::Buffer targetVertexBuffer;
+        uint32_t vertexCount = 0u;
         std::vector<JointSlot> slots;
     };
 
@@ -115,17 +109,17 @@ private:
     void emitPreSkinningBarrier(vk::CommandBuffer cmd) const;
     void emitPostSkinningBarrier(vk::CommandBuffer cmd) const;
 
-    vk::Device              m_device;
+    vk::Device m_device;
     vk::DescriptorSetLayout m_descriptorSetLayout;
-    vk::DescriptorPool      m_descriptorPool;
-    vk::PipelineLayout      m_pipelineLayout;
-    vk::Pipeline            m_pipeline;
+    vk::DescriptorPool m_descriptorPool;
+    vk::PipelineLayout m_pipelineLayout;
+    vk::Pipeline m_pipeline;
 
     std::unordered_map<uint32_t, SkinnedMeshEntry> m_meshes;
     uint32_t m_maxSkinnedMeshes = 0u;
-    uint32_t m_framesInFlight   = 1u;
-    bool     m_rtSupported      = false;
-    bool     m_initialized      = false;
+    uint32_t m_framesInFlight = 1u;
+    bool m_rtSupported = false;
+    bool m_initialized = false;
 };
 
 } // namespace usd_vk

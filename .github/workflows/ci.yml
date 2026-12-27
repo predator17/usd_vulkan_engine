@@ -551,15 +551,24 @@ jobs:
           )
           PY
 
-      - name: Check C++ formatting (clang-format advisory gate)
-        # Advisory until Wave 3 repo-wide clang-format pass lands; flip continue-on-error to false once formatted.
-        continue-on-error: true
+      - name: Enforce C++ formatting (pinned clang-format 22.1.8)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-format
-          clang-format --version
-          find src tests tools/alab_tailor -type f \( -name '*.hpp' -o -name '*.cpp' \) -print0 \
-            | xargs -0 clang-format --dry-run --Werror
+          VENV_DIR="${RUNNER_TEMP}/clang-format-venv"
+          REQ_FILE="${RUNNER_TEMP}/clang-format-requirements.txt"
+          cat > "${REQ_FILE}" <<'EOF'
+          clang-format==22.1.8 \
+              --hash=sha256:b00cff6bfd1f1686f073a4fdf1cb937dbd58bf7510c659477805c03afdea0816
+          EOF
+          python3 -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install --no-cache-dir --only-binary=:all: --require-hashes -r "${REQ_FILE}"
+          CLANG_FORMAT="${VENV_DIR}/bin/clang-format"
+          CF_VERSION="$("${CLANG_FORMAT}" --version)"
+          echo "${CF_VERSION}"
+          echo "${CF_VERSION}" | grep -q "22\.1\.8"
+          mapfile -d '' -t cpp_files < <(git ls-files -z src tests tools | grep -zE '\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$' | sort -z)
+          test "${#cpp_files[@]}" -gt 0
+          "${CLANG_FORMAT}" --dry-run --Werror "${cpp_files[@]}"
+          echo "Verified ${#cpp_files[@]} tracked C/C++ files formatted cleanly with clang-format 22.1.8."
 
       - name: Verify Tier-1 USD & MaterialX assets exist and stay under size budget
         run: |

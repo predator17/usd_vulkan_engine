@@ -95,7 +95,8 @@ void verifyMeshGeometryValidity(const MeshData& mesh) {
 
 } // namespace
 
-TEST_CASE("Scene 06: UsdGeomBasisCurves, UsdGeomPoints, and UsdVolVolume extraction", "[usd][curves][points][volumes][tier1]") {
+TEST_CASE("Scene 06: UsdGeomBasisCurves, UsdGeomPoints, and UsdVolVolume extraction",
+          "[usd][curves][points][volumes][tier1]") {
     Scene scene;
     REQUIRE(scene.load(dataPath("scenes/06_curves_points_volumes.usda")));
 
@@ -156,8 +157,7 @@ TEST_CASE("Scene 06: UsdGeomBasisCurves, UsdGeomPoints, and UsdVolVolume extract
         for (size_t ptIdx = 0; ptIdx < 48; ++ptIdx) {
             const glm::vec3 c = pts->colors[ptIdx * 12u];
             const int key = static_cast<int>(std::round(c.r * 10.0f)) * 10000 +
-                            static_cast<int>(std::round(c.g * 10.0f)) * 100 +
-                            static_cast<int>(std::round(c.b * 10.0f));
+                            static_cast<int>(std::round(c.g * 10.0f)) * 100 + static_cast<int>(std::round(c.b * 10.0f));
             distinctColorBuckets.insert(key);
 
             // Compute centroid and verify every icosahedron vertex sits at exact per-point radius (width * 0.5)
@@ -268,7 +268,8 @@ TEST_CASE("Scene 06: UsdGeomBasisCurves, UsdGeomPoints, and UsdVolVolume extract
     }
 }
 
-TEST_CASE("MeshExtractor: BasisCurves linear, bezier, bspline, catmullRom, and pinned/periodic wraps", "[usd][curves]") {
+TEST_CASE("MeshExtractor: BasisCurves linear, bezier, bspline, catmullRom, and pinned/periodic wraps",
+          "[usd][curves]") {
     TempFile curvesFile(
         "usd_vk_test_all_basis_curves.usda",
         "#usda 1.0\n"
@@ -310,8 +311,7 @@ TEST_CASE("MeshExtractor: BasisCurves linear, bezier, bspline, catmullRom, and p
         "        normal3f[] normals = [(0,1,0)] (interpolation = \"constant\")\n"
         "        texCoord2f[] primvars:st = [(0.25, 0.75)] (interpolation = \"constant\")\n"
         "    }\n"
-        "}\n"
-    );
+        "}\n");
 
     Scene scene;
     REQUIRE(scene.load(curvesFile.path));
@@ -366,29 +366,28 @@ TEST_CASE("VolumeExtractor: OpenVDB header validation and filePath resolution", 
     REQUIRE_FALSE(VolumeExtractor::validateOpenVDBHeader(invalidVdb.path));
     REQUIRE_FALSE(VolumeExtractor::validateOpenVDBHeader("/nonexistent/missing_grid.vdb"));
 
-    TempFile volScene(
-        "usd_vk_test_vdb_scene.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"World\"\n"
-        "    metersPerUnit = 1.0\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"World\" {\n"
-        "    def Volume \"TestCloud\" {\n"
-        "        float3[] extent = [(-1, -1, -1), (1, 1, 1)]\n"
-        "        rel field:density = </World/TestCloud/Grid>\n"
-        "        custom token vol:plumeStyle = \"cloud\"\n"
-        "        custom int vol:resolution = 16\n"
-        "        def OpenVDBAsset \"Grid\" {\n"
-        "            token fieldName = \"density\"\n"
-        "            token fieldDataType = \"float\"\n"
-        "            token fieldClass = \"fogVolume\"\n"
-        "            asset filePath = @" + validVdb.path + "@\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    );
+    TempFile volScene("usd_vk_test_vdb_scene.usda", "#usda 1.0\n"
+                                                    "(\n"
+                                                    "    defaultPrim = \"World\"\n"
+                                                    "    metersPerUnit = 1.0\n"
+                                                    "    upAxis = \"Y\"\n"
+                                                    ")\n"
+                                                    "def Xform \"World\" {\n"
+                                                    "    def Volume \"TestCloud\" {\n"
+                                                    "        float3[] extent = [(-1, -1, -1), (1, 1, 1)]\n"
+                                                    "        rel field:density = </World/TestCloud/Grid>\n"
+                                                    "        custom token vol:plumeStyle = \"cloud\"\n"
+                                                    "        custom int vol:resolution = 16\n"
+                                                    "        def OpenVDBAsset \"Grid\" {\n"
+                                                    "            token fieldName = \"density\"\n"
+                                                    "            token fieldDataType = \"float\"\n"
+                                                    "            token fieldClass = \"fogVolume\"\n"
+                                                    "            asset filePath = @" +
+                                                        validVdb.path +
+                                                        "@\n"
+                                                        "        }\n"
+                                                        "    }\n"
+                                                        "}\n");
 
     Scene scene;
     REQUIRE(scene.load(volScene.path));
@@ -510,7 +509,8 @@ TEST_CASE("Scene: SceneHierarchyNode tree, visibility cascade, and SceneVariantS
     }
 }
 
-TEST_CASE("Scene: SkeletonInspectorData & GpuSkinnedMeshData match CPU UsdSkel (<= 1e-4)", "[usd][skel][gpu-skinning]") {
+TEST_CASE("Scene: SkeletonInspectorData & GpuSkinnedMeshData match CPU UsdSkel (<= 1e-4)",
+          "[usd][skel][gpu-skinning]") {
     SECTION("walk_cycle.usda 19-joint rig & GPU LBS parity across keyframes") {
         Scene scene;
         REQUIRE(scene.load(dataPath("scenes/walk_cycle.usda")));
@@ -562,11 +562,8 @@ TEST_CASE("Scene: SkeletonInspectorData & GpuSkinnedMeshData match CPU UsdSkel (
                 const glm::uvec4 idx = gpu.jointIndices[v];
                 const glm::vec4 w = gpu.jointWeights[v];
 
-                const glm::mat4 skinMat =
-                    w.x * gpu.skinningMatrices[idx.x] +
-                    w.y * gpu.skinningMatrices[idx.y] +
-                    w.z * gpu.skinningMatrices[idx.z] +
-                    w.w * gpu.skinningMatrices[idx.w];
+                const glm::mat4 skinMat = w.x * gpu.skinningMatrices[idx.x] + w.y * gpu.skinningMatrices[idx.y] +
+                                          w.z * gpu.skinningMatrices[idx.z] + w.w * gpu.skinningMatrices[idx.w];
 
                 const glm::vec3 gpuPos = glm::vec3(skinMat * glm::vec4(gpu.restPositions[v], 1.0f));
                 const glm::mat3 normalMat = glm::inverseTranspose(glm::mat3(skinMat));
@@ -610,63 +607,62 @@ TEST_CASE("Scene: SkeletonInspectorData & GpuSkinnedMeshData match CPU UsdSkel (
     }
 
     SECTION("Multi-bone weighted LBS with non-identity geomBindTransform matches CPU UsdSkel (<= 1e-4)") {
-        TempFile blendedSkel(
-            "usd_vk_test_blended_geom_bind.usda",
-            "#usda 1.0\n"
-            "(\n"
-            "    defaultPrim = \"Rig\"\n"
-            "    startTimeCode = 0\n"
-            "    endTimeCode = 10\n"
-            "    timeCodesPerSecond = 24\n"
-            "    metersPerUnit = 1.0\n"
-            "    upAxis = \"Y\"\n"
-            ")\n"
-            "def SkelRoot \"Rig\" {\n"
-            "    def Skeleton \"Skel\" (\n"
-            "        prepend apiSchemas = [\"SkelBindingAPI\"]\n"
-            "    ) {\n"
-            "        uniform token[] joints = [\"Root\", \"Root/Tip\"]\n"
-            "        uniform matrix4d[] bindTransforms = [\n"
-            "            ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1)),\n"
-            "            ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,1,0,1))\n"
-            "        ]\n"
-            "        uniform matrix4d[] restTransforms = [\n"
-            "            ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1)),\n"
-            "            ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,1,0,1))\n"
-            "        ]\n"
-            "        rel skel:animationSource = </Rig/Anim>\n"
-            "    }\n"
-            "    def SkelAnimation \"Anim\" {\n"
-            "        uniform token[] joints = [\"Root\", \"Root/Tip\"]\n"
-            "        float3[] translations.timeSamples = {\n"
-            "            0: [(0, 0, 0), (0, 1, 0)],\n"
-            "            10: [(0.2, 0.1, 0), (0, 1, 0)]\n"
-            "        }\n"
-            "        quatf[] rotations.timeSamples = {\n"
-            "            0: [(1, 0, 0, 0), (1, 0, 0, 0)],\n"
-            "            10: [(0.9659258, 0, 0, 0.2588190), (0.9238795, 0, 0, 0.3826834)]\n"
-            "        }\n"
-            "        half3[] scales = [(1, 1, 1), (1, 1, 1)]\n"
-            "    }\n"
-            "    def Mesh \"Ribbon\" (\n"
-            "        prepend apiSchemas = [\"SkelBindingAPI\"]\n"
-            "    ) {\n"
-            "        int[] faceVertexCounts = [3]\n"
-            "        int[] faceVertexIndices = [0, 1, 2]\n"
-            "        point3f[] points = [(0, 0, 0), (1, 0, 0), (0.5, 1, 0)]\n"
-            "        matrix4d primvars:skel:geomBindTransform = ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0.5, 0.25, -0.1, 1))\n"
-            "        int[] primvars:skel:jointIndices = [0, 1, 0, 1, 0, 1] (\n"
-            "            elementSize = 2\n"
-            "            interpolation = \"vertex\"\n"
-            "        )\n"
-            "        float[] primvars:skel:jointWeights = [1.0, 0.0, 0.65, 0.35, 0.2, 0.8] (\n"
-            "            elementSize = 2\n"
-            "            interpolation = \"vertex\"\n"
-            "        )\n"
-            "        rel skel:skeleton = </Rig/Skel>\n"
-            "    }\n"
-            "}\n"
-        );
+        TempFile blendedSkel("usd_vk_test_blended_geom_bind.usda",
+                             "#usda 1.0\n"
+                             "(\n"
+                             "    defaultPrim = \"Rig\"\n"
+                             "    startTimeCode = 0\n"
+                             "    endTimeCode = 10\n"
+                             "    timeCodesPerSecond = 24\n"
+                             "    metersPerUnit = 1.0\n"
+                             "    upAxis = \"Y\"\n"
+                             ")\n"
+                             "def SkelRoot \"Rig\" {\n"
+                             "    def Skeleton \"Skel\" (\n"
+                             "        prepend apiSchemas = [\"SkelBindingAPI\"]\n"
+                             "    ) {\n"
+                             "        uniform token[] joints = [\"Root\", \"Root/Tip\"]\n"
+                             "        uniform matrix4d[] bindTransforms = [\n"
+                             "            ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1)),\n"
+                             "            ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,1,0,1))\n"
+                             "        ]\n"
+                             "        uniform matrix4d[] restTransforms = [\n"
+                             "            ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1)),\n"
+                             "            ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,1,0,1))\n"
+                             "        ]\n"
+                             "        rel skel:animationSource = </Rig/Anim>\n"
+                             "    }\n"
+                             "    def SkelAnimation \"Anim\" {\n"
+                             "        uniform token[] joints = [\"Root\", \"Root/Tip\"]\n"
+                             "        float3[] translations.timeSamples = {\n"
+                             "            0: [(0, 0, 0), (0, 1, 0)],\n"
+                             "            10: [(0.2, 0.1, 0), (0, 1, 0)]\n"
+                             "        }\n"
+                             "        quatf[] rotations.timeSamples = {\n"
+                             "            0: [(1, 0, 0, 0), (1, 0, 0, 0)],\n"
+                             "            10: [(0.9659258, 0, 0, 0.2588190), (0.9238795, 0, 0, 0.3826834)]\n"
+                             "        }\n"
+                             "        half3[] scales = [(1, 1, 1), (1, 1, 1)]\n"
+                             "    }\n"
+                             "    def Mesh \"Ribbon\" (\n"
+                             "        prepend apiSchemas = [\"SkelBindingAPI\"]\n"
+                             "    ) {\n"
+                             "        int[] faceVertexCounts = [3]\n"
+                             "        int[] faceVertexIndices = [0, 1, 2]\n"
+                             "        point3f[] points = [(0, 0, 0), (1, 0, 0), (0.5, 1, 0)]\n"
+                             "        matrix4d primvars:skel:geomBindTransform = ((1,0,0,0), (0,1,0,0), (0,0,1,0), "
+                             "(0.5, 0.25, -0.1, 1))\n"
+                             "        int[] primvars:skel:jointIndices = [0, 1, 0, 1, 0, 1] (\n"
+                             "            elementSize = 2\n"
+                             "            interpolation = \"vertex\"\n"
+                             "        )\n"
+                             "        float[] primvars:skel:jointWeights = [1.0, 0.0, 0.65, 0.35, 0.2, 0.8] (\n"
+                             "            elementSize = 2\n"
+                             "            interpolation = \"vertex\"\n"
+                             "        )\n"
+                             "        rel skel:skeleton = </Rig/Skel>\n"
+                             "    }\n"
+                             "}\n");
 
         Scene scene;
         REQUIRE(scene.load(blendedSkel.path));
@@ -686,11 +682,8 @@ TEST_CASE("Scene: SkeletonInspectorData & GpuSkinnedMeshData match CPU UsdSkel (
         for (size_t v = 0; v < gpu.restPositions.size(); ++v) {
             const glm::uvec4 idx = gpu.jointIndices[v];
             const glm::vec4 w = gpu.jointWeights[v];
-            const glm::mat4 skinMat =
-                w.x * gpu.skinningMatrices[idx.x] +
-                w.y * gpu.skinningMatrices[idx.y] +
-                w.z * gpu.skinningMatrices[idx.z] +
-                w.w * gpu.skinningMatrices[idx.w];
+            const glm::mat4 skinMat = w.x * gpu.skinningMatrices[idx.x] + w.y * gpu.skinningMatrices[idx.y] +
+                                      w.z * gpu.skinningMatrices[idx.z] + w.w * gpu.skinningMatrices[idx.w];
             const glm::vec3 gpuPos = glm::vec3(skinMat * glm::vec4(gpu.restPositions[v], 1.0f));
             maxPosErr = std::max(maxPosErr, glm::length(gpuPos - cpuMesh->vertices[v]));
         }
@@ -719,7 +712,9 @@ TEST_CASE("Scene: geometryRevision vs transformRevision separation", "[usd][revi
     REQUIRE(scene.getRevision() == rev0 + 1);
 }
 
-TEST_CASE("AnimationPlayer: Comprehensive play/pause/stop, reverse speed, loop vs clamp, stepFrames, and seekNormalized", "[usd][animation]") {
+TEST_CASE(
+    "AnimationPlayer: Comprehensive play/pause/stop, reverse speed, loop vs clamp, stepFrames, and seekNormalized",
+    "[usd][animation]") {
     SECTION("Play, pause, stop, and togglePlayback") {
         AnimationPlayer player(10.0, 110.0, 25.0);
         REQUIRE(player.hasAnimation());

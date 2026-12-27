@@ -51,19 +51,9 @@ TEST_CASE("Mesh: Container operations, normals, tangents, and bounds", "[usd][me
     REQUIRE(mesh.getIndexCount() == 0);
     REQUIRE_FALSE(mesh.isValid());
 
-    std::vector<glm::vec3> vertices = {
-        {0.0f, 0.0f, 0.0f},
-        {2.0f, 0.0f, 0.0f},
-        {2.0f, 2.0f, 0.0f},
-        {0.0f, 2.0f, 0.0f}
-    };
+    std::vector<glm::vec3> vertices = {{0.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f}, {2.0f, 2.0f, 0.0f}, {0.0f, 2.0f, 0.0f}};
     std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
-    std::vector<glm::vec2> uvs = {
-        {0.0f, 0.0f},
-        {1.0f, 0.0f},
-        {1.0f, 1.0f},
-        {0.0f, 1.0f}
-    };
+    std::vector<glm::vec2> uvs = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
 
     mesh.setVertices(vertices);
     mesh.setIndices(indices);
@@ -96,29 +86,27 @@ TEST_CASE("Mesh: Container operations, normals, tangents, and bounds", "[usd][me
 }
 
 TEST_CASE("MeshExtractor: N-gon triangulation and leftHanded vs rightHanded orientation", "[usd][mesh]") {
-    TempUsda file(
-        "usd_vk_test_ngon_orientation.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"World\"\n"
-        "    metersPerUnit = 1.0\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"World\" {\n"
-        "    def Mesh \"RightHandedPentagon\" {\n"
-        "        uniform token orientation = \"rightHanded\"\n"
-        "        int[] faceVertexCounts = [5]\n"
-        "        int[] faceVertexIndices = [0, 1, 2, 3, 4]\n"
-        "        point3f[] points = [(0, 0, 0), (2, 0, 0), (2.5, 1.5, 0), (1, 2.5, 0), (-0.5, 1.5, 0)]\n"
-        "    }\n"
-        "    def Mesh \"LeftHandedPentagon\" {\n"
-        "        uniform token orientation = \"leftHanded\"\n"
-        "        int[] faceVertexCounts = [5]\n"
-        "        int[] faceVertexIndices = [0, 1, 2, 3, 4]\n"
-        "        point3f[] points = [(0, 0, 0), (2, 0, 0), (2.5, 1.5, 0), (1, 2.5, 0), (-0.5, 1.5, 0)]\n"
-        "    }\n"
-        "}\n"
-    );
+    TempUsda file("usd_vk_test_ngon_orientation.usda",
+                  "#usda 1.0\n"
+                  "(\n"
+                  "    defaultPrim = \"World\"\n"
+                  "    metersPerUnit = 1.0\n"
+                  "    upAxis = \"Y\"\n"
+                  ")\n"
+                  "def Xform \"World\" {\n"
+                  "    def Mesh \"RightHandedPentagon\" {\n"
+                  "        uniform token orientation = \"rightHanded\"\n"
+                  "        int[] faceVertexCounts = [5]\n"
+                  "        int[] faceVertexIndices = [0, 1, 2, 3, 4]\n"
+                  "        point3f[] points = [(0, 0, 0), (2, 0, 0), (2.5, 1.5, 0), (1, 2.5, 0), (-0.5, 1.5, 0)]\n"
+                  "    }\n"
+                  "    def Mesh \"LeftHandedPentagon\" {\n"
+                  "        uniform token orientation = \"leftHanded\"\n"
+                  "        int[] faceVertexCounts = [5]\n"
+                  "        int[] faceVertexIndices = [0, 1, 2, 3, 4]\n"
+                  "        point3f[] points = [(0, 0, 0), (2, 0, 0), (2.5, 1.5, 0), (1, 2.5, 0), (-0.5, 1.5, 0)]\n"
+                  "    }\n"
+                  "}\n");
 
     Scene scene;
     REQUIRE(scene.load(file.path));
@@ -138,45 +126,45 @@ TEST_CASE("MeshExtractor: N-gon triangulation and leftHanded vs rightHanded orie
     REQUIRE(lh->normals[0].z == Approx(-1.0f).margin(1e-5f));
 }
 
-TEST_CASE("MeshExtractor: All primvar interpolation modes (constant, uniform, vertex, faceVarying indexed)", "[usd][mesh]") {
+TEST_CASE("MeshExtractor: All primvar interpolation modes (constant, uniform, vertex, faceVarying indexed)",
+          "[usd][mesh]") {
     // Two adjacent quads sharing edge (1,0,0)-(1,1,0):
     // - faceVarying indexed UVs with seam on shared edge
     // - uniform per-face displayColor (red on face 0, blue on face 1)
     // - faceVarying normals (hard edge tilt)
-    TempUsda file(
-        "usd_vk_test_primvars.usda",
-        "#usda 1.0\n"
-        "(\n"
-        "    defaultPrim = \"World\"\n"
-        "    metersPerUnit = 1.0\n"
-        "    upAxis = \"Y\"\n"
-        ")\n"
-        "def Xform \"World\" {\n"
-        "    def Mesh \"SplitPrimvarMesh\" {\n"
-        "        int[] faceVertexCounts = [4, 4]\n"
-        "        int[] faceVertexIndices = [0, 1, 2, 3, 1, 4, 5, 2]\n"
-        "        point3f[] points = [(0,0,0), (1,0,0), (1,1,0), (0,1,0), (2,0,0), (2,1,0)]\n"
-        "        normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1), (0,0,1), (0,0.7071068,0.7071068), (0,0.7071068,0.7071068), (0,0.7071068,0.7071068), (0,0.7071068,0.7071068)] (\n"
-        "            interpolation = \"faceVarying\"\n"
-        "        )\n"
-        "        texCoord2f[] primvars:st = [(0,0), (0.5,0), (0.5,1), (0,1), (1,0), (1,1)] (\n"
-        "            interpolation = \"faceVarying\"\n"
-        "        )\n"
-        "        int[] primvars:st:indices = [0, 1, 2, 3, 1, 4, 5, 2]\n"
-        "        color3f[] primvars:displayColor = [(1, 0, 0), (0, 0, 1)] (\n"
-        "            interpolation = \"uniform\"\n"
-        "        )\n"
-        "    }\n"
-        "    def Mesh \"ConstantColorMesh\" {\n"
-        "        int[] faceVertexCounts = [3]\n"
-        "        int[] faceVertexIndices = [0, 1, 2]\n"
-        "        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
-        "        color3f[] primvars:displayColor = [(0.25, 0.5, 0.75)] (\n"
-        "            interpolation = \"constant\"\n"
-        "        )\n"
-        "    }\n"
-        "}\n"
-    );
+    TempUsda file("usd_vk_test_primvars.usda",
+                  "#usda 1.0\n"
+                  "(\n"
+                  "    defaultPrim = \"World\"\n"
+                  "    metersPerUnit = 1.0\n"
+                  "    upAxis = \"Y\"\n"
+                  ")\n"
+                  "def Xform \"World\" {\n"
+                  "    def Mesh \"SplitPrimvarMesh\" {\n"
+                  "        int[] faceVertexCounts = [4, 4]\n"
+                  "        int[] faceVertexIndices = [0, 1, 2, 3, 1, 4, 5, 2]\n"
+                  "        point3f[] points = [(0,0,0), (1,0,0), (1,1,0), (0,1,0), (2,0,0), (2,1,0)]\n"
+                  "        normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1), (0,0,1), (0,0.7071068,0.7071068), "
+                  "(0,0.7071068,0.7071068), (0,0.7071068,0.7071068), (0,0.7071068,0.7071068)] (\n"
+                  "            interpolation = \"faceVarying\"\n"
+                  "        )\n"
+                  "        texCoord2f[] primvars:st = [(0,0), (0.5,0), (0.5,1), (0,1), (1,0), (1,1)] (\n"
+                  "            interpolation = \"faceVarying\"\n"
+                  "        )\n"
+                  "        int[] primvars:st:indices = [0, 1, 2, 3, 1, 4, 5, 2]\n"
+                  "        color3f[] primvars:displayColor = [(1, 0, 0), (0, 0, 1)] (\n"
+                  "            interpolation = \"uniform\"\n"
+                  "        )\n"
+                  "    }\n"
+                  "    def Mesh \"ConstantColorMesh\" {\n"
+                  "        int[] faceVertexCounts = [3]\n"
+                  "        int[] faceVertexIndices = [0, 1, 2]\n"
+                  "        point3f[] points = [(0,0,0), (1,0,0), (0,1,0)]\n"
+                  "        color3f[] primvars:displayColor = [(0.25, 0.5, 0.75)] (\n"
+                  "            interpolation = \"constant\"\n"
+                  "        )\n"
+                  "    }\n"
+                  "}\n");
 
     Scene scene;
     REQUIRE(scene.load(file.path));
@@ -253,7 +241,9 @@ TEST_CASE("Scene: Spinning cube & Cornell Box geometry extraction", "[usd][mesh]
     }
 }
 
-TEST_CASE("Scene: 04_usd_composition_instancing — PointInstancer, Scenegraph Instancing, GeomSubsets, LOD variants & Payloads", "[usd][mesh][instancing][tier1]") {
+TEST_CASE("Scene: 04_usd_composition_instancing — PointInstancer, Scenegraph Instancing, GeomSubsets, LOD variants & "
+          "Payloads",
+          "[usd][mesh][instancing][tier1]") {
     const std::string scene04 = dataPath("scenes/04_usd_composition_instancing.usda");
 
     SECTION("Payloads LoadNone vs LoadAll toggle") {
@@ -345,7 +335,8 @@ TEST_CASE("Scene: 04_usd_composition_instancing — PointInstancer, Scenegraph I
             REQUIRE(ped->indices.empty());
             REQUIRE(ped->prototype != nullptr);
             REQUIRE(ped->isValid());
-            REQUIRE(ped->getVertexCount() == scene.getPrototypes()[static_cast<size_t>(ped->prototypeId)].getVertexCount());
+            REQUIRE(ped->getVertexCount() ==
+                    scene.getPrototypes()[static_cast<size_t>(ped->prototypeId)].getVertexCount());
             REQUIRE(ped->getTriangleCount() > 0u);
 
             REQUIRE(ped->translation.x == Approx(expectedX[i]).margin(1e-5f));
@@ -398,7 +389,8 @@ TEST_CASE("Scene: 04_usd_composition_instancing — PointInstancer, Scenegraph I
     }
 }
 
-TEST_CASE("Scene: Clean state reset across reloads (Scene 01 -> Scene 02 -> Scene 03 -> invalid)", "[usd][mesh][tier1]") {
+TEST_CASE("Scene: Clean state reset across reloads (Scene 01 -> Scene 02 -> Scene 03 -> invalid)",
+          "[usd][mesh][tier1]") {
     Scene scene;
 
     REQUIRE(scene.load(dataPath("scenes/01_cornell_box_gi.usda")));
@@ -424,4 +416,3 @@ TEST_CASE("Scene: Clean state reset across reloads (Scene 01 -> Scene 02 -> Scen
     REQUIRE_FALSE(scene.isLoaded());
     REQUIRE(scene.getMeshCount() == 0);
 }
-

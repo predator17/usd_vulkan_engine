@@ -5,12 +5,12 @@
 #include "material/openpbr_material.hpp"
 #include "render/gi/gi_types.hpp"
 #include "render/gi/temporal_upscaler.hpp"
+#include "render/glfw_test_fixture.hpp"
 #include "render/material_pipeline_cache.hpp"
 #include "render/shader_compiler.hpp"
 #include "render/texture_manager.hpp"
 #include "render/vulkan_buffer.hpp"
 #include "render/vulkan_context.hpp"
-#include "render/glfw_test_fixture.hpp"
 
 #include <glm/gtc/packing.hpp>
 #include <stb_image_write.h>
@@ -39,8 +39,7 @@ struct TempDirGuard {
     explicit TempDirGuard(const std::string& prefix) {
         static std::atomic<uint64_t> counter{0};
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = fs::temp_directory_path() /
-               (prefix + "_" + std::to_string(stamp) + "_" + std::to_string(counter++));
+        path = fs::temp_directory_path() / (prefix + "_" + std::to_string(stamp) + "_" + std::to_string(counter++));
         std::error_code ec;
         fs::create_directories(path, ec);
     }
@@ -77,12 +76,11 @@ fs::path getRepoRootDir() {
 
 fs::path findMaterialXOpenPbrExamplesDir() {
     const std::array<fs::path, 3> candidates = {
-        getRepoRootDir() / "third_party" / "openusd" / "deps" / "src" / "materialx-1.39.6" /
-            "resources" / "Materials" / "Examples" / "OpenPbr",
-        getDataDir() / "external" / "materialx-resources" /
-            "resources" / "Materials" / "Examples" / "OpenPbr",
-        getRepoRootDir() / "OpenUSD" / "deps" / "src" / "materialx-1.39.6" /
-            "resources" / "Materials" / "Examples" / "OpenPbr",
+        getRepoRootDir() / "third_party" / "openusd" / "deps" / "src" / "materialx-1.39.6" / "resources" / "Materials" /
+            "Examples" / "OpenPbr",
+        getDataDir() / "external" / "materialx-resources" / "resources" / "Materials" / "Examples" / "OpenPbr",
+        getRepoRootDir() / "OpenUSD" / "deps" / "src" / "materialx-1.39.6" / "resources" / "Materials" / "Examples" /
+            "OpenPbr",
     };
     std::error_code ec;
     for (const auto& dir : candidates) {
@@ -93,9 +91,7 @@ fs::path findMaterialXOpenPbrExamplesDir() {
     return {};
 }
 
-void verifySpirvModuleOnGpu(VulkanContext& ctx,
-                            const std::vector<uint32_t>& spirv,
-                            const std::string& label) {
+void verifySpirvModuleOnGpu(VulkanContext& ctx, const std::vector<uint32_t>& spirv, const std::string& label) {
     INFO("Creating VkShaderModule for " << label << " (" << spirv.size() * 4 << " bytes)");
     REQUIRE(!spirv.empty());
     REQUIRE(spirv[0] == 0x07230203u);
@@ -115,42 +111,42 @@ void verifySpirvModuleOnGpu(VulkanContext& ctx,
 OpenPBRParams makeAllEightLobesOpenPBR() {
     OpenPBRParams p{};
     // 1. Base
-    p.baseWeight           = 0.95f;
-    p.baseColor            = glm::vec3(0.72f, 0.28f, 0.16f);
+    p.baseWeight = 0.95f;
+    p.baseColor = glm::vec3(0.72f, 0.28f, 0.16f);
     p.baseDiffuseRoughness = 0.45f;
-    p.baseMetalness        = 0.35f;
+    p.baseMetalness = 0.35f;
     // 2. Specular
-    p.specularWeight       = 0.9f;
-    p.specularColor        = glm::vec3(0.95f, 0.92f, 0.88f);
-    p.specularRoughness    = 0.22f;
-    p.specularIOR          = 1.54f;
-    p.specularAnisotropy   = 0.4f;
-    p.specularRotation     = 0.25f;
+    p.specularWeight = 0.9f;
+    p.specularColor = glm::vec3(0.95f, 0.92f, 0.88f);
+    p.specularRoughness = 0.22f;
+    p.specularIOR = 1.54f;
+    p.specularAnisotropy = 0.4f;
+    p.specularRotation = 0.25f;
     // 3. Transmission
-    p.transmissionWeight   = 0.25f;
-    p.transmissionColor    = glm::vec3(0.75f, 0.92f, 0.88f);
-    p.transmissionDepth    = 0.35f;
+    p.transmissionWeight = 0.25f;
+    p.transmissionColor = glm::vec3(0.75f, 0.92f, 0.88f);
+    p.transmissionDepth = 0.35f;
     // 4. Coat + Darkening
-    p.coatWeight           = 0.85f;
-    p.coatColor            = glm::vec3(0.98f, 0.95f, 0.90f);
-    p.coatRoughness        = 0.06f;
-    p.coatIOR              = 1.62f;
-    p.coatDarkening        = 0.9f;
+    p.coatWeight = 0.85f;
+    p.coatColor = glm::vec3(0.98f, 0.95f, 0.90f);
+    p.coatRoughness = 0.06f;
+    p.coatIOR = 1.62f;
+    p.coatDarkening = 0.9f;
     // 5. Fuzz / Sheen
-    p.fuzzWeight           = 0.30f;
-    p.fuzzColor            = glm::vec3(0.85f, 0.82f, 0.95f);
-    p.fuzzRoughness        = 0.60f;
+    p.fuzzWeight = 0.30f;
+    p.fuzzColor = glm::vec3(0.85f, 0.82f, 0.95f);
+    p.fuzzRoughness = 0.60f;
     // 6. Thin-Film (in micrometers)
-    p.thinFilmWeight       = 0.70f;
-    p.thinFilmThickness    = 0.42f; // 420 nm = 0.42 um
-    p.thinFilmIOR          = 1.48f;
+    p.thinFilmWeight = 0.70f;
+    p.thinFilmThickness = 0.42f; // 420 nm = 0.42 um
+    p.thinFilmIOR = 1.48f;
     // 7. Emission (linear HDR nits)
-    p.emissionLuminance    = 12.5f;
-    p.emissionColor        = glm::vec3(1.0f, 0.65f, 0.25f);
+    p.emissionLuminance = 12.5f;
+    p.emissionColor = glm::vec3(1.0f, 0.65f, 0.25f);
     // 8. Geometry
-    p.opacity              = 0.95f;
-    p.thinWalled           = false;
-    p.normalScale          = 1.2f;
+    p.opacity = 0.95f;
+    p.thinWalled = false;
+    p.normalScale = 1.2f;
     return p;
 }
 
@@ -172,15 +168,15 @@ TEST_CASE("OpenPBR v1.1.2 GPU POD layout and packing", "[material][openpbr]") {
     REQUIRE(defaultGpu.texIndices1 == glm::ivec4(-1, -1, -1, -1));
 
     OpenPBRParams params = makeAllEightLobesOpenPBR();
-    params.thinWalled         = true;
+    params.thinWalled = true;
     params.hasProceduralGraph = true;
-    params.sourceKind         = MaterialSourceKind::MaterialXGraph;
+    params.sourceKind = MaterialSourceKind::MaterialXGraph;
 
     OpenPBRTextureSlots slots{};
-    slots.baseColorTex     = 4;
-    slots.normalTex        = 5;
+    slots.baseColorTex = 4;
+    slots.normalTex = 5;
     slots.coatRoughnessTex = 6;
-    slots.opacityTex       = 7;
+    slots.opacityTex = 7;
 
     GpuOpenPBRMaterial packed = packGpuOpenPBRMaterial(params, slots, 11u, 42u);
 
@@ -224,15 +220,15 @@ TEST_CASE("OpenPBR v1.1.2 GPU POD layout and packing", "[material][openpbr]") {
 TEST_CASE("UsdPreviewSurface to OpenPBR v1.1.2 physically calibrated translation", "[material][openpbr]") {
     SECTION("Metallic workflow with clearcoat and HDR emission") {
         UsdPreviewSurfaceParams usd{};
-        usd.diffuseColor       = glm::vec3(0.95f, 0.64f, 0.54f);
-        usd.metallic           = 0.9f;
-        usd.roughness          = 0.18f;
-        usd.clearcoat          = 0.75f;
+        usd.diffuseColor = glm::vec3(0.95f, 0.64f, 0.54f);
+        usd.metallic = 0.9f;
+        usd.roughness = 0.18f;
+        usd.clearcoat = 0.75f;
         usd.clearcoatRoughness = 0.04f;
-        usd.ior                = 1.52f;
-        usd.emissiveColor      = glm::vec3(20.0f, 10.0f, 5.0f);
-        usd.diffuseColorTex    = "textures/copper_albedo.png";
-        usd.normalTex          = "textures/copper_normal.png";
+        usd.ior = 1.52f;
+        usd.emissiveColor = glm::vec3(20.0f, 10.0f, 5.0f);
+        usd.diffuseColorTex = "textures/copper_albedo.png";
+        usd.normalTex = "textures/copper_normal.png";
 
         OpenPBRParams p = translateUsdPreviewSurfaceToOpenPBR(usd);
         REQUIRE(p.sourceKind == MaterialSourceKind::UsdPreviewSurface);
@@ -254,10 +250,10 @@ TEST_CASE("UsdPreviewSurface to OpenPBR v1.1.2 physically calibrated translation
     SECTION("Specular workflow F0 -> dielectric IOR calibration") {
         UsdPreviewSurfaceParams usd{};
         usd.useSpecularWorkflow = true;
-        usd.diffuseColor        = glm::vec3(0.2f, 0.3f, 0.4f);
+        usd.diffuseColor = glm::vec3(0.2f, 0.3f, 0.4f);
         // F0 = 0.04 corresponds closely to IOR = 1.5
-        usd.specularColor       = glm::vec3(0.04f, 0.04f, 0.04f);
-        usd.roughness           = 0.25f;
+        usd.specularColor = glm::vec3(0.04f, 0.04f, 0.04f);
+        usd.roughness = 0.25f;
 
         OpenPBRParams p = translateUsdPreviewSurfaceToOpenPBR(usd);
         REQUIRE(p.baseMetalness == Catch::Approx(0.0f));
@@ -269,7 +265,7 @@ TEST_CASE("UsdPreviewSurface to OpenPBR v1.1.2 physically calibrated translation
     SECTION("Transparent mode to transmission weight mapping") {
         UsdPreviewSurfaceParams usd{};
         usd.opacity = 0.2f;
-        usd.ior     = 1.5f;
+        usd.ior = 1.5f;
         usd.mapTransparentToTransmission = true;
 
         OpenPBRParams p = translateUsdPreviewSurfaceToOpenPBR(usd);
@@ -403,8 +399,8 @@ void main() {
 }
 )GLSL";
 
-    ShaderCompiler::CompileResult rqRes = ShaderCompiler::compileGLSL(
-        rayQueryHarness, Shader::Stage::Compute, "openpbr_rayquery_harness.comp", includes, false);
+    ShaderCompiler::CompileResult rqRes = ShaderCompiler::compileGLSL(rayQueryHarness, Shader::Stage::Compute,
+                                                                      "openpbr_rayquery_harness.comp", includes, false);
     INFO("RayQuery compute compile error: " << rqRes.errorMessage);
     REQUIRE(rqRes.success);
     REQUIRE(!rqRes.spirvCode.empty());
@@ -438,12 +434,8 @@ TEST_CASE("MaterialX v1.39.6 compiles all 4 procedural_showcase.mtlx graphs to l
     std::vector<std::string> listed = compiler.listMaterialsInFile(mtlxPath);
     REQUIRE(listed.size() == 4);
 
-    const std::vector<std::string> expectedMaterials = {
-        "Mtlx_ProceduralChecker",
-        "Mtlx_FractalNoiseMarble",
-        "Mtlx_NormalPerturbedBrushed",
-        "Mtlx_LayeredPatinaCopper"
-    };
+    const std::vector<std::string> expectedMaterials = {"Mtlx_ProceduralChecker", "Mtlx_FractalNoiseMarble",
+                                                        "Mtlx_NormalPerturbedBrushed", "Mtlx_LayeredPatinaCopper"};
 
     usd_vk::test::ScopedVulkanTestContext vkFixture(256, 256, true, "mtlx_procedural_test");
     SKIP_IF_NO_DISPLAY(vkFixture);
@@ -481,8 +473,9 @@ TEST_CASE("MaterialX v1.39.6 compiles all 4 procedural_showcase.mtlx graphs to l
     REQUIRE(vkFixture.context.getValidationErrorCount() == 0);
 }
 
-TEST_CASE("MaterialX v1.39.6 compiles programmatic 8-lobe OpenPBR, UsdPreviewSurface, raw XML, and ASWF OpenPbr examples",
-          "[material][materialx][openpbr][vulkan]") {
+TEST_CASE(
+    "MaterialX v1.39.6 compiles programmatic 8-lobe OpenPBR, UsdPreviewSurface, raw XML, and ASWF OpenPbr examples",
+    "[material][materialx][openpbr][vulkan]") {
     MaterialXCompiler compiler;
     REQUIRE(compiler.initialize());
 
@@ -513,8 +506,7 @@ void main() {
 }
 )GLSL";
         ShaderCompiler::CompileResult evalRes = ShaderCompiler::compileGLSL(
-            evalTestShader, Shader::Stage::Fragment, "surface_eval_check.frag",
-            {getShaderSourceDir().string()}, false);
+            evalTestShader, Shader::Stage::Fragment, "surface_eval_check.frag", {getShaderSourceDir().string()}, false);
         INFO("surfaceEvalGlsl compile error: " << evalRes.errorMessage);
         REQUIRE(evalRes.success);
         verifySpirvModuleOnGpu(vkFixture.context, evalRes.spirvCode, "surface_eval_check.frag");
@@ -522,13 +514,13 @@ void main() {
 
     SECTION("UsdPreviewSurface translation compiled via VkShaderGenerator -> shaderc -> VkShaderModule") {
         UsdPreviewSurfaceParams usd{};
-        usd.diffuseColor       = glm::vec3(0.12f, 0.45f, 0.78f);
-        usd.metallic           = 0.15f;
-        usd.roughness          = 0.24f;
-        usd.clearcoat          = 0.8f;
+        usd.diffuseColor = glm::vec3(0.12f, 0.45f, 0.78f);
+        usd.metallic = 0.15f;
+        usd.roughness = 0.24f;
+        usd.clearcoat = 0.8f;
         usd.clearcoatRoughness = 0.05f;
-        usd.ior                = 1.52f;
-        usd.emissiveColor      = glm::vec3(2.0f, 0.5f, 0.1f);
+        usd.ior = 1.52f;
+        usd.emissiveColor = glm::vec3(2.0f, 0.5f, 0.1f);
 
         MaterialCompiledArtifact art = compiler.compileFromUsdPreviewSurface(usd, "TranslatedUsdPreview");
         INFO("Error: " << art.errorMessage);
@@ -572,14 +564,14 @@ void main() {
 
     SECTION("Textured OpenPBR nodegraph generation, reflection, and live VkShaderModule") {
         OpenPBRParams textured = makeAllEightLobesOpenPBR();
-        textured.baseColorTex     = "textures/albedo.png";
-        textured.metallicTex      = "textures/metallic.png";
-        textured.roughnessTex     = "textures/roughness.png";
-        textured.normalTex        = "textures/normal.png";
-        textured.emissionTex      = "textures/emission.png";
+        textured.baseColorTex = "textures/albedo.png";
+        textured.metallicTex = "textures/metallic.png";
+        textured.roughnessTex = "textures/roughness.png";
+        textured.normalTex = "textures/normal.png";
+        textured.emissionTex = "textures/emission.png";
         textured.coatRoughnessTex = "textures/coat_rough.png";
-        textured.transmissionTex  = "textures/transmission.png";
-        textured.opacityTex       = "textures/opacity.png";
+        textured.transmissionTex = "textures/transmission.png";
+        textured.opacityTex = "textures/opacity.png";
 
         MaterialCompiledArtifact art = compiler.compileFromOpenPBR(textured, "TexturedOpenPBR");
         INFO("Textured OpenPBR error: " << art.errorMessage);
@@ -597,16 +589,14 @@ void main() {
         if (examplesDir.empty()) {
             SKIP("MaterialX v1.39.6 Examples/OpenPbr directory not present on host");
         }
-        const std::vector<std::string> exampleFiles = {
-            "open_pbr_carpaint.mtlx",
-            "open_pbr_glass.mtlx",
-            "open_pbr_velvet.mtlx",
-            "open_pbr_soapbubble.mtlx",
-            "open_pbr_aluminum_brushed.mtlx",
-            "open_pbr_lightbulb.mtlx",
-            "open_pbr_pearl.mtlx",
-            "open_pbr_default.mtlx"
-        };
+        const std::vector<std::string> exampleFiles = {"open_pbr_carpaint.mtlx",
+                                                       "open_pbr_glass.mtlx",
+                                                       "open_pbr_velvet.mtlx",
+                                                       "open_pbr_soapbubble.mtlx",
+                                                       "open_pbr_aluminum_brushed.mtlx",
+                                                       "open_pbr_lightbulb.mtlx",
+                                                       "open_pbr_pearl.mtlx",
+                                                       "open_pbr_default.mtlx"};
         size_t compiledCount = 0;
         for (const auto& filename : exampleFiles) {
             const fs::path filePath = examplesDir / filename;
@@ -655,7 +645,7 @@ TEST_CASE("MaterialPipelineCache caches VkShaderModules in memory and persists S
 
     const std::vector<uint32_t> expectedVert = first->vertexSpirv;
     const std::vector<uint32_t> expectedFrag = first->fragmentSpirv;
-    const std::string hashHex                = first->contentHashHex;
+    const std::string hashHex = first->contentHashHex;
 
     REQUIRE(fs::exists(cacheDir.path / (hashHex + ".vert.spv")));
     REQUIRE(fs::exists(cacheDir.path / (hashHex + ".frag.spv")));
@@ -835,7 +825,7 @@ TEST_CASE("TextureManager loads PNG, Radiance HDR, EXR fp16 & fp32 with mipmaps 
 
     // Load PNG as sRGB and as Linear (distinct formats & distinct slots, deduped on reload)
     TextureCreateParams srgbParams{};
-    srgbParams.colorSpace      = TextureColorSpace::SRGB;
+    srgbParams.colorSpace = TextureColorSpace::SRGB;
     srgbParams.generateMipmaps = true;
     const uint32_t pngSrgbSlot = texMgr.loadTexture(vkFixture.context, pngPath, srgbParams);
     REQUIRE(pngSrgbSlot != TextureManager::kInvalidSlot);
@@ -851,7 +841,7 @@ TEST_CASE("TextureManager loads PNG, Radiance HDR, EXR fp16 & fp32 with mipmaps 
     REQUIRE(texMgr.loadTexture(vkFixture.context, pngPath, srgbParams) == pngSrgbSlot);
 
     TextureCreateParams linParams{};
-    linParams.colorSpace      = TextureColorSpace::Linear;
+    linParams.colorSpace = TextureColorSpace::Linear;
     linParams.generateMipmaps = true;
     const uint32_t pngLinSlot = texMgr.loadTexture(vkFixture.context, pngPath, linParams);
     REQUIRE(pngLinSlot != TextureManager::kInvalidSlot);
@@ -876,9 +866,9 @@ TEST_CASE("TextureManager loads PNG, Radiance HDR, EXR fp16 & fp32 with mipmaps 
 
     // Load EXR fp16 -> RGBA16F
     TextureCreateParams exr16Params{};
-    exr16Params.colorSpace      = TextureColorSpace::Linear;
+    exr16Params.colorSpace = TextureColorSpace::Linear;
     exr16Params.generateMipmaps = true;
-    exr16Params.preferFloat32   = false;
+    exr16Params.preferFloat32 = false;
     const uint32_t exr16Slot = texMgr.loadTexture(vkFixture.context, exr16Path, exr16Params);
     REQUIRE(exr16Slot != TextureManager::kInvalidSlot);
     const GpuTexture* exr16Tex = texMgr.getTexture(exr16Slot);
@@ -890,9 +880,9 @@ TEST_CASE("TextureManager loads PNG, Radiance HDR, EXR fp16 & fp32 with mipmaps 
 
     // Load EXR fp32 -> RGBA32F
     TextureCreateParams exr32Params{};
-    exr32Params.colorSpace      = TextureColorSpace::Linear;
+    exr32Params.colorSpace = TextureColorSpace::Linear;
     exr32Params.generateMipmaps = true;
-    exr32Params.preferFloat32   = true;
+    exr32Params.preferFloat32 = true;
     const uint32_t exr32Slot = texMgr.loadTexture(vkFixture.context, exr32Path, exr32Params);
     REQUIRE(exr32Slot != TextureManager::kInvalidSlot);
     const GpuTexture* exr32Tex = texMgr.getTexture(exr32Slot);
@@ -953,8 +943,7 @@ TEST_CASE("TextureManager loads PNG, Radiance HDR, EXR fp16 & fp32 with mipmaps 
     device.destroyDescriptorSetLayout(dsl);
 
     // Graceful failure on nonexistent texture path
-    REQUIRE(texMgr.loadTexture(vkFixture.context, tmpDir.path / "does_not_exist.png") ==
-            TextureManager::kInvalidSlot);
+    REQUIRE(texMgr.loadTexture(vkFixture.context, tmpDir.path / "does_not_exist.png") == TextureManager::kInvalidSlot);
 
     // Clean VMA teardown with 0 leaks & 0 Vulkan validation errors
     texMgr.cleanup(vkFixture.context);
@@ -981,8 +970,8 @@ void writeBitsLE(std::array<uint8_t, 16>& dst, uint32_t bitOffset, uint32_t bitC
 // Encode a valid solid-color BC7 Mode 6 4x4 block (exact 7-bit endpoints + 1-bit P-bit = 8-bit RGBA)
 std::array<uint8_t, 16> makeSolidBC7Mode6Block(uint8_t r7, uint8_t g7, uint8_t b7, uint8_t a7, uint8_t pBit) {
     std::array<uint8_t, 16> blk{};
-    writeBitsLE(blk, 0,  7, 0x40u); // Mode 6: 0b1000000
-    writeBitsLE(blk, 7,  7, r7);
+    writeBitsLE(blk, 0, 7, 0x40u); // Mode 6: 0b1000000
+    writeBitsLE(blk, 7, 7, r7);
     writeBitsLE(blk, 14, 7, r7);
     writeBitsLE(blk, 21, 7, g7);
     writeBitsLE(blk, 28, 7, g7);
@@ -999,8 +988,8 @@ std::array<uint8_t, 16> makeSolidBC7Mode6Block(uint8_t r7, uint8_t g7, uint8_t b
 // Encode a valid solid-color BC6H UF16 Mode 11 (5-bit mode 0b00011, 10-bit untransformed endpoints)
 std::array<uint8_t, 16> makeSolidBC6HMode11Block(uint16_t r10, uint16_t g10, uint16_t b10) {
     std::array<uint8_t, 16> blk{};
-    writeBitsLE(blk, 0,  5, 0x03u); // Mode 11 (1 subset, 10-bit raw endpoints, no delta)
-    writeBitsLE(blk, 5,  10, r10);
+    writeBitsLE(blk, 0, 5, 0x03u); // Mode 11 (1 subset, 10-bit raw endpoints, no delta)
+    writeBitsLE(blk, 5, 10, r10);
     writeBitsLE(blk, 15, 10, g10);
     writeBitsLE(blk, 25, 10, b10);
     writeBitsLE(blk, 35, 10, r10);
@@ -1022,40 +1011,39 @@ void appendU64LE(std::vector<uint8_t>& buf, uint64_t v) {
     std::memcpy(buf.data() + off, &v, 8u);
 }
 
-std::vector<uint8_t> buildSyntheticDdsDx10(uint32_t width,
-                                           uint32_t height,
-                                           uint32_t mipCount,
-                                           uint32_t dxgiFormat,
-                                           const std::array<uint8_t, 16>& blockPattern)
-{
+std::vector<uint8_t> buildSyntheticDdsDx10(uint32_t width, uint32_t height, uint32_t mipCount, uint32_t dxgiFormat,
+                                           const std::array<uint8_t, 16>& blockPattern) {
     std::vector<uint8_t> out;
     out.reserve(148u + 4096u);
 
     // 4-byte magic "DDS "
     appendU32LE(out, 0x20534444u);
     // 124-byte DDS_HEADER
-    appendU32LE(out, 124u);                          // dwSize
+    appendU32LE(out, 124u);                                               // dwSize
     appendU32LE(out, 0x1u | 0x2u | 0x4u | 0x1000u | 0x20000u | 0x80000u); // dwFlags
-    appendU32LE(out, height);                        // dwHeight
-    appendU32LE(out, width);                         // dwWidth
-    appendU32LE(out, ((width + 3u) / 4u) * ((height + 3u) / 4u) * 16u); // dwPitchOrLinearSize
-    appendU32LE(out, 1u);                            // dwDepth
-    appendU32LE(out, mipCount);                      // dwMipMapCount
-    for (int i = 0; i < 11; ++i) appendU32LE(out, 0u); // dwReserved1[11]
+    appendU32LE(out, height);                                             // dwHeight
+    appendU32LE(out, width);                                              // dwWidth
+    appendU32LE(out, ((width + 3u) / 4u) * ((height + 3u) / 4u) * 16u);   // dwPitchOrLinearSize
+    appendU32LE(out, 1u);                                                 // dwDepth
+    appendU32LE(out, mipCount);                                           // dwMipMapCount
+    for (int i = 0; i < 11; ++i)
+        appendU32LE(out, 0u); // dwReserved1[11]
     // 32-byte DDS_PIXELFORMAT
-    appendU32LE(out, 32u);                           // dwSize
-    appendU32LE(out, 0x4u);                          // DDPF_FOURCC
-    appendU32LE(out, 0x30315844u);                   // "DX10"
-    for (int i = 0; i < 5; ++i) appendU32LE(out, 0u);
+    appendU32LE(out, 32u);         // dwSize
+    appendU32LE(out, 0x4u);        // DDPF_FOURCC
+    appendU32LE(out, 0x30315844u); // "DX10"
+    for (int i = 0; i < 5; ++i)
+        appendU32LE(out, 0u);
     // Caps + Reserved2
-    appendU32LE(out, 0x401008u);                     // dwCaps (TEXTURE | MIPMAP | COMPLEX)
-    for (int i = 0; i < 4; ++i) appendU32LE(out, 0u);
+    appendU32LE(out, 0x401008u); // dwCaps (TEXTURE | MIPMAP | COMPLEX)
+    for (int i = 0; i < 4; ++i)
+        appendU32LE(out, 0u);
     // 20-byte DDS_HEADER_DXT10
     appendU32LE(out, dxgiFormat);
-    appendU32LE(out, 3u);                            // DDS_DIMENSION_TEXTURE2D
-    appendU32LE(out, 0u);                            // miscFlag
-    appendU32LE(out, 1u);                            // arraySize
-    appendU32LE(out, 0u);                            // miscFlags2
+    appendU32LE(out, 3u); // DDS_DIMENSION_TEXTURE2D
+    appendU32LE(out, 0u); // miscFlag
+    appendU32LE(out, 1u); // arraySize
+    appendU32LE(out, 0u); // miscFlags2
 
     uint32_t mw = width;
     uint32_t mh = height;
@@ -1071,17 +1059,11 @@ std::vector<uint8_t> buildSyntheticDdsDx10(uint32_t width,
     return out;
 }
 
-std::vector<uint8_t> buildSyntheticKtx2(uint32_t width,
-                                        uint32_t height,
-                                        uint32_t mipCount,
-                                        vk::Format vkFormat,
-                                        const std::array<uint8_t, 16>& blockPattern)
-{
+std::vector<uint8_t> buildSyntheticKtx2(uint32_t width, uint32_t height, uint32_t mipCount, vk::Format vkFormat,
+                                        const std::array<uint8_t, 16>& blockPattern) {
     std::vector<uint8_t> out;
-    const std::array<uint8_t, 12> kMagic = {
-        0xABu, 0x4Bu, 0x54u, 0x58u, 0x20u, 0x32u,
-        0x30u, 0xBBu, 0x0Du, 0x0Au, 0x1Au, 0x0Au
-    };
+    const std::array<uint8_t, 12> kMagic = {0xABu, 0x4Bu, 0x54u, 0x58u, 0x20u, 0x32u,
+                                            0x30u, 0xBBu, 0x0Du, 0x0Au, 0x1Au, 0x0Au};
     out.insert(out.end(), kMagic.begin(), kMagic.end());
 
     // Header (68 bytes -> total 80 bytes)
@@ -1095,9 +1077,12 @@ std::vector<uint8_t> buildSyntheticKtx2(uint32_t width,
     appendU32LE(out, mipCount);                        // levelCount
     appendU32LE(out, 0u);                              // supercompressionScheme (None)
     // DFD/KVD/SGD offsets & lengths (all 0)
-    appendU32LE(out, 0u); appendU32LE(out, 0u);
-    appendU32LE(out, 0u); appendU32LE(out, 0u);
-    appendU64LE(out, 0u); appendU64LE(out, 0u);
+    appendU32LE(out, 0u);
+    appendU32LE(out, 0u);
+    appendU32LE(out, 0u);
+    appendU32LE(out, 0u);
+    appendU64LE(out, 0u);
+    appendU64LE(out, 0u);
 
     // Precompute mip payload sizes & offsets (aligned to 16 bytes after level index)
     const uint64_t indexEnd = 80ull + static_cast<uint64_t>(mipCount) * 24ull;
@@ -1108,8 +1093,7 @@ std::vector<uint8_t> buildSyntheticKtx2(uint32_t width,
     uint32_t mw = width;
     uint32_t mh = height;
     for (uint32_t m = 0; m < mipCount; ++m) {
-        const uint64_t bytes = static_cast<uint64_t>((mw + 3u) / 4u) *
-                               static_cast<uint64_t>((mh + 3u) / 4u) * 16ull;
+        const uint64_t bytes = static_cast<uint64_t>((mw + 3u) / 4u) * static_cast<uint64_t>((mh + 3u) / 4u) * 16ull;
         offsets[m] = dataCursor;
         lengths[m] = bytes;
         dataCursor += bytes;
@@ -1155,7 +1139,7 @@ void main() {
 
     std::array<vk::DescriptorSetLayoutBinding, 2> bindings = {{
         {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-        {1, vk::DescriptorType::eStorageBuffer,        1, vk::ShaderStageFlagBits::eCompute},
+        {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
     }};
     vk::DescriptorSetLayoutCreateInfo dslInfo{{}, static_cast<uint32_t>(bindings.size()), bindings.data()};
     vk::DescriptorSetLayout dsl;
@@ -1173,14 +1157,13 @@ void main() {
     REQUIRE(pRes == vk::Result::eSuccess);
 
     VulkanBuffer outBuf;
-    REQUIRE(outBuf.createVma(
-        ctx, sizeof(glm::vec4),
-        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc,
-        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
+    REQUIRE(outBuf.createVma(ctx, sizeof(glm::vec4),
+                             vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc,
+                             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
 
     std::array<vk::DescriptorPoolSize, 2> poolSizes = {{
         {vk::DescriptorType::eCombinedImageSampler, 1},
-        {vk::DescriptorType::eStorageBuffer,        1},
+        {vk::DescriptorType::eStorageBuffer, 1},
     }};
     vk::DescriptorPoolCreateInfo poolInfo{{}, 1, static_cast<uint32_t>(poolSizes.size()), poolSizes.data()};
     vk::DescriptorPool pool;
@@ -1193,10 +1176,18 @@ void main() {
     vk::DescriptorImageInfo imgInfo{tex.sampler, tex.view, vk::ImageLayout::eShaderReadOnlyOptimal};
     vk::DescriptorBufferInfo bufInfo{outBuf.getBuffer(), 0, sizeof(glm::vec4)};
     std::array<vk::WriteDescriptorSet, 2> writes{};
-    writes[0].setDstSet(dset).setDstBinding(0).setDescriptorCount(1)
-        .setDescriptorType(vk::DescriptorType::eCombinedImageSampler).setPImageInfo(&imgInfo);
-    writes[1].setDstSet(dset).setDstBinding(1).setDescriptorCount(1)
-        .setDescriptorType(vk::DescriptorType::eStorageBuffer).setPBufferInfo(&bufInfo);
+    writes[0]
+        .setDstSet(dset)
+        .setDstBinding(0)
+        .setDescriptorCount(1)
+        .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+        .setPImageInfo(&imgInfo);
+    writes[1]
+        .setDstSet(dset)
+        .setDstBinding(1)
+        .setDescriptorCount(1)
+        .setDescriptorType(vk::DescriptorType::eStorageBuffer)
+        .setPBufferInfo(&bufInfo);
     dev.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 
     vk::CommandBuffer cmd = ctx.beginSingleTimeCommands();
@@ -1229,12 +1220,12 @@ TEST_CASE("TextureManager streams BC7/BC6H DDS DX10 & KTX2 directly to GPU and s
     REQUIRE(texMgr.initialize(vkFixture.context));
 
     // 1. Synthetic DDS DX10 BC7 UNORM (linear) & BC7 SRGB, 32x32 with 6 mip levels (down to 1x1)
-    const auto bc7Block = makeSolidBC7Mode6Block(100, 50, 20, 127, 1); // RGBA8 ~(201, 101, 41, 255)
+    const auto bc7Block = makeSolidBC7Mode6Block(100, 50, 20, 127, 1);         // RGBA8 ~(201, 101, 41, 255)
     const auto ddsBc7Linear = buildSyntheticDdsDx10(32, 32, 6, 98u, bc7Block); // DXGI_FORMAT_BC7_UNORM
-    const auto ddsBc7Srgb   = buildSyntheticDdsDx10(32, 32, 6, 99u, bc7Block); // DXGI_FORMAT_BC7_UNORM_SRGB
+    const auto ddsBc7Srgb = buildSyntheticDdsDx10(32, 32, 6, 99u, bc7Block);   // DXGI_FORMAT_BC7_UNORM_SRGB
 
-    const uint32_t bc7LinSlot = texMgr.loadCompressedFromMemory(
-        vkFixture.context, "synth_bc7_lin.dds", ddsBc7Linear.data(), ddsBc7Linear.size());
+    const uint32_t bc7LinSlot = texMgr.loadCompressedFromMemory(vkFixture.context, "synth_bc7_lin.dds",
+                                                                ddsBc7Linear.data(), ddsBc7Linear.size());
     REQUIRE(bc7LinSlot != TextureManager::kInvalidSlot);
     const GpuTexture* bc7Lin = texMgr.getTexture(bc7LinSlot);
     REQUIRE(bc7Lin != nullptr);
@@ -1247,8 +1238,8 @@ TEST_CASE("TextureManager streams BC7/BC6H DDS DX10 & KTX2 directly to GPU and s
     REQUIRE(bc7Lin->height == 32u);
     REQUIRE(bc7Lin->mipLevels == 6u);
 
-    const uint32_t bc7SrgbSlot = texMgr.loadCompressedFromMemory(
-        vkFixture.context, "synth_bc7_srgb.dds", ddsBc7Srgb.data(), ddsBc7Srgb.size());
+    const uint32_t bc7SrgbSlot =
+        texMgr.loadCompressedFromMemory(vkFixture.context, "synth_bc7_srgb.dds", ddsBc7Srgb.data(), ddsBc7Srgb.size());
     REQUIRE(bc7SrgbSlot != TextureManager::kInvalidSlot);
     const GpuTexture* bc7Srgb = texMgr.getTexture(bc7SrgbSlot);
     REQUIRE(bc7Srgb != nullptr);
@@ -1260,10 +1251,10 @@ TEST_CASE("TextureManager streams BC7/BC6H DDS DX10 & KTX2 directly to GPU and s
 
     // 2. Synthetic DDS DX10 BC6H UF16 (HDR float > 1.0), 16x16 with 5 mip levels
     const auto bc6hBlock = makeSolidBC6HMode11Block(560u, 512u, 480u);
-    const auto ddsBc6h   = buildSyntheticDdsDx10(16, 16, 5, 95u, bc6hBlock); // DXGI_FORMAT_BC6H_UF16
+    const auto ddsBc6h = buildSyntheticDdsDx10(16, 16, 5, 95u, bc6hBlock); // DXGI_FORMAT_BC6H_UF16
 
-    const uint32_t bc6hSlot = texMgr.loadCompressedFromMemory(
-        vkFixture.context, "synth_bc6h_hdr.dds", ddsBc6h.data(), ddsBc6h.size());
+    const uint32_t bc6hSlot =
+        texMgr.loadCompressedFromMemory(vkFixture.context, "synth_bc6h_hdr.dds", ddsBc6h.data(), ddsBc6h.size());
     REQUIRE(bc6hSlot != TextureManager::kInvalidSlot);
     const GpuTexture* bc6hTex = texMgr.getTexture(bc6hSlot);
     REQUIRE(bc6hTex != nullptr);
@@ -1277,8 +1268,8 @@ TEST_CASE("TextureManager streams BC7/BC6H DDS DX10 & KTX2 directly to GPU and s
 
     // 3. Synthetic KTX2 BC7 SRGB, 32x32 with 6 mip levels (memory AND on-disk auto-detection via loadTexture)
     const auto ktx2Bc7 = buildSyntheticKtx2(32, 32, 6, vk::Format::eBc7SrgbBlock, bc7Block);
-    const uint32_t ktx2Slot = texMgr.loadCompressedFromMemory(
-        vkFixture.context, "synth_bc7_srgb.ktx2", ktx2Bc7.data(), ktx2Bc7.size());
+    const uint32_t ktx2Slot =
+        texMgr.loadCompressedFromMemory(vkFixture.context, "synth_bc7_srgb.ktx2", ktx2Bc7.data(), ktx2Bc7.size());
     REQUIRE(ktx2Slot != TextureManager::kInvalidSlot);
     const GpuTexture* ktx2Tex = texMgr.getTexture(ktx2Slot);
     REQUIRE(ktx2Tex != nullptr);
@@ -1290,7 +1281,7 @@ TEST_CASE("TextureManager streams BC7/BC6H DDS DX10 & KTX2 directly to GPU and s
 
     // Also verify on-disk .dds & .ktx2 auto-detection via loadTexture()
     TempDirGuard diskDir("usd_vk_bc_disk");
-    const fs::path ddsDiskPath  = diskDir.path / "albedo_bc7.dds";
+    const fs::path ddsDiskPath = diskDir.path / "albedo_bc7.dds";
     const fs::path ktx2DiskPath = diskDir.path / "albedo_bc7.ktx2";
     {
         std::ofstream f1(ddsDiskPath, std::ios::binary);
@@ -1298,7 +1289,7 @@ TEST_CASE("TextureManager streams BC7/BC6H DDS DX10 & KTX2 directly to GPU and s
         std::ofstream f2(ktx2DiskPath, std::ios::binary);
         f2.write(reinterpret_cast<const char*>(ktx2Bc7.data()), static_cast<std::streamsize>(ktx2Bc7.size()));
     }
-    const uint32_t diskDdsSlot  = texMgr.loadTexture(vkFixture.context, ddsDiskPath);
+    const uint32_t diskDdsSlot = texMgr.loadTexture(vkFixture.context, ddsDiskPath);
     const uint32_t diskKtx2Slot = texMgr.loadTexture(vkFixture.context, ktx2DiskPath);
     REQUIRE(diskDdsSlot != TextureManager::kInvalidSlot);
     REQUIRE(diskKtx2Slot != TextureManager::kInvalidSlot);
@@ -1307,10 +1298,10 @@ TEST_CASE("TextureManager streams BC7/BC6H DDS DX10 & KTX2 directly to GPU and s
 
     // 4. Live GPU compute shader sampling verification of BC7 linear, BC7 sRGB, KTX2 BC7, and HDR BC6H
     // Re-fetch texture descriptors by slot index (m_textures may reallocate on loadTexture)
-    const glm::vec4 linSample  = sampleTextureOnGpu(vkFixture.context, *texMgr.getTexture(bc7LinSlot));
+    const glm::vec4 linSample = sampleTextureOnGpu(vkFixture.context, *texMgr.getTexture(bc7LinSlot));
     const glm::vec4 srgbSample = sampleTextureOnGpu(vkFixture.context, *texMgr.getTexture(bc7SrgbSlot));
-    const glm::vec4 ktxSample  = sampleTextureOnGpu(vkFixture.context, *texMgr.getTexture(ktx2Slot));
-    const glm::vec4 hdrSample  = sampleTextureOnGpu(vkFixture.context, *texMgr.getTexture(bc6hSlot));
+    const glm::vec4 ktxSample = sampleTextureOnGpu(vkFixture.context, *texMgr.getTexture(ktx2Slot));
+    const glm::vec4 hdrSample = sampleTextureOnGpu(vkFixture.context, *texMgr.getTexture(bc6hSlot));
 
     REQUIRE(linSample.r == Catch::Approx(201.0f / 255.0f).margin(0.02f));
     REQUIRE(linSample.g == Catch::Approx(101.0f / 255.0f).margin(0.02f));
@@ -1344,7 +1335,10 @@ TEST_CASE("TextureManager resolves UDIM tiles and enforces VRAM budget mip clamp
     auto writeTinyPng = [](const fs::path& p, uint8_t r, uint8_t g, uint8_t b) {
         std::vector<uint8_t> px(16u * 16u * 4u);
         for (size_t i = 0; i < px.size(); i += 4u) {
-            px[i + 0] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255u;
+            px[i + 0] = r;
+            px[i + 1] = g;
+            px[i + 2] = b;
+            px[i + 3] = 255u;
         }
         REQUIRE(stbi_write_png(p.string().c_str(), 16, 16, 4, px.data(), 16 * 4) != 0);
     };
@@ -1363,8 +1357,7 @@ TEST_CASE("TextureManager resolves UDIM tiles and enforces VRAM budget mip clamp
     REQUIRE(resolvedTag.count(1002u) == 1u);
     REQUIRE(resolvedTag.count(1011u) == 1u);
 
-    const auto resolvedNum = TextureManager::resolveUdimTiles(
-        (tmpDir.path / "hero_albedo.1001.png").string());
+    const auto resolvedNum = TextureManager::resolveUdimTiles((tmpDir.path / "hero_albedo.1001.png").string());
     REQUIRE(resolvedNum.size() == 3u);
 
     TextureManager texMgr;
@@ -1411,8 +1404,8 @@ TEST_CASE("TextureManager resolves UDIM tiles and enforces VRAM budget mip clamp
     texMgr.setMaxTextureDimension(32u);
     const auto bc7Block = makeSolidBC7Mode6Block(90, 90, 90, 127, 1);
     const auto bigDds = buildSyntheticDdsDx10(128, 128, 8, 98u, bc7Block);
-    const uint32_t ddsSlot = texMgr.loadCompressedFromMemory(
-        vkFixture.context, "capped_128_bc7.dds", bigDds.data(), bigDds.size());
+    const uint32_t ddsSlot =
+        texMgr.loadCompressedFromMemory(vkFixture.context, "capped_128_bc7.dds", bigDds.data(), bigDds.size());
     REQUIRE(ddsSlot != TextureManager::kInvalidSlot);
     const GpuTexture* cappedDds = texMgr.getTexture(ddsSlot);
     REQUIRE(cappedDds != nullptr);
@@ -1453,17 +1446,14 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
 
     // Build exact 6-MRT (incl. R32G32_UINT Object/Prim ID) + D32 G-Buffer RenderPass matching LumenGIPipeline
     const std::array<vk::Format, 6> colorFormats = {
-        vk::Format::eR32G32B32A32Sfloat,
-        vk::Format::eR16G16B16A16Sfloat,
-        vk::Format::eR16G16B16A16Sfloat,
-        vk::Format::eR32G32B32A32Sfloat,
-        vk::Format::eR16G16B16A16Sfloat,
-        vk::Format::eR32G32Uint,
+        vk::Format::eR32G32B32A32Sfloat, vk::Format::eR16G16B16A16Sfloat, vk::Format::eR16G16B16A16Sfloat,
+        vk::Format::eR32G32B32A32Sfloat, vk::Format::eR16G16B16A16Sfloat, vk::Format::eR32G32Uint,
     };
     std::array<vk::AttachmentDescription, 7> attachments{};
     std::array<vk::AttachmentReference, 6> colorRefs{};
     for (uint32_t i = 0; i < 6u; ++i) {
-        attachments[i].setFormat(colorFormats[i])
+        attachments[i]
+            .setFormat(colorFormats[i])
             .setSamples(vk::SampleCountFlagBits::e1)
             .setLoadOp(vk::AttachmentLoadOp::eClear)
             .setStoreOp(vk::AttachmentStoreOp::eStore)
@@ -1473,7 +1463,8 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
             .setFinalLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
         colorRefs[i] = vk::AttachmentReference{i, vk::ImageLayout::eColorAttachmentOptimal};
     }
-    attachments[6].setFormat(vk::Format::eD32Sfloat)
+    attachments[6]
+        .setFormat(vk::Format::eD32Sfloat)
         .setSamples(vk::SampleCountFlagBits::e1)
         .setLoadOp(vk::AttachmentLoadOp::eClear)
         .setStoreOp(vk::AttachmentStoreOp::eStore)
@@ -1499,19 +1490,22 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
 
     // Build exact Set 0 descriptor layout + push constant pipeline layout matching LumenGIPipeline:
     // binding 4: SubMeshRefBuffer (eVertex | eCompute), binding 5: bindlessTextures[], binding 6: UdimTableBuffer
-    const auto allStages = vk::ShaderStageFlagBits::eVertex |
-                           vk::ShaderStageFlagBits::eFragment |
-                           vk::ShaderStageFlagBits::eCompute;
-    const uint32_t maxBindless =
-        std::min(vkFixture.context.getMaxBindlessTextures(), kMaxBindlessTextures);
+    const auto allStages =
+        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
+    const uint32_t maxBindless = std::min(vkFixture.context.getMaxBindlessTextures(), kMaxBindlessTextures);
     const std::array<vk::DescriptorSetLayoutBinding, 7> set0Bindings = {{
-        {0, vk::DescriptorType::eUniformBuffer,        1,           allStages},
-        {1, vk::DescriptorType::eStorageBuffer,        1,           vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-        {2, vk::DescriptorType::eStorageBuffer,        1,           vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-        {3, vk::DescriptorType::eStorageBuffer,        1,           allStages},
-        {4, vk::DescriptorType::eStorageBuffer,        1,           vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute},
-        {5, vk::DescriptorType::eCombinedImageSampler, maxBindless, vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-        {6, vk::DescriptorType::eStorageBuffer,        1,           vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+        {0, vk::DescriptorType::eUniformBuffer, 1, allStages},
+        {1, vk::DescriptorType::eStorageBuffer, 1,
+         vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+        {2, vk::DescriptorType::eStorageBuffer, 1,
+         vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+        {3, vk::DescriptorType::eStorageBuffer, 1, allStages},
+        {4, vk::DescriptorType::eStorageBuffer, 1,
+         vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute},
+        {5, vk::DescriptorType::eCombinedImageSampler, maxBindless,
+         vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+        {6, vk::DescriptorType::eStorageBuffer, 1,
+         vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
     }};
     vk::DescriptorBindingFlags bindlessFlags{};
     if (vkFixture.context.supportsDescriptorBindingPartiallyBound()) {
@@ -1530,8 +1524,7 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
         vk::DescriptorBindingFlags{},
     }};
     vk::DescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{};
-    flagsInfo.setBindingCount(static_cast<uint32_t>(bindingFlagsArr.size()))
-        .setPBindingFlags(bindingFlagsArr.data());
+    flagsInfo.setBindingCount(static_cast<uint32_t>(bindingFlagsArr.size())).setPBindingFlags(bindingFlagsArr.data());
 
     vk::DescriptorSetLayoutCreateInfo dslInfo{{}, static_cast<uint32_t>(set0Bindings.size()), set0Bindings.data()};
     if (bindlessFlags != vk::DescriptorBindingFlags{}) {
@@ -1545,20 +1538,15 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
 
     vk::PushConstantRange pcRange{vk::ShaderStageFlagBits::eVertex, 0, 16};
     vk::PipelineLayoutCreateInfo plInfo{};
-    plInfo.setSetLayoutCount(1).setPSetLayouts(&sceneDsl)
-        .setPushConstantRangeCount(1).setPPushConstantRanges(&pcRange);
+    plInfo.setSetLayoutCount(1).setPSetLayouts(&sceneDsl).setPushConstantRangeCount(1).setPPushConstantRanges(&pcRange);
     vk::PipelineLayout gbufferPL;
     REQUIRE(dev.createPipelineLayout(&plInfo, nullptr, &gbufferPL) == vk::Result::eSuccess);
 
     MaterialPipelineCache cache;
     REQUIRE(cache.initialize(vkFixture.context));
 
-    const std::vector<std::string> proceduralMaterials = {
-        "Mtlx_ProceduralChecker",
-        "Mtlx_FractalNoiseMarble",
-        "Mtlx_NormalPerturbedBrushed",
-        "Mtlx_LayeredPatinaCopper"
-    };
+    const std::vector<std::string> proceduralMaterials = {"Mtlx_ProceduralChecker", "Mtlx_FractalNoiseMarble",
+                                                          "Mtlx_NormalPerturbedBrushed", "Mtlx_LayeredPatinaCopper"};
 
     for (const std::string& matName : proceduralMaterials) {
         DYNAMIC_SECTION("Specialized G-Buffer pipeline: " << matName) {
@@ -1573,15 +1561,13 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
             REQUIRE(art.vertexGlsl.find("outTriBase") != std::string::npos);
 
             // Live vkCreateGraphicsPipelines on RTX 3080 via MaterialPipelineCache
-            vk::Pipeline pipe1 = cache.getOrCreateGBufferPipeline(
-                vkFixture.context, gbufferRP, gbufferPL,
-                art.contentHash, art.vertexSpirv, art.fragmentSpirv);
+            vk::Pipeline pipe1 = cache.getOrCreateGBufferPipeline(vkFixture.context, gbufferRP, gbufferPL,
+                                                                  art.contentHash, art.vertexSpirv, art.fragmentSpirv);
             REQUIRE(static_cast<bool>(pipe1));
 
             // Second lookup hits cached pipeline cleanly
-            vk::Pipeline pipe2 = cache.getOrCreateGBufferPipeline(
-                vkFixture.context, gbufferRP, gbufferPL,
-                art.contentHash, art.vertexSpirv, art.fragmentSpirv);
+            vk::Pipeline pipe2 = cache.getOrCreateGBufferPipeline(vkFixture.context, gbufferRP, gbufferPL,
+                                                                  art.contentHash, art.vertexSpirv, art.fragmentSpirv);
             REQUIRE(pipe2 == pipe1);
             REQUIRE(cache.getCachedPipelineCount() >= 1u);
         }
@@ -1590,8 +1576,7 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
     // Verify bakeProceduralMaps, inline XML compilation, and Material::compileGBuffer() in one section
     SECTION("bakeProceduralMaps texel variance, inline XML G-Buffer, and Material::compileGBuffer") {
         // Assert baked texels are finite, non-zero, AND spatially varying (not flat/blank buffers!)
-        const BakedProceduralMaps copperBaked =
-            compiler.bakeProceduralMaps(mtlxPath, "Mtlx_LayeredPatinaCopper", 64u);
+        const BakedProceduralMaps copperBaked = compiler.bakeProceduralMaps(mtlxPath, "Mtlx_LayeredPatinaCopper", 64u);
         REQUIRE(copperBaked.valid);
         REQUIRE(copperBaked.resolution == 64u);
         REQUIRE(copperBaked.hasBaseColor);
@@ -1663,8 +1648,7 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
         REQUIRE(xmlArt.success);
         REQUIRE(xmlArt.hasValidSpirv());
         vk::Pipeline xmlPipe = cache.getOrCreateGBufferPipeline(
-            vkFixture.context, gbufferRP, gbufferPL,
-            xmlArt.contentHash, xmlArt.vertexSpirv, xmlArt.fragmentSpirv);
+            vkFixture.context, gbufferRP, gbufferPL, xmlArt.contentHash, xmlArt.vertexSpirv, xmlArt.fragmentSpirv);
         REQUIRE(static_cast<bool>(xmlPipe));
 
         // Verify high-level Material::compileGBuffer() wrapper
@@ -1696,8 +1680,7 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
             REQUIRE(exArt.success);
             REQUIRE(exArt.hasValidSpirv());
             vk::Pipeline exPipe = cache.getOrCreateGBufferPipeline(
-                vkFixture.context, gbufferRP, gbufferPL,
-                exArt.contentHash, exArt.vertexSpirv, exArt.fragmentSpirv);
+                vkFixture.context, gbufferRP, gbufferPL, exArt.contentHash, exArt.vertexSpirv, exArt.fragmentSpirv);
             REQUIRE(static_cast<bool>(exPipe));
             ++compiledExamples;
         }
@@ -1722,51 +1705,43 @@ TEST_CASE("MaterialXCompiler specializes all 4 procedural_showcase.mtlx graphs i
 namespace {
 
 struct TestGpuImg {
-    vk::Image     image;
+    vk::Image image;
     VmaAllocation allocation = VK_NULL_HANDLE;
     vk::ImageView view;
-    vk::Format    format = vk::Format::eUndefined;
-    uint32_t      width  = 0;
-    uint32_t      height = 0;
+    vk::Format format = vk::Format::eUndefined;
+    uint32_t width = 0;
+    uint32_t height = 0;
 };
 
-void createAndUploadTestImage2D(VulkanContext& ctx,
-                                uint32_t w,
-                                uint32_t h,
-                                vk::Format format,
-                                const void* data,
-                                vk::DeviceSize byteSize,
-                                TestGpuImg& out)
-{
+void createAndUploadTestImage2D(VulkanContext& ctx, uint32_t w, uint32_t h, vk::Format format, const void* data,
+                                vk::DeviceSize byteSize, TestGpuImg& out) {
     VkImageCreateInfo ci{};
-    ci.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ci.imageType     = VK_IMAGE_TYPE_2D;
-    ci.extent        = {w, h, 1};
-    ci.mipLevels     = 1;
-    ci.arrayLayers   = 1;
-    ci.format        = static_cast<VkFormat>(format);
-    ci.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.extent = {w, h, 1};
+    ci.mipLevels = 1;
+    ci.arrayLayers = 1;
+    ci.format = static_cast<VkFormat>(format);
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    ci.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    ci.samples       = VK_SAMPLE_COUNT_1_BIT;
-    ci.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    ci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 
     VkImage rawImg = VK_NULL_HANDLE;
     REQUIRE(vmaCreateImage(ctx.getVmaAllocator(), &ci, &ai, &rawImg, &out.allocation, nullptr) == VK_SUCCESS);
-    out.image  = vk::Image(rawImg);
+    out.image = vk::Image(rawImg);
     out.format = format;
-    out.width  = w;
+    out.width = w;
     out.height = h;
 
     VulkanBuffer staging;
-    REQUIRE(staging.createVma(
-        ctx, byteSize, vk::BufferUsageFlagBits::eTransferSrc,
-        VMA_MEMORY_USAGE_AUTO,
-        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-        vk::MemoryPropertyFlagBits::eHostVisible));
+    REQUIRE(staging.createVma(ctx, byteSize, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO,
+                              VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                              vk::MemoryPropertyFlagBits::eHostVisible));
     VmaAllocationInfo sInfo{};
     vmaGetAllocationInfo(ctx.getVmaAllocator(), staging.getAllocation(), &sInfo);
     std::memcpy(sInfo.pMappedData, data, static_cast<size_t>(byteSize));
@@ -1783,8 +1758,8 @@ void createAndUploadTestImage2D(VulkanContext& ctx,
         .setImage(out.image)
         .setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1})
         .setDstAccessMask(vk::AccessFlagBits::eTransferWrite);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
-                        {}, 0, nullptr, 0, nullptr, 1, &toDst);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {}, 0, nullptr, 0,
+                        nullptr, 1, &toDst);
 
     vk::BufferImageCopy region{};
     region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1})
@@ -1800,8 +1775,8 @@ void createAndUploadTestImage2D(VulkanContext& ctx,
         .setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1})
         .setSrcAccessMask(vk::AccessFlagBits::eTransferWrite)
         .setDstAccessMask(vk::AccessFlagBits::eShaderRead);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
-                        {}, 0, nullptr, 0, nullptr, 1, &toSample);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader, {}, 0, nullptr,
+                        0, nullptr, 1, &toSample);
 
     REQUIRE(ctx.endSingleTimeCommands(cmd));
     staging.cleanup(ctx);
@@ -1827,11 +1802,9 @@ void destroyTestImage2D(VulkanContext& ctx, TestGpuImg& img) {
 std::vector<glm::vec4> readbackRgba16fImage(VulkanContext& ctx, vk::Image img, uint32_t w, uint32_t h) {
     const vk::DeviceSize byteSize = static_cast<vk::DeviceSize>(w) * h * 4u * sizeof(uint16_t);
     VulkanBuffer readBuf;
-    REQUIRE(readBuf.createVma(
-        ctx, byteSize, vk::BufferUsageFlagBits::eTransferDst,
-        VMA_MEMORY_USAGE_AUTO,
-        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-        vk::MemoryPropertyFlagBits::eHostVisible));
+    REQUIRE(readBuf.createVma(ctx, byteSize, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                              VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                              vk::MemoryPropertyFlagBits::eHostVisible));
 
     vk::CommandBuffer cmd = ctx.beginSingleTimeCommands();
     REQUIRE(static_cast<bool>(cmd));
@@ -1845,8 +1818,8 @@ std::vector<glm::vec4> readbackRgba16fImage(VulkanContext& ctx, vk::Image img, u
         .setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1})
         .setSrcAccessMask(vk::AccessFlagBits::eShaderRead)
         .setDstAccessMask(vk::AccessFlagBits::eTransferRead);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer,
-                        {}, 0, nullptr, 0, nullptr, 1, &toSrc);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer, {}, 0, nullptr,
+                        0, nullptr, 1, &toSrc);
 
     vk::BufferImageCopy region{};
     region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1})
@@ -1862,8 +1835,8 @@ std::vector<glm::vec4> readbackRgba16fImage(VulkanContext& ctx, vk::Image img, u
         .setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1})
         .setSrcAccessMask(vk::AccessFlagBits::eTransferRead)
         .setDstAccessMask(vk::AccessFlagBits::eShaderRead);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
-                        {}, 0, nullptr, 0, nullptr, 1, &toRead);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader, {}, 0, nullptr,
+                        0, nullptr, 1, &toRead);
 
     REQUIRE(ctx.endSingleTimeCommands(cmd));
 
@@ -1874,11 +1847,8 @@ std::vector<glm::vec4> readbackRgba16fImage(VulkanContext& ctx, vk::Image img, u
 
     std::vector<glm::vec4> pixels(static_cast<size_t>(w) * h);
     for (size_t i = 0; i < pixels.size(); ++i) {
-        pixels[i] = glm::vec4(
-            glm::unpackHalf1x16(halfPtr[i * 4u + 0u]),
-            glm::unpackHalf1x16(halfPtr[i * 4u + 1u]),
-            glm::unpackHalf1x16(halfPtr[i * 4u + 2u]),
-            glm::unpackHalf1x16(halfPtr[i * 4u + 3u]));
+        pixels[i] = glm::vec4(glm::unpackHalf1x16(halfPtr[i * 4u + 0u]), glm::unpackHalf1x16(halfPtr[i * 4u + 1u]),
+                              glm::unpackHalf1x16(halfPtr[i * 4u + 2u]), glm::unpackHalf1x16(halfPtr[i * 4u + 3u]));
     }
     readBuf.cleanup(ctx);
     return pixels;
@@ -1910,12 +1880,12 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
     for (uint32_t f = 0; f < TemporalUpscaler::kJitterPhaseCount; ++f) {
         const glm::vec2 jp = TemporalUpscaler::computeJitterPixels(f);
         REQUIRE(jp.x >= -0.5f);
-        REQUIRE(jp.x <=  0.5f);
+        REQUIRE(jp.x <= 0.5f);
         REQUIRE(jp.y >= -0.5f);
-        REQUIRE(jp.y <=  0.5f);
+        REQUIRE(jp.y <= 0.5f);
         mean += jp;
-        uniqueSamples.insert({static_cast<int>(std::lround(jp.x * 10000.0f)),
-                              static_cast<int>(std::lround(jp.y * 10000.0f))});
+        uniqueSamples.insert(
+            {static_cast<int>(std::lround(jp.x * 10000.0f)), static_cast<int>(std::lround(jp.y * 10000.0f))});
 
         // Periodic modulo 16
         const glm::vec2 jpWrap = TemporalUpscaler::computeJitterPixels(f + TemporalUpscaler::kJitterPhaseCount);
@@ -1937,14 +1907,14 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
     SKIP_IF_NO_DISPLAY(vkFixture);
     REQUIRE(vkFixture.ready());
 
-    constexpr uint32_t kRenderW  = 640u;
-    constexpr uint32_t kRenderH  = 360u;
+    constexpr uint32_t kRenderW = 640u;
+    constexpr uint32_t kRenderH = 360u;
     constexpr uint32_t kDisplayW = 1280u;
     constexpr uint32_t kDisplayH = 720u;
 
     // Build crisp high-contrast HDR checkerboard input (values 0.15 and 3.5 HDR) + depth + zero motion vectors
     std::vector<uint16_t> colorHalf(static_cast<size_t>(kRenderW) * kRenderH * 4u);
-    std::vector<float>    depthF32(static_cast<size_t>(kRenderW) * kRenderH, 0.35f);
+    std::vector<float> depthF32(static_cast<size_t>(kRenderW) * kRenderH, 0.35f);
     std::vector<uint16_t> motionHalf(static_cast<size_t>(kRenderW) * kRenderH * 4u, 0u);
     for (uint32_t y = 0; y < kRenderH; ++y) {
         for (uint32_t x = 0; x < kRenderW; ++x) {
@@ -1958,18 +1928,18 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
     }
 
     TestGpuImg inColor{}, inDepth{}, inMotion{};
-    createAndUploadTestImage2D(vkFixture.context, kRenderW, kRenderH, vk::Format::eR16G16B16A16Sfloat,
-                               colorHalf.data(), colorHalf.size() * sizeof(uint16_t), inColor);
-    createAndUploadTestImage2D(vkFixture.context, kRenderW, kRenderH, vk::Format::eR32Sfloat,
-                               depthF32.data(), depthF32.size() * sizeof(float), inDepth);
+    createAndUploadTestImage2D(vkFixture.context, kRenderW, kRenderH, vk::Format::eR16G16B16A16Sfloat, colorHalf.data(),
+                               colorHalf.size() * sizeof(uint16_t), inColor);
+    createAndUploadTestImage2D(vkFixture.context, kRenderW, kRenderH, vk::Format::eR32Sfloat, depthF32.data(),
+                               depthF32.size() * sizeof(float), inDepth);
     createAndUploadTestImage2D(vkFixture.context, kRenderW, kRenderH, vk::Format::eR16G16B16A16Sfloat,
                                motionHalf.data(), motionHalf.size() * sizeof(uint16_t), inMotion);
 
     UpscalerConfig cfg{};
-    cfg.backend     = UpscalerBackend::BuiltinTAAU;
+    cfg.backend = UpscalerBackend::BuiltinTAAU;
     cfg.renderScale = 0.5f;
-    cfg.sharpness   = 0.5f;
-    cfg.enableRCAS  = true;
+    cfg.sharpness = 0.5f;
+    cfg.enableRCAS = true;
 
     TemporalUpscaler upscaler;
     REQUIRE(upscaler.initialize(vkFixture.context, kRenderW, kRenderH, kDisplayW, kDisplayH, cfg));
@@ -1992,9 +1962,9 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
         return readbackRgba16fImage(vkFixture.context, upscaler.getOutputImage(), kDisplayW, kDisplayH);
     };
 
-    const auto outUnsharpened  = runSequence(0.0f);
+    const auto outUnsharpened = runSequence(0.0f);
     const auto outUnsharpened2 = runSequence(0.0f);
-    const auto outSharpened    = runSequence(0.85f);
+    const auto outSharpened = runSequence(0.85f);
     REQUIRE(outUnsharpened.size() == static_cast<size_t>(kDisplayW) * kDisplayH);
     REQUIRE(outUnsharpened2.size() == outUnsharpened.size());
     REQUIRE(outSharpened.size() == outUnsharpened.size());
@@ -2026,8 +1996,8 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
     REQUIRE(rcasDiffSum > 1.0);         // RCAS at identical jitter phase measurably sharpens edges!
 
     // 4. Resize to 960x540 -> 1920x1080 and verify clean GPU execution & readback
-    constexpr uint32_t kRenderW2  = 960u;
-    constexpr uint32_t kRenderH2  = 540u;
+    constexpr uint32_t kRenderW2 = 960u;
+    constexpr uint32_t kRenderH2 = 540u;
     constexpr uint32_t kDisplayW2 = 1920u;
     constexpr uint32_t kDisplayH2 = 1080u;
 
@@ -2036,7 +2006,7 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
     destroyTestImage2D(vkFixture.context, inMotion);
 
     std::vector<uint16_t> colorHalf2(static_cast<size_t>(kRenderW2) * kRenderH2 * 4u);
-    std::vector<float>    depthF32_2(static_cast<size_t>(kRenderW2) * kRenderH2, 0.5f);
+    std::vector<float> depthF32_2(static_cast<size_t>(kRenderW2) * kRenderH2, 0.5f);
     std::vector<uint16_t> motionHalf2(static_cast<size_t>(kRenderW2) * kRenderH2 * 4u, 0u);
     for (size_t i = 0; i < static_cast<size_t>(kRenderW2) * kRenderH2; ++i) {
         colorHalf2[i * 4u + 0u] = glm::packHalf1x16(1.8f);
@@ -2046,8 +2016,8 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
     }
     createAndUploadTestImage2D(vkFixture.context, kRenderW2, kRenderH2, vk::Format::eR16G16B16A16Sfloat,
                                colorHalf2.data(), colorHalf2.size() * sizeof(uint16_t), inColor);
-    createAndUploadTestImage2D(vkFixture.context, kRenderW2, kRenderH2, vk::Format::eR32Sfloat,
-                               depthF32_2.data(), depthF32_2.size() * sizeof(float), inDepth);
+    createAndUploadTestImage2D(vkFixture.context, kRenderW2, kRenderH2, vk::Format::eR32Sfloat, depthF32_2.data(),
+                               depthF32_2.size() * sizeof(float), inDepth);
     createAndUploadTestImage2D(vkFixture.context, kRenderW2, kRenderH2, vk::Format::eR16G16B16A16Sfloat,
                                motionHalf2.data(), motionHalf2.size() * sizeof(uint16_t), inMotion);
 

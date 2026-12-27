@@ -1,5 +1,5 @@
-#include "gui/gui_test_harness.hpp"
 #include "app/cli_options.hpp"
+#include "gui/gui_test_harness.hpp"
 
 #include <stb_image.h>
 
@@ -26,7 +26,7 @@ TEST_CASE("GUI Dialogs 1: File Loader Menu/Ctrl+O, InputText, RecentFiles, Load/
     driver.step(4);
 
     VulkanContext* ctx = app.getVulkanContext();
-    Renderer* ren      = app.getRenderer();
+    Renderer* ren = app.getRenderer();
     const std::string kLoaderWin = "Open USD / MaterialX File";
 
     // 1. Open File Loader via REAL File -> Open USD / MaterialX... menu item, then close via Cancel
@@ -117,8 +117,7 @@ TEST_CASE("GUI Dialogs 1: File Loader Menu/Ctrl+O, InputText, RecentFiles, Load/
 
     // Verify live GuiCoverageLedger JSON emission into a self-cleaning ScopedTempDir
     {
-        const ScopedTempDir ledgerDir(
-            std::filesystem::temp_directory_path() / "usd_vk_gui_ledger_live_verify");
+        const ScopedTempDir ledgerDir(std::filesystem::temp_directory_path() / "usd_vk_gui_ledger_live_verify");
         const auto ledgerPath = ledgerDir.path / "gui_ledger.json";
         const auto counts = GuiCoverageLedger::instance().counts();
         REQUIRE(counts.menus >= 1u);
@@ -215,9 +214,9 @@ TEST_CASE("GUI Dialogs 2: View/Help Menus, Window Drag & Close X, Profiler Telem
     driver.step(6);
 
     VulkanContext* ctx = app.getVulkanContext();
-    Renderer* ren      = app.getRenderer();
-    Camera* cam        = app.getCamera();
-    ImGuiUI* ui        = app.getUI();
+    Renderer* ren = app.getRenderer();
+    Camera* cam = app.getCamera();
+    ImGuiUI* ui = app.getUI();
 
     const glm::vec3 authoredPos = cam->getPosition();
 
@@ -231,8 +230,8 @@ TEST_CASE("GUI Dialogs 2: View/Help Menus, Window Drag & Close X, Profiler Telem
     REQUIRE(ui->isStatsVisible());
 
     // 2. View -> Reset / Frame Camera resets moved camera back to authored USD pose
-    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT,
-                               760.0, 360.0, +160.0, +60.0, 4, ViewportDragMode::Tumble);
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_LEFT, GLFW_MOD_ALT, 760.0, 360.0, +160.0, +60.0, 4,
+                               ViewportDragMode::Tumble);
     REQUIRE(glm::length(cam->getPosition() - authoredPos) > 0.2f);
     driver.openMenuPath({"View", "Reset / Frame Camera"});
     driver.step(1);
@@ -295,7 +294,7 @@ TEST_CASE("GUI Dialogs 2: View/Help Menus, Window Drag & Close X, Profiler Telem
         REQUIRE(ImGui::GetIO().WantCaptureMouse);
 
         const glm::vec3 posLocked = cam->getPosition();
-        const float radLocked     = cam->getRadius();
+        const float radLocked = cam->getRadius();
 
         app.simulateMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, GLFW_MOD_ALT);
         REQUIRE(app.getActiveDragMode() == ViewportDragMode::None);
@@ -431,8 +430,7 @@ TEST_CASE("GUI Dialogs 2: View/Help Menus, Window Drag & Close X, Profiler Telem
 // File -> Exit, Ctrl+Q & Alt+F4 Shutdown Verification
 // ============================================================================
 
-TEST_CASE("GUI Dialogs 3: File -> Exit Menu, Ctrl+Q & Alt+F4 Clean Shutdown",
-          "[gui][menus][exit]") {
+TEST_CASE("GUI Dialogs 3: File -> Exit Menu, Ctrl+Q & Alt+F4 Clean Shutdown", "[gui][menus][exit]") {
     // 1. File -> Exit via Main Menu Bar
     {
         Application app;
@@ -499,12 +497,18 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
     SECTION("All supported flags including ALab and UI capture flags parse cleanly") {
         const char* argv[] = {
             "usd_vulkan_engine",
-            "--scene", "data/scenes/01_cornell_box_gi.usda",
-            "--render-mode", "openpbr",
-            "--debug-view", "normals",
-            "--tonemap", "agx",
-            "--upscaler", "taau",
-            "--upscale-scale", "0.67",
+            "--scene",
+            "data/scenes/01_cornell_box_gi.usda",
+            "--render-mode",
+            "openpbr",
+            "--debug-view",
+            "normals",
+            "--tonemap",
+            "agx",
+            "--upscaler",
+            "taau",
+            "--upscale-scale",
+            "0.67",
             "--gpu-skinning",
             "--no-gpu-culling",
             "--mtlx-live-shaders",
@@ -512,27 +516,44 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
             "--mt-recording",
             "--shader-hot-reload",
             "--no-rt",
-            "--camera", "/root/cameras/renderCam",
-            "--exposure", "1.75",
-            "--frame", "1004",
-            "--purpose", "both",
-            "--mat-purpose", "all",
-            "--curves", "tube",
-            "--max-curve-verts", "4500000",
-            "--max-tex-dim", "2048",
-            "--vram-budget-mb", "4096",
+            "--camera",
+            "/root/cameras/renderCam",
+            "--exposure",
+            "1.75",
+            "--frame",
+            "1004",
+            "--purpose",
+            "both",
+            "--mat-purpose",
+            "all",
+            "--curves",
+            "tube",
+            "--max-curve-verts",
+            "4500000",
+            "--max-tex-dim",
+            "2048",
+            "--vram-budget-mb",
+            "4096",
             "--acescg-exr",
             "--pause",
             "--headless",
-            "--frames", "16",
-            "--width", "1920",
-            "--height", "1080",
+            "--frames",
+            "16",
+            "--width",
+            "1920",
+            "--height",
+            "1080",
             "--no-validation",
-            "--screenshot", "out.png",
-            "--screenshot-ui", "out_ui.png",
-            "--ui-panels", "stats,gi,outliner,profiler",
-            "--select-prim", "/root/sets/alab",
-            "--exr-out", "out.exr",
+            "--screenshot",
+            "out.png",
+            "--screenshot-ui",
+            "out_ui.png",
+            "--ui-panels",
+            "stats,gi,outliner,profiler",
+            "--select-prim",
+            "/root/sets/alab",
+            "--exr-out",
+            "out.exr",
         };
         CliOptions opts;
         std::string err;
@@ -591,9 +612,8 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
             REQUIRE(opts.showHelp);
         }
         {
-            const char* argv[] = {
-                "usd_vulkan_engine", "--headless", "--screenshot-ui", "ui_cap.png", "--ui-panels", "all"
-            };
+            const char* argv[] = {"usd_vulkan_engine", "--headless",  "--screenshot-ui",
+                                  "ui_cap.png",        "--ui-panels", "all"};
             CliOptions opts;
             std::string err;
             REQUIRE(usd_vk::parseCommandLineArgs(6, argv, opts, &err));
@@ -608,10 +628,8 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
         }
         {
             const char* argv[] = {
-                "usd_vulkan_engine", "--camera", "2", "--ui-panels", "none",
-                "--purpose", "proxy", "--mat-purpose", "preview", "--curves", "ribbon",
-                "--wireframe", "--start-frame", "12.5"
-            };
+                "usd_vulkan_engine", "--camera", "2",        "--ui-panels", "none",        "--purpose",     "proxy",
+                "--mat-purpose",     "preview",  "--curves", "ribbon",      "--wireframe", "--start-frame", "12.5"};
             CliOptions opts;
             std::string err;
             REQUIRE(usd_vk::parseCommandLineArgs(static_cast<int>(std::size(argv)), argv, opts, &err));
@@ -629,12 +647,12 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
             REQUIRE_FALSE(opts.uiPanels.skeleton);
             REQUIRE_FALSE(opts.uiPanels.profiler);
         }
-        for (const auto& [name, expected] : std::vector<std::pair<const char*, UpscalerBackend>>{
-                 {"none", UpscalerBackend::None},
-                 {"taau", UpscalerBackend::BuiltinTAAU},
-                 {"dlss", UpscalerBackend::DLSS},
-                 {"fsr",  UpscalerBackend::FSR},
-                 {"xess", UpscalerBackend::XeSS}}) {
+        for (const auto& [name, expected] :
+             std::vector<std::pair<const char*, UpscalerBackend>>{{"none", UpscalerBackend::None},
+                                                                  {"taau", UpscalerBackend::BuiltinTAAU},
+                                                                  {"dlss", UpscalerBackend::DLSS},
+                                                                  {"fsr", UpscalerBackend::FSR},
+                                                                  {"xess", UpscalerBackend::XeSS}}) {
             const char* argv[] = {"usd_vulkan_engine", "--upscaler", name};
             CliOptions opts;
             std::string err;
@@ -690,37 +708,35 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
         for (const auto& args : badInvocations) {
             CliOptions opts;
             std::string err;
-            REQUIRE_FALSE(usd_vk::parseCommandLineArgs(
-                static_cast<int>(args.size()), args.data(), opts, &err));
+            REQUIRE_FALSE(usd_vk::parseCommandLineArgs(static_cast<int>(args.size()), args.data(), opts, &err));
             REQUIRE_FALSE(err.empty());
         }
     }
 
-    SECTION("Headless CLI run with --screenshot-ui + --ui-panels + --select-prim produces composite PNG & zero ./imgui.ini") {
-        const fs::path cwdIni  = fs::current_path() / "imgui.ini";
+    SECTION("Headless CLI run with --screenshot-ui + --ui-panels + --select-prim produces composite PNG & zero "
+            "./imgui.ini") {
+        const fs::path cwdIni = fs::current_path() / "imgui.ini";
         const fs::path rootIni = fs::path(TEST_REPO_ROOT) / "imgui.ini";
-        const bool hadCwdIni   = fs::exists(cwdIni);
-        const bool hadRootIni  = fs::exists(rootIni);
+        const bool hadCwdIni = fs::exists(cwdIni);
+        const bool hadRootIni = fs::exists(rootIni);
 
         static std::atomic<uint64_t> cliTmpCnt{0};
-        const fs::path outDir =
-            fs::temp_directory_path() / ("usd_vk_gui_cli_out_" + std::to_string(++cliTmpCnt));
+        const fs::path outDir = fs::temp_directory_path() / ("usd_vk_gui_cli_out_" + std::to_string(++cliTmpCnt));
         ScopedTempDir outGuard(outDir);
         const fs::path outUiPng = outDir / "cli_composite_ui.png";
 
         const std::string cornell = scenePath("01_cornell_box_gi.usda").string();
         const std::string uiPngStr = outUiPng.string();
         const char* argv[] = {
-            "usd_vulkan_engine",
-            "--headless",
-            "--width", "960",
-            "--height", "540",
-            "--frames", "4",
-            "--render-mode", "lumen",
-            "--tonemap", "agx",
-            "--ui-panels", "stats,outliner,gi,profiler",
-            "--select-prim", "/World/Geometry/TallBox",
-            "--screenshot-ui", uiPngStr.c_str(),
+            "usd_vulkan_engine", "--headless",
+            "--width",           "960",
+            "--height",          "540",
+            "--frames",          "4",
+            "--render-mode",     "lumen",
+            "--tonemap",         "agx",
+            "--ui-panels",       "stats,outliner,gi,profiler",
+            "--select-prim",     "/World/Geometry/TallBox",
+            "--screenshot-ui",   uiPngStr.c_str(),
             cornell.c_str(),
         };
         CliOptions opts;
@@ -732,10 +748,7 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
         app.setRenderMode(opts.renderMode);
         app.setTonemapMode(opts.tonemapMode);
         app.setScreenshotUiPath(opts.screenshotUiPath);
-        app.setInitialUiPanels(opts.uiPanels.stats,
-                               opts.uiPanels.gi,
-                               opts.uiPanels.outliner,
-                               opts.uiPanels.skeleton,
+        app.setInitialUiPanels(opts.uiPanels.stats, opts.uiPanels.gi, opts.uiPanels.outliner, opts.uiPanels.skeleton,
                                opts.uiPanels.profiler);
         app.setSelectedPrimPath(opts.selectPrimPath);
 
@@ -815,7 +828,7 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
             SKIP("No X11/Wayland display available for ImGuiContext INI test");
         }
         const fs::path cwdIni = fs::current_path() / "imgui.ini";
-        const bool hadCwdIni  = fs::exists(cwdIni);
+        const bool hadCwdIni = fs::exists(cwdIni);
 
         Application app;
         app.setIniPersistenceEnabled(true);

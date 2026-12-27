@@ -23,15 +23,9 @@ public:
     IImGuiWidgetRecorder(IImGuiWidgetRecorder&&) = delete;
     IImGuiWidgetRecorder& operator=(IImGuiWidgetRecorder&&) = delete;
 
-    virtual void onItemAdd(::ImGuiContext* ctx,
-                           ImGuiID id,
-                           const ImRect& bb,
-                           const ImGuiLastItemData* itemData) = 0;
+    virtual void onItemAdd(::ImGuiContext* ctx, ImGuiID id, const ImRect& bb, const ImGuiLastItemData* itemData) = 0;
 
-    virtual void onItemInfo(::ImGuiContext* ctx,
-                            ImGuiID id,
-                            const char* label,
-                            ImGuiItemStatusFlags flags) = 0;
+    virtual void onItemInfo(::ImGuiContext* ctx, ImGuiID id, const char* label, ImGuiItemStatusFlags flags) = 0;
 
     virtual void onLog(::ImGuiContext* ctx, const char* message) {
         (void)ctx;

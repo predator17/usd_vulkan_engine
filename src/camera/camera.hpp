@@ -16,11 +16,11 @@ namespace usd_vk {
  */
 class Camera {
 public:
-    static constexpr float kMinRadius                = 0.0005f;
-    static constexpr float kMaxRadius                = 5000.0f;
-    static constexpr float kMaxElevationDegrees      = 89.5f;
+    static constexpr float kMinRadius = 0.0005f;
+    static constexpr float kMaxRadius = 5000.0f;
+    static constexpr float kMaxElevationDegrees = 89.5f;
     static constexpr float kDefaultTumbleSensitivity = 0.005f;
-    static constexpr float kDefaultDollySensitivity  = 0.004f;
+    static constexpr float kDefaultDollySensitivity = 0.004f;
     static constexpr float kDefaultScrollSensitivity = 0.12f;
 
     Camera();
@@ -29,8 +29,7 @@ public:
     void setPosition(const glm::vec3& pos);
     void setTarget(const glm::vec3& target);
     void setUp(const glm::vec3& up);
-    void setFromPose(const glm::vec3& position,
-                     const glm::vec3& target,
+    void setFromPose(const glm::vec3& position, const glm::vec3& target,
                      const glm::vec3& up = glm::vec3(0.0f, 1.0f, 0.0f));
 
     // Spherical orbit parameters
@@ -64,8 +63,8 @@ public:
 
     // Matrix generation (projection includes Vulkan [0, 1] depth and Y-flip)
     glm::mat4 getViewMatrix() const;
-    glm::mat4 getProjectionMatrix(float aspect, float fov = 45.0f,
-                                  float nearPlane = 0.1f, float farPlane = 1000.0f) const;
+    glm::mat4 getProjectionMatrix(float aspect, float fov = 45.0f, float nearPlane = 0.1f,
+                                  float farPlane = 1000.0f) const;
     glm::mat4 getProjectionMatrix() const;
 
     // Low-level spherical & exponential primitives
@@ -75,23 +74,19 @@ public:
     // Exact Autodesk Maya viewport controls (pixel deltas in GLFW screen coordinates: +X right, +Y down)
     // - Tumble: dx > 0 rotates front of object RIGHT (azimuth decreases);
     //           dy > 0 tilts front of object DOWN (elevation increases).
-    void tumble(float deltaPixelsX, float deltaPixelsY,
-                float sensitivity = kDefaultTumbleSensitivity);
+    void tumble(float deltaPixelsX, float deltaPixelsY, float sensitivity = kDefaultTumbleSensitivity);
 
     // - Track / Pan: exact 1:1 screen-space drag at target depth:
     //   dx > 0 shifts rendered object RIGHT (camera & target shift LEFT);
     //   dy > 0 shifts rendered object DOWN (camera & target shift UP).
-    void track(float deltaPixelsX, float deltaPixelsY,
-               float viewportHeight, float fovYDegrees = 45.0f);
+    void track(float deltaPixelsX, float deltaPixelsY, float viewportHeight, float fovYDegrees = 45.0f);
 
     // Convenience alias using tracked viewport height when viewportHeight <= 0
-    void pan(float deltaX, float deltaY,
-             float viewportHeight = 0.0f, float fovYDegrees = 45.0f);
+    void pan(float deltaX, float deltaY, float viewportHeight = 0.0f, float fovYDegrees = 45.0f);
 
     // - Dolly: dragging RIGHT (dx > 0) or DOWN (dy > 0) dollies IN (radius decreases exponentially);
     //          dragging LEFT or UP dollies OUT (radius increases exponentially).
-    void dolly(float deltaPixelsX, float deltaPixelsY,
-               float sensitivity = kDefaultDollySensitivity);
+    void dolly(float deltaPixelsX, float deltaPixelsY, float sensitivity = kDefaultDollySensitivity);
 
 private:
     void updatePosition();

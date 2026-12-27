@@ -36,10 +36,7 @@ public:
      * @param subpass Subpass index within renderPass
      * @return true if successful
      */
-    bool initialize(VulkanContext& context,
-                    vk::RenderPass renderPass,
-                    uint32_t minImageCount,
-                    uint32_t imageCount,
+    bool initialize(VulkanContext& context, vk::RenderPass renderPass, uint32_t minImageCount, uint32_t imageCount,
                     uint32_t subpass = 0);
 
     /**
@@ -57,9 +54,7 @@ public:
     /**
      * @brief Notify ImGui backend after swapchain / render pass recreation.
      */
-    void onSwapchainRecreated(vk::RenderPass renderPass,
-                              uint32_t minImageCount,
-                              uint32_t imageCount);
+    void onSwapchainRecreated(vk::RenderPass renderPass, uint32_t minImageCount, uint32_t imageCount);
 
     /**
      * @brief Shutdown ImGui Vulkan backend and release descriptor pool.

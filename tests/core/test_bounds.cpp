@@ -50,16 +50,9 @@ TEST_CASE("Bounds: Compute from vertices", "[core][bounds]") {
     }
 
     SECTION("Multiple vertices forming a cube") {
-        std::vector<glm::vec3> vertices = {
-            {-1.0f, -1.0f, -1.0f},
-            { 1.0f, -1.0f, -1.0f},
-            {-1.0f,  1.0f, -1.0f},
-            { 1.0f,  1.0f, -1.0f},
-            {-1.0f, -1.0f,  1.0f},
-            { 1.0f, -1.0f,  1.0f},
-            {-1.0f,  1.0f,  1.0f},
-            { 1.0f,  1.0f,  1.0f}
-        };
+        std::vector<glm::vec3> vertices = {{-1.0f, -1.0f, -1.0f}, {1.0f, -1.0f, -1.0f}, {-1.0f, 1.0f, -1.0f},
+                                           {1.0f, 1.0f, -1.0f},   {-1.0f, -1.0f, 1.0f}, {1.0f, -1.0f, 1.0f},
+                                           {-1.0f, 1.0f, 1.0f},   {1.0f, 1.0f, 1.0f}};
         bounds.computeFromVertices(vertices);
 
         REQUIRE(bounds.getMin() == glm::vec3(-1.0f, -1.0f, -1.0f));
@@ -71,11 +64,7 @@ TEST_CASE("Bounds: Compute from vertices", "[core][bounds]") {
 
     SECTION("Asymmetric bounds") {
         std::vector<glm::vec3> vertices = {
-            {0.0f, 0.0f, 0.0f},
-            {5.0f, 0.0f, 0.0f},
-            {0.0f, 3.0f, 0.0f},
-            {0.0f, 0.0f, 2.0f}
-        };
+            {0.0f, 0.0f, 0.0f}, {5.0f, 0.0f, 0.0f}, {0.0f, 3.0f, 0.0f}, {0.0f, 0.0f, 2.0f}};
         bounds.computeFromVertices(vertices);
 
         REQUIRE(bounds.getMin() == glm::vec3(0.0f, 0.0f, 0.0f));
@@ -98,10 +87,7 @@ TEST_CASE("Bounds: Compute from vertices", "[core][bounds]") {
 
 TEST_CASE("Bounds: Contains point", "[core][bounds]") {
     Bounds bounds;
-    std::vector<glm::vec3> vertices = {
-        {-1.0f, -1.0f, -1.0f},
-        { 1.0f,  1.0f,  1.0f}
-    };
+    std::vector<glm::vec3> vertices = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
     bounds.computeFromVertices(vertices);
 
     SECTION("Center point is contained") {
@@ -134,18 +120,12 @@ TEST_CASE("Bounds: Contains point", "[core][bounds]") {
 
 TEST_CASE("Bounds: Intersects other bounds", "[core][bounds]") {
     Bounds bounds1;
-    std::vector<glm::vec3> vertices1 = {
-        {-1.0f, -1.0f, -1.0f},
-        { 1.0f,  1.0f,  1.0f}
-    };
+    std::vector<glm::vec3> vertices1 = {{-1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}};
     bounds1.computeFromVertices(vertices1);
 
     SECTION("Overlapping bounds intersect") {
         Bounds bounds2;
-        std::vector<glm::vec3> vertices2 = {
-            {0.0f, 0.0f, 0.0f},
-            {2.0f, 2.0f, 2.0f}
-        };
+        std::vector<glm::vec3> vertices2 = {{0.0f, 0.0f, 0.0f}, {2.0f, 2.0f, 2.0f}};
         bounds2.computeFromVertices(vertices2);
 
         REQUIRE(bounds1.intersects(bounds2));
@@ -154,10 +134,7 @@ TEST_CASE("Bounds: Intersects other bounds", "[core][bounds]") {
 
     SECTION("Contained bounds intersect") {
         Bounds bounds2;
-        std::vector<glm::vec3> vertices2 = {
-            {-0.5f, -0.5f, -0.5f},
-            {0.5f, 0.5f, 0.5f}
-        };
+        std::vector<glm::vec3> vertices2 = {{-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}};
         bounds2.computeFromVertices(vertices2);
 
         REQUIRE(bounds1.intersects(bounds2));
@@ -166,10 +143,7 @@ TEST_CASE("Bounds: Intersects other bounds", "[core][bounds]") {
 
     SECTION("Adjacent bounds intersect (touching)") {
         Bounds bounds2;
-        std::vector<glm::vec3> vertices2 = {
-            {1.0f, 1.0f, 1.0f},
-            {2.0f, 2.0f, 2.0f}
-        };
+        std::vector<glm::vec3> vertices2 = {{1.0f, 1.0f, 1.0f}, {2.0f, 2.0f, 2.0f}};
         bounds2.computeFromVertices(vertices2);
 
         REQUIRE(bounds1.intersects(bounds2));
@@ -177,10 +151,7 @@ TEST_CASE("Bounds: Intersects other bounds", "[core][bounds]") {
 
     SECTION("Non-overlapping bounds don't intersect") {
         Bounds bounds2;
-        std::vector<glm::vec3> vertices2 = {
-            {2.0f, 2.0f, 2.0f},
-            {3.0f, 3.0f, 3.0f}
-        };
+        std::vector<glm::vec3> vertices2 = {{2.0f, 2.0f, 2.0f}, {3.0f, 3.0f, 3.0f}};
         bounds2.computeFromVertices(vertices2);
 
         REQUIRE_FALSE(bounds1.intersects(bounds2));
@@ -190,8 +161,7 @@ TEST_CASE("Bounds: Intersects other bounds", "[core][bounds]") {
     SECTION("Separated on one axis don't intersect") {
         Bounds bounds2;
         std::vector<glm::vec3> vertices2 = {
-            {-1.0f, -1.0f, 2.0f},
-            { 1.0f,  1.0f, 3.0f}  // Overlaps X/Y, separated on Z ([2, 3] vs [-1, 1])
+            {-1.0f, -1.0f, 2.0f}, {1.0f, 1.0f, 3.0f} // Overlaps X/Y, separated on Z ([2, 3] vs [-1, 1])
         };
         bounds2.computeFromVertices(vertices2);
 
@@ -204,10 +174,7 @@ TEST_CASE("Bounds: Radius calculation", "[core][bounds]") {
     Bounds bounds;
 
     SECTION("Unit cube radius") {
-        std::vector<glm::vec3> vertices = {
-            {0.0f, 0.0f, 0.0f},
-            {1.0f, 1.0f, 1.0f}
-        };
+        std::vector<glm::vec3> vertices = {{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}};
         bounds.computeFromVertices(vertices);
 
         const float expectedRadius = std::sqrt(0.75f);
@@ -216,11 +183,7 @@ TEST_CASE("Bounds: Radius calculation", "[core][bounds]") {
 
     SECTION("Sphere-like bounds") {
         std::vector<glm::vec3> vertices = {
-            {0.0f, 0.0f, 0.0f},
-            {2.0f, 0.0f, 0.0f},
-            {0.0f, 2.0f, 0.0f},
-            {0.0f, 0.0f, 2.0f}
-        };
+            {0.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}, {0.0f, 0.0f, 2.0f}};
         bounds.computeFromVertices(vertices);
 
         const float expectedRadius = std::sqrt(3.0f);
@@ -230,10 +193,7 @@ TEST_CASE("Bounds: Radius calculation", "[core][bounds]") {
 
 TEST_CASE("Bounds: Negative coordinates", "[core][bounds]") {
     Bounds bounds;
-    std::vector<glm::vec3> vertices = {
-        {-5.0f, -3.0f, -2.0f},
-        {-1.0f, -1.0f, -1.0f}
-    };
+    std::vector<glm::vec3> vertices = {{-5.0f, -3.0f, -2.0f}, {-1.0f, -1.0f, -1.0f}};
     bounds.computeFromVertices(vertices);
 
     REQUIRE(bounds.getMin() == glm::vec3(-5.0f, -3.0f, -2.0f));
@@ -245,10 +205,7 @@ TEST_CASE("Bounds: Negative coordinates", "[core][bounds]") {
 
 TEST_CASE("Bounds: Large values", "[core][bounds]") {
     Bounds bounds;
-    std::vector<glm::vec3> vertices = {
-        {-1000.0f, -2000.0f, -3000.0f},
-        { 1000.0f,  2000.0f,  3000.0f}
-    };
+    std::vector<glm::vec3> vertices = {{-1000.0f, -2000.0f, -3000.0f}, {1000.0f, 2000.0f, 3000.0f}};
     bounds.computeFromVertices(vertices);
 
     REQUIRE(bounds.getCenter() == glm::vec3(0.0f, 0.0f, 0.0f));
@@ -259,10 +216,7 @@ TEST_CASE("Bounds: Single dimension", "[core][bounds]") {
     Bounds bounds;
 
     SECTION("Line on X-axis") {
-        std::vector<glm::vec3> vertices = {
-            {-5.0f, 0.0f, 0.0f},
-            { 5.0f, 0.0f, 0.0f}
-        };
+        std::vector<glm::vec3> vertices = {{-5.0f, 0.0f, 0.0f}, {5.0f, 0.0f, 0.0f}};
         bounds.computeFromVertices(vertices);
 
         REQUIRE(bounds.getMin() == glm::vec3(-5.0f, 0.0f, 0.0f));
@@ -271,10 +225,7 @@ TEST_CASE("Bounds: Single dimension", "[core][bounds]") {
     }
 
     SECTION("Line on Y-axis") {
-        std::vector<glm::vec3> vertices = {
-            {0.0f, -10.0f, 0.0f},
-            {0.0f,  10.0f, 0.0f}
-        };
+        std::vector<glm::vec3> vertices = {{0.0f, -10.0f, 0.0f}, {0.0f, 10.0f, 0.0f}};
         bounds.computeFromVertices(vertices);
 
         REQUIRE(bounds.getCenter() == glm::vec3(0.0f, 0.0f, 0.0f));
@@ -322,8 +273,8 @@ TEST_CASE("Bounds: NaN/Inf sanitization and extreme FLT_MAX overflow safety", "[
 
         REQUIRE(bounds.isValid());
         const glm::vec3 center = bounds.getCenter();
-        const glm::vec3 size   = bounds.getSize();
-        const float radius     = bounds.getRadius();
+        const glm::vec3 size = bounds.getSize();
+        const float radius = bounds.getRadius();
         REQUIRE(std::isfinite(center.x));
         REQUIRE(std::isfinite(center.y));
         REQUIRE(std::isfinite(center.z));

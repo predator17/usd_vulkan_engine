@@ -18,35 +18,35 @@ namespace usd_vk {
 
 namespace {
 
-constexpr uint32_t kMaxHiZMips                  = 8u;
-constexpr uint32_t kInitialSelectionMaskWords   = 4096u; // 65,536 instances (2 bits/inst = 16 KB)
-constexpr uint32_t kInitialMarqueeBitsetWords   = 2048u; // 65,536 instances (1 bit/inst = 8 KB)
+constexpr uint32_t kMaxHiZMips = 8u;
+constexpr uint32_t kInitialSelectionMaskWords = 4096u; // 65,536 instances (2 bits/inst = 16 KB)
+constexpr uint32_t kInitialMarqueeBitsetWords = 2048u; // 65,536 instances (1 bit/inst = 8 KB)
 
 struct SelectionHighlightPush {
-    glm::vec2  jitterUV;
-    glm::vec2  invDisplaySize;
+    glm::vec2 jitterUV;
+    glm::vec2 invDisplaySize;
     glm::uvec2 renderSize;
-    uint32_t   instanceCount;
-    uint32_t   flags;
+    uint32_t instanceCount;
+    uint32_t flags;
 };
 static_assert(sizeof(SelectionHighlightPush) == 32);
 
 struct MarqueePush {
     glm::uvec2 rectMin;
     glm::uvec2 rectMax;
-    uint32_t   instanceCount;
-    uint32_t   wordCount;
+    uint32_t instanceCount;
+    uint32_t wordCount;
 };
 static_assert(sizeof(MarqueePush) == 24);
 
 struct RayPickPush {
     glm::vec4 rayOriginTMin;
     glm::vec4 rayDirTMax;
-    uint32_t  flags;
-    uint32_t  excludeCount;
-    uint32_t  instanceCount;
-    uint32_t  materialCount;
-    uint32_t  excludeIds[16];
+    uint32_t flags;
+    uint32_t excludeCount;
+    uint32_t instanceCount;
+    uint32_t materialCount;
+    uint32_t excludeIds[16];
 };
 static_assert(sizeof(RayPickPush) == 112);
 
@@ -54,17 +54,10 @@ uint32_t divUp(uint32_t a, uint32_t b) {
     return (a + b - 1u) / b;
 }
 
-void cmdImageBarrier(vk::CommandBuffer cmd,
-                     vk::Image image,
-                     vk::ImageLayout oldLayout,
-                     vk::ImageLayout newLayout,
-                     vk::PipelineStageFlags srcStage,
-                     vk::PipelineStageFlags dstStage,
-                     vk::AccessFlags srcAccess,
-                     vk::AccessFlags dstAccess,
-                     vk::ImageAspectFlags aspect = vk::ImageAspectFlagBits::eColor,
-                     uint32_t baseMip = 0u,
-                     uint32_t mipCount = 1u) {
+void cmdImageBarrier(vk::CommandBuffer cmd, vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout,
+                     vk::PipelineStageFlags srcStage, vk::PipelineStageFlags dstStage, vk::AccessFlags srcAccess,
+                     vk::AccessFlags dstAccess, vk::ImageAspectFlags aspect = vk::ImageAspectFlagBits::eColor,
+                     uint32_t baseMip = 0u, uint32_t mipCount = 1u) {
     vk::ImageMemoryBarrier b{};
     b.setOldLayout(oldLayout);
     b.setNewLayout(newLayout);
@@ -82,7 +75,8 @@ void cmdComputeMemoryBarrier(vk::CommandBuffer cmd,
                              vk::PipelineStageFlags srcStage = vk::PipelineStageFlagBits::eComputeShader,
                              vk::PipelineStageFlags dstStage = vk::PipelineStageFlagBits::eComputeShader,
                              vk::AccessFlags srcAccess = vk::AccessFlagBits::eShaderWrite,
-                             vk::AccessFlags dstAccess = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite) {
+                             vk::AccessFlags dstAccess = vk::AccessFlagBits::eShaderRead |
+                                                         vk::AccessFlagBits::eShaderWrite) {
     vk::MemoryBarrier mb{};
     mb.setSrcAccessMask(srcAccess);
     mb.setDstAccessMask(dstAccess);
@@ -107,22 +101,19 @@ glm::vec3 cpuTonemapACES(glm::vec3 x) {
 glm::vec3 cpuAgxContrast(glm::vec3 x) {
     const glm::vec3 x2 = x * x;
     const glm::vec3 x4 = x2 * x2;
-    return 15.5f * x4 * x2 - 40.14f * x4 * x + 31.96f * x4 -
-           6.868f * x2 * x + 0.4298f * x2 + 0.1191f * x - 0.00232f;
+    return 15.5f * x4 * x2 - 40.14f * x4 * x + 31.96f * x4 - 6.868f * x2 * x + 0.4298f * x2 + 0.1191f * x - 0.00232f;
 }
 
 glm::vec3 cpuTonemapAgX(glm::vec3 val) {
     val = glm::max(val, glm::vec3(1e-6f));
-    const glm::mat3 agxMat(
-        0.842479062253094f,  0.0423282422610123f, 0.0423756549057051f,
-        0.0784335999999992f, 0.878468636469772f,  0.0784336f,
-        0.0792237451477643f, 0.0791661274605434f, 0.879142973793104f);
-    const glm::mat3 agxMatInv(
-         1.19687900512017f,   -0.0528968517574562f, -0.0529716355144438f,
-        -0.0980208811401368f,  1.15190312990417f,   -0.0980434501171241f,
-        -0.0990297440797205f, -0.0989611768448433f,  1.15107367264116f);
+    const glm::mat3 agxMat(0.842479062253094f, 0.0423282422610123f, 0.0423756549057051f, 0.0784335999999992f,
+                           0.878468636469772f, 0.0784336f, 0.0792237451477643f, 0.0791661274605434f,
+                           0.879142973793104f);
+    const glm::mat3 agxMatInv(1.19687900512017f, -0.0528968517574562f, -0.0529716355144438f, -0.0980208811401368f,
+                              1.15190312990417f, -0.0980434501171241f, -0.0990297440797205f, -0.0989611768448433f,
+                              1.15107367264116f);
     constexpr float minEv = -12.47393f;
-    constexpr float maxEv =  4.026069f;
+    constexpr float maxEv = 4.026069f;
 
     val = agxMat * val;
     val = glm::clamp(glm::log2(glm::max(val, glm::vec3(1e-10f))), glm::vec3(minEv), glm::vec3(maxEv));
@@ -135,7 +126,7 @@ glm::vec3 cpuTonemapAgX(glm::vec3 val) {
 
 struct PreparedDrawItem {
     DrawSubMeshCommand cmd;
-    vk::Pipeline       pipeline;
+    vk::Pipeline pipeline;
 };
 
 } // namespace
@@ -151,13 +142,10 @@ vk::Extent2D LumenGIPipeline::computeEffectiveRenderExtent(vk::Extent2D displayE
     if (m_upscalerConfig.backend == UpscalerBackend::None) {
         return displayExt;
     }
-    return TemporalUpscaler::computeRenderExtent(
-        displayExt.width, displayExt.height, m_upscalerConfig.renderScale);
+    return TemporalUpscaler::computeRenderExtent(displayExt.width, displayExt.height, m_upscalerConfig.renderScale);
 }
 
-bool LumenGIPipeline::initialize(VulkanContext& context,
-                                 vk::RenderPass swapchainRenderPass,
-                                 vk::Extent2D extent) {
+bool LumenGIPipeline::initialize(VulkanContext& context, vk::RenderPass swapchainRenderPass, vk::Extent2D extent) {
     if (m_initialized) {
         return true;
     }
@@ -166,26 +154,21 @@ bool LumenGIPipeline::initialize(VulkanContext& context,
         return false;
     }
 
-    m_device              = context.getDevice();
-    m_allocator           = context.getVmaAllocator();
+    m_device = context.getDevice();
+    m_allocator = context.getVmaAllocator();
     m_swapchainRenderPass = swapchainRenderPass;
-    m_displayExtent       = extent;
-    m_renderExtent        = computeEffectiveRenderExtent(extent);
+    m_displayExtent = extent;
+    m_renderExtent = computeEffectiveRenderExtent(extent);
     m_maxBindlessTextures = std::min(context.getMaxBindlessTextures(), kMaxBindlessTextures);
     m_lastWrittenBindlessCount = 0u;
 
     if (!m_gpuCullingUserOverridden) {
-        m_gpuCullingEnabled = context.supportsDrawIndirectCount() &&
-                              context.supportsDrawIndirectFirstInstance();
+        m_gpuCullingEnabled = context.supportsDrawIndirectCount() && context.supportsDrawIndirectFirstInstance();
     }
 
-    if (!createSamplers(context) ||
-        !createSurfaceCacheBuffers(context) ||
-        !createFrameUniformBuffers(context) ||
-        !createCullReadbackBuffers(context) ||
-        !createSelectionAndPickBuffers(context) ||
-        !createDescriptorLayoutsAndPool(context) ||
-        !createScreenSizedResources(context, m_renderExtent) ||
+    if (!createSamplers(context) || !createSurfaceCacheBuffers(context) || !createFrameUniformBuffers(context) ||
+        !createCullReadbackBuffers(context) || !createSelectionAndPickBuffers(context) ||
+        !createDescriptorLayoutsAndPool(context) || !createScreenSizedResources(context, m_renderExtent) ||
         !createPipelines(context, swapchainRenderPass)) {
         SPDLOG_ERROR("LumenGIPipeline::initialize: Failed during resource or pipeline creation");
         m_initialized = true;
@@ -198,12 +181,10 @@ bool LumenGIPipeline::initialize(VulkanContext& context,
         m_gpuCullingEnabled = false;
     }
 
-    if (!m_temporalUpscaler.initialize(context,
-                                       m_renderExtent.width, m_renderExtent.height,
-                                       m_displayExtent.width, m_displayExtent.height,
-                                       m_upscalerConfig)) {
+    if (!m_temporalUpscaler.initialize(context, m_renderExtent.width, m_renderExtent.height, m_displayExtent.width,
+                                       m_displayExtent.height, m_upscalerConfig)) {
         SPDLOG_WARN("LumenGIPipeline: TemporalUpscaler init failed; upscaling disabled");
-        m_upscalerConfig.backend     = UpscalerBackend::None;
+        m_upscalerConfig.backend = UpscalerBackend::None;
         m_upscalerConfig.renderScale = 1.0f;
     }
 
@@ -213,23 +194,21 @@ bool LumenGIPipeline::initialize(VulkanContext& context,
     }
 
     updateScreenDescriptorSets(m_device);
-    m_frameCounter             = 0u;
-    m_lastWrittenParity        = 0u;
-    m_lastTonemapSlot          = 0u;
-    m_lastFrameUsedUpscaler    = false;
-    m_cullDataUploaded         = false;
+    m_frameCounter = 0u;
+    m_lastWrittenParity = 0u;
+    m_lastTonemapSlot = 0u;
+    m_lastFrameUsedUpscaler = false;
+    m_cullDataUploaded = false;
     m_pendingClearSurfaceCache = true;
-    m_resetHistoryRequested    = true;
-    m_hasValidCaptureFrame     = false;
-    m_initialized              = true;
+    m_resetHistoryRequested = true;
+    m_hasValidCaptureFrame = false;
+    m_initialized = true;
 
-    SPDLOG_INFO("LumenGIPipeline: Initialized (render={}x{}, display={}x{}, Hi-Z mips={}, RT={}, GpuCull={}, Upscaler={})",
-                m_renderExtent.width, m_renderExtent.height,
-                m_displayExtent.width, m_displayExtent.height,
-                m_hizMipLevels,
-                m_rtPipelinesCreated ? "ON" : "OFF",
-                m_gpuCullingEnabled ? "ON" : "OFF",
-                TemporalUpscaler::getBackendName(getActiveUpscalerBackend()));
+    SPDLOG_INFO(
+        "LumenGIPipeline: Initialized (render={}x{}, display={}x{}, Hi-Z mips={}, RT={}, GpuCull={}, Upscaler={})",
+        m_renderExtent.width, m_renderExtent.height, m_displayExtent.width, m_displayExtent.height, m_hizMipLevels,
+        m_rtPipelinesCreated ? "ON" : "OFF", m_gpuCullingEnabled ? "ON" : "OFF",
+        TemporalUpscaler::getBackendName(getActiveUpscalerBackend()));
     return true;
 }
 
@@ -242,13 +221,13 @@ void LumenGIPipeline::resetTemporalHistory() {
 
 void LumenGIPipeline::setGpuCullingEnabled(bool enabled) {
     m_gpuCullingUserOverridden = true;
-    m_gpuCullingEnabled        = enabled;
+    m_gpuCullingEnabled = enabled;
 }
 
 bool LumenGIPipeline::setUpscalerConfig(VulkanContext& context, const UpscalerConfig& config) {
     UpscalerConfig clamped = config;
     clamped.renderScale = std::clamp(clamped.renderScale, 0.5f, 1.0f);
-    clamped.sharpness   = std::clamp(clamped.sharpness, 0.0f, 1.0f);
+    clamped.sharpness = std::clamp(clamped.sharpness, 0.0f, 1.0f);
 
     const bool backendChanged = (clamped.backend != m_upscalerConfig.backend);
     m_upscalerConfig = clamped;
@@ -262,8 +241,7 @@ bool LumenGIPipeline::setUpscalerConfig(VulkanContext& context, const UpscalerCo
     }
 
     const vk::Extent2D newRenderExtent = computeEffectiveRenderExtent(m_displayExtent);
-    if (newRenderExtent.width != m_renderExtent.width ||
-        newRenderExtent.height != m_renderExtent.height) {
+    if (newRenderExtent.width != m_renderExtent.width || newRenderExtent.height != m_renderExtent.height) {
         context.waitIdle();
         destroyScreenSizedResources(m_device, m_allocator, /*destroyRenderPass=*/false);
         m_renderExtent = newRenderExtent;
@@ -273,16 +251,15 @@ bool LumenGIPipeline::setUpscalerConfig(VulkanContext& context, const UpscalerCo
             return false;
         }
         if (m_temporalUpscaler.isInitialized()) {
-            if (!m_temporalUpscaler.resize(context,
-                                           m_renderExtent.width, m_renderExtent.height,
-                                           m_displayExtent.width, m_displayExtent.height)) {
+            if (!m_temporalUpscaler.resize(context, m_renderExtent.width, m_renderExtent.height, m_displayExtent.width,
+                                           m_displayExtent.height)) {
                 SPDLOG_ERROR("LumenGIPipeline::setUpscalerConfig: Failed to resize TemporalUpscaler");
                 return false;
             }
         }
         updateScreenDescriptorSets(m_device);
         m_resetHistoryRequested = true;
-        m_hasValidCaptureFrame  = false;
+        m_hasValidCaptureFrame = false;
         m_lastFrameUsedUpscaler = false;
     } else if (backendChanged) {
         resetTemporalHistory();
@@ -290,9 +267,7 @@ bool LumenGIPipeline::setUpscalerConfig(VulkanContext& context, const UpscalerCo
     return true;
 }
 
-bool LumenGIPipeline::resize(VulkanContext& context,
-                             vk::RenderPass swapchainRenderPass,
-                             vk::Extent2D extent) {
+bool LumenGIPipeline::resize(VulkanContext& context, vk::RenderPass swapchainRenderPass, vk::Extent2D extent) {
     if (!m_initialized || extent.width == 0 || extent.height == 0) {
         return false;
     }
@@ -315,23 +290,21 @@ bool LumenGIPipeline::resize(VulkanContext& context,
         m_selectionHighlightPipeline = vk::Pipeline();
     }
 
-    m_displayExtent       = extent;
-    m_renderExtent        = computeEffectiveRenderExtent(extent);
+    m_displayExtent = extent;
+    m_renderExtent = computeEffectiveRenderExtent(extent);
     m_swapchainRenderPass = effectiveRenderPass;
 
     if (!createScreenSizedResources(context, m_renderExtent) ||
         !createTonemapPipeline(context, m_swapchainRenderPass) ||
         !createSelectionHighlightPipeline(context, m_swapchainRenderPass)) {
         SPDLOG_ERROR("LumenGIPipeline::resize: Failed to recreate resources for {}x{} (render {}x{})",
-                     m_displayExtent.width, m_displayExtent.height,
-                     m_renderExtent.width, m_renderExtent.height);
+                     m_displayExtent.width, m_displayExtent.height, m_renderExtent.width, m_renderExtent.height);
         return false;
     }
 
     if (m_temporalUpscaler.isInitialized()) {
-        if (!m_temporalUpscaler.resize(context,
-                                       m_renderExtent.width, m_renderExtent.height,
-                                       m_displayExtent.width, m_displayExtent.height)) {
+        if (!m_temporalUpscaler.resize(context, m_renderExtent.width, m_renderExtent.height, m_displayExtent.width,
+                                       m_displayExtent.height)) {
             SPDLOG_ERROR("LumenGIPipeline::resize: Failed to resize TemporalUpscaler");
             return false;
         }
@@ -339,21 +312,17 @@ bool LumenGIPipeline::resize(VulkanContext& context,
 
     updateScreenDescriptorSets(m_device);
     m_resetHistoryRequested = true;
-    m_hasValidCaptureFrame  = false;
+    m_hasValidCaptureFrame = false;
     m_lastFrameUsedUpscaler = false;
     return true;
 }
 
-bool LumenGIPipeline::resize(VulkanContext& context,
-                             vk::RenderPass swapchainRenderPass,
-                             uint32_t newWidth,
+bool LumenGIPipeline::resize(VulkanContext& context, vk::RenderPass swapchainRenderPass, uint32_t newWidth,
                              uint32_t newHeight) {
     return resize(context, swapchainRenderPass, vk::Extent2D{newWidth, newHeight});
 }
 
-bool LumenGIPipeline::resize(VulkanContext& context,
-                             uint32_t newWidth,
-                             uint32_t newHeight) {
+bool LumenGIPipeline::resize(VulkanContext& context, uint32_t newWidth, uint32_t newHeight) {
     return resize(context, m_swapchainRenderPass, vk::Extent2D{newWidth, newHeight});
 }
 
@@ -362,47 +331,61 @@ void LumenGIPipeline::destroyOwnedResources(vk::Device dev, VmaAllocator alloc) 
     destroyScreenSizedResources(dev, alloc, /*destroyRenderPass=*/true);
 
     if (dev) {
-        if (m_descriptorPool)          dev.destroyDescriptorPool(m_descriptorPool);
-        if (m_sceneSetLayout)          dev.destroyDescriptorSetLayout(m_sceneSetLayout);
-        if (m_hizSetLayout)            dev.destroyDescriptorSetLayout(m_hizSetLayout);
-        if (m_cacheSetLayout)          dev.destroyDescriptorSetLayout(m_cacheSetLayout);
-        if (m_gatherRtSetLayout)       dev.destroyDescriptorSetLayout(m_gatherRtSetLayout);
-        if (m_gatherFallbackSetLayout) dev.destroyDescriptorSetLayout(m_gatherFallbackSetLayout);
-        if (m_denoiseSetLayout)        dev.destroyDescriptorSetLayout(m_denoiseSetLayout);
-        if (m_atrousSetLayout)             dev.destroyDescriptorSetLayout(m_atrousSetLayout);
-        if (m_tonemapSetLayout)            dev.destroyDescriptorSetLayout(m_tonemapSetLayout);
-        if (m_selectionHighlightSetLayout) dev.destroyDescriptorSetLayout(m_selectionHighlightSetLayout);
-        if (m_marqueeSetLayout)            dev.destroyDescriptorSetLayout(m_marqueeSetLayout);
-        if (m_rayPickSetLayout)            dev.destroyDescriptorSetLayout(m_rayPickSetLayout);
-        if (m_nearestSampler)              dev.destroySampler(m_nearestSampler);
-        if (m_linearSampler)               dev.destroySampler(m_linearSampler);
+        if (m_descriptorPool)
+            dev.destroyDescriptorPool(m_descriptorPool);
+        if (m_sceneSetLayout)
+            dev.destroyDescriptorSetLayout(m_sceneSetLayout);
+        if (m_hizSetLayout)
+            dev.destroyDescriptorSetLayout(m_hizSetLayout);
+        if (m_cacheSetLayout)
+            dev.destroyDescriptorSetLayout(m_cacheSetLayout);
+        if (m_gatherRtSetLayout)
+            dev.destroyDescriptorSetLayout(m_gatherRtSetLayout);
+        if (m_gatherFallbackSetLayout)
+            dev.destroyDescriptorSetLayout(m_gatherFallbackSetLayout);
+        if (m_denoiseSetLayout)
+            dev.destroyDescriptorSetLayout(m_denoiseSetLayout);
+        if (m_atrousSetLayout)
+            dev.destroyDescriptorSetLayout(m_atrousSetLayout);
+        if (m_tonemapSetLayout)
+            dev.destroyDescriptorSetLayout(m_tonemapSetLayout);
+        if (m_selectionHighlightSetLayout)
+            dev.destroyDescriptorSetLayout(m_selectionHighlightSetLayout);
+        if (m_marqueeSetLayout)
+            dev.destroyDescriptorSetLayout(m_marqueeSetLayout);
+        if (m_rayPickSetLayout)
+            dev.destroyDescriptorSetLayout(m_rayPickSetLayout);
+        if (m_nearestSampler)
+            dev.destroySampler(m_nearestSampler);
+        if (m_linearSampler)
+            dev.destroySampler(m_linearSampler);
     }
 
-    m_descriptorPool              = vk::DescriptorPool();
-    m_sceneSetLayout              = vk::DescriptorSetLayout();
-    m_hizSetLayout                = vk::DescriptorSetLayout();
-    m_cacheSetLayout              = vk::DescriptorSetLayout();
-    m_gatherRtSetLayout           = vk::DescriptorSetLayout();
-    m_gatherFallbackSetLayout     = vk::DescriptorSetLayout();
-    m_denoiseSetLayout            = vk::DescriptorSetLayout();
-    m_atrousSetLayout             = vk::DescriptorSetLayout();
-    m_tonemapSetLayout            = vk::DescriptorSetLayout();
+    m_descriptorPool = vk::DescriptorPool();
+    m_sceneSetLayout = vk::DescriptorSetLayout();
+    m_hizSetLayout = vk::DescriptorSetLayout();
+    m_cacheSetLayout = vk::DescriptorSetLayout();
+    m_gatherRtSetLayout = vk::DescriptorSetLayout();
+    m_gatherFallbackSetLayout = vk::DescriptorSetLayout();
+    m_denoiseSetLayout = vk::DescriptorSetLayout();
+    m_atrousSetLayout = vk::DescriptorSetLayout();
+    m_tonemapSetLayout = vk::DescriptorSetLayout();
     m_selectionHighlightSetLayout = vk::DescriptorSetLayout();
-    m_marqueeSetLayout            = vk::DescriptorSetLayout();
-    m_rayPickSetLayout            = vk::DescriptorSetLayout();
-    m_nearestSampler              = vk::Sampler();
-    m_linearSampler               = vk::Sampler();
+    m_marqueeSetLayout = vk::DescriptorSetLayout();
+    m_rayPickSetLayout = vk::DescriptorSetLayout();
+    m_nearestSampler = vk::Sampler();
+    m_linearSampler = vk::Sampler();
 
     m_hizSets.clear();
-    m_swapchainRenderPass      = vk::RenderPass();
-    m_device                   = vk::Device();
-    m_allocator                = VK_NULL_HANDLE;
-    m_lastCullStats            = GpuCullStats{};
-    m_cullDataUploaded         = false;
-    m_lastFrameUsedUpscaler    = false;
-    m_hasValidCaptureFrame     = false;
+    m_swapchainRenderPass = vk::RenderPass();
+    m_device = vk::Device();
+    m_allocator = VK_NULL_HANDLE;
+    m_lastCullStats = GpuCullStats{};
+    m_cullDataUploaded = false;
+    m_lastFrameUsedUpscaler = false;
+    m_hasValidCaptureFrame = false;
     m_lastWrittenBindlessCount = 0u;
-    m_initialized              = false;
+    m_initialized = false;
 }
 
 void LumenGIPipeline::cleanup(VulkanContext& context) {
@@ -422,37 +405,47 @@ void LumenGIPipeline::cleanup(VulkanContext& context) {
     m_frustumCuller.cleanup(context);
 
     m_cacheCells.cleanup(context);
-    for (auto& b : m_cacheTotal)        b.cleanup(context);
-    for (auto& b : m_cacheIndirect)     b.cleanup(context);
-    for (auto& u : m_frameUBOs)         u.cleanup(context);
-    for (auto& c : m_cullCountReadback) c.cleanup(context);
+    for (auto& b : m_cacheTotal)
+        b.cleanup(context);
+    for (auto& b : m_cacheIndirect)
+        b.cleanup(context);
+    for (auto& u : m_frameUBOs)
+        u.cleanup(context);
+    for (auto& c : m_cullCountReadback)
+        c.cleanup(context);
     m_cullCountMapped.fill(nullptr);
     m_cullSlotRecorded.fill(false);
 
-    for (auto& b : m_selectionMaskBuffers) b.cleanup(context);
+    for (auto& b : m_selectionMaskBuffers)
+        b.cleanup(context);
     m_selectionMaskMapped.fill(nullptr);
     m_selectionMaskSlotRev.fill(0u);
     m_selectionMaskCpuWords.clear();
-    m_selectionMaskCpuRev        = 0u;
-    m_selectionMaskWordCapacity  = 0u;
+    m_selectionMaskCpuRev = 0u;
+    m_selectionMaskWordCapacity = 0u;
     m_selectionMaskInstanceCount = 0u;
-    m_selectionHasAny            = false;
+    m_selectionHasAny = false;
 
-    for (auto& b : m_pointPickReadback) b.cleanup(context);
+    for (auto& b : m_pointPickReadback)
+        b.cleanup(context);
     m_pointPickMapped.fill(nullptr);
     m_pointPickSyncReadback.cleanup(context);
     m_pointPickSyncMapped = nullptr;
 
-    for (auto& b : m_marqueeGpuBitset) b.cleanup(context);
-    for (auto& b : m_marqueeReadback)  b.cleanup(context);
+    for (auto& b : m_marqueeGpuBitset)
+        b.cleanup(context);
+    for (auto& b : m_marqueeReadback)
+        b.cleanup(context);
     m_marqueeReadbackMapped.fill(nullptr);
     m_marqueeWordCapacity = 0u;
 
-    for (auto& b : m_rayPickGpuResult) b.cleanup(context);
-    for (auto& b : m_rayPickReadback)  b.cleanup(context);
+    for (auto& b : m_rayPickGpuResult)
+        b.cleanup(context);
+    for (auto& b : m_rayPickReadback)
+        b.cleanup(context);
     m_rayPickReadbackMapped.fill(nullptr);
 
-    m_lastJitterUV      = glm::vec2(0.0f);
+    m_lastJitterUV = glm::vec2(0.0f);
     m_lastInstanceCount = 0u;
 
     destroyOwnedResources(dev, alloc);
@@ -488,21 +481,17 @@ bool LumenGIPipeline::createSamplers(VulkanContext& context) {
 }
 
 bool LumenGIPipeline::createSurfaceCacheBuffers(VulkanContext& context) {
-    const vk::BufferUsageFlags usage =
-        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+    const vk::BufferUsageFlags usage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
 
-    if (!m_cacheCells.createVma(context,
-                                sizeof(GpuSurfaceCacheCell) * kSurfaceCacheCapacity,
-                                usage, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+    if (!m_cacheCells.createVma(context, sizeof(GpuSurfaceCacheCell) * kSurfaceCacheCapacity, usage,
+                                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
         return false;
     }
     for (uint32_t i = 0; i < 2; ++i) {
-        if (!m_cacheTotal[i].createVma(context,
-                                       sizeof(glm::vec4) * kSurfaceCacheCapacity,
-                                       usage, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) ||
-            !m_cacheIndirect[i].createVma(context,
-                                          sizeof(glm::vec4) * kSurfaceCacheCapacity,
-                                          usage, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+        if (!m_cacheTotal[i].createVma(context, sizeof(glm::vec4) * kSurfaceCacheCapacity, usage,
+                                       VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) ||
+            !m_cacheIndirect[i].createVma(context, sizeof(glm::vec4) * kSurfaceCacheCapacity, usage,
+                                          VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
             return false;
         }
     }
@@ -532,19 +521,16 @@ bool LumenGIPipeline::createFrameUniformBuffers(VulkanContext& context) {
 bool LumenGIPipeline::createCullReadbackBuffers(VulkanContext& context) {
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
         if (!m_cullCountReadback[i].createVma(
-                context,
-                sizeof(uint32_t),
-                vk::BufferUsageFlagBits::eTransferDst,
-                VMA_MEMORY_USAGE_AUTO,
+                context, sizeof(uint32_t), vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             return false;
         }
         VmaAllocationInfo ai{};
         vmaGetAllocationInfo(context.getVmaAllocator(), m_cullCountReadback[i].getAllocation(), &ai);
-        m_cullCountMapped[i]  = ai.pMappedData;
+        m_cullCountMapped[i] = ai.pMappedData;
         m_cullSlotRecorded[i] = false;
-        m_cullSlotTotal[i]    = 0u;
+        m_cullSlotTotal[i] = 0u;
         m_cullSlotExtraVisible[i] = 0u;
     }
     return true;
@@ -558,17 +544,14 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
     const vk::DeviceSize maskBytes = static_cast<vk::DeviceSize>(m_selectionMaskWordCapacity) * sizeof(uint32_t);
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
         if (!m_selectionMaskBuffers[i].createVma(
-                context,
-                maskBytes,
-                vk::BufferUsageFlagBits::eStorageBuffer,
-                VMA_MEMORY_USAGE_AUTO,
+                context, maskBytes, vk::BufferUsageFlagBits::eStorageBuffer, VMA_MEMORY_USAGE_AUTO,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             return false;
         }
         VmaAllocationInfo ai{};
         vmaGetAllocationInfo(alloc, m_selectionMaskBuffers[i].getAllocation(), &ai);
-        m_selectionMaskMapped[i]  = ai.pMappedData;
+        m_selectionMaskMapped[i] = ai.pMappedData;
         m_selectionMaskSlotRev[i] = 0u;
         if (m_selectionMaskMapped[i]) {
             std::memset(m_selectionMaskMapped[i], 0, static_cast<size_t>(maskBytes));
@@ -576,18 +559,15 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
         }
     }
     m_selectionMaskCpuWords.assign(1u, 0u);
-    m_selectionMaskCpuRev        = 0u;
+    m_selectionMaskCpuRev = 0u;
     m_selectionMaskInstanceCount = 0u;
-    m_selectionHasAny            = false;
+    m_selectionHasAny = false;
 
     // 2. 1x1 G-Buffer Object/Prim ID readback buffers (8 bytes = uvec2)
     constexpr vk::DeviceSize kPointPickBytes = sizeof(uint32_t) * 2u;
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
         if (!m_pointPickReadback[i].createVma(
-                context,
-                kPointPickBytes,
-                vk::BufferUsageFlagBits::eTransferDst,
-                VMA_MEMORY_USAGE_AUTO,
+                context, kPointPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             return false;
@@ -597,10 +577,7 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
         m_pointPickMapped[i] = ai.pMappedData;
     }
     if (!m_pointPickSyncReadback.createVma(
-            context,
-            kPointPickBytes,
-            vk::BufferUsageFlagBits::eTransferDst,
-            VMA_MEMORY_USAGE_AUTO,
+            context, kPointPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
             vk::MemoryPropertyFlagBits::eHostVisible)) {
         return false;
@@ -615,20 +592,15 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
     m_marqueeWordCapacity = kInitialMarqueeBitsetWords;
     const vk::DeviceSize marqueeBytes = static_cast<vk::DeviceSize>(m_marqueeWordCapacity) * sizeof(uint32_t);
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
-        if (!m_marqueeGpuBitset[i].createVma(
-                context,
-                marqueeBytes,
-                vk::BufferUsageFlagBits::eStorageBuffer |
-                    vk::BufferUsageFlagBits::eTransferDst |
-                    vk::BufferUsageFlagBits::eTransferSrc,
-                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+        if (!m_marqueeGpuBitset[i].createVma(context, marqueeBytes,
+                                             vk::BufferUsageFlagBits::eStorageBuffer |
+                                                 vk::BufferUsageFlagBits::eTransferDst |
+                                                 vk::BufferUsageFlagBits::eTransferSrc,
+                                             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
             return false;
         }
         if (!m_marqueeReadback[i].createVma(
-                context,
-                marqueeBytes,
-                vk::BufferUsageFlagBits::eTransferDst,
-                VMA_MEMORY_USAGE_AUTO,
+                context, marqueeBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             return false;
@@ -642,18 +614,14 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
     if (context.supportsRayTracing()) {
         constexpr vk::DeviceSize kRayPickBytes = sizeof(uint32_t) * 4u;
         for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
-            if (!m_rayPickGpuResult[i].createVma(
-                    context,
-                    kRayPickBytes,
-                    vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc,
-                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+            if (!m_rayPickGpuResult[i].createVma(context, kRayPickBytes,
+                                                 vk::BufferUsageFlagBits::eStorageBuffer |
+                                                     vk::BufferUsageFlagBits::eTransferSrc,
+                                                 VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
                 return false;
             }
             if (!m_rayPickReadback[i].createVma(
-                    context,
-                    kRayPickBytes,
-                    vk::BufferUsageFlagBits::eTransferDst,
-                    VMA_MEMORY_USAGE_AUTO,
+                    context, kRayPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
                     VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                     vk::MemoryPropertyFlagBits::eHostVisible)) {
                 return false;
@@ -683,17 +651,21 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
     const bool usePartiallyBound = context.supportsDescriptorBindingPartiallyBound();
     const bool useUpdateAfterBind = context.supportsDescriptorBindingSampledImageUpdateAfterBind();
     {
-        const auto allStages = vk::ShaderStageFlagBits::eVertex |
-                               vk::ShaderStageFlagBits::eFragment |
-                               vk::ShaderStageFlagBits::eCompute;
+        const auto allStages =
+            vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
         std::vector<vk::DescriptorSetLayoutBinding> b = {
-            {0, vk::DescriptorType::eUniformBuffer,        1,                     allStages},
-            {1, vk::DescriptorType::eStorageBuffer,        1,                     vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-            {2, vk::DescriptorType::eStorageBuffer,        1,                     vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-            {3, vk::DescriptorType::eStorageBuffer,        1,                     allStages},
-            {4, vk::DescriptorType::eStorageBuffer,        1,                     vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute},
-            {5, vk::DescriptorType::eCombinedImageSampler, m_maxBindlessTextures, vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
-            {6, vk::DescriptorType::eStorageBuffer,        1,                     vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+            {0, vk::DescriptorType::eUniformBuffer, 1, allStages},
+            {1, vk::DescriptorType::eStorageBuffer, 1,
+             vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eStorageBuffer, 1,
+             vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+            {3, vk::DescriptorType::eStorageBuffer, 1, allStages},
+            {4, vk::DescriptorType::eStorageBuffer, 1,
+             vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute},
+            {5, vk::DescriptorType::eCombinedImageSampler, m_maxBindlessTextures,
+             vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
+            {6, vk::DescriptorType::eStorageBuffer, 1,
+             vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute},
         };
 
         vk::DescriptorBindingFlags bindlessFlags{};
@@ -705,12 +677,8 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
         }
 
         std::array<vk::DescriptorBindingFlags, 7> flagsArr = {
-            vk::DescriptorBindingFlags{},
-            vk::DescriptorBindingFlags{},
-            vk::DescriptorBindingFlags{},
-            vk::DescriptorBindingFlags{},
-            vk::DescriptorBindingFlags{},
-            bindlessFlags,
+            vk::DescriptorBindingFlags{}, vk::DescriptorBindingFlags{}, vk::DescriptorBindingFlags{},
+            vk::DescriptorBindingFlags{}, vk::DescriptorBindingFlags{}, bindlessFlags,
             vk::DescriptorBindingFlags{},
         };
 
@@ -736,105 +704,111 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
             {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {1, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
-            {2, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(b, m_hizSetLayout)) return false;
+        if (!makeLayout(b, m_hizSetLayout))
+            return false;
     }
 
     // Pass 3 & 4a: RT Surface Cache & Gather
     if (hwRT) {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
-            {0,  vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eCompute},
-            {1,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {2,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {3,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {4,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {5,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {6,  vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
-            {7,  vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
-            {8,  vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
-            {9,  vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
-            {10, vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
+            {0, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {6, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {7, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {8, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {9, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {10, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(b, m_cacheSetLayout)) return false;
+        if (!makeLayout(b, m_cacheSetLayout))
+            return false;
 
         std::vector<vk::DescriptorSetLayoutBinding> grt = {
-            {0,  vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eCompute},
-            {1,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {2,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {3,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {4,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {5,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {6,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {7,  vk::DescriptorType::eCombinedImageSampler,     1, vk::ShaderStageFlagBits::eCompute},
-            {8,  vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
-            {9,  vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
-            {10, vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
-            {11, vk::DescriptorType::eStorageImage,             1, vk::ShaderStageFlagBits::eCompute},
-            {12, vk::DescriptorType::eStorageImage,             1, vk::ShaderStageFlagBits::eCompute},
-            {13, vk::DescriptorType::eStorageImage,             1, vk::ShaderStageFlagBits::eCompute},
+            {0, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {7, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {8, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {9, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {10, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {11, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {12, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {13, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(grt, m_gatherRtSetLayout)) return false;
+        if (!makeLayout(grt, m_gatherRtSetLayout))
+            return false;
     }
 
     // Pass 4b: Fallback Gather (Non-RT)
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
-            {1,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {2,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {3,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {4,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {5,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {6,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {7,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {11, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
-            {12, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
-            {13, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {7, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {11, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {12, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {13, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(b, m_gatherFallbackSetLayout)) return false;
+        if (!makeLayout(b, m_gatherFallbackSetLayout))
+            return false;
     }
 
     // Pass 5a: Temporal Denoise (Direct + Indirect Diffuse + Indirect Specular)
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
-            {0,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {1,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {2,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {3,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {4,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {5,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {6,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {7,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {8,  vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
-            {9,  vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
-            {10, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+            {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {7, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {8, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {9, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {10, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
             {11, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
             {12, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {13, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+            {13, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(b, m_denoiseSetLayout)) return false;
+        if (!makeLayout(b, m_denoiseSetLayout))
+            return false;
     }
 
     // Pass 5b: À-Trous Spatial Filter (Direct + Diff + Spec) + Compose
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
-            {0,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {1,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {2,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {3,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {4,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {5,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {6,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {7,  vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {8,  vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
-            {9,  vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
-            {10, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
-            {11, vk::DescriptorType::eStorageBuffer,        1, vk::ShaderStageFlagBits::eCompute},
-            {12, vk::DescriptorType::eStorageBuffer,        1, vk::ShaderStageFlagBits::eCompute},
-            {13, vk::DescriptorType::eStorageImage,         1, vk::ShaderStageFlagBits::eCompute},
+            {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {7, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {8, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {9, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {10, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+            {11, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {12, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {13, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(b, m_atrousSetLayout)) return false;
+        if (!makeLayout(b, m_atrousSetLayout))
+            return false;
     }
 
     // Pass 6: Tonemap
@@ -842,41 +816,45 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
             {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
         };
-        if (!makeLayout(b, m_tonemapSetLayout)) return false;
+        if (!makeLayout(b, m_tonemapSetLayout))
+            return false;
     }
 
     // Pass 6b: Post-Tonemap Selection Highlight Overlay (gObjectId + 2-bit selectionMaskWords SSBO)
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
             {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
-            {1, vk::DescriptorType::eStorageBuffer,        1, vk::ShaderStageFlagBits::eFragment},
+            {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment},
         };
-        if (!makeLayout(b, m_selectionHighlightSetLayout)) return false;
+        if (!makeLayout(b, m_selectionHighlightSetLayout))
+            return false;
     }
 
     // Selection Marquee Compute (gObjectId + lock-free per-instance hit bitset SSBO)
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
             {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
-            {1, vk::DescriptorType::eStorageBuffer,        1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(b, m_marqueeSetLayout)) return false;
+        if (!makeLayout(b, m_marqueeSetLayout))
+            return false;
     }
 
     // Selection Hardware-RT Single-Ray Pick Compute (topLevelAS + uvec4 result SSBO)
     if (hwRT) {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
             {0, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eCompute},
-            {1, vk::DescriptorType::eStorageBuffer,            1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
         };
-        if (!makeLayout(b, m_rayPickSetLayout)) return false;
+        if (!makeLayout(b, m_rayPickSetLayout))
+            return false;
     }
 
     std::vector<vk::DescriptorPoolSize> poolSizes = {
-        {vk::DescriptorType::eUniformBuffer,        16},
-        {vk::DescriptorType::eStorageBuffer,        128},
+        {vk::DescriptorType::eUniformBuffer, 16},
+        {vk::DescriptorType::eStorageBuffer, 128},
         {vk::DescriptorType::eCombinedImageSampler, m_maxBindlessTextures * kMaxFramesInFlight + 360},
-        {vk::DescriptorType::eStorageImage,         160},
+        {vk::DescriptorType::eStorageImage, 160},
     };
     if (hwRT) {
         poolSizes.emplace_back(vk::DescriptorType::eAccelerationStructureKHR, 24u);
@@ -902,39 +880,48 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
     };
 
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
-        if (!allocSet(m_sceneSetLayout, m_sceneSets[i])) return false;
-        if (!allocSet(m_tonemapSetLayout, m_tonemapUpscaledSets[i])) return false;
-        if (!allocSet(m_selectionHighlightSetLayout, m_selectionHighlightSets[i])) return false;
-        if (!allocSet(m_marqueeSetLayout, m_marqueeSets[i])) return false;
+        if (!allocSet(m_sceneSetLayout, m_sceneSets[i]))
+            return false;
+        if (!allocSet(m_tonemapSetLayout, m_tonemapUpscaledSets[i]))
+            return false;
+        if (!allocSet(m_selectionHighlightSetLayout, m_selectionHighlightSets[i]))
+            return false;
+        if (!allocSet(m_marqueeSetLayout, m_marqueeSets[i]))
+            return false;
         if (hwRT) {
-            if (!allocSet(m_rayPickSetLayout, m_rayPickSets[i])) return false;
+            if (!allocSet(m_rayPickSetLayout, m_rayPickSets[i]))
+                return false;
         }
     }
     m_hizSets.resize(kMaxHiZMips);
     for (uint32_t m = 0; m < kMaxHiZMips; ++m) {
-        if (!allocSet(m_hizSetLayout, m_hizSets[m])) return false;
+        if (!allocSet(m_hizSetLayout, m_hizSets[m]))
+            return false;
     }
     for (uint32_t p = 0; p < 2; ++p) {
         if (hwRT) {
-            if (!allocSet(m_cacheSetLayout, m_cacheSets[p])) return false;
-            if (!allocSet(m_gatherRtSetLayout, m_gatherRtSets[p])) return false;
+            if (!allocSet(m_cacheSetLayout, m_cacheSets[p]))
+                return false;
+            if (!allocSet(m_gatherRtSetLayout, m_gatherRtSets[p]))
+                return false;
         }
-        if (!allocSet(m_gatherFallbackSetLayout, m_gatherFallbackSets[p])) return false;
-        if (!allocSet(m_denoiseSetLayout, m_denoiseSets[p])) return false;
+        if (!allocSet(m_gatherFallbackSetLayout, m_gatherFallbackSets[p]))
+            return false;
+        if (!allocSet(m_denoiseSetLayout, m_denoiseSets[p]))
+            return false;
         for (uint32_t s = 0; s < 4; ++s) {
-            if (!allocSet(m_atrousSetLayout, m_atrousSets[p][s])) return false;
+            if (!allocSet(m_atrousSetLayout, m_atrousSets[p][s]))
+                return false;
         }
-        if (!allocSet(m_tonemapSetLayout, m_tonemapSets[p])) return false;
+        if (!allocSet(m_tonemapSetLayout, m_tonemapSets[p]))
+            return false;
     }
 
     return true;
 }
 
-bool LumenGIPipeline::createImage2D(VulkanContext& context,
-                                    uint32_t width, uint32_t height, uint32_t mipLevels,
-                                    vk::Format format,
-                                    vk::ImageUsageFlags usage,
-                                    vk::ImageAspectFlags aspect,
+bool LumenGIPipeline::createImage2D(VulkanContext& context, uint32_t width, uint32_t height, uint32_t mipLevels,
+                                    vk::Format format, vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect,
                                     GpuImage& outImage) {
     vk::ImageCreateInfo ci{};
     ci.setImageType(vk::ImageType::e2D);
@@ -956,10 +943,10 @@ bool LumenGIPipeline::createImage2D(VulkanContext& context,
     if (vmaCreateImage(context.getVmaAllocator(), &rawCi, &ai, &rawImg, &outImage.allocation, nullptr) != VK_SUCCESS) {
         return false;
     }
-    outImage.image     = vk::Image(rawImg);
-    outImage.format    = format;
-    outImage.width     = width;
-    outImage.height    = height;
+    outImage.image = vk::Image(rawImg);
+    outImage.format = format;
+    outImage.width = width;
+    outImage.height = height;
     outImage.mipLevels = mipLevels;
 
     vk::ImageViewCreateInfo vi{};
@@ -989,23 +976,32 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
     const uint32_t h = extent.height;
 
     const auto gColorUsage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled;
-    const auto gIdUsage    = gColorUsage | vk::ImageUsageFlagBits::eTransferSrc;
+    const auto gIdUsage = gColorUsage | vk::ImageUsageFlagBits::eTransferSrc;
     const auto gDepthUsage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled;
-    const auto compUsage   = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
-    const auto hdrUsage    = compUsage | vk::ImageUsageFlagBits::eTransferSrc;
+    const auto compUsage =
+        vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+    const auto hdrUsage = compUsage | vk::ImageUsageFlagBits::eTransferSrc;
 
-    if (!createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor, m_gWorldPosDepth) ||
-        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor, m_gNormalRough) ||
-        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor, m_gAlbedoMetal) ||
-        !createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor, m_gEmissiveMatId) ||
-        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor, m_gMotionGeoNorm) ||
-        !createImage2D(context, w, h, 1, vk::Format::eR32G32Uint,          gIdUsage,    vk::ImageAspectFlagBits::eColor, m_gObjectId) ||
-        !createImage2D(context, w, h, 1, vk::Format::eD32Sfloat,          gDepthUsage, vk::ImageAspectFlagBits::eDepth, m_gDepth)) {
+    if (!createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor,
+                       m_gWorldPosDepth) ||
+        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor,
+                       m_gNormalRough) ||
+        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor,
+                       m_gAlbedoMetal) ||
+        !createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor,
+                       m_gEmissiveMatId) ||
+        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, gColorUsage, vk::ImageAspectFlagBits::eColor,
+                       m_gMotionGeoNorm) ||
+        !createImage2D(context, w, h, 1, vk::Format::eR32G32Uint, gIdUsage, vk::ImageAspectFlagBits::eColor,
+                       m_gObjectId) ||
+        !createImage2D(context, w, h, 1, vk::Format::eD32Sfloat, gDepthUsage, vk::ImageAspectFlagBits::eDepth,
+                       m_gDepth)) {
         return false;
     }
 
     m_hizMipLevels = std::min(kMaxHiZMips, TextureManager::computeMipLevels(w, h));
-    if (!createImage2D(context, w, h, m_hizMipLevels, vk::Format::eR32G32Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_hizPyramid)) {
+    if (!createImage2D(context, w, h, m_hizMipLevels, vk::Format::eR32G32Sfloat, compUsage,
+                       vk::ImageAspectFlagBits::eColor, m_hizPyramid)) {
         return false;
     }
     m_hizMipViews.resize(m_hizMipLevels);
@@ -1020,21 +1016,32 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
         }
     }
 
-    if (!createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_directEmissive) ||
-        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_rawIndirectDiff) ||
-        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_rawIndirectSpec)) {
+    if (!createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor,
+                       m_directEmissive) ||
+        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor,
+                       m_rawIndirectDiff) ||
+        !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor,
+                       m_rawIndirectSpec)) {
         return false;
     }
 
     for (uint32_t i = 0; i < 2; ++i) {
-        if (!createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_accumDirect[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_accumDiff[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_accumSpec[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_historyGeo[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_atrousDirect[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_atrousDiff[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage, vk::ImageAspectFlagBits::eColor, m_atrousSpec[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, hdrUsage,  vk::ImageAspectFlagBits::eColor, m_hdrDisplay[i])) {
+        if (!createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+                           vk::ImageAspectFlagBits::eColor, m_accumDirect[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+                           vk::ImageAspectFlagBits::eColor, m_accumDiff[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+                           vk::ImageAspectFlagBits::eColor, m_accumSpec[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, compUsage,
+                           vk::ImageAspectFlagBits::eColor, m_historyGeo[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+                           vk::ImageAspectFlagBits::eColor, m_atrousDirect[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+                           vk::ImageAspectFlagBits::eColor, m_atrousDiff[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+                           vk::ImageAspectFlagBits::eColor, m_atrousSpec[i]) ||
+            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, hdrUsage, vk::ImageAspectFlagBits::eColor,
+                           m_hdrDisplay[i])) {
             return false;
         }
     }
@@ -1051,15 +1058,12 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
 
     const vk::ClearColorValue zeroClear(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
     auto clearToReadOnly = [&](const GpuImage& img) {
-        cmdImageBarrier(cmd, img.image,
-                        vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-                        vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
-                        {}, vk::AccessFlagBits::eTransferWrite,
-                        vk::ImageAspectFlagBits::eColor, 0, img.mipLevels);
+        cmdImageBarrier(cmd, img.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+                        vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {},
+                        vk::AccessFlagBits::eTransferWrite, vk::ImageAspectFlagBits::eColor, 0, img.mipLevels);
         vk::ImageSubresourceRange range{vk::ImageAspectFlagBits::eColor, 0, img.mipLevels, 0, 1};
         cmd.clearColorImage(img.image, vk::ImageLayout::eTransferDstOptimal, &zeroClear, 1, &range);
-        cmdImageBarrier(cmd, img.image,
-                        vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+        cmdImageBarrier(cmd, img.image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::PipelineStageFlagBits::eTransfer,
                         vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
                         vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead,
@@ -1084,14 +1088,15 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
     return cmdScope.submitAndWait();
 }
 
-void LumenGIPipeline::destroyScreenSizedResources(vk::Device device,
-                                                  VmaAllocator allocator,
-                                                  bool destroyRenderPass) {
+void LumenGIPipeline::destroyScreenSizedResources(vk::Device device, VmaAllocator allocator, bool destroyRenderPass) {
     if (device) {
-        if (m_gbufferFramebuffer) device.destroyFramebuffer(m_gbufferFramebuffer);
-        if (destroyRenderPass && m_gbufferRenderPass) device.destroyRenderPass(m_gbufferRenderPass);
+        if (m_gbufferFramebuffer)
+            device.destroyFramebuffer(m_gbufferFramebuffer);
+        if (destroyRenderPass && m_gbufferRenderPass)
+            device.destroyRenderPass(m_gbufferRenderPass);
         for (auto& mv : m_hizMipViews) {
-            if (mv) device.destroyImageView(mv);
+            if (mv)
+                device.destroyImageView(mv);
         }
     }
     m_gbufferFramebuffer = vk::Framebuffer();
@@ -1128,41 +1133,25 @@ bool LumenGIPipeline::createGBufferRenderPassAndFramebuffer(VulkanContext& conte
 
     if (!m_gbufferRenderPass) {
         const std::array<vk::Format, 6> colorFormats = {
-            vk::Format::eR32G32B32A32Sfloat,
-            vk::Format::eR16G16B16A16Sfloat,
-            vk::Format::eR16G16B16A16Sfloat,
-            vk::Format::eR32G32B32A32Sfloat,
-            vk::Format::eR16G16B16A16Sfloat,
-            vk::Format::eR32G32Uint,
+            vk::Format::eR32G32B32A32Sfloat, vk::Format::eR16G16B16A16Sfloat, vk::Format::eR16G16B16A16Sfloat,
+            vk::Format::eR32G32B32A32Sfloat, vk::Format::eR16G16B16A16Sfloat, vk::Format::eR32G32Uint,
         };
 
         std::vector<vk::AttachmentDescription> attachments;
         attachments.reserve(7u);
         std::array<vk::AttachmentReference, 6> colorRefs{};
         for (uint32_t i = 0; i < 6; ++i) {
-            attachments.emplace_back(
-                vk::AttachmentDescriptionFlags{},
-                colorFormats[i],
-                vk::SampleCountFlagBits::e1,
-                vk::AttachmentLoadOp::eClear,
-                vk::AttachmentStoreOp::eStore,
-                vk::AttachmentLoadOp::eDontCare,
-                vk::AttachmentStoreOp::eDontCare,
-                vk::ImageLayout::eUndefined,
-                vk::ImageLayout::eShaderReadOnlyOptimal);
+            attachments.emplace_back(vk::AttachmentDescriptionFlags{}, colorFormats[i], vk::SampleCountFlagBits::e1,
+                                     vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eStore,
+                                     vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
+                                     vk::ImageLayout::eUndefined, vk::ImageLayout::eShaderReadOnlyOptimal);
             colorRefs[i] = vk::AttachmentReference{i, vk::ImageLayout::eColorAttachmentOptimal};
         }
 
-        attachments.emplace_back(
-            vk::AttachmentDescriptionFlags{},
-            vk::Format::eD32Sfloat,
-            vk::SampleCountFlagBits::e1,
-            vk::AttachmentLoadOp::eClear,
-            vk::AttachmentStoreOp::eStore,
-            vk::AttachmentLoadOp::eDontCare,
-            vk::AttachmentStoreOp::eDontCare,
-            vk::ImageLayout::eUndefined,
-            vk::ImageLayout::eShaderReadOnlyOptimal);
+        attachments.emplace_back(vk::AttachmentDescriptionFlags{}, vk::Format::eD32Sfloat, vk::SampleCountFlagBits::e1,
+                                 vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eStore,
+                                 vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
+                                 vk::ImageLayout::eUndefined, vk::ImageLayout::eShaderReadOnlyOptimal);
         vk::AttachmentReference depthRef{6, vk::ImageLayout::eDepthStencilAttachmentOptimal};
 
         vk::SubpassDescription subpass{};
@@ -1174,13 +1163,11 @@ bool LumenGIPipeline::createGBufferRenderPassAndFramebuffer(VulkanContext& conte
         std::array<vk::SubpassDependency, 2> deps{};
         deps[0].setSrcSubpass(VK_SUBPASS_EXTERNAL);
         deps[0].setDstSubpass(0);
-        deps[0].setSrcStageMask(vk::PipelineStageFlagBits::eComputeShader |
-                                vk::PipelineStageFlagBits::eFragmentShader |
+        deps[0].setSrcStageMask(vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
                                 vk::PipelineStageFlagBits::eTransfer |
                                 vk::PipelineStageFlagBits::eColorAttachmentOutput |
                                 vk::PipelineStageFlagBits::eLateFragmentTests);
-        deps[0].setSrcAccessMask(vk::AccessFlagBits::eShaderRead |
-                                 vk::AccessFlagBits::eTransferRead |
+        deps[0].setSrcAccessMask(vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead |
                                  vk::AccessFlagBits::eColorAttachmentWrite |
                                  vk::AccessFlagBits::eDepthStencilAttachmentWrite);
         deps[0].setDstStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput |
@@ -1196,11 +1183,9 @@ bool LumenGIPipeline::createGBufferRenderPassAndFramebuffer(VulkanContext& conte
                                 vk::PipelineStageFlagBits::eLateFragmentTests);
         deps[1].setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite |
                                  vk::AccessFlagBits::eDepthStencilAttachmentWrite);
-        deps[1].setDstStageMask(vk::PipelineStageFlagBits::eComputeShader |
-                                vk::PipelineStageFlagBits::eFragmentShader |
+        deps[1].setDstStageMask(vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
                                 vk::PipelineStageFlagBits::eTransfer);
-        deps[1].setDstAccessMask(vk::AccessFlagBits::eShaderRead |
-                                 vk::AccessFlagBits::eTransferRead);
+        deps[1].setDstAccessMask(vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead);
 
         vk::RenderPassCreateInfo rpInfo{};
         rpInfo.setAttachmentCount(static_cast<uint32_t>(attachments.size()));
@@ -1216,13 +1201,8 @@ bool LumenGIPipeline::createGBufferRenderPassAndFramebuffer(VulkanContext& conte
     }
 
     std::array<vk::ImageView, 7> views = {
-        m_gWorldPosDepth.view,
-        m_gNormalRough.view,
-        m_gAlbedoMetal.view,
-        m_gEmissiveMatId.view,
-        m_gMotionGeoNorm.view,
-        m_gObjectId.view,
-        m_gDepth.view,
+        m_gWorldPosDepth.view, m_gNormalRough.view, m_gAlbedoMetal.view, m_gEmissiveMatId.view,
+        m_gMotionGeoNorm.view, m_gObjectId.view,    m_gDepth.view,
     };
 
     vk::FramebufferCreateInfo fbInfo{};
@@ -1240,15 +1220,12 @@ vk::ShaderModule LumenGIPipeline::createShaderModuleFromSpirv(vk::Device device,
     return usd_vk::createShaderModuleFromSpirv(device, spirv);
 }
 
-vk::ShaderModule LumenGIPipeline::loadComputeOrGraphicsShader(VulkanContext& context,
-                                                              const std::string& relGlslPath,
-                                                              const std::string& relSpvPath,
-                                                              bool isCompute,
+vk::ShaderModule LumenGIPipeline::loadComputeOrGraphicsShader(VulkanContext& context, const std::string& relGlslPath,
+                                                              const std::string& relSpvPath, bool isCompute,
                                                               bool isVertex) {
-    const Shader::Stage stage = isCompute ? Shader::Stage::Compute
-                                          : (isVertex ? Shader::Stage::Vertex : Shader::Stage::Fragment);
-    return usd_vk::loadShaderModule(context.getDevice(), relGlslPath, relSpvPath,
-                                    stage, "LumenGIPipeline");
+    const Shader::Stage stage =
+        isCompute ? Shader::Stage::Compute : (isVertex ? Shader::Stage::Vertex : Shader::Stage::Fragment);
+    return usd_vk::loadShaderModule(context.getDevice(), relGlslPath, relSpvPath, stage, "LumenGIPipeline");
 }
 
 bool LumenGIPipeline::createTonemapPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass) {
@@ -1266,11 +1243,15 @@ bool LumenGIPipeline::createTonemapPipeline(VulkanContext& context, vk::RenderPa
         }
     }
 
-    vk::ShaderModule vert = loadComputeOrGraphicsShader(context, "src/shaders/tonemap.vert", "shaders/tonemap.vert.spv", false, true);
-    vk::ShaderModule frag = loadComputeOrGraphicsShader(context, "src/shaders/tonemap.frag", "shaders/tonemap.frag.spv", false, false);
+    vk::ShaderModule vert =
+        loadComputeOrGraphicsShader(context, "src/shaders/tonemap.vert", "shaders/tonemap.vert.spv", false, true);
+    vk::ShaderModule frag =
+        loadComputeOrGraphicsShader(context, "src/shaders/tonemap.frag", "shaders/tonemap.frag.spv", false, false);
     if (!vert || !frag) {
-        if (vert) dev.destroyShaderModule(vert);
-        if (frag) dev.destroyShaderModule(frag);
+        if (vert)
+            dev.destroyShaderModule(vert);
+        if (frag)
+            dev.destroyShaderModule(frag);
         return false;
     }
 
@@ -1340,13 +1321,15 @@ bool LumenGIPipeline::createSelectionHighlightPipeline(VulkanContext& context, v
         }
     }
 
-    vk::ShaderModule vert = loadComputeOrGraphicsShader(
-        context, "src/shaders/tonemap.vert", "shaders/tonemap.vert.spv", false, true);
-    vk::ShaderModule frag = loadComputeOrGraphicsShader(
-        context, "src/shaders/selection_highlight.frag", "shaders/selection_highlight.frag.spv", false, false);
+    vk::ShaderModule vert =
+        loadComputeOrGraphicsShader(context, "src/shaders/tonemap.vert", "shaders/tonemap.vert.spv", false, true);
+    vk::ShaderModule frag = loadComputeOrGraphicsShader(context, "src/shaders/selection_highlight.frag",
+                                                        "shaders/selection_highlight.frag.spv", false, false);
     if (!vert || !frag) {
-        if (vert) dev.destroyShaderModule(vert);
-        if (frag) dev.destroyShaderModule(frag);
+        if (vert)
+            dev.destroyShaderModule(vert);
+        if (frag)
+            dev.destroyShaderModule(frag);
         return false;
     }
 
@@ -1423,11 +1406,15 @@ bool LumenGIPipeline::createPipelines(VulkanContext& context, vk::RenderPass swa
             return false;
         }
 
-        vk::ShaderModule vert = loadComputeOrGraphicsShader(context, "src/shaders/gbuffer.vert", "shaders/gbuffer.vert.spv", false, true);
-        vk::ShaderModule frag = loadComputeOrGraphicsShader(context, "src/shaders/gbuffer.frag", "shaders/gbuffer.frag.spv", false, false);
+        vk::ShaderModule vert =
+            loadComputeOrGraphicsShader(context, "src/shaders/gbuffer.vert", "shaders/gbuffer.vert.spv", false, true);
+        vk::ShaderModule frag =
+            loadComputeOrGraphicsShader(context, "src/shaders/gbuffer.frag", "shaders/gbuffer.frag.spv", false, false);
         if (!vert || !frag) {
-            if (vert) dev.destroyShaderModule(vert);
-            if (frag) dev.destroyShaderModule(frag);
+            if (vert)
+                dev.destroyShaderModule(vert);
+            if (frag)
+                dev.destroyShaderModule(frag);
             return false;
         }
 
@@ -1444,7 +1431,8 @@ bool LumenGIPipeline::createPipelines(VulkanContext& context, vk::RenderPass swa
             vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eFragment, frag, "main"},
         };
 
-        vk::PipelineVertexInputStateCreateInfo vi{{}, 1, &binding, static_cast<uint32_t>(attribs.size()), attribs.data()};
+        vk::PipelineVertexInputStateCreateInfo vi{
+            {}, 1, &binding, static_cast<uint32_t>(attribs.size()), attribs.data()};
         vk::PipelineInputAssemblyStateCreateInfo ia{{}, vk::PrimitiveTopology::eTriangleList, VK_FALSE};
         vk::PipelineViewportStateCreateInfo vp{{}, 1, nullptr, 1, nullptr};
         std::array<vk::DynamicState, 2> dynStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
@@ -1468,8 +1456,8 @@ bool LumenGIPipeline::createPipelines(VulkanContext& context, vk::RenderPass swa
             a.setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                                 vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
         }
-        vk::PipelineColorBlendStateCreateInfo cb{{}, VK_FALSE, vk::LogicOp::eCopy,
-                                                 static_cast<uint32_t>(cbAtts.size()), cbAtts.data()};
+        vk::PipelineColorBlendStateCreateInfo cb{
+            {}, VK_FALSE, vk::LogicOp::eCopy, static_cast<uint32_t>(cbAtts.size()), cbAtts.data()};
 
         vk::GraphicsPipelineCreateInfo pci{};
         pci.setStageCount(2);
@@ -1489,15 +1477,13 @@ bool LumenGIPipeline::createPipelines(VulkanContext& context, vk::RenderPass swa
         auto [res, pipe] = dev.createGraphicsPipeline(nullptr, pci);
         dev.destroyShaderModule(vert);
         dev.destroyShaderModule(frag);
-        if (res != vk::Result::eSuccess) return false;
+        if (res != vk::Result::eSuccess)
+            return false;
         m_gbufferPipeline = pipe;
     }
 
-    auto makeCompute = [&](const std::vector<vk::DescriptorSetLayout>& setLayouts,
-                           uint32_t pushBytes,
-                           const std::string& glsl,
-                           const std::string& spv,
-                           vk::PipelineLayout& outLayout,
+    auto makeCompute = [&](const std::vector<vk::DescriptorSetLayout>& setLayouts, uint32_t pushBytes,
+                           const std::string& glsl, const std::string& spv, vk::PipelineLayout& outLayout,
                            vk::Pipeline& outPipe) -> bool {
         vk::PushConstantRange pcRange{vk::ShaderStageFlagBits::eCompute, 0, pushBytes};
         vk::PipelineLayoutCreateInfo li{};
@@ -1526,22 +1512,19 @@ bool LumenGIPipeline::createPipelines(VulkanContext& context, vk::RenderPass swa
         return true;
     };
 
-    if (!makeCompute({m_hizSetLayout}, 32,
-                     "src/shaders/gi/hiz_build.comp", "shaders/gi/hiz_build.comp.spv",
+    if (!makeCompute({m_hizSetLayout}, 32, "src/shaders/gi/hiz_build.comp", "shaders/gi/hiz_build.comp.spv",
                      m_hizPipelineLayout, m_hizPipeline)) {
         return false;
     }
 
     m_rtPipelinesCreated = false;
     if (context.supportsRayTracing()) {
-        if (!makeCompute({m_sceneSetLayout, m_cacheSetLayout}, 16,
-                         "src/shaders/gi/surface_cache_update.comp", "shaders/gi/surface_cache_update.comp.spv",
-                         m_cachePipelineLayout, m_cachePipeline)) {
+        if (!makeCompute({m_sceneSetLayout, m_cacheSetLayout}, 16, "src/shaders/gi/surface_cache_update.comp",
+                         "shaders/gi/surface_cache_update.comp.spv", m_cachePipelineLayout, m_cachePipeline)) {
             return false;
         }
-        if (!makeCompute({m_sceneSetLayout, m_gatherRtSetLayout}, 0,
-                         "src/shaders/gi/lumen_gather.comp", "shaders/gi/lumen_gather.comp.spv",
-                         m_gatherRtPipelineLayout, m_gatherRtPipeline)) {
+        if (!makeCompute({m_sceneSetLayout, m_gatherRtSetLayout}, 0, "src/shaders/gi/lumen_gather.comp",
+                         "shaders/gi/lumen_gather.comp.spv", m_gatherRtPipelineLayout, m_gatherRtPipeline)) {
             return false;
         }
         if (!makeCompute({m_sceneSetLayout, m_rayPickSetLayout}, sizeof(RayPickPush),
@@ -1552,27 +1535,24 @@ bool LumenGIPipeline::createPipelines(VulkanContext& context, vk::RenderPass swa
         m_rtPipelinesCreated = true;
     }
 
-    if (!makeCompute({m_marqueeSetLayout}, sizeof(MarqueePush),
-                     "src/shaders/gi/selection_marquee.comp", "shaders/gi/selection_marquee.comp.spv",
-                     m_marqueePipelineLayout, m_marqueePipeline)) {
+    if (!makeCompute({m_marqueeSetLayout}, sizeof(MarqueePush), "src/shaders/gi/selection_marquee.comp",
+                     "shaders/gi/selection_marquee.comp.spv", m_marqueePipelineLayout, m_marqueePipeline)) {
         return false;
     }
 
-    if (!makeCompute({m_sceneSetLayout, m_gatherFallbackSetLayout}, 0,
-                     "src/shaders/gi/lumen_gather_fallback.comp", "shaders/gi/lumen_gather_fallback.comp.spv",
-                     m_gatherFallbackPipelineLayout, m_gatherFallbackPipeline)) {
+    if (!makeCompute({m_sceneSetLayout, m_gatherFallbackSetLayout}, 0, "src/shaders/gi/lumen_gather_fallback.comp",
+                     "shaders/gi/lumen_gather_fallback.comp.spv", m_gatherFallbackPipelineLayout,
+                     m_gatherFallbackPipeline)) {
         return false;
     }
 
-    if (!makeCompute({m_sceneSetLayout, m_denoiseSetLayout}, 0,
-                     "src/shaders/gi/lumen_denoise.comp", "shaders/gi/lumen_denoise.comp.spv",
-                     m_denoisePipelineLayout, m_denoisePipeline)) {
+    if (!makeCompute({m_sceneSetLayout, m_denoiseSetLayout}, 0, "src/shaders/gi/lumen_denoise.comp",
+                     "shaders/gi/lumen_denoise.comp.spv", m_denoisePipelineLayout, m_denoisePipeline)) {
         return false;
     }
 
-    if (!makeCompute({m_sceneSetLayout, m_atrousSetLayout}, 16,
-                     "src/shaders/gi/lumen_atrous.comp", "shaders/gi/lumen_atrous.comp.spv",
-                     m_atrousPipelineLayout, m_atrousPipeline)) {
+    if (!makeCompute({m_sceneSetLayout, m_atrousSetLayout}, 16, "src/shaders/gi/lumen_atrous.comp",
+                     "shaders/gi/lumen_atrous.comp.spv", m_atrousPipelineLayout, m_atrousPipeline)) {
         return false;
     }
 
@@ -1580,8 +1560,7 @@ bool LumenGIPipeline::createPipelines(VulkanContext& context, vk::RenderPass swa
            createSelectionHighlightPipeline(context, swapchainRenderPass);
 }
 
-bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
-                                              const std::filesystem::path& shaderDir,
+bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context, const std::filesystem::path& shaderDir,
                                               std::string& outError) {
     if (!m_initialized || !m_device) {
         outError = "LumenGIPipeline is not initialized";
@@ -1601,8 +1580,8 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
     };
 
     // Compile EVERY stage first BEFORE touching any live Vulkan pipeline (atomic error recovery!)
-    std::vector<uint32_t> gbVert, gbFrag, hizComp, cacheComp, gatherRtComp, gatherFbComp,
-                          denoiseComp, atrousComp, tmVert, tmFrag, selHlFrag, marqueeComp, rayPickComp;
+    std::vector<uint32_t> gbVert, gbFrag, hizComp, cacheComp, gatherRtComp, gatherFbComp, denoiseComp, atrousComp,
+        tmVert, tmFrag, selHlFrag, marqueeComp, rayPickComp;
     if (!compile("gbuffer.vert", Shader::Stage::Vertex, gbVert) ||
         !compile("gbuffer.frag", Shader::Stage::Fragment, gbFrag) ||
         !compile("gi/hiz_build.comp", Shader::Stage::Compute, hizComp) ||
@@ -1628,35 +1607,41 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
     std::vector<vk::Pipeline> newPipes;
     auto destroyNew = [&]() {
         for (auto p : newPipes) {
-            if (p) dev.destroyPipeline(p);
+            if (p)
+                dev.destroyPipeline(p);
         }
         newPipes.clear();
     };
 
-    auto rebuildCompute = [&](vk::PipelineLayout layout, const std::vector<uint32_t>& spv, vk::Pipeline& outPipe) -> bool {
+    auto rebuildCompute = [&](vk::PipelineLayout layout, const std::vector<uint32_t>& spv,
+                              vk::Pipeline& outPipe) -> bool {
         vk::ShaderModule mod = createShaderModuleFromSpirv(dev, spv);
-        if (!mod) return false;
+        if (!mod)
+            return false;
         vk::ComputePipelineCreateInfo ci{};
         ci.setStage(vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, mod, "main"});
         ci.setLayout(layout);
         auto [res, pipe] = dev.createComputePipeline(nullptr, ci);
         dev.destroyShaderModule(mod);
-        if (res != vk::Result::eSuccess || !pipe) return false;
+        if (res != vk::Result::eSuccess || !pipe)
+            return false;
         outPipe = pipe;
         newPipes.push_back(pipe);
         return true;
     };
 
-    vk::Pipeline newGbuf, newHiz, newCache, newGatherRt, newGatherFb, newDenoise, newAtrous,
-                 newTonemap, newSelHl, newMarquee, newRayPick;
+    vk::Pipeline newGbuf, newHiz, newCache, newGatherRt, newGatherFb, newDenoise, newAtrous, newTonemap, newSelHl,
+        newMarquee, newRayPick;
 
     // G-Buffer
     {
         vk::ShaderModule vMod = createShaderModuleFromSpirv(dev, gbVert);
         vk::ShaderModule fMod = createShaderModuleFromSpirv(dev, gbFrag);
         if (!vMod || !fMod) {
-            if (vMod) dev.destroyShaderModule(vMod);
-            if (fMod) dev.destroyShaderModule(fMod);
+            if (vMod)
+                dev.destroyShaderModule(vMod);
+            if (fMod)
+                dev.destroyShaderModule(fMod);
             outError = "Failed to create G-Buffer shader modules";
             return false;
         }
@@ -1671,7 +1656,8 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
             vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eVertex, vMod, "main"},
             vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eFragment, fMod, "main"},
         };
-        vk::PipelineVertexInputStateCreateInfo vi{{}, 1, &binding, static_cast<uint32_t>(attribs.size()), attribs.data()};
+        vk::PipelineVertexInputStateCreateInfo vi{
+            {}, 1, &binding, static_cast<uint32_t>(attribs.size()), attribs.data()};
         vk::PipelineInputAssemblyStateCreateInfo ia{{}, vk::PrimitiveTopology::eTriangleList, VK_FALSE};
         vk::PipelineViewportStateCreateInfo vp{{}, 1, nullptr, 1, nullptr};
         std::array<vk::DynamicState, 2> dynStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
@@ -1692,8 +1678,8 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
             a.setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                                 vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
         }
-        vk::PipelineColorBlendStateCreateInfo cb{{}, VK_FALSE, vk::LogicOp::eCopy,
-                                                 static_cast<uint32_t>(cbAtts.size()), cbAtts.data()};
+        vk::PipelineColorBlendStateCreateInfo cb{
+            {}, VK_FALSE, vk::LogicOp::eCopy, static_cast<uint32_t>(cbAtts.size()), cbAtts.data()};
         vk::GraphicsPipelineCreateInfo pci{};
         pci.setStageCount(2);
         pci.setPStages(stages.data());
@@ -1744,8 +1730,10 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
         vk::ShaderModule vMod = createShaderModuleFromSpirv(dev, tmVert);
         vk::ShaderModule fMod = createShaderModuleFromSpirv(dev, tmFrag);
         if (!vMod || !fMod) {
-            if (vMod) dev.destroyShaderModule(vMod);
-            if (fMod) dev.destroyShaderModule(fMod);
+            if (vMod)
+                dev.destroyShaderModule(vMod);
+            if (fMod)
+                dev.destroyShaderModule(fMod);
             destroyNew();
             outError = "Failed to create tonemap shader modules";
             return false;
@@ -1803,8 +1791,10 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
         vk::ShaderModule vMod = createShaderModuleFromSpirv(dev, tmVert);
         vk::ShaderModule fMod = createShaderModuleFromSpirv(dev, selHlFrag);
         if (!vMod || !fMod) {
-            if (vMod) dev.destroyShaderModule(vMod);
-            if (fMod) dev.destroyShaderModule(fMod);
+            if (vMod)
+                dev.destroyShaderModule(vMod);
+            if (fMod)
+                dev.destroyShaderModule(fMod);
             destroyNew();
             outError = "Failed to create selection highlight shader modules";
             return false;
@@ -1867,7 +1857,8 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
     // All new pipelines succeeded -> waitIdle, swap cleanly, destroy old pipelines
     context.waitIdle();
     auto swapPipe = [&](vk::Pipeline& dst, vk::Pipeline src) {
-        if (dst) dev.destroyPipeline(dst);
+        if (dst)
+            dev.destroyPipeline(dst);
         dst = src;
     };
     swapPipe(m_gbufferPipeline, newGbuf);
@@ -1891,35 +1882,54 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context,
 }
 
 void LumenGIPipeline::destroyPipelines(vk::Device device) {
-    if (!device) return;
-    auto dp  = [&](vk::Pipeline& p)       { if (p) { device.destroyPipeline(p); p = vk::Pipeline(); } };
-    auto dpl = [&](vk::PipelineLayout& l) { if (l) { device.destroyPipelineLayout(l); l = vk::PipelineLayout(); } };
+    if (!device)
+        return;
+    auto dp = [&](vk::Pipeline& p) {
+        if (p) {
+            device.destroyPipeline(p);
+            p = vk::Pipeline();
+        }
+    };
+    auto dpl = [&](vk::PipelineLayout& l) {
+        if (l) {
+            device.destroyPipelineLayout(l);
+            l = vk::PipelineLayout();
+        }
+    };
 
-    dp(m_gbufferPipeline);        dpl(m_gbufferPipelineLayout);
-    dp(m_hizPipeline);            dpl(m_hizPipelineLayout);
-    dp(m_cachePipeline);          dpl(m_cachePipelineLayout);
-    dp(m_gatherRtPipeline);       dpl(m_gatherRtPipelineLayout);
-    dp(m_gatherFallbackPipeline); dpl(m_gatherFallbackPipelineLayout);
-    dp(m_denoisePipeline);        dpl(m_denoisePipelineLayout);
-    dp(m_atrousPipeline);             dpl(m_atrousPipelineLayout);
-    dp(m_tonemapPipeline);            dpl(m_tonemapPipelineLayout);
-    dp(m_selectionHighlightPipeline); dpl(m_selectionHighlightPipelineLayout);
-    dp(m_marqueePipeline);            dpl(m_marqueePipelineLayout);
-    dp(m_rayPickPipeline);            dpl(m_rayPickPipelineLayout);
+    dp(m_gbufferPipeline);
+    dpl(m_gbufferPipelineLayout);
+    dp(m_hizPipeline);
+    dpl(m_hizPipelineLayout);
+    dp(m_cachePipeline);
+    dpl(m_cachePipelineLayout);
+    dp(m_gatherRtPipeline);
+    dpl(m_gatherRtPipelineLayout);
+    dp(m_gatherFallbackPipeline);
+    dpl(m_gatherFallbackPipelineLayout);
+    dp(m_denoisePipeline);
+    dpl(m_denoisePipelineLayout);
+    dp(m_atrousPipeline);
+    dpl(m_atrousPipelineLayout);
+    dp(m_tonemapPipeline);
+    dpl(m_tonemapPipelineLayout);
+    dp(m_selectionHighlightPipeline);
+    dpl(m_selectionHighlightPipelineLayout);
+    dp(m_marqueePipeline);
+    dpl(m_marqueePipelineLayout);
+    dp(m_rayPickPipeline);
+    dpl(m_rayPickPipelineLayout);
     m_rtPipelinesCreated = false;
 }
 
 void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
-    auto imgInfo = [&](vk::ImageView v, vk::Sampler s, vk::ImageLayout l) {
-        return vk::DescriptorImageInfo{s, v, l};
-    };
-    auto bufInfo = [&](vk::Buffer b) {
-        return vk::DescriptorBufferInfo{b, 0, VK_WHOLE_SIZE};
-    };
+    auto imgInfo = [&](vk::ImageView v, vk::Sampler s, vk::ImageLayout l) { return vk::DescriptorImageInfo{s, v, l}; };
+    auto bufInfo = [&](vk::Buffer b) { return vk::DescriptorBufferInfo{b, 0, VK_WHOLE_SIZE}; };
 
     for (uint32_t m = 0; m < m_hizMipLevels; ++m) {
         vk::DescriptorImageInfo d0 = imgInfo(m_gDepth.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo d1 = imgInfo(m_hizMipViews[m > 0 ? (m - 1u) : 0u], vk::Sampler(), vk::ImageLayout::eGeneral);
+        vk::DescriptorImageInfo d1 =
+            imgInfo(m_hizMipViews[m > 0 ? (m - 1u) : 0u], vk::Sampler(), vk::ImageLayout::eGeneral);
         vk::DescriptorImageInfo d2 = imgInfo(m_hizMipViews[m], vk::Sampler(), vk::ImageLayout::eGeneral);
         std::array<vk::WriteDescriptorSet, 3> w = {
             vk::WriteDescriptorSet{m_hizSets[m], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &d0},
@@ -1932,19 +1942,26 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
     for (uint32_t p = 0; p < 2; ++p) {
         const uint32_t prev = 1u - p;
 
-        vk::DescriptorImageInfo g0 = imgInfo(m_gWorldPosDepth.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo g1 = imgInfo(m_gNormalRough.view,   m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo g2 = imgInfo(m_gAlbedoMetal.view,   m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo g3 = imgInfo(m_gEmissiveMatId.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo g4 = imgInfo(m_gMotionGeoNorm.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo hz = imgInfo(m_hizPyramid.view,     m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo ph = imgInfo(m_hdrDisplay[prev].view, m_linearSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+        vk::DescriptorImageInfo g0 =
+            imgInfo(m_gWorldPosDepth.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+        vk::DescriptorImageInfo g1 =
+            imgInfo(m_gNormalRough.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+        vk::DescriptorImageInfo g2 =
+            imgInfo(m_gAlbedoMetal.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+        vk::DescriptorImageInfo g3 =
+            imgInfo(m_gEmissiveMatId.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+        vk::DescriptorImageInfo g4 =
+            imgInfo(m_gMotionGeoNorm.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+        vk::DescriptorImageInfo hz =
+            imgInfo(m_hizPyramid.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+        vk::DescriptorImageInfo ph =
+            imgInfo(m_hdrDisplay[prev].view, m_linearSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
 
-        vk::DescriptorImageInfo outDir  = imgInfo(m_directEmissive.view,  vk::Sampler(), vk::ImageLayout::eGeneral);
+        vk::DescriptorImageInfo outDir = imgInfo(m_directEmissive.view, vk::Sampler(), vk::ImageLayout::eGeneral);
         vk::DescriptorImageInfo outDiff = imgInfo(m_rawIndirectDiff.view, vk::Sampler(), vk::ImageLayout::eGeneral);
         vk::DescriptorImageInfo outSpec = imgInfo(m_rawIndirectSpec.view, vk::Sampler(), vk::ImageLayout::eGeneral);
 
-        vk::DescriptorBufferInfo bCells   = bufInfo(m_cacheCells.getBuffer());
+        vk::DescriptorBufferInfo bCells = bufInfo(m_cacheCells.getBuffer());
         vk::DescriptorBufferInfo bTotPrev = bufInfo(m_cacheTotal[prev].getBuffer());
         vk::DescriptorBufferInfo bTotCurr = bufInfo(m_cacheTotal[p].getBuffer());
         vk::DescriptorBufferInfo bIndPrev = bufInfo(m_cacheIndirect[prev].getBuffer());
@@ -1952,30 +1969,34 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
 
         if (m_rtPipelinesCreated) {
             std::array<vk::WriteDescriptorSet, 10> wc = {
-                vk::WriteDescriptorSet{m_cacheSets[p], 1,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
-                vk::WriteDescriptorSet{m_cacheSets[p], 2,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g1},
-                vk::WriteDescriptorSet{m_cacheSets[p], 3,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g2},
-                vk::WriteDescriptorSet{m_cacheSets[p], 4,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
-                vk::WriteDescriptorSet{m_cacheSets[p], 5,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
-                vk::WriteDescriptorSet{m_cacheSets[p], 6,  0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bCells},
-                vk::WriteDescriptorSet{m_cacheSets[p], 7,  0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bTotPrev},
-                vk::WriteDescriptorSet{m_cacheSets[p], 8,  0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bTotCurr},
-                vk::WriteDescriptorSet{m_cacheSets[p], 9,  0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bIndPrev},
-                vk::WriteDescriptorSet{m_cacheSets[p], 10, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bIndCurr},
+                vk::WriteDescriptorSet{m_cacheSets[p], 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
+                vk::WriteDescriptorSet{m_cacheSets[p], 2, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g1},
+                vk::WriteDescriptorSet{m_cacheSets[p], 3, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g2},
+                vk::WriteDescriptorSet{m_cacheSets[p], 4, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
+                vk::WriteDescriptorSet{m_cacheSets[p], 5, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
+                vk::WriteDescriptorSet{m_cacheSets[p], 6, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bCells},
+                vk::WriteDescriptorSet{m_cacheSets[p], 7, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bTotPrev},
+                vk::WriteDescriptorSet{m_cacheSets[p], 8, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bTotCurr},
+                vk::WriteDescriptorSet{m_cacheSets[p], 9, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bIndPrev},
+                vk::WriteDescriptorSet{m_cacheSets[p], 10, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
+                                       &bIndCurr},
             };
             device.updateDescriptorSets(static_cast<uint32_t>(wc.size()), wc.data(), 0, nullptr);
 
             std::array<vk::WriteDescriptorSet, 13> wg = {
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 1,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 2,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g1},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 3,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g2},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 4,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 5,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 6,  0, 1, vk::DescriptorType::eCombinedImageSampler, &hz},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 7,  0, 1, vk::DescriptorType::eCombinedImageSampler, &ph},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 8,  0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bCells},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 9,  0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bTotCurr},
-                vk::WriteDescriptorSet{m_gatherRtSets[p], 10, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bIndCurr},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 2, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g1},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 3, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g2},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 4, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 5, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 6, 0, 1, vk::DescriptorType::eCombinedImageSampler, &hz},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 7, 0, 1, vk::DescriptorType::eCombinedImageSampler, &ph},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 8, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
+                                       &bCells},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 9, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
+                                       &bTotCurr},
+                vk::WriteDescriptorSet{m_gatherRtSets[p], 10, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
+                                       &bIndCurr},
                 vk::WriteDescriptorSet{m_gatherRtSets[p], 11, 0, 1, vk::DescriptorType::eStorageImage, &outDir},
                 vk::WriteDescriptorSet{m_gatherRtSets[p], 12, 0, 1, vk::DescriptorType::eStorageImage, &outDiff},
                 vk::WriteDescriptorSet{m_gatherRtSets[p], 13, 0, 1, vk::DescriptorType::eStorageImage, &outSpec},
@@ -1985,13 +2006,20 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
 
         {
             std::array<vk::WriteDescriptorSet, 10> wfb = {
-                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 1,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
-                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 2,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g1},
-                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 3,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g2},
-                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 4,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
-                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 5,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
-                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 6,  0, 1, vk::DescriptorType::eCombinedImageSampler, &hz},
-                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 7,  0, 1, vk::DescriptorType::eCombinedImageSampler, &ph},
+                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 1, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                       &g0},
+                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 2, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                       &g1},
+                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 3, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                       &g2},
+                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 4, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                       &g3},
+                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 5, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                       &g4},
+                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 6, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                       &hz},
+                vk::WriteDescriptorSet{m_gatherFallbackSets[p], 7, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                       &ph},
                 vk::WriteDescriptorSet{m_gatherFallbackSets[p], 11, 0, 1, vk::DescriptorType::eStorageImage, &outDir},
                 vk::WriteDescriptorSet{m_gatherFallbackSets[p], 12, 0, 1, vk::DescriptorType::eStorageImage, &outDiff},
                 vk::WriteDescriptorSet{m_gatherFallbackSets[p], 13, 0, 1, vk::DescriptorType::eStorageImage, &outSpec},
@@ -2000,29 +2028,36 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
         }
 
         {
-            vk::DescriptorImageInfo rawDir  = imgInfo(m_directEmissive.view,    m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo rawD    = imgInfo(m_rawIndirectDiff.view,   m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo rawS    = imgInfo(m_rawIndirectSpec.view,   m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo prevDir = imgInfo(m_accumDirect[prev].view, m_linearSampler,  vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo prevD   = imgInfo(m_accumDiff[prev].view,   m_linearSampler,  vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo prevS   = imgInfo(m_accumSpec[prev].view,   m_linearSampler,  vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo prevG   = imgInfo(m_historyGeo[prev].view,  m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-            vk::DescriptorImageInfo dstDir  = imgInfo(m_accumDirect[p].view,    vk::Sampler(),    vk::ImageLayout::eGeneral);
-            vk::DescriptorImageInfo dstD    = imgInfo(m_accumDiff[p].view,      vk::Sampler(),    vk::ImageLayout::eGeneral);
-            vk::DescriptorImageInfo dstS    = imgInfo(m_accumSpec[p].view,      vk::Sampler(),    vk::ImageLayout::eGeneral);
-            vk::DescriptorImageInfo dstG    = imgInfo(m_historyGeo[p].view,     vk::Sampler(),    vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo rawDir =
+                imgInfo(m_directEmissive.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo rawD =
+                imgInfo(m_rawIndirectDiff.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo rawS =
+                imgInfo(m_rawIndirectSpec.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo prevDir =
+                imgInfo(m_accumDirect[prev].view, m_linearSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo prevD =
+                imgInfo(m_accumDiff[prev].view, m_linearSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo prevS =
+                imgInfo(m_accumSpec[prev].view, m_linearSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo prevG =
+                imgInfo(m_historyGeo[prev].view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo dstDir = imgInfo(m_accumDirect[p].view, vk::Sampler(), vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo dstD = imgInfo(m_accumDiff[p].view, vk::Sampler(), vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo dstS = imgInfo(m_accumSpec[p].view, vk::Sampler(), vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo dstG = imgInfo(m_historyGeo[p].view, vk::Sampler(), vk::ImageLayout::eGeneral);
 
             std::array<vk::WriteDescriptorSet, 14> wd = {
-                vk::WriteDescriptorSet{m_denoiseSets[p], 0,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 1,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 2,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 3,  0, 1, vk::DescriptorType::eCombinedImageSampler, &rawD},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 4,  0, 1, vk::DescriptorType::eCombinedImageSampler, &rawS},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 5,  0, 1, vk::DescriptorType::eCombinedImageSampler, &prevD},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 6,  0, 1, vk::DescriptorType::eCombinedImageSampler, &prevS},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 7,  0, 1, vk::DescriptorType::eCombinedImageSampler, &prevG},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 8,  0, 1, vk::DescriptorType::eStorageImage, &dstD},
-                vk::WriteDescriptorSet{m_denoiseSets[p], 9,  0, 1, vk::DescriptorType::eStorageImage, &dstS},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 1, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 2, 0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 3, 0, 1, vk::DescriptorType::eCombinedImageSampler, &rawD},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 4, 0, 1, vk::DescriptorType::eCombinedImageSampler, &rawS},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 5, 0, 1, vk::DescriptorType::eCombinedImageSampler, &prevD},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 6, 0, 1, vk::DescriptorType::eCombinedImageSampler, &prevS},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 7, 0, 1, vk::DescriptorType::eCombinedImageSampler, &prevG},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 8, 0, 1, vk::DescriptorType::eStorageImage, &dstD},
+                vk::WriteDescriptorSet{m_denoiseSets[p], 9, 0, 1, vk::DescriptorType::eStorageImage, &dstS},
                 vk::WriteDescriptorSet{m_denoiseSets[p], 10, 0, 1, vk::DescriptorType::eStorageImage, &dstG},
                 vk::WriteDescriptorSet{m_denoiseSets[p], 11, 0, 1, vk::DescriptorType::eCombinedImageSampler, &rawDir},
                 vk::WriteDescriptorSet{m_denoiseSets[p], 12, 0, 1, vk::DescriptorType::eCombinedImageSampler, &prevDir},
@@ -2032,37 +2067,57 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
         }
 
         {
-            vk::DescriptorImageInfo finalHdr = imgInfo(m_hdrDisplay[p].view,  vk::Sampler(),    vk::ImageLayout::eGeneral);
+            vk::DescriptorImageInfo finalHdr = imgInfo(m_hdrDisplay[p].view, vk::Sampler(), vk::ImageLayout::eGeneral);
 
-            const std::array<vk::ImageView, 4> srcDirV  = {m_accumDirect[p].view, m_atrousDirect[0].view, m_atrousDirect[1].view, m_atrousDirect[0].view};
-            const std::array<vk::ImageView, 4> srcDiffV = {m_accumDiff[p].view,   m_atrousDiff[0].view,   m_atrousDiff[1].view,   m_atrousDiff[0].view};
-            const std::array<vk::ImageView, 4> srcSpecV = {m_accumSpec[p].view,   m_atrousSpec[0].view,   m_atrousSpec[1].view,   m_atrousSpec[0].view};
-            const std::array<vk::ImageView, 4> dstDirV  = {m_atrousDirect[0].view, m_atrousDirect[1].view, m_atrousDirect[0].view, m_atrousDirect[1].view};
-            const std::array<vk::ImageView, 4> dstDiffV = {m_atrousDiff[0].view,   m_atrousDiff[1].view,   m_atrousDiff[0].view,   m_atrousDiff[1].view};
-            const std::array<vk::ImageView, 4> dstSpecV = {m_atrousSpec[0].view,   m_atrousSpec[1].view,   m_atrousSpec[0].view,   m_atrousSpec[1].view};
+            const std::array<vk::ImageView, 4> srcDirV = {m_accumDirect[p].view, m_atrousDirect[0].view,
+                                                          m_atrousDirect[1].view, m_atrousDirect[0].view};
+            const std::array<vk::ImageView, 4> srcDiffV = {m_accumDiff[p].view, m_atrousDiff[0].view,
+                                                           m_atrousDiff[1].view, m_atrousDiff[0].view};
+            const std::array<vk::ImageView, 4> srcSpecV = {m_accumSpec[p].view, m_atrousSpec[0].view,
+                                                           m_atrousSpec[1].view, m_atrousSpec[0].view};
+            const std::array<vk::ImageView, 4> dstDirV = {m_atrousDirect[0].view, m_atrousDirect[1].view,
+                                                          m_atrousDirect[0].view, m_atrousDirect[1].view};
+            const std::array<vk::ImageView, 4> dstDiffV = {m_atrousDiff[0].view, m_atrousDiff[1].view,
+                                                           m_atrousDiff[0].view, m_atrousDiff[1].view};
+            const std::array<vk::ImageView, 4> dstSpecV = {m_atrousSpec[0].view, m_atrousSpec[1].view,
+                                                           m_atrousSpec[0].view, m_atrousSpec[1].view};
 
             for (uint32_t pass = 0; pass < 4; ++pass) {
-                vk::DescriptorImageInfo sDir = imgInfo(srcDirV[pass],  m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-                vk::DescriptorImageInfo sD   = imgInfo(srcDiffV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-                vk::DescriptorImageInfo sS   = imgInfo(srcSpecV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-                vk::DescriptorImageInfo dDir = imgInfo(dstDirV[pass],  vk::Sampler(),    vk::ImageLayout::eGeneral);
-                vk::DescriptorImageInfo dD   = imgInfo(dstDiffV[pass], vk::Sampler(),    vk::ImageLayout::eGeneral);
-                vk::DescriptorImageInfo dS   = imgInfo(dstSpecV[pass], vk::Sampler(),    vk::ImageLayout::eGeneral);
+                vk::DescriptorImageInfo sDir =
+                    imgInfo(srcDirV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+                vk::DescriptorImageInfo sD =
+                    imgInfo(srcDiffV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+                vk::DescriptorImageInfo sS =
+                    imgInfo(srcSpecV[pass], m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+                vk::DescriptorImageInfo dDir = imgInfo(dstDirV[pass], vk::Sampler(), vk::ImageLayout::eGeneral);
+                vk::DescriptorImageInfo dD = imgInfo(dstDiffV[pass], vk::Sampler(), vk::ImageLayout::eGeneral);
+                vk::DescriptorImageInfo dS = imgInfo(dstSpecV[pass], vk::Sampler(), vk::ImageLayout::eGeneral);
 
                 std::array<vk::WriteDescriptorSet, 14> wa = {
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 0,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g0},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 1,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g1},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 2,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g2},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 3,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g3},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 4,  0, 1, vk::DescriptorType::eCombinedImageSampler, &g4},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 5,  0, 1, vk::DescriptorType::eCombinedImageSampler, &sDir},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 6,  0, 1, vk::DescriptorType::eCombinedImageSampler, &sD},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 7,  0, 1, vk::DescriptorType::eCombinedImageSampler, &sS},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 8,  0, 1, vk::DescriptorType::eStorageImage, &dD},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 9,  0, 1, vk::DescriptorType::eStorageImage, &dS},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 10, 0, 1, vk::DescriptorType::eStorageImage, &finalHdr},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 11, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bCells},
-                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 12, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &bTotCurr},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                           &g0},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 1, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                           &g1},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 2, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                           &g2},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 3, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                           &g3},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 4, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                           &g4},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 5, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                           &sDir},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 6, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                           &sD},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 7, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                           &sS},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 8, 0, 1, vk::DescriptorType::eStorageImage, &dD},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 9, 0, 1, vk::DescriptorType::eStorageImage, &dS},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 10, 0, 1, vk::DescriptorType::eStorageImage,
+                                           &finalHdr},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 11, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
+                                           &bCells},
+                    vk::WriteDescriptorSet{m_atrousSets[p][pass], 12, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
+                                           &bTotCurr},
                     vk::WriteDescriptorSet{m_atrousSets[p][pass], 13, 0, 1, vk::DescriptorType::eStorageImage, &dDir},
                 };
                 device.updateDescriptorSets(static_cast<uint32_t>(wa.size()), wa.data(), 0, nullptr);
@@ -2070,7 +2125,8 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
         }
 
         {
-            vk::DescriptorImageInfo hdrIn = imgInfo(m_hdrDisplay[p].view, m_linearSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
+            vk::DescriptorImageInfo hdrIn =
+                imgInfo(m_hdrDisplay[p].view, m_linearSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
             vk::WriteDescriptorSet wt{m_tonemapSets[p], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &hdrIn};
             device.updateDescriptorSets(1, &wt, 0, nullptr);
         }
@@ -2092,8 +2148,10 @@ void LumenGIPipeline::updateSelectionMaskDescriptors(vk::Device device) {
         }
         vk::DescriptorBufferInfo maskBuf{m_selectionMaskBuffers[f].getBuffer(), 0, VK_WHOLE_SIZE};
         std::array<vk::WriteDescriptorSet, 2> w = {
-            vk::WriteDescriptorSet{m_selectionHighlightSets[f], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &objIdInfo},
-            vk::WriteDescriptorSet{m_selectionHighlightSets[f], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &maskBuf},
+            vk::WriteDescriptorSet{m_selectionHighlightSets[f], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler,
+                                   &objIdInfo},
+            vk::WriteDescriptorSet{m_selectionHighlightSets[f], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
+                                   &maskBuf},
         };
         device.updateDescriptorSets(static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
     }
@@ -2151,37 +2209,27 @@ void LumenGIPipeline::collectCompletedCullStats(VulkanContext& context, uint32_t
         return;
     }
 
-    (void)vmaInvalidateAllocation(context.getVmaAllocator(),
-                                  m_cullCountReadback[slot].getAllocation(),
-                                  0, sizeof(uint32_t));
+    (void)vmaInvalidateAllocation(context.getVmaAllocator(), m_cullCountReadback[slot].getAllocation(), 0,
+                                  sizeof(uint32_t));
     uint32_t gpuVisible = 0u;
     std::memcpy(&gpuVisible, m_cullCountMapped[slot], sizeof(uint32_t));
 
-    const uint32_t total   = m_cullSlotTotal[slot];
+    const uint32_t total = m_cullSlotTotal[slot];
     const uint32_t visible = std::min(gpuVisible + m_cullSlotExtraVisible[slot], total);
-    m_lastCullStats.totalInstances   = total;
+    m_lastCullStats.totalInstances = total;
     m_lastCullStats.visibleInstances = visible;
-    m_lastCullStats.culledInstances  = total - visible;
-    m_cullSlotRecorded[slot]         = false;
+    m_lastCullStats.culledInstances = total - visible;
+    m_cullSlotRecorded[slot] = false;
 }
 
-bool LumenGIPipeline::canDispatchAsyncComputeCull(const VulkanContext& context,
-                                                  const SceneGpuBridge& bridge) const {
-    return m_initialized &&
-           m_gpuCullingEnabled &&
-           !m_multithreadedRecording &&
-           m_cullDataUploaded &&
-           context.supportsDrawIndirectCount() &&
-           context.supportsDrawIndirectFirstInstance() &&
-           m_frustumCuller.isInitialized() &&
-           m_frustumCuller.getInstanceCount() > 0u &&
-           bridge.hasMergedGeometry();
+bool LumenGIPipeline::canDispatchAsyncComputeCull(const VulkanContext& context, const SceneGpuBridge& bridge) const {
+    return m_initialized && m_gpuCullingEnabled && !m_multithreadedRecording && m_cullDataUploaded &&
+           context.supportsDrawIndirectCount() && context.supportsDrawIndirectFirstInstance() &&
+           m_frustumCuller.isInitialized() && m_frustumCuller.getInstanceCount() > 0u && bridge.hasMergedGeometry();
 }
 
-void LumenGIPipeline::recordAsyncComputeCull(vk::CommandBuffer computeCmd,
-                                             const VulkanContext& context,
-                                             const glm::mat4& unjitteredViewProj,
-                                             uint32_t frameSlot) {
+void LumenGIPipeline::recordAsyncComputeCull(vk::CommandBuffer computeCmd, const VulkanContext& context,
+                                             const glm::mat4& unjitteredViewProj, uint32_t frameSlot) {
     (void)context;
     if (!m_initialized || !computeCmd || !m_frustumCuller.isInitialized()) {
         return;
@@ -2194,8 +2242,7 @@ void LumenGIPipeline::recordAsyncComputeCull(vk::CommandBuffer computeCmd,
     m_frustumCuller.recordCull(computeCmd, unjitteredViewProj, /*enableCulling=*/true, slot);
 }
 
-void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context,
-                                             const SceneGpuBridge& bridge,
+void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge,
                                              bool forceUpdateBindless) {
     if (!m_initialized || !bridge.isInitialized()) {
         return;
@@ -2203,19 +2250,18 @@ void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context,
 
     vk::Device dev = context.getDevice();
     const bool usePartiallyBound = context.supportsDescriptorBindingPartiallyBound();
-    const uint32_t currentTexCount = std::min(
-        static_cast<uint32_t>(bridge.getTextureManager().getTextureCount()),
-        m_maxBindlessTextures);
-    const uint32_t targetWriteCount = usePartiallyBound
-                                          ? std::min(std::max(currentTexCount, m_lastWrittenBindlessCount), m_maxBindlessTextures)
-                                          : m_maxBindlessTextures;
+    const uint32_t currentTexCount =
+        std::min(static_cast<uint32_t>(bridge.getTextureManager().getTextureCount()), m_maxBindlessTextures);
+    const uint32_t targetWriteCount =
+        usePartiallyBound ? std::min(std::max(currentTexCount, m_lastWrittenBindlessCount), m_maxBindlessTextures)
+                          : m_maxBindlessTextures;
     const bool needBindlessWrite =
         forceUpdateBindless || (m_lastWrittenBindlessCount == 0u) || (currentTexCount != m_lastWrittenBindlessCount);
 
     std::vector<vk::DescriptorImageInfo> texInfos;
     if (needBindlessWrite) {
-        texInfos = bridge.getTextureManager().getDescriptorImageInfos(
-            std::max(targetWriteCount, 1u), m_maxBindlessTextures);
+        texInfos =
+            bridge.getTextureManager().getDescriptorImageInfos(std::max(targetWriteCount, 1u), m_maxBindlessTextures);
         m_lastWrittenBindlessCount = currentTexCount;
     }
 
@@ -2282,32 +2328,27 @@ void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context,
     }
 }
 
-void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
-                                               VulkanContext& context,
-                                               uint32_t frameSlot,
-                                               SceneGpuBridge& bridge,
-                                               const GpuFrameUniforms& frameUniforms,
-                                               const glm::mat4& unjitteredViewProj,
-                                               const LumenGISettings& settings,
-                                               GpuProfiler* profiler,
-                                               bool asyncCullExecuted) {
+void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanContext& context, uint32_t frameSlot,
+                                               SceneGpuBridge& bridge, const GpuFrameUniforms& frameUniforms,
+                                               const glm::mat4& unjitteredViewProj, const LumenGISettings& settings,
+                                               GpuProfiler* profiler, bool asyncCullExecuted) {
     if (!m_initialized) {
         return;
     }
 
     auto beginScope = [&](std::string_view name) {
-        if (profiler) profiler->beginScope(cmd, frameSlot, name);
+        if (profiler)
+            profiler->beginScope(cmd, frameSlot, name);
     };
     auto endScope = [&](std::string_view name) {
-        if (profiler) profiler->endScope(cmd, frameSlot, name);
+        if (profiler)
+            profiler->endScope(cmd, frameSlot, name);
     };
 
     const uint32_t parity = m_frameCounter & 1u;
-    const uint32_t slot   = frameSlot % kMaxFramesInFlight;
-    const bool useRT      = m_rtPipelinesCreated &&
-                            !settings.forceDisableRT &&
-                            bridge.isRayTracingActive() &&
-                            bridge.getAccelStructures().hasValidTLAS();
+    const uint32_t slot = frameSlot % kMaxFramesInFlight;
+    const bool useRT = m_rtPipelinesCreated && !settings.forceDisableRT && bridge.isRayTracingActive() &&
+                       bridge.getAccelStructures().hasValidTLAS();
 
     GpuFrameUniforms ubo = frameUniforms;
     ubo.counts.w = m_frameCounter;
@@ -2334,18 +2375,13 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
     // Pass 0b: GPU Frustum Culling + Indirect Compaction
     // ========================================================================
     const auto& prototypes = bridge.getPrototypes();
-    const auto& draws      = bridge.getDrawCommands();
-    const bool liveMtlx    = bridge.isMaterialXLiveShadersEnabled();
+    const auto& draws = bridge.getDrawCommands();
+    const bool liveMtlx = bridge.isMaterialXLiveShadersEnabled();
 
-    const bool useIndirectDraw =
-        m_gpuCullingEnabled &&
-        !m_multithreadedRecording &&
-        m_cullDataUploaded &&
-        context.supportsDrawIndirectCount() &&
-        context.supportsDrawIndirectFirstInstance() &&
-        m_frustumCuller.isInitialized() &&
-        bridge.hasMergedGeometry() &&
-        m_frustumCuller.getInstanceCount() > 0u;
+    const bool useIndirectDraw = m_gpuCullingEnabled && !m_multithreadedRecording && m_cullDataUploaded &&
+                                 context.supportsDrawIndirectCount() && context.supportsDrawIndirectFirstInstance() &&
+                                 m_frustumCuller.isInitialized() && bridge.hasMergedGeometry() &&
+                                 m_frustumCuller.getInstanceCount() > 0u;
 
     const auto frustumPlanes = GpuFrustumCuller::extractFrustumPlanes(unjitteredViewProj);
 
@@ -2363,8 +2399,8 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                 !GpuFrustumCuller::isAabbVisible(frustumPlanes, dc.worldBoundsMin, dc.worldBoundsMax)) {
                 continue;
             }
-            vk::Pipeline p = bridge.getMaterialGBufferPipeline(
-                context, dc.materialIndex, m_gbufferRenderPass, m_gbufferPipelineLayout);
+            vk::Pipeline p = bridge.getMaterialGBufferPipeline(context, dc.materialIndex, m_gbufferRenderPass,
+                                                               m_gbufferPipelineLayout);
             mtlxDirectDraws.push_back(PreparedDrawItem{dc, p ? p : m_gbufferPipeline});
         }
     }
@@ -2378,13 +2414,11 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
 
         // Zero-stall copy of compacted draw count for host telemetry readback after frame fence
         vk::BufferCopy countCopy{0u, 0u, sizeof(uint32_t)};
-        cmd.copyBuffer(m_frustumCuller.getDrawCountBuffer(slot),
-                       m_cullCountReadback[slot].getBuffer(),
-                       1u, &countCopy);
+        cmd.copyBuffer(m_frustumCuller.getDrawCountBuffer(slot), m_cullCountReadback[slot].getBuffer(), 1u, &countCopy);
 
-        m_cullSlotTotal[slot]        = static_cast<uint32_t>(draws.size());
+        m_cullSlotTotal[slot] = static_cast<uint32_t>(draws.size());
         m_cullSlotExtraVisible[slot] = static_cast<uint32_t>(mtlxDirectDraws.size());
-        m_cullSlotRecorded[slot]     = true;
+        m_cullSlotRecorded[slot] = true;
 
         // Seed immediate stats on frame 0 before first GPU fence readback completes
         if (m_lastCullStats.totalInstances != m_cullSlotTotal[slot] && m_frameCounter == 0u) {
@@ -2395,9 +2429,9 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                     ++estVis;
                 }
             }
-            m_lastCullStats.totalInstances   = static_cast<uint32_t>(draws.size());
+            m_lastCullStats.totalInstances = static_cast<uint32_t>(draws.size());
             m_lastCullStats.visibleInstances = estVis;
-            m_lastCullStats.culledInstances  = m_lastCullStats.totalInstances - estVis;
+            m_lastCullStats.culledInstances = m_lastCullStats.totalInstances - estVis;
         }
     }
 
@@ -2411,7 +2445,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
         for (uint32_t i = 0; i < 5; ++i) {
             clears[i].color = vk::ClearColorValue(std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
         }
-        clears[5].color        = vk::ClearColorValue(std::array<uint32_t, 4>{0u, 0u, 0u, 0u});
+        clears[5].color = vk::ClearColorValue(std::array<uint32_t, 4>{0u, 0u, 0u, 0u});
         clears[6].depthStencil = vk::ClearDepthStencilValue{1.0f, 0u};
 
         vk::RenderPassBeginInfo rpbi{};
@@ -2443,25 +2477,24 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                 prepared.push_back(PreparedDrawItem{dc, pipe});
             }
 
-            m_lastCullStats.totalInstances   = static_cast<uint32_t>(draws.size());
+            m_lastCullStats.totalInstances = static_cast<uint32_t>(draws.size());
             m_lastCullStats.visibleInstances = static_cast<uint32_t>(prepared.size());
-            m_lastCullStats.culledInstances  = m_lastCullStats.totalInstances - m_lastCullStats.visibleInstances;
+            m_lastCullStats.culledInstances = m_lastCullStats.totalInstances - m_lastCullStats.visibleInstances;
 
             if (!prepared.empty()) {
                 const uint32_t totalItems = static_cast<uint32_t>(prepared.size());
                 const uint32_t batchCount = std::min(totalItems, m_threadedRecorder.getWorkerCount() * 2u);
                 const uint32_t basePerBatch = totalItems / batchCount;
-                const uint32_t remPerBatch  = totalItems % batchCount;
+                const uint32_t remPerBatch = totalItems % batchCount;
 
                 vk::CommandBufferInheritanceInfo inherit{};
                 inherit.setRenderPass(m_gbufferRenderPass);
                 inherit.setSubpass(0u);
                 inherit.setFramebuffer(m_gbufferFramebuffer);
 
-                const vk::Viewport vp{0.0f, 0.0f,
-                                      static_cast<float>(m_renderExtent.width),
-                                      static_cast<float>(m_renderExtent.height),
-                                      0.0f, 1.0f};
+                const vk::Viewport vp{
+                    0.0f, 0.0f, static_cast<float>(m_renderExtent.width), static_cast<float>(m_renderExtent.height),
+                    0.0f, 1.0f};
                 const vk::Rect2D scissor{{0, 0}, m_renderExtent};
                 const vk::DescriptorSet sceneSet = m_sceneSets[slot];
 
@@ -2476,11 +2509,11 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
 
                         secCmd.setViewport(0, 1, &vp);
                         secCmd.setScissor(0, 1, &scissor);
-                        secCmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
-                                                  m_gbufferPipelineLayout, 0, 1, &sceneSet, 0, nullptr);
+                        secCmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, m_gbufferPipelineLayout, 0, 1,
+                                                  &sceneSet, 0, nullptr);
 
                         if (bridge.hasMergedGeometry()) {
-                            vk::Buffer mergedVb[]    = {bridge.getMergedVertexBuffer()};
+                            vk::Buffer mergedVb[] = {bridge.getMergedVertexBuffer()};
                             vk::DeviceSize zeroOff[] = {0};
                             secCmd.bindVertexBuffers(0, 1, mergedVb, zeroOff);
                             secCmd.bindIndexBuffer(bridge.getMergedIndexBuffer(), 0, vk::IndexType::eUint32);
@@ -2493,10 +2526,10 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                                     boundPipe = item.pipeline;
                                 }
                                 const auto& proto = prototypes[item.cmd.prototypeId];
-                                const std::array<uint32_t, 4> pc = {
-                                    item.cmd.instanceId, item.cmd.materialIndex, 0u, item.cmd.indexOffset / 3u};
-                                secCmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
-                                                     0, sizeof(pc), pc.data());
+                                const std::array<uint32_t, 4> pc = {item.cmd.instanceId, item.cmd.materialIndex, 0u,
+                                                                    item.cmd.indexOffset / 3u};
+                                secCmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex, 0,
+                                                     sizeof(pc), pc.data());
                                 secCmd.drawIndexed(item.cmd.indexCount, 1,
                                                    proto.mergedIndexOffset + item.cmd.indexOffset,
                                                    static_cast<int32_t>(proto.mergedVertexOffset), 0);
@@ -2516,36 +2549,31 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
         } else {
             cmd.beginRenderPass(rpbi, vk::SubpassContents::eInline);
 
-            vk::Viewport vp{0.0f, 0.0f,
-                            static_cast<float>(m_renderExtent.width),
-                            static_cast<float>(m_renderExtent.height),
-                            0.0f, 1.0f};
+            vk::Viewport vp{
+                0.0f, 0.0f, static_cast<float>(m_renderExtent.width), static_cast<float>(m_renderExtent.height),
+                0.0f, 1.0f};
             vk::Rect2D scissor{{0, 0}, m_renderExtent};
             cmd.setViewport(0, 1, &vp);
             cmd.setScissor(0, 1, &scissor);
 
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, m_gbufferPipelineLayout,
-                                   0, 1, &m_sceneSets[slot], 0, nullptr);
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, m_gbufferPipelineLayout, 0, 1, &m_sceneSets[slot],
+                                   0, nullptr);
 
             if (useIndirectDraw) {
                 // Single GPU-culled indirect multi-draw for all standard-pipeline submeshes
                 cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, m_gbufferPipeline);
-                vk::Buffer mergedVb[]    = {bridge.getMergedVertexBuffer()};
+                vk::Buffer mergedVb[] = {bridge.getMergedVertexBuffer()};
                 vk::DeviceSize zeroOff[] = {0};
                 cmd.bindVertexBuffers(0, 1, mergedVb, zeroOff);
                 cmd.bindIndexBuffer(bridge.getMergedIndexBuffer(), 0, vk::IndexType::eUint32);
 
                 const std::array<uint32_t, 4> indirectPc = {0u, 0u, 1u, 0u};
-                cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
-                                  0, sizeof(indirectPc), indirectPc.data());
+                cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(indirectPc),
+                                  indirectPc.data());
 
-                cmd.drawIndexedIndirectCount(
-                    m_frustumCuller.getIndirectBuffer(slot),
-                    0u,
-                    m_frustumCuller.getDrawCountBuffer(slot),
-                    0u,
-                    m_frustumCuller.getMaxDrawCount(),
-                    sizeof(VkDrawIndexedIndirectCommand));
+                cmd.drawIndexedIndirectCount(m_frustumCuller.getIndirectBuffer(slot), 0u,
+                                             m_frustumCuller.getDrawCountBuffer(slot), 0u,
+                                             m_frustumCuller.getMaxDrawCount(), sizeof(VkDrawIndexedIndirectCommand));
 
                 // Draw live compiled MaterialX procedural G-Buffer submeshes with their specialized pipelines
                 // (reuses already-bound unified merged VB/IB with per-prototype offsets!)
@@ -2557,12 +2585,11 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                             boundPipe = item.pipeline;
                         }
                         const auto& proto = prototypes[item.cmd.prototypeId];
-                        const std::array<uint32_t, 4> pc = {
-                            item.cmd.instanceId, item.cmd.materialIndex, 0u, item.cmd.indexOffset / 3u};
-                        cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
-                                          0, sizeof(pc), pc.data());
-                        cmd.drawIndexed(item.cmd.indexCount, 1,
-                                        proto.mergedIndexOffset + item.cmd.indexOffset,
+                        const std::array<uint32_t, 4> pc = {item.cmd.instanceId, item.cmd.materialIndex, 0u,
+                                                            item.cmd.indexOffset / 3u};
+                        cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(pc),
+                                          pc.data());
+                        cmd.drawIndexed(item.cmd.indexCount, 1, proto.mergedIndexOffset + item.cmd.indexOffset,
                                         static_cast<int32_t>(proto.mergedVertexOffset), 0);
                     }
                 }
@@ -2570,7 +2597,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                 // Direct draw path (when GPU culling is disabled or device lacks drawIndirectCount)
                 uint32_t drawnCount = 0u;
                 if (bridge.hasMergedGeometry()) {
-                    vk::Buffer mergedVb[]    = {bridge.getMergedVertexBuffer()};
+                    vk::Buffer mergedVb[] = {bridge.getMergedVertexBuffer()};
                     vk::DeviceSize zeroOff[] = {0};
                     cmd.bindVertexBuffers(0, 1, mergedVb, zeroOff);
                     cmd.bindIndexBuffer(bridge.getMergedIndexBuffer(), 0, vk::IndexType::eUint32);
@@ -2592,20 +2619,18 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
                             boundPipe = targetPipe;
                         }
                         const auto& proto = prototypes[dc.prototypeId];
-                        const std::array<uint32_t, 4> pc = {
-                            dc.instanceId, dc.materialIndex, 0u, dc.indexOffset / 3u};
-                        cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex,
-                                          0, sizeof(pc), pc.data());
-                        cmd.drawIndexed(dc.indexCount, 1,
-                                        proto.mergedIndexOffset + dc.indexOffset,
+                        const std::array<uint32_t, 4> pc = {dc.instanceId, dc.materialIndex, 0u, dc.indexOffset / 3u};
+                        cmd.pushConstants(m_gbufferPipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(pc),
+                                          pc.data());
+                        cmd.drawIndexed(dc.indexCount, 1, proto.mergedIndexOffset + dc.indexOffset,
                                         static_cast<int32_t>(proto.mergedVertexOffset), 0);
                         ++drawnCount;
                     }
                 }
 
-                m_lastCullStats.totalInstances   = static_cast<uint32_t>(draws.size());
+                m_lastCullStats.totalInstances = static_cast<uint32_t>(draws.size());
                 m_lastCullStats.visibleInstances = drawnCount;
-                m_lastCullStats.culledInstances  = 0u;
+                m_lastCullStats.culledInstances = 0u;
             }
 
             cmd.endRenderPass();
@@ -2620,8 +2645,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
     {
         beginScope("HiZ");
 
-        cmdImageBarrier(cmd, m_hizPyramid.image,
-                        vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
+        cmdImageBarrier(cmd, m_hizPyramid.image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                         vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
                         vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite,
                         vk::ImageAspectFlagBits::eColor, 0, m_hizMipLevels);
@@ -2634,12 +2658,16 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
             const uint32_t dstW = std::max(1u, m_renderExtent.width >> mip);
             const uint32_t dstH = std::max(1u, m_renderExtent.height >> mip);
 
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_hizPipelineLayout,
-                                   0, 1, &m_hizSets[mip], 0, nullptr);
-            const std::array<int32_t, 8> pc = {
-                static_cast<int32_t>(dstW), static_cast<int32_t>(dstH), static_cast<int32_t>(mip), 0,
-                static_cast<int32_t>(prevW), static_cast<int32_t>(prevH), 0, 0
-            };
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_hizPipelineLayout, 0, 1, &m_hizSets[mip], 0,
+                                   nullptr);
+            const std::array<int32_t, 8> pc = {static_cast<int32_t>(dstW),
+                                               static_cast<int32_t>(dstH),
+                                               static_cast<int32_t>(mip),
+                                               0,
+                                               static_cast<int32_t>(prevW),
+                                               static_cast<int32_t>(prevH),
+                                               0,
+                                               0};
             cmd.pushConstants(m_hizPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), pc.data());
             cmd.dispatch(divUp(dstW, 8u), divUp(dstH, 8u), 1u);
 
@@ -2648,8 +2676,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
             prevH = dstH;
         }
 
-        cmdImageBarrier(cmd, m_hizPyramid.image,
-                        vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+        cmdImageBarrier(cmd, m_hizPyramid.image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
                         vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
                         vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead,
                         vk::ImageAspectFlagBits::eColor, 0, m_hizMipLevels);
@@ -2666,9 +2693,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
             cmd.fillBuffer(m_cacheTotal[i].getBuffer(), 0, VK_WHOLE_SIZE, 0u);
             cmd.fillBuffer(m_cacheIndirect[i].getBuffer(), 0, VK_WHOLE_SIZE, 0u);
         }
-        cmdComputeMemoryBarrier(cmd,
-                                vk::PipelineStageFlagBits::eTransfer,
-                                vk::PipelineStageFlagBits::eComputeShader,
+        cmdComputeMemoryBarrier(cmd, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
                                 vk::AccessFlagBits::eTransferWrite,
                                 vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
         m_pendingClearSurfaceCache = false;
@@ -2679,8 +2704,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_cachePipeline);
         std::array<vk::DescriptorSet, 2> sets = {m_sceneSets[slot], m_cacheSets[parity]};
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_cachePipelineLayout,
-                               0, 2, sets.data(), 0, nullptr);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_cachePipelineLayout, 0, 2, sets.data(), 0, nullptr);
 
         constexpr uint32_t kSeedStride = 4u;
         const uint32_t gridW = divUp(m_renderExtent.width, kSeedStride);
@@ -2692,7 +2716,8 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
         cmdComputeMemoryBarrier(cmd);
 
         const std::array<uint32_t, 4> pcUpdate = {1u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
-        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcUpdate), pcUpdate.data());
+        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcUpdate),
+                          pcUpdate.data());
         cmd.dispatch(divUp(kSurfaceCacheCapacity, 64u), 1u, 1u);
 
         cmdComputeMemoryBarrier(cmd);
@@ -2706,8 +2731,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
         beginScope("LumenGather");
 
         for (const auto* img : {&m_directEmissive, &m_rawIndirectDiff, &m_rawIndirectSpec}) {
-            cmdImageBarrier(cmd, img->image,
-                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
+            cmdImageBarrier(cmd, img->image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                             vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
                             vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite);
         }
@@ -2715,20 +2739,19 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
         if (useRT) {
             cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_gatherRtPipeline);
             std::array<vk::DescriptorSet, 2> sets = {m_sceneSets[slot], m_gatherRtSets[parity]};
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_gatherRtPipelineLayout,
-                                   0, 2, sets.data(), 0, nullptr);
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_gatherRtPipelineLayout, 0, 2, sets.data(), 0,
+                                   nullptr);
         } else {
             cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_gatherFallbackPipeline);
             std::array<vk::DescriptorSet, 2> sets = {m_sceneSets[slot], m_gatherFallbackSets[parity]};
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_gatherFallbackPipelineLayout,
-                                   0, 2, sets.data(), 0, nullptr);
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_gatherFallbackPipelineLayout, 0, 2, sets.data(),
+                                   0, nullptr);
         }
 
         cmd.dispatch(divUp(m_renderExtent.width, 8u), divUp(m_renderExtent.height, 8u), 1u);
 
         for (const auto* img : {&m_directEmissive, &m_rawIndirectDiff, &m_rawIndirectSpec}) {
-            cmdImageBarrier(cmd, img->image,
-                            vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+            cmdImageBarrier(cmd, img->image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
                             vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
                             vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
         }
@@ -2743,72 +2766,72 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
         beginScope("Denoise");
 
         // Pass 5a: Temporal Reprojection & Accumulation (Direct + Diff + Spec)
-        for (const auto* img : {&m_accumDirect[parity], &m_accumDiff[parity], &m_accumSpec[parity], &m_historyGeo[parity]}) {
-            cmdImageBarrier(cmd, img->image,
-                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
+        for (const auto* img :
+             {&m_accumDirect[parity], &m_accumDiff[parity], &m_accumSpec[parity], &m_historyGeo[parity]}) {
+            cmdImageBarrier(cmd, img->image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                             vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
                             vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite);
         }
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_denoisePipeline);
         std::array<vk::DescriptorSet, 2> denoiseSets = {m_sceneSets[slot], m_denoiseSets[parity]};
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_denoisePipelineLayout,
-                               0, 2, denoiseSets.data(), 0, nullptr);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_denoisePipelineLayout, 0, 2, denoiseSets.data(), 0,
+                               nullptr);
         cmd.dispatch(divUp(m_renderExtent.width, 8u), divUp(m_renderExtent.height, 8u), 1u);
 
-        for (const auto* img : {&m_accumDirect[parity], &m_accumDiff[parity], &m_accumSpec[parity], &m_historyGeo[parity]}) {
-            cmdImageBarrier(cmd, img->image,
-                            vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+        for (const auto* img :
+             {&m_accumDirect[parity], &m_accumDiff[parity], &m_accumSpec[parity], &m_historyGeo[parity]}) {
+            cmdImageBarrier(cmd, img->image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
                             vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
                             vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
         }
 
         // Pass 5b: 4-Pass Edge-Stopping À-Trous Spatial Filter (steps 1,2,4,8) + Final Linear HDR Compose
-        cmdImageBarrier(cmd, m_hdrDisplay[parity].image,
-                        vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
+        cmdImageBarrier(cmd, m_hdrDisplay[parity].image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::ImageLayout::eGeneral,
                         vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
-                        vk::PipelineStageFlagBits::eComputeShader,
-                        vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite);
+                        vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
+                        vk::AccessFlagBits::eShaderWrite);
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_atrousPipeline);
         const std::array<int32_t, 4> stepSizes = {1, 2, 4, 8};
 
         for (uint32_t pass = 0; pass < 4; ++pass) {
-            const uint32_t dstIdx  = pass & 1u;
+            const uint32_t dstIdx = pass & 1u;
             const bool isFinalPass = (pass == 3u);
 
-            cmdImageBarrier(cmd, m_atrousDirect[dstIdx].image,
-                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite);
-            cmdImageBarrier(cmd, m_atrousDiff[dstIdx].image,
-                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite);
-            cmdImageBarrier(cmd, m_atrousSpec[dstIdx].image,
-                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite);
+            cmdImageBarrier(cmd, m_atrousDirect[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
+                            vk::AccessFlagBits::eShaderWrite);
+            cmdImageBarrier(cmd, m_atrousDiff[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
+                            vk::AccessFlagBits::eShaderWrite);
+            cmdImageBarrier(cmd, m_atrousSpec[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
+                            vk::AccessFlagBits::eShaderWrite);
 
             std::array<vk::DescriptorSet, 2> sets = {m_sceneSets[slot], m_atrousSets[parity][pass]};
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_atrousPipelineLayout,
-                                   0, 2, sets.data(), 0, nullptr);
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_atrousPipelineLayout, 0, 2, sets.data(), 0,
+                                   nullptr);
             const std::array<int32_t, 4> pc = {stepSizes[pass], isFinalPass ? 1 : 0, 0, 0};
             cmd.pushConstants(m_atrousPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), pc.data());
             cmd.dispatch(divUp(m_renderExtent.width, 8u), divUp(m_renderExtent.height, 8u), 1u);
 
-            cmdImageBarrier(cmd, m_atrousDirect[dstIdx].image,
-                            vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
-            cmdImageBarrier(cmd, m_atrousDiff[dstIdx].image,
-                            vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
-            cmdImageBarrier(cmd, m_atrousSpec[dstIdx].image,
-                            vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
+            cmdImageBarrier(cmd, m_atrousDirect[dstIdx].image, vk::ImageLayout::eGeneral,
+                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite,
+                            vk::AccessFlagBits::eShaderRead);
+            cmdImageBarrier(cmd, m_atrousDiff[dstIdx].image, vk::ImageLayout::eGeneral,
+                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite,
+                            vk::AccessFlagBits::eShaderRead);
+            cmdImageBarrier(cmd, m_atrousSpec[dstIdx].image, vk::ImageLayout::eGeneral,
+                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite,
+                            vk::AccessFlagBits::eShaderRead);
         }
 
         endScope("Denoise");
@@ -2821,19 +2844,13 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
         beginScope("Volumetrics");
         cmdComputeMemoryBarrier(cmd);
         const glm::mat4 invViewProj = ubo.invView * ubo.invProj;
-        bridge.recordVolumetrics(cmd,
-                                 m_hdrDisplay[parity].view,
-                                 m_gDepth.view,
-                                 invViewProj,
-                                 glm::vec3(ubo.cameraPosTime),
-                                 m_renderExtent.width,
-                                 m_renderExtent.height,
+        bridge.recordVolumetrics(cmd, m_hdrDisplay[parity].view, m_gDepth.view, invViewProj,
+                                 glm::vec3(ubo.cameraPosTime), m_renderExtent.width, m_renderExtent.height,
                                  m_frameCounter);
         endScope("Volumetrics");
     }
 
-    cmdImageBarrier(cmd, m_hdrDisplay[parity].image,
-                    vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+    cmdImageBarrier(cmd, m_hdrDisplay[parity].image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
                     vk::PipelineStageFlagBits::eComputeShader,
                     vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
                     vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
@@ -2843,88 +2860,67 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd,
     // ========================================================================
     if (isUpscalerActive()) {
         beginScope("Upscale");
-        m_temporalUpscaler.recordUpscale(cmd,
-                                         m_hdrDisplay[parity].view,
-                                         m_gDepth.view,
-                                         m_gMotionGeoNorm.view,
-                                         m_frameCounter,
-                                         m_upscalerConfig.sharpness,
-                                         m_gEmissiveMatId.view);
+        m_temporalUpscaler.recordUpscale(cmd, m_hdrDisplay[parity].view, m_gDepth.view, m_gMotionGeoNorm.view,
+                                         m_frameCounter, m_upscalerConfig.sharpness, m_gEmissiveMatId.view);
 
-        vk::DescriptorImageInfo upInfo{
-            m_linearSampler,
-            m_temporalUpscaler.getOutputImageView(),
-            vk::ImageLayout::eShaderReadOnlyOptimal
-        };
+        vk::DescriptorImageInfo upInfo{m_linearSampler, m_temporalUpscaler.getOutputImageView(),
+                                       vk::ImageLayout::eShaderReadOnlyOptimal};
         vk::WriteDescriptorSet wt{
-            m_tonemapUpscaledSets[slot], 0, 0, 1,
-            vk::DescriptorType::eCombinedImageSampler, &upInfo
-        };
+            m_tonemapUpscaledSets[slot], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &upInfo};
         m_device.updateDescriptorSets(1, &wt, 0, nullptr);
 
         m_lastFrameUsedUpscaler = true;
-        m_lastTonemapSlot       = slot;
+        m_lastTonemapSlot = slot;
         endScope("Upscale");
     } else {
         m_lastFrameUsedUpscaler = false;
     }
 
-    m_lastJitterUV          = glm::vec2(frameUniforms.jitterParams.x, frameUniforms.jitterParams.y);
-    m_lastInstanceCount     = bridge.getInstanceCount();
-    m_lastWrittenParity     = parity;
-    m_hasValidCaptureFrame  = true;
+    m_lastJitterUV = glm::vec2(frameUniforms.jitterParams.x, frameUniforms.jitterParams.y);
+    m_lastInstanceCount = bridge.getInstanceCount();
+    m_lastWrittenParity = parity;
+    m_hasValidCaptureFrame = true;
     m_resetHistoryRequested = false;
     ++m_frameCounter;
 }
 
-void LumenGIPipeline::recordTonemapPass(vk::CommandBuffer cmd,
-                                        vk::Extent2D swapchainExtent,
-                                        const LumenGISettings& settings,
-                                        GpuProfiler* profiler,
-                                        uint32_t frameSlot) {
+void LumenGIPipeline::recordTonemapPass(vk::CommandBuffer cmd, vk::Extent2D swapchainExtent,
+                                        const LumenGISettings& settings, GpuProfiler* profiler, uint32_t frameSlot) {
     if (!m_initialized || !m_tonemapPipeline) {
         return;
     }
 
-    if (profiler) profiler->beginScope(cmd, frameSlot, "Tonemap");
+    if (profiler)
+        profiler->beginScope(cmd, frameSlot, "Tonemap");
 
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, m_tonemapPipeline);
 
-    vk::Viewport vp{0.0f, 0.0f,
-                    static_cast<float>(swapchainExtent.width),
-                    static_cast<float>(swapchainExtent.height),
+    vk::Viewport vp{0.0f, 0.0f, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height),
                     0.0f, 1.0f};
     vk::Rect2D scissor{{0, 0}, swapchainExtent};
     cmd.setViewport(0, 1, &vp);
     cmd.setScissor(0, 1, &scissor);
 
-    const vk::DescriptorSet activeTonemapSet = m_lastFrameUsedUpscaler
-                                                   ? m_tonemapUpscaledSets[m_lastTonemapSlot]
-                                                   : m_tonemapSets[m_lastWrittenParity];
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, m_tonemapPipelineLayout,
-                           0, 1, &activeTonemapSet, 0, nullptr);
+    const vk::DescriptorSet activeTonemapSet =
+        m_lastFrameUsedUpscaler ? m_tonemapUpscaledSets[m_lastTonemapSlot] : m_tonemapSets[m_lastWrittenParity];
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, m_tonemapPipelineLayout, 0, 1, &activeTonemapSet, 0,
+                           nullptr);
 
     struct TonemapPush {
-        float    exposure;
+        float exposure;
         uint32_t tonemapMode;
         uint32_t debugView;
         uint32_t pad;
-    } pc{
-        settings.exposure,
-        static_cast<uint32_t>(settings.tonemapMode),
-        static_cast<uint32_t>(settings.debugView),
-        0u
-    };
+    } pc{settings.exposure, static_cast<uint32_t>(settings.tonemapMode), static_cast<uint32_t>(settings.debugView), 0u};
     cmd.pushConstants(m_tonemapPipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(pc), &pc);
     cmd.draw(3, 1, 0, 0);
 
-    if (profiler) profiler->endScope(cmd, frameSlot, "Tonemap");
+    if (profiler)
+        profiler->endScope(cmd, frameSlot, "Tonemap");
 }
 
-void LumenGIPipeline::updateSelectionMask(VulkanContext& context,
-                                          const std::vector<uint32_t>& words,
-                                          uint32_t instanceCount,
-                                          bool hasAnySelected) {
+void LumenGIPipeline::updateSelectionMask(VulkanContext& context, const std::vector<uint32_t>& words,
+                                          uint32_t instanceCount, bool hasAnySelected) {
     if (!m_initialized) {
         return;
     }
@@ -2940,13 +2936,10 @@ void LumenGIPipeline::updateSelectionMask(VulkanContext& context,
         VmaAllocator alloc = context.getVmaAllocator();
         for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
             m_selectionMaskBuffers[i].cleanup(context);
-            m_selectionMaskMapped[i]  = nullptr;
+            m_selectionMaskMapped[i] = nullptr;
             m_selectionMaskSlotRev[i] = 0u;
             if (!m_selectionMaskBuffers[i].createVma(
-                    context,
-                    newBytes,
-                    vk::BufferUsageFlagBits::eStorageBuffer,
-                    VMA_MEMORY_USAGE_AUTO,
+                    context, newBytes, vk::BufferUsageFlagBits::eStorageBuffer, VMA_MEMORY_USAGE_AUTO,
                     VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                     vk::MemoryPropertyFlagBits::eHostVisible)) {
                 SPDLOG_ERROR("LumenGIPipeline: Failed to grow selection mask buffer to {} words", newCap);
@@ -2965,7 +2958,7 @@ void LumenGIPipeline::updateSelectionMask(VulkanContext& context,
         std::memcpy(m_selectionMaskCpuWords.data(), words.data(), words.size() * sizeof(uint32_t));
     }
     m_selectionMaskInstanceCount = instanceCount;
-    m_selectionHasAny            = hasAnySelected;
+    m_selectionHasAny = hasAnySelected;
     ++m_selectionMaskCpuRev;
 }
 
@@ -2980,63 +2973,54 @@ void LumenGIPipeline::syncSelectionMaskForSlot(VulkanContext& context, uint32_t 
     const vk::DeviceSize copyBytes = static_cast<vk::DeviceSize>(wordCount) * sizeof(uint32_t);
     if (copyBytes > 0u) {
         std::memcpy(m_selectionMaskMapped[slot], m_selectionMaskCpuWords.data(), static_cast<size_t>(copyBytes));
-        (void)vmaFlushAllocation(context.getVmaAllocator(),
-                                 m_selectionMaskBuffers[slot].getAllocation(),
-                                 0u, copyBytes);
+        (void)vmaFlushAllocation(context.getVmaAllocator(), m_selectionMaskBuffers[slot].getAllocation(), 0u,
+                                 copyBytes);
     }
     m_selectionMaskSlotRev[slot] = m_selectionMaskCpuRev;
 }
 
-void LumenGIPipeline::recordSelectionHighlightPass(vk::CommandBuffer cmd,
-                                                   VulkanContext& context,
-                                                   vk::Extent2D swapchainExtent,
-                                                   uint32_t frameSlot,
-                                                   bool enabled,
+void LumenGIPipeline::recordSelectionHighlightPass(vk::CommandBuffer cmd, VulkanContext& context,
+                                                   vk::Extent2D swapchainExtent, uint32_t frameSlot, bool enabled,
                                                    GpuProfiler* profiler) {
     // Skip completely when empty or disabled -> 0.00 ms GPU cost when idle!
-    if (!m_initialized || !m_hasValidCaptureFrame || !m_selectionHighlightPipeline ||
-        !enabled || !m_selectionHasAny || m_selectionMaskInstanceCount == 0u ||
-        swapchainExtent.width == 0u || swapchainExtent.height == 0u) {
+    if (!m_initialized || !m_hasValidCaptureFrame || !m_selectionHighlightPipeline || !enabled || !m_selectionHasAny ||
+        m_selectionMaskInstanceCount == 0u || swapchainExtent.width == 0u || swapchainExtent.height == 0u) {
         return;
     }
 
     const uint32_t slot = frameSlot % kMaxFramesInFlight;
     syncSelectionMaskForSlot(context, slot);
 
-    if (profiler) profiler->beginScope(cmd, slot, "SelectionHighlight");
+    if (profiler)
+        profiler->beginScope(cmd, slot, "SelectionHighlight");
 
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, m_selectionHighlightPipeline);
 
-    vk::Viewport vp{0.0f, 0.0f,
-                    static_cast<float>(swapchainExtent.width),
-                    static_cast<float>(swapchainExtent.height),
+    vk::Viewport vp{0.0f, 0.0f, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height),
                     0.0f, 1.0f};
     vk::Rect2D scissor{{0, 0}, swapchainExtent};
     cmd.setViewport(0, 1, &vp);
     cmd.setScissor(0, 1, &scissor);
 
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,
-                           m_selectionHighlightPipelineLayout,
-                           0, 1, &m_selectionHighlightSets[slot], 0, nullptr);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, m_selectionHighlightPipelineLayout, 0, 1,
+                           &m_selectionHighlightSets[slot], 0, nullptr);
 
     SelectionHighlightPush pc{};
-    pc.jitterUV       = m_lastJitterUV;
-    pc.invDisplaySize = glm::vec2(1.0f / static_cast<float>(swapchainExtent.width),
-                                  1.0f / static_cast<float>(swapchainExtent.height));
-    pc.renderSize     = glm::uvec2(m_renderExtent.width, m_renderExtent.height);
-    pc.instanceCount  = m_selectionMaskInstanceCount;
-    pc.flags          = 1u; // Subtle ~10% translucent interior fill tint enabled
+    pc.jitterUV = m_lastJitterUV;
+    pc.invDisplaySize =
+        glm::vec2(1.0f / static_cast<float>(swapchainExtent.width), 1.0f / static_cast<float>(swapchainExtent.height));
+    pc.renderSize = glm::uvec2(m_renderExtent.width, m_renderExtent.height);
+    pc.instanceCount = m_selectionMaskInstanceCount;
+    pc.flags = 1u; // Subtle ~10% translucent interior fill tint enabled
 
-    cmd.pushConstants(m_selectionHighlightPipelineLayout,
-                      vk::ShaderStageFlagBits::eFragment,
-                      0, sizeof(pc), &pc);
+    cmd.pushConstants(m_selectionHighlightPipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(pc), &pc);
     cmd.draw(3, 1, 0, 0);
 
-    if (profiler) profiler->endScope(cmd, slot, "SelectionHighlight");
+    if (profiler)
+        profiler->endScope(cmd, slot, "SelectionHighlight");
 }
 
-bool LumenGIPipeline::computeGbufferPixelCoord(float normU, float normV,
-                                               uint32_t& outPx, uint32_t& outPy) const {
+bool LumenGIPipeline::computeGbufferPixelCoord(float normU, float normV, uint32_t& outPx, uint32_t& outPy) const {
     if (!m_initialized || m_renderExtent.width == 0u || m_renderExtent.height == 0u) {
         return false;
     }
@@ -3052,15 +3036,12 @@ bool LumenGIPipeline::computeGbufferPixelCoord(float normU, float normV,
     return true;
 }
 
-bool LumenGIPipeline::computeGbufferRectCoords(float normU0, float normV0,
-                                               float normU1, float normV1,
-                                               uint32_t& outX0, uint32_t& outY0,
-                                               uint32_t& outX1, uint32_t& outY1) const {
+bool LumenGIPipeline::computeGbufferRectCoords(float normU0, float normV0, float normU1, float normV1, uint32_t& outX0,
+                                               uint32_t& outY0, uint32_t& outX1, uint32_t& outY1) const {
     if (!m_initialized || m_renderExtent.width == 0u || m_renderExtent.height == 0u) {
         return false;
     }
-    if (!std::isfinite(normU0) || !std::isfinite(normV0) ||
-        !std::isfinite(normU1) || !std::isfinite(normV1)) {
+    if (!std::isfinite(normU0) || !std::isfinite(normV0) || !std::isfinite(normU1) || !std::isfinite(normV1)) {
         return false;
     }
 
@@ -3083,15 +3064,14 @@ bool LumenGIPipeline::computeGbufferRectCoords(float normU0, float normV0,
     outY0 = std::min(static_cast<uint32_t>(std::floor(cV0 * rh)), m_renderExtent.height - 1u);
     outX1 = std::min(static_cast<uint32_t>(std::floor(cU1 * rw)), m_renderExtent.width - 1u);
     outY1 = std::min(static_cast<uint32_t>(std::floor(cV1 * rh)), m_renderExtent.height - 1u);
-    if (outX1 < outX0) std::swap(outX0, outX1);
-    if (outY1 < outY0) std::swap(outY0, outY1);
+    if (outX1 < outX0)
+        std::swap(outX0, outX1);
+    if (outY1 < outY0)
+        std::swap(outY0, outY1);
     return true;
 }
 
-bool LumenGIPipeline::recordPointPickCopy(vk::CommandBuffer cmd,
-                                          uint32_t frameSlot,
-                                          float normU,
-                                          float normV,
+bool LumenGIPipeline::recordPointPickCopy(vk::CommandBuffer cmd, uint32_t frameSlot, float normU, float normV,
                                           GpuProfiler* profiler) {
     if (!m_initialized || !m_hasValidCaptureFrame || !m_gObjectId.valid()) {
         return false;
@@ -3106,64 +3086,54 @@ bool LumenGIPipeline::recordPointPickCopy(vk::CommandBuffer cmd,
         return false;
     }
 
-    if (profiler) profiler->beginScope(cmd, slot, "PickCopy");
+    if (profiler)
+        profiler->beginScope(cmd, slot, "PickCopy");
 
-    cmdImageBarrier(cmd, m_gObjectId.image,
-                    vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eTransferSrcOptimal,
-                    vk::PipelineStageFlagBits::eColorAttachmentOutput |
-                        vk::PipelineStageFlagBits::eFragmentShader |
-                        vk::PipelineStageFlagBits::eComputeShader,
-                    vk::PipelineStageFlagBits::eTransfer,
-                    vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderRead,
-                    vk::AccessFlagBits::eTransferRead);
+    cmdImageBarrier(
+        cmd, m_gObjectId.image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eTransferSrcOptimal,
+        vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eFragmentShader |
+            vk::PipelineStageFlagBits::eComputeShader,
+        vk::PipelineStageFlagBits::eTransfer,
+        vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eTransferRead);
 
     vk::BufferImageCopy region{};
     region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1});
     region.setImageOffset(vk::Offset3D{static_cast<int32_t>(px), static_cast<int32_t>(py), 0});
     region.setImageExtent(vk::Extent3D{1u, 1u, 1u});
-    cmd.copyImageToBuffer(m_gObjectId.image,
-                          vk::ImageLayout::eTransferSrcOptimal,
-                          m_pointPickReadback[slot].getBuffer(),
-                          1u, &region);
+    cmd.copyImageToBuffer(m_gObjectId.image, vk::ImageLayout::eTransferSrcOptimal,
+                          m_pointPickReadback[slot].getBuffer(), 1u, &region);
 
-    cmdImageBarrier(cmd, m_gObjectId.image,
-                    vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
-                    vk::PipelineStageFlagBits::eTransfer,
+    cmdImageBarrier(cmd, m_gObjectId.image, vk::ImageLayout::eTransferSrcOptimal,
+                    vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eTransfer,
                     vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
-                    vk::AccessFlagBits::eTransferRead,
-                    vk::AccessFlagBits::eShaderRead);
+                    vk::AccessFlagBits::eTransferRead, vk::AccessFlagBits::eShaderRead);
 
-    if (profiler) profiler->endScope(cmd, slot, "PickCopy");
+    if (profiler)
+        profiler->endScope(cmd, slot, "PickCopy");
     return true;
 }
 
-bool LumenGIPipeline::collectPointPickResult(VulkanContext& context,
-                                             uint32_t frameSlot,
-                                             uint32_t& outGpuInstIdPlusOne,
+bool LumenGIPipeline::collectPointPickResult(VulkanContext& context, uint32_t frameSlot, uint32_t& outGpuInstIdPlusOne,
                                              uint32_t& outTriangleIndex) const {
     outGpuInstIdPlusOne = 0u;
-    outTriangleIndex    = 0u;
+    outTriangleIndex = 0u;
     const uint32_t slot = frameSlot % kMaxFramesInFlight;
     if (!m_initialized || !m_pointPickMapped[slot]) {
         return false;
     }
-    (void)vmaInvalidateAllocation(context.getVmaAllocator(),
-                                  m_pointPickReadback[slot].getAllocation(),
-                                  0u, sizeof(uint32_t) * 2u);
+    (void)vmaInvalidateAllocation(context.getVmaAllocator(), m_pointPickReadback[slot].getAllocation(), 0u,
+                                  sizeof(uint32_t) * 2u);
     std::array<uint32_t, 2> raw{0u, 0u};
     std::memcpy(raw.data(), m_pointPickMapped[slot], sizeof(raw));
     outGpuInstIdPlusOne = raw[0];
-    outTriangleIndex    = raw[1];
+    outTriangleIndex = raw[1];
     return true;
 }
 
-bool LumenGIPipeline::readPointPickSync(VulkanContext& context,
-                                        float normU,
-                                        float normV,
-                                        uint32_t& outGpuInstIdPlusOne,
+bool LumenGIPipeline::readPointPickSync(VulkanContext& context, float normU, float normV, uint32_t& outGpuInstIdPlusOne,
                                         uint32_t& outTriangleIndex) {
     outGpuInstIdPlusOne = 0u;
-    outTriangleIndex    = 0u;
+    outTriangleIndex = 0u;
     if (!m_initialized || !m_hasValidCaptureFrame || !m_gObjectId.valid() || !m_pointPickSyncMapped) {
         return false;
     }
@@ -3181,40 +3151,33 @@ bool LumenGIPipeline::readPointPickSync(VulkanContext& context,
     }
     vk::CommandBuffer cmd = cmdScope.get();
 
-    cmdImageBarrier(cmd, m_gObjectId.image,
-                    vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eTransferSrcOptimal,
-                    vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
-                    vk::PipelineStageFlagBits::eTransfer,
-                    vk::AccessFlagBits::eShaderRead,
-                    vk::AccessFlagBits::eTransferRead);
+    cmdImageBarrier(
+        cmd, m_gObjectId.image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eTransferSrcOptimal,
+        vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
+        vk::PipelineStageFlagBits::eTransfer, vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eTransferRead);
 
     vk::BufferImageCopy region{};
     region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1});
     region.setImageOffset(vk::Offset3D{static_cast<int32_t>(px), static_cast<int32_t>(py), 0});
     region.setImageExtent(vk::Extent3D{1u, 1u, 1u});
-    cmd.copyImageToBuffer(m_gObjectId.image,
-                          vk::ImageLayout::eTransferSrcOptimal,
-                          m_pointPickSyncReadback.getBuffer(),
+    cmd.copyImageToBuffer(m_gObjectId.image, vk::ImageLayout::eTransferSrcOptimal, m_pointPickSyncReadback.getBuffer(),
                           1u, &region);
 
-    cmdImageBarrier(cmd, m_gObjectId.image,
-                    vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
-                    vk::PipelineStageFlagBits::eTransfer,
+    cmdImageBarrier(cmd, m_gObjectId.image, vk::ImageLayout::eTransferSrcOptimal,
+                    vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eTransfer,
                     vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
-                    vk::AccessFlagBits::eTransferRead,
-                    vk::AccessFlagBits::eShaderRead);
+                    vk::AccessFlagBits::eTransferRead, vk::AccessFlagBits::eShaderRead);
 
     if (!cmdScope.submitAndWait()) {
         return false;
     }
 
-    (void)vmaInvalidateAllocation(context.getVmaAllocator(),
-                                  m_pointPickSyncReadback.getAllocation(),
-                                  0u, sizeof(uint32_t) * 2u);
+    (void)vmaInvalidateAllocation(context.getVmaAllocator(), m_pointPickSyncReadback.getAllocation(), 0u,
+                                  sizeof(uint32_t) * 2u);
     std::array<uint32_t, 2> raw{0u, 0u};
     std::memcpy(raw.data(), m_pointPickSyncMapped, sizeof(raw));
     outGpuInstIdPlusOne = raw[0];
-    outTriangleIndex    = raw[1];
+    outTriangleIndex = raw[1];
     return true;
 }
 
@@ -3240,18 +3203,13 @@ bool LumenGIPipeline::ensureMarqueeCapacity(VulkanContext& context, uint32_t ins
         m_marqueeReadback[i].cleanup(context);
         m_marqueeReadbackMapped[i] = nullptr;
 
-        if (!m_marqueeGpuBitset[i].createVma(
-                context,
-                newBytes,
-                vk::BufferUsageFlagBits::eStorageBuffer |
-                    vk::BufferUsageFlagBits::eTransferDst |
-                    vk::BufferUsageFlagBits::eTransferSrc,
-                VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) ||
+        if (!m_marqueeGpuBitset[i].createVma(context, newBytes,
+                                             vk::BufferUsageFlagBits::eStorageBuffer |
+                                                 vk::BufferUsageFlagBits::eTransferDst |
+                                                 vk::BufferUsageFlagBits::eTransferSrc,
+                                             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) ||
             !m_marqueeReadback[i].createVma(
-                context,
-                newBytes,
-                vk::BufferUsageFlagBits::eTransferDst,
-                VMA_MEMORY_USAGE_AUTO,
+                context, newBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             SPDLOG_ERROR("LumenGIPipeline: Failed to grow marquee bitset buffers to {} words", newCap);
@@ -3267,14 +3225,8 @@ bool LumenGIPipeline::ensureMarqueeCapacity(VulkanContext& context, uint32_t ins
     return true;
 }
 
-bool LumenGIPipeline::recordMarqueePick(vk::CommandBuffer cmd,
-                                        uint32_t frameSlot,
-                                        float normU0,
-                                        float normV0,
-                                        float normU1,
-                                        float normV1,
-                                        uint32_t instanceCount,
-                                        uint32_t& outWordCount,
+bool LumenGIPipeline::recordMarqueePick(vk::CommandBuffer cmd, uint32_t frameSlot, float normU0, float normV0,
+                                        float normU1, float normV1, uint32_t instanceCount, uint32_t& outWordCount,
                                         GpuProfiler* profiler) {
     outWordCount = 0u;
     if (!m_initialized || !m_hasValidCaptureFrame || !m_marqueePipeline || !m_gObjectId.valid() ||
@@ -3287,8 +3239,8 @@ bool LumenGIPipeline::recordMarqueePick(vk::CommandBuffer cmd,
         return false;
     }
 
-    const uint32_t wordCount = std::min<uint32_t>(std::max<uint32_t>((instanceCount + 31u) / 32u, 1u),
-                                                  m_marqueeWordCapacity);
+    const uint32_t wordCount =
+        std::min<uint32_t>(std::max<uint32_t>((instanceCount + 31u) / 32u, 1u), m_marqueeWordCapacity);
     const uint32_t slot = frameSlot % kMaxFramesInFlight;
     if (!m_marqueeGpuBitset[slot].isInitialized() || !m_marqueeReadback[slot].isInitialized()) {
         return false;
@@ -3296,53 +3248,42 @@ bool LumenGIPipeline::recordMarqueePick(vk::CommandBuffer cmd,
 
     const vk::DeviceSize bitsetBytes = static_cast<vk::DeviceSize>(wordCount) * sizeof(uint32_t);
 
-    if (profiler) profiler->beginScope(cmd, slot, "MarqueePick");
+    if (profiler)
+        profiler->beginScope(cmd, slot, "MarqueePick");
 
     cmd.fillBuffer(m_marqueeGpuBitset[slot].getBuffer(), 0u, bitsetBytes, 0u);
-    cmdComputeMemoryBarrier(cmd,
-                            vk::PipelineStageFlagBits::eTransfer,
-                            vk::PipelineStageFlagBits::eComputeShader,
+    cmdComputeMemoryBarrier(cmd, vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader,
                             vk::AccessFlagBits::eTransferWrite,
                             vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
 
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_marqueePipeline);
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
-                           m_marqueePipelineLayout,
-                           0, 1, &m_marqueeSets[slot], 0, nullptr);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_marqueePipelineLayout, 0, 1, &m_marqueeSets[slot], 0,
+                           nullptr);
 
     MarqueePush pc{};
-    pc.rectMin       = glm::uvec2(x0, y0);
-    pc.rectMax       = glm::uvec2(x1, y1);
+    pc.rectMin = glm::uvec2(x0, y0);
+    pc.rectMax = glm::uvec2(x1, y1);
     pc.instanceCount = instanceCount;
-    pc.wordCount     = wordCount;
-    cmd.pushConstants(m_marqueePipelineLayout,
-                      vk::ShaderStageFlagBits::eCompute,
-                      0, sizeof(pc), &pc);
+    pc.wordCount = wordCount;
+    cmd.pushConstants(m_marqueePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
 
     cmd.dispatch(divUp(x1 - x0 + 1u, 8u), divUp(y1 - y0 + 1u, 8u), 1u);
 
-    cmdComputeMemoryBarrier(cmd,
-                            vk::PipelineStageFlagBits::eComputeShader,
-                            vk::PipelineStageFlagBits::eTransfer,
-                            vk::AccessFlagBits::eShaderWrite,
-                            vk::AccessFlagBits::eTransferRead);
+    cmdComputeMemoryBarrier(cmd, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer,
+                            vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead);
 
     vk::BufferCopy copyRegion{0u, 0u, bitsetBytes};
-    cmd.copyBuffer(m_marqueeGpuBitset[slot].getBuffer(),
-                   m_marqueeReadback[slot].getBuffer(),
-                   1u, &copyRegion);
+    cmd.copyBuffer(m_marqueeGpuBitset[slot].getBuffer(), m_marqueeReadback[slot].getBuffer(), 1u, &copyRegion);
 
-    if (profiler) profiler->endScope(cmd, slot, "MarqueePick");
+    if (profiler)
+        profiler->endScope(cmd, slot, "MarqueePick");
 
     outWordCount = wordCount;
     return true;
 }
 
-void LumenGIPipeline::collectMarqueePickResult(VulkanContext& context,
-                                               uint32_t frameSlot,
-                                               uint32_t instanceCount,
-                                               uint32_t wordCount,
-                                               std::vector<uint32_t>& outGpuInstIds) const {
+void LumenGIPipeline::collectMarqueePickResult(VulkanContext& context, uint32_t frameSlot, uint32_t instanceCount,
+                                               uint32_t wordCount, std::vector<uint32_t>& outGpuInstIds) const {
     outGpuInstIds.clear();
     const uint32_t slot = frameSlot % kMaxFramesInFlight;
     if (!m_initialized || !m_marqueeReadbackMapped[slot] || wordCount == 0u || instanceCount == 0u) {
@@ -3351,9 +3292,7 @@ void LumenGIPipeline::collectMarqueePickResult(VulkanContext& context,
 
     const uint32_t safeWords = std::min(wordCount, m_marqueeWordCapacity);
     const vk::DeviceSize bytes = static_cast<vk::DeviceSize>(safeWords) * sizeof(uint32_t);
-    (void)vmaInvalidateAllocation(context.getVmaAllocator(),
-                                  m_marqueeReadback[slot].getAllocation(),
-                                  0u, bytes);
+    (void)vmaInvalidateAllocation(context.getVmaAllocator(), m_marqueeReadback[slot].getAllocation(), 0u, bytes);
 
     const auto* words = static_cast<const uint32_t*>(m_marqueeReadbackMapped[slot]);
     for (uint32_t wi = 0u; wi < safeWords; ++wi) {
@@ -3369,12 +3308,8 @@ void LumenGIPipeline::collectMarqueePickResult(VulkanContext& context,
     }
 }
 
-bool LumenGIPipeline::executeMarqueePickSync(VulkanContext& context,
-                                             float normU0,
-                                             float normV0,
-                                             float normU1,
-                                             float normV1,
-                                             uint32_t instanceCount,
+bool LumenGIPipeline::executeMarqueePickSync(VulkanContext& context, float normU0, float normV0, float normU1,
+                                             float normV1, uint32_t instanceCount,
                                              std::vector<uint32_t>& outGpuInstIds) {
     outGpuInstIds.clear();
     if (!m_initialized || !m_hasValidCaptureFrame || instanceCount == 0u) {
@@ -3392,8 +3327,7 @@ bool LumenGIPipeline::executeMarqueePickSync(VulkanContext& context,
     }
 
     uint32_t wordCount = 0u;
-    if (!recordMarqueePick(cmdScope.get(), 0u, normU0, normV0, normU1, normV1,
-                           instanceCount, wordCount, nullptr)) {
+    if (!recordMarqueePick(cmdScope.get(), 0u, normU0, normV0, normU1, normV1, instanceCount, wordCount, nullptr)) {
         cmdScope.discard();
         return false;
     }
@@ -3406,26 +3340,14 @@ bool LumenGIPipeline::executeMarqueePickSync(VulkanContext& context,
 }
 
 bool LumenGIPipeline::canDispatchRayPick(const SceneGpuBridge& bridge, bool forceDisableRT) const {
-    return m_initialized &&
-           m_rtPipelinesCreated &&
-           static_cast<bool>(m_rayPickPipeline) &&
-           !forceDisableRT &&
-           bridge.isRayTracingActive() &&
-           bridge.getAccelStructures().hasValidTLAS() &&
-           bridge.getInstanceCount() > 0u;
+    return m_initialized && m_rtPipelinesCreated && static_cast<bool>(m_rayPickPipeline) && !forceDisableRT &&
+           bridge.isRayTracingActive() && bridge.getAccelStructures().hasValidTLAS() && bridge.getInstanceCount() > 0u;
 }
 
-bool LumenGIPipeline::recordRayPick(vk::CommandBuffer cmd,
-                                    uint32_t frameSlot,
-                                    const glm::vec3& rayOrigin,
-                                    const glm::vec3& rayDir,
-                                    float tMin,
-                                    float tMax,
-                                    bool skipTransparentGlass,
-                                    const std::vector<uint32_t>& excludeGpuInstIds,
-                                    uint32_t instanceCount,
-                                    uint32_t materialCount,
-                                    GpuProfiler* profiler) {
+bool LumenGIPipeline::recordRayPick(vk::CommandBuffer cmd, uint32_t frameSlot, const glm::vec3& rayOrigin,
+                                    const glm::vec3& rayDir, float tMin, float tMax, bool skipTransparentGlass,
+                                    const std::vector<uint32_t>& excludeGpuInstIds, uint32_t instanceCount,
+                                    uint32_t materialCount, GpuProfiler* profiler) {
     if (!m_initialized || !m_rtPipelinesCreated || !m_rayPickPipeline || instanceCount == 0u) {
         return false;
     }
@@ -3435,87 +3357,70 @@ bool LumenGIPipeline::recordRayPick(vk::CommandBuffer cmd,
         return false;
     }
 
-    if (profiler) profiler->beginScope(cmd, slot, "RayPick");
+    if (profiler)
+        profiler->beginScope(cmd, slot, "RayPick");
 
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_rayPickPipeline);
     std::array<vk::DescriptorSet, 2> sets = {m_sceneSets[slot], m_rayPickSets[slot]};
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
-                           m_rayPickPipelineLayout,
-                           0, static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_rayPickPipelineLayout, 0,
+                           static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
 
     RayPickPush pc{};
     pc.rayOriginTMin = glm::vec4(rayOrigin, std::max(tMin, 1e-4f));
-    pc.rayDirTMax    = glm::vec4(rayDir, std::max(tMax, 1e-3f));
-    pc.flags         = skipTransparentGlass ? 1u : 0u;
-    pc.excludeCount  = std::min<uint32_t>(static_cast<uint32_t>(excludeGpuInstIds.size()), 16u);
+    pc.rayDirTMax = glm::vec4(rayDir, std::max(tMax, 1e-3f));
+    pc.flags = skipTransparentGlass ? 1u : 0u;
+    pc.excludeCount = std::min<uint32_t>(static_cast<uint32_t>(excludeGpuInstIds.size()), 16u);
     pc.instanceCount = instanceCount;
     pc.materialCount = std::max(materialCount, 1u);
     for (uint32_t i = 0u; i < pc.excludeCount; ++i) {
         pc.excludeIds[i] = excludeGpuInstIds[i];
     }
 
-    cmd.pushConstants(m_rayPickPipelineLayout,
-                      vk::ShaderStageFlagBits::eCompute,
-                      0, sizeof(pc), &pc);
+    cmd.pushConstants(m_rayPickPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
     cmd.dispatch(1u, 1u, 1u);
 
-    cmdComputeMemoryBarrier(cmd,
-                            vk::PipelineStageFlagBits::eComputeShader,
-                            vk::PipelineStageFlagBits::eTransfer,
-                            vk::AccessFlagBits::eShaderWrite,
-                            vk::AccessFlagBits::eTransferRead);
+    cmdComputeMemoryBarrier(cmd, vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer,
+                            vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead);
 
     vk::BufferCopy copyRegion{0u, 0u, sizeof(uint32_t) * 4u};
-    cmd.copyBuffer(m_rayPickGpuResult[slot].getBuffer(),
-                   m_rayPickReadback[slot].getBuffer(),
-                   1u, &copyRegion);
+    cmd.copyBuffer(m_rayPickGpuResult[slot].getBuffer(), m_rayPickReadback[slot].getBuffer(), 1u, &copyRegion);
 
-    if (profiler) profiler->endScope(cmd, slot, "RayPick");
+    if (profiler)
+        profiler->endScope(cmd, slot, "RayPick");
     return true;
 }
 
-bool LumenGIPipeline::collectRayPickResult(VulkanContext& context,
-                                           uint32_t frameSlot,
-                                           uint32_t& outGpuInstIdPlusOne,
-                                           uint32_t& outTriangleIndex,
-                                           float& outHitT) const {
+bool LumenGIPipeline::collectRayPickResult(VulkanContext& context, uint32_t frameSlot, uint32_t& outGpuInstIdPlusOne,
+                                           uint32_t& outTriangleIndex, float& outHitT) const {
     outGpuInstIdPlusOne = 0u;
-    outTriangleIndex    = 0u;
-    outHitT             = 0.0f;
+    outTriangleIndex = 0u;
+    outHitT = 0.0f;
     const uint32_t slot = frameSlot % kMaxFramesInFlight;
     if (!m_initialized || !m_rayPickReadbackMapped[slot]) {
         return false;
     }
 
-    (void)vmaInvalidateAllocation(context.getVmaAllocator(),
-                                  m_rayPickReadback[slot].getAllocation(),
-                                  0u, sizeof(uint32_t) * 4u);
+    (void)vmaInvalidateAllocation(context.getVmaAllocator(), m_rayPickReadback[slot].getAllocation(), 0u,
+                                  sizeof(uint32_t) * 4u);
     std::array<uint32_t, 4> raw{0u, 0u, 0u, 0u};
     std::memcpy(raw.data(), m_rayPickReadbackMapped[slot], sizeof(raw));
     if (raw[3] == 0u || raw[0] == 0u) {
         return true; // Valid miss
     }
     outGpuInstIdPlusOne = raw[0];
-    outTriangleIndex    = raw[1];
+    outTriangleIndex = raw[1];
     std::memcpy(&outHitT, &raw[2], sizeof(float));
     return true;
 }
 
-bool LumenGIPipeline::executeRayPickSync(VulkanContext& context,
-                                         const glm::vec3& rayOrigin,
-                                         const glm::vec3& rayDir,
-                                         float tMin,
-                                         float tMax,
-                                         bool skipTransparentGlass,
-                                         const std::vector<uint32_t>& excludeGpuInstIds,
-                                         uint32_t instanceCount,
-                                         uint32_t materialCount,
-                                         uint32_t& outGpuInstIdPlusOne,
-                                         uint32_t& outTriangleIndex,
-                                         float& outHitT) {
+bool LumenGIPipeline::executeRayPickSync(VulkanContext& context, const glm::vec3& rayOrigin, const glm::vec3& rayDir,
+                                         float tMin, float tMax, bool skipTransparentGlass,
+                                         const std::vector<uint32_t>& excludeGpuInstIds, uint32_t instanceCount,
+                                         uint32_t materialCount, uint32_t& outGpuInstIdPlusOne,
+                                         uint32_t& outTriangleIndex, float& outHitT) {
     outGpuInstIdPlusOne = 0u;
-    outTriangleIndex    = 0u;
-    outHitT             = 0.0f;
+    outTriangleIndex = 0u;
+    outHitT = 0.0f;
     if (!m_initialized || !m_rtPipelinesCreated || !m_rayPickPipeline || instanceCount == 0u) {
         return false;
     }
@@ -3527,8 +3432,7 @@ bool LumenGIPipeline::executeRayPickSync(VulkanContext& context,
         return false;
     }
 
-    if (!recordRayPick(cmdScope.get(), 0u, rayOrigin, rayDir, tMin, tMax,
-                       skipTransparentGlass, excludeGpuInstIds,
+    if (!recordRayPick(cmdScope.get(), 0u, rayOrigin, rayDir, tMin, tMax, skipTransparentGlass, excludeGpuInstIds,
                        instanceCount, materialCount, nullptr)) {
         cmdScope.discard();
         return false;
@@ -3540,9 +3444,7 @@ bool LumenGIPipeline::executeRayPickSync(VulkanContext& context,
     return collectRayPickResult(context, 0u, outGpuInstIdPlusOne, outTriangleIndex, outHitT);
 }
 
-bool LumenGIPipeline::captureLinearHDR(VulkanContext& context,
-                                       uint32_t& outWidth,
-                                       uint32_t& outHeight,
+bool LumenGIPipeline::captureLinearHDR(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
                                        std::vector<float>& outRgbaFloat) const {
     if (!m_initialized || !m_hasValidCaptureFrame) {
         return false;
@@ -3553,16 +3455,16 @@ bool LumenGIPipeline::captureLinearHDR(VulkanContext& context,
     uint32_t h = 0u;
     if (m_lastFrameUsedUpscaler && m_temporalUpscaler.isInitialized() && m_temporalUpscaler.getOutputImage()) {
         srcVkImage = m_temporalUpscaler.getOutputImage();
-        w          = m_temporalUpscaler.getDisplayExtent().width;
-        h          = m_temporalUpscaler.getDisplayExtent().height;
+        w = m_temporalUpscaler.getDisplayExtent().width;
+        h = m_temporalUpscaler.getDisplayExtent().height;
     } else {
         const GpuImage& srcImg = m_hdrDisplay[m_lastWrittenParity];
         if (!srcImg.valid()) {
             return false;
         }
         srcVkImage = srcImg.image;
-        w          = srcImg.width;
-        h          = srcImg.height;
+        w = srcImg.width;
+        h = srcImg.height;
     }
 
     if (!srcVkImage || w == 0u || h == 0u) {
@@ -3571,17 +3473,13 @@ bool LumenGIPipeline::captureLinearHDR(VulkanContext& context,
 
     context.waitIdle();
 
-    const size_t pixelCount       = static_cast<size_t>(w) * h;
+    const size_t pixelCount = static_cast<size_t>(w) * h;
     const vk::DeviceSize byteSize = pixelCount * 4u * sizeof(uint16_t);
 
     VulkanBuffer staging;
-    if (!staging.createVma(
-            context,
-            byteSize,
-            vk::BufferUsageFlagBits::eTransferDst,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-            vk::MemoryPropertyFlagBits::eHostVisible)) {
+    if (!staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                           VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                           vk::MemoryPropertyFlagBits::eHostVisible)) {
         return false;
     }
 
@@ -3592,19 +3490,17 @@ bool LumenGIPipeline::captureLinearHDR(VulkanContext& context,
     }
     vk::CommandBuffer cmd = cmdScope.get();
 
-    cmdImageBarrier(cmd, srcVkImage,
-                    vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eTransferSrcOptimal,
+    cmdImageBarrier(cmd, srcVkImage, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eTransferSrcOptimal,
                     vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
-                    vk::PipelineStageFlagBits::eTransfer,
-                    vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eTransferRead);
+                    vk::PipelineStageFlagBits::eTransfer, vk::AccessFlagBits::eShaderRead,
+                    vk::AccessFlagBits::eTransferRead);
 
     vk::BufferImageCopy region{};
     region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, 0, 0, 1});
     region.setImageExtent(vk::Extent3D{w, h, 1});
     cmd.copyImageToBuffer(srcVkImage, vk::ImageLayout::eTransferSrcOptimal, staging.getBuffer(), 1, &region);
 
-    cmdImageBarrier(cmd, srcVkImage,
-                    vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
+    cmdImageBarrier(cmd, srcVkImage, vk::ImageLayout::eTransferSrcOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
                     vk::PipelineStageFlagBits::eTransfer,
                     vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
                     vk::AccessFlagBits::eTransferRead, vk::AccessFlagBits::eShaderRead);
@@ -3624,7 +3520,7 @@ bool LumenGIPipeline::captureLinearHDR(VulkanContext& context,
         return false;
     }
 
-    outWidth  = w;
+    outWidth = w;
     outHeight = h;
     outRgbaFloat.resize(pixelCount * 4u);
     for (size_t i = 0; i < pixelCount * 4u; ++i) {
@@ -3636,10 +3532,8 @@ bool LumenGIPipeline::captureLinearHDR(VulkanContext& context,
     return true;
 }
 
-bool LumenGIPipeline::captureTonemappedRGBA8(VulkanContext& context,
-                                             const LumenGISettings& settings,
-                                             uint32_t& outWidth,
-                                             uint32_t& outHeight,
+bool LumenGIPipeline::captureTonemappedRGBA8(VulkanContext& context, const LumenGISettings& settings,
+                                             uint32_t& outWidth, uint32_t& outHeight,
                                              std::vector<uint8_t>& outRgba8) const {
     std::vector<float> hdr;
     if (!captureLinearHDR(context, outWidth, outHeight, hdr)) {
@@ -3649,11 +3543,9 @@ bool LumenGIPipeline::captureTonemappedRGBA8(VulkanContext& context,
     const size_t pixelCount = static_cast<size_t>(outWidth) * outHeight;
     outRgba8.resize(pixelCount * 4u);
 
-    const bool isDiagnostic =
-        settings.debugView == DebugView::Albedo ||
-        settings.debugView == DebugView::Normals ||
-        settings.debugView == DebugView::RoughnessMetallic ||
-        settings.debugView == DebugView::MotionVectors;
+    const bool isDiagnostic = settings.debugView == DebugView::Albedo || settings.debugView == DebugView::Normals ||
+                              settings.debugView == DebugView::RoughnessMetallic ||
+                              settings.debugView == DebugView::MotionVectors;
 
     const float exposure = std::clamp(settings.exposure, 1e-5f, 1000.0f);
 
@@ -3680,8 +3572,7 @@ bool LumenGIPipeline::captureTonemappedRGBA8(VulkanContext& context,
     return true;
 }
 
-bool LumenGIPipeline::saveScreenshotPNG(VulkanContext& context,
-                                        const LumenGISettings& settings,
+bool LumenGIPipeline::saveScreenshotPNG(VulkanContext& context, const LumenGISettings& settings,
                                         const std::filesystem::path& outputPath) const {
     uint32_t w = 0, h = 0;
     std::vector<uint8_t> rgba8;
@@ -3692,12 +3583,8 @@ bool LumenGIPipeline::saveScreenshotPNG(VulkanContext& context,
         std::error_code ec;
         std::filesystem::create_directories(outputPath.parent_path(), ec);
     }
-    const int ok = stbi_write_png(outputPath.string().c_str(),
-                                  static_cast<int>(w),
-                                  static_cast<int>(h),
-                                  4,
-                                  rgba8.data(),
-                                  static_cast<int>(w * 4u));
+    const int ok = stbi_write_png(outputPath.string().c_str(), static_cast<int>(w), static_cast<int>(h), 4,
+                                  rgba8.data(), static_cast<int>(w * 4u));
     if (ok == 0) {
         SPDLOG_ERROR("LumenGIPipeline: stbi_write_png failed for '{}'", outputPath.string());
         return false;
@@ -3706,8 +3593,7 @@ bool LumenGIPipeline::saveScreenshotPNG(VulkanContext& context,
     return true;
 }
 
-bool LumenGIPipeline::saveScreenshotEXR(VulkanContext& context,
-                                        const std::filesystem::path& outputPath) const {
+bool LumenGIPipeline::saveScreenshotEXR(VulkanContext& context, const std::filesystem::path& outputPath) const {
     uint32_t w = 0, h = 0;
     std::vector<float> rgba;
     if (!captureLinearHDR(context, w, h, rgba)) {
@@ -3718,16 +3604,10 @@ bool LumenGIPipeline::saveScreenshotEXR(VulkanContext& context,
         std::filesystem::create_directories(outputPath.parent_path(), ec);
     }
     const char* err = nullptr;
-    const int ret = SaveEXR(rgba.data(),
-                            static_cast<int>(w),
-                            static_cast<int>(h),
-                            4,
-                            0,
-                            outputPath.string().c_str(),
-                            &err);
+    const int ret =
+        SaveEXR(rgba.data(), static_cast<int>(w), static_cast<int>(h), 4, 0, outputPath.string().c_str(), &err);
     if (ret != TINYEXR_SUCCESS) {
-        SPDLOG_ERROR("LumenGIPipeline: SaveEXR failed for '{}': {}",
-                     outputPath.string(), err ? err : "unknown error");
+        SPDLOG_ERROR("LumenGIPipeline: SaveEXR failed for '{}': {}", outputPath.string(), err ? err : "unknown error");
         if (err) {
             FreeEXRErrorMessage(err);
         }

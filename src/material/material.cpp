@@ -18,10 +18,8 @@
 namespace usd_vk {
 
 Material::Material(std::string name, OpenPBRParams params)
-    : m_name(std::move(name))
-    , m_params(std::move(params))
-    , m_gpuData(packGpuOpenPBRMaterial(m_params, m_textureSlots, m_shaderPipelineId, m_materialId))
-{}
+    : m_name(std::move(name)), m_params(std::move(params)),
+      m_gpuData(packGpuOpenPBRMaterial(m_params, m_textureSlots, m_shaderPipelineId, m_materialId)) {}
 
 Material Material::fromOpenPBR(std::string name, const OpenPBRParams& params) {
     return Material(std::move(name), params);
@@ -31,12 +29,8 @@ Material Material::fromUsdPreviewSurface(std::string name, const UsdPreviewSurfa
     return Material(std::move(name), translateUsdPreviewSurfaceToOpenPBR(params));
 }
 
-Material Material::fromMaterialXFile(
-    const MaterialXCompiler& compiler,
-    const std::filesystem::path& mtlxPath,
-    const std::string& materialName,
-    const MaterialXCompiler::CompileOptions& opts)
-{
+Material Material::fromMaterialXFile(const MaterialXCompiler& compiler, const std::filesystem::path& mtlxPath,
+                                     const std::string& materialName, const MaterialXCompiler::CompileOptions& opts) {
     MaterialCompiledArtifact artifact = compiler.compileFromFile(mtlxPath, materialName, opts);
     std::string resolvedName = !artifact.materialName.empty()
                                    ? artifact.materialName
@@ -46,9 +40,9 @@ Material Material::fromMaterialXFile(
     if (artifact.hasExtractedOpenPBR) {
         params = artifact.extractedOpenPBR;
     } else {
-        params.mtlxFilePath     = mtlxPath.string();
+        params.mtlxFilePath = mtlxPath.string();
         params.mtlxMaterialName = resolvedName;
-        params.sourceKind       = MaterialSourceKind::MaterialXGraph;
+        params.sourceKind = MaterialSourceKind::MaterialXGraph;
     }
 
     Material mat(std::move(resolvedName), std::move(params));
@@ -82,9 +76,7 @@ const GpuOpenPBRMaterial& Material::syncGpuData() {
     return m_gpuData;
 }
 
-bool Material::compile(const MaterialXCompiler& compiler,
-                       const MaterialXCompiler::CompileOptions& opts)
-{
+bool Material::compile(const MaterialXCompiler& compiler, const MaterialXCompiler::CompileOptions& opts) {
     if (!m_params.mtlxFilePath.empty() && m_params.hasProceduralGraph) {
         m_artifact = compiler.compileFromFile(m_params.mtlxFilePath, m_params.mtlxMaterialName, opts);
     } else {
@@ -93,12 +85,9 @@ bool Material::compile(const MaterialXCompiler& compiler,
     return hasCompiledArtifact();
 }
 
-bool Material::compileGBuffer(const MaterialXCompiler& compiler,
-                              const MaterialXCompiler::CompileOptions& opts)
-{
+bool Material::compileGBuffer(const MaterialXCompiler& compiler, const MaterialXCompiler::CompileOptions& opts) {
     if (!m_params.mtlxFilePath.empty()) {
-        m_gbufferArtifact = compiler.compileGBufferShader(
-            m_params.mtlxFilePath, m_params.mtlxMaterialName, opts);
+        m_gbufferArtifact = compiler.compileGBufferShader(m_params.mtlxFilePath, m_params.mtlxMaterialName, opts);
     } else {
         const std::string xml = compiler.buildOpenPBRMaterialXDocument(m_params, m_name);
         m_gbufferArtifact = compiler.compileGBufferFromXml(xml, m_name, {}, opts);
@@ -204,9 +193,7 @@ std::map<uint32_t, std::filesystem::path> resolveUdimTilePathsMat(const std::str
     return tiles;
 }
 
-bool readBc4Mip0Samples(const std::filesystem::path& path,
-                        std::vector<float>& outSamples,
-                        bool rejectSeamBlocks,
+bool readBc4Mip0Samples(const std::filesystem::path& path, std::vector<float>& outSamples, bool rejectSeamBlocks,
                         size_t maxSamples = 512u) {
     outSamples.clear();
     std::ifstream ifs(path, std::ios::binary);
@@ -265,9 +252,7 @@ bool readBc4Mip0Samples(const std::filesystem::path& path,
     return !outSamples.empty();
 }
 
-bool readExrRedSamples(const std::filesystem::path& path,
-                       std::vector<float>& outSamples,
-                       size_t maxSamples = 1024u) {
+bool readExrRedSamples(const std::filesystem::path& path, std::vector<float>& outSamples, size_t maxSamples = 1024u) {
     outSamples.clear();
     float* rgba = nullptr;
     int w = 0;
@@ -300,9 +285,7 @@ bool readExrRedSamples(const std::filesystem::path& path,
     return !outSamples.empty();
 }
 
-bool readLdrRedSamples(const std::filesystem::path& path,
-                       std::vector<float>& outSamples,
-                       size_t maxSamples = 1024u) {
+bool readLdrRedSamples(const std::filesystem::path& path, std::vector<float>& outSamples, size_t maxSamples = 1024u) {
     outSamples.clear();
     int w = 0, h = 0, ch = 0;
     unsigned char* px = stbi_load(path.string().c_str(), &w, &h, &ch, 1);
@@ -329,9 +312,7 @@ bool readLdrRedSamples(const std::filesystem::path& path,
     return !outSamples.empty();
 }
 
-bool readScalarTextureSamples(const std::filesystem::path& path,
-                              std::vector<float>& outSamples,
-                              bool rejectSeamBlocks,
+bool readScalarTextureSamples(const std::filesystem::path& path, std::vector<float>& outSamples, bool rejectSeamBlocks,
                               size_t maxSamples = 512u) {
     const std::string pStr = path.string();
     if (endsWithMatIgnoreCase(pStr, ".dds")) {
@@ -346,9 +327,8 @@ bool readScalarTextureSamples(const std::filesystem::path& path,
 } // namespace
 
 float sampleRepresentativeDielectricIor(const std::string& iorTexturePath, float fallbackIor) {
-    const float safeFallback = (std::isfinite(fallbackIor) && fallbackIor >= 1.0f)
-                                   ? std::clamp(fallbackIor, 1.0f, 3.0f)
-                                   : 1.5f;
+    const float safeFallback =
+        (std::isfinite(fallbackIor) && fallbackIor >= 1.0f) ? std::clamp(fallbackIor, 1.0f, 3.0f) : 1.5f;
     if (iorTexturePath.empty()) {
         return safeFallback;
     }
@@ -414,8 +394,7 @@ float sampleRepresentativeDielectricIor(const std::string& iorTexturePath, float
 }
 
 bool refineTranslucentClassificationFromTextures(const std::string& opacityTexturePath,
-                                                 const std::string& roughnessTexturePath,
-                                                 bool& inOutThinWalled,
+                                                 const std::string& roughnessTexturePath, bool& inOutThinWalled,
                                                  bool& inOutBacklitTranslucent) {
     if (opacityTexturePath.empty() || roughnessTexturePath.empty()) {
         return false;

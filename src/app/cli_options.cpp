@@ -12,15 +12,15 @@
 #include <vector>
 
 #if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #elif defined(__APPLE__)
-#  include <mach-o/dyld.h>
+#include <mach-o/dyld.h>
 #endif
 
 namespace usd_vk {
@@ -29,8 +29,7 @@ namespace {
 
 std::string toLowerCopy(std::string_view sv) {
     std::string out(sv);
-    std::ranges::transform(out, out.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::ranges::transform(out, out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return out;
 }
 
@@ -118,8 +117,7 @@ bool parseFiniteDouble(const char* arg, double& outValue) {
 
 bool parseRenderMode(std::string_view raw, RenderMode& out) {
     const std::string s = toLowerCopy(raw);
-    if (s == "lumen" || s == "lumengi" || s == "lumen_gi" || s == "lumen-gi" ||
-        s == "hybrid" || s == "hybridgi") {
+    if (s == "lumen" || s == "lumengi" || s == "lumen_gi" || s == "lumen-gi" || s == "hybrid" || s == "hybridgi") {
         out = RenderMode::LumenGI;
         return true;
     }
@@ -140,9 +138,18 @@ bool parseRenderMode(std::string_view raw, RenderMode& out) {
 
 bool parseDebugView(std::string_view raw, DebugView& out) {
     const std::string s = toLowerCopy(raw);
-    if (s == "final") { out = DebugView::Final; return true; }
-    if (s == "albedo" || s == "basecolor") { out = DebugView::Albedo; return true; }
-    if (s == "normal" || s == "normals") { out = DebugView::Normals; return true; }
+    if (s == "final") {
+        out = DebugView::Final;
+        return true;
+    }
+    if (s == "albedo" || s == "basecolor") {
+        out = DebugView::Albedo;
+        return true;
+    }
+    if (s == "normal" || s == "normals") {
+        out = DebugView::Normals;
+        return true;
+    }
     if (s == "roughness_metallic" || s == "roughness" || s == "metallic" || s == "rm") {
         out = DebugView::RoughnessMetallic;
         return true;
@@ -172,29 +179,56 @@ bool parseDebugView(std::string_view raw, DebugView& out) {
 
 bool parseTonemapMode(std::string_view raw, TonemapMode& out) {
     const std::string s = toLowerCopy(raw);
-    if (s == "aces") { out = TonemapMode::ACES; return true; }
-    if (s == "agx") { out = TonemapMode::AgX; return true; }
-    if (s == "none" || s == "linear") { out = TonemapMode::None; return true; }
+    if (s == "aces") {
+        out = TonemapMode::ACES;
+        return true;
+    }
+    if (s == "agx") {
+        out = TonemapMode::AgX;
+        return true;
+    }
+    if (s == "none" || s == "linear") {
+        out = TonemapMode::None;
+        return true;
+    }
     return false;
 }
 
 bool parseUpscalerBackend(std::string_view raw, UpscalerBackend& out) {
     const std::string s = toLowerCopy(raw);
-    if (s == "none" || s == "off") { out = UpscalerBackend::None; return true; }
+    if (s == "none" || s == "off") {
+        out = UpscalerBackend::None;
+        return true;
+    }
     if (s == "taau" || s == "builtin" || s == "builtintaau") {
         out = UpscalerBackend::BuiltinTAAU;
         return true;
     }
-    if (s == "dlss") { out = UpscalerBackend::DLSS; return true; }
-    if (s == "fsr") { out = UpscalerBackend::FSR; return true; }
-    if (s == "xess") { out = UpscalerBackend::XeSS; return true; }
+    if (s == "dlss") {
+        out = UpscalerBackend::DLSS;
+        return true;
+    }
+    if (s == "fsr") {
+        out = UpscalerBackend::FSR;
+        return true;
+    }
+    if (s == "xess") {
+        out = UpscalerBackend::XeSS;
+        return true;
+    }
     return false;
 }
 
 bool parsePurposeMode(std::string_view raw, RenderPurposeMode& out) {
     const std::string s = toLowerCopy(raw);
-    if (s == "render") { out = RenderPurposeMode::Render; return true; }
-    if (s == "proxy") { out = RenderPurposeMode::Proxy; return true; }
+    if (s == "render") {
+        out = RenderPurposeMode::Render;
+        return true;
+    }
+    if (s == "proxy") {
+        out = RenderPurposeMode::Proxy;
+        return true;
+    }
     if (s == "both" || s == "render_and_proxy" || s == "renderandproxy" || s == "all") {
         out = RenderPurposeMode::RenderAndProxy;
         return true;
@@ -204,8 +238,14 @@ bool parsePurposeMode(std::string_view raw, RenderPurposeMode& out) {
 
 bool parseMaterialPurposeMode(std::string_view raw, MaterialPurposeMode& out) {
     const std::string s = toLowerCopy(raw);
-    if (s == "full") { out = MaterialPurposeMode::Full; return true; }
-    if (s == "preview") { out = MaterialPurposeMode::Preview; return true; }
+    if (s == "full") {
+        out = MaterialPurposeMode::Full;
+        return true;
+    }
+    if (s == "preview") {
+        out = MaterialPurposeMode::Preview;
+        return true;
+    }
     if (s == "all" || s == "allpurpose" || s == "all_purpose") {
         out = MaterialPurposeMode::AllPurpose;
         return true;
@@ -215,9 +255,18 @@ bool parseMaterialPurposeMode(std::string_view raw, MaterialPurposeMode& out) {
 
 bool parseCurveMode(std::string_view raw, CurveTessellationMode& out) {
     const std::string s = toLowerCopy(raw);
-    if (s == "auto") { out = CurveTessellationMode::Auto; return true; }
-    if (s == "ribbon") { out = CurveTessellationMode::Ribbon; return true; }
-    if (s == "tube" || s == "tubular") { out = CurveTessellationMode::Tubular; return true; }
+    if (s == "auto") {
+        out = CurveTessellationMode::Auto;
+        return true;
+    }
+    if (s == "ribbon") {
+        out = CurveTessellationMode::Ribbon;
+        return true;
+    }
+    if (s == "tube" || s == "tubular") {
+        out = CurveTessellationMode::Tubular;
+        return true;
+    }
     return false;
 }
 
@@ -228,11 +277,11 @@ bool parseUiPanels(std::string_view raw, UiPanelVisibility& out) {
 
     UiPanelVisibility parsed{};
     parsed.customized = true;
-    parsed.stats      = false;
-    parsed.gi         = false;
-    parsed.outliner   = false;
-    parsed.skeleton   = false;
-    parsed.profiler   = false;
+    parsed.stats = false;
+    parsed.gi = false;
+    parsed.outliner = false;
+    parsed.skeleton = false;
+    parsed.profiler = false;
 
     size_t pos = 0;
     while (pos <= raw.size()) {
@@ -245,14 +294,14 @@ bool parseUiPanels(std::string_view raw, UiPanelVisibility& out) {
 
         const std::string tok = toLowerCopy(tokenView);
         if (tok == "none") {
-            parsed.stats    = false;
-            parsed.gi       = false;
+            parsed.stats = false;
+            parsed.gi = false;
             parsed.outliner = false;
             parsed.skeleton = false;
             parsed.profiler = false;
         } else if (tok == "all") {
-            parsed.stats    = true;
-            parsed.gi       = true;
+            parsed.stats = true;
+            parsed.gi = true;
             parsed.outliner = true;
             parsed.skeleton = true;
             parsed.profiler = true;
@@ -372,8 +421,7 @@ void reportCliError(const std::string& msg, std::string* outError) {
 } // namespace
 
 void printCliUsage(const char* programName, std::ostream& out) {
-    out << "Usage: " << (programName ? programName : "usd_vulkan_engine")
-        << " [options] [path/to/scene.usda]\n\n"
+    out << "Usage: " << (programName ? programName : "usd_vulkan_engine") << " [options] [path/to/scene.usda]\n\n"
         << "Options:\n"
         << "  -h, --help                Show this help message and exit\n"
         << "  --width <pixels>          Initial window width (default: 1280)\n"
@@ -416,10 +464,7 @@ void printCliUsage(const char* programName, std::ostream& out) {
         << "  --wireframe               Shortcut for --render-mode wireframe\n";
 }
 
-bool parseCommandLineArgs(int argc,
-                          const char* const* argv,
-                          CliOptions& opts,
-                          std::string* outError) {
+bool parseCommandLineArgs(int argc, const char* const* argv, CliOptions& opts, std::string* outError) {
     opts = CliOptions{};
     if (outError) {
         outError->clear();
@@ -629,10 +674,7 @@ bool parseCommandLineArgs(int argc,
     return true;
 }
 
-bool parseCommandLineArgs(int argc,
-                          char* argv[],
-                          CliOptions& opts,
-                          std::string* outError) {
+bool parseCommandLineArgs(int argc, char* argv[], CliOptions& opts, std::string* outError) {
     return parseCommandLineArgs(argc, static_cast<const char* const*>(argv), opts, outError);
 }
 

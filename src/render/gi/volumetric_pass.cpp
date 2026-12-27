@@ -16,24 +16,22 @@ namespace usd_vk {
 namespace {
 
 struct alignas(16) VolumetricUniformData {
-    glm::mat4  invViewProj{1.0f};
-    glm::vec4  cameraPosFrame{0.0f, 0.0f, 5.0f, 1.0f};
-    glm::vec4  lightDirAnisotropy{0.0f, 1.0f, 0.0f, 0.55f};
-    glm::vec4  lightColorDensity{1.0f, 1.0f, 1.0f, 1.0f};
-    glm::vec4  volumeMinSteps{-1.0f, -1.0f, -1.0f, 32.0f};
-    glm::vec4  volumeMaxEmission{1.0f, 1.0f, 1.0f, 1.0f};
-    glm::vec4  scatterAlbedoAbsorb{0.85f, 0.88f, 0.92f, 0.1f};
-    glm::vec4  emissionTintExtinct{1.0f, 0.65f, 0.25f, 1.0f};
+    glm::mat4 invViewProj{1.0f};
+    glm::vec4 cameraPosFrame{0.0f, 0.0f, 5.0f, 1.0f};
+    glm::vec4 lightDirAnisotropy{0.0f, 1.0f, 0.0f, 0.55f};
+    glm::vec4 lightColorDensity{1.0f, 1.0f, 1.0f, 1.0f};
+    glm::vec4 volumeMinSteps{-1.0f, -1.0f, -1.0f, 32.0f};
+    glm::vec4 volumeMaxEmission{1.0f, 1.0f, 1.0f, 1.0f};
+    glm::vec4 scatterAlbedoAbsorb{0.85f, 0.88f, 0.92f, 0.1f};
+    glm::vec4 emissionTintExtinct{1.0f, 0.65f, 0.25f, 1.0f};
     glm::uvec4 dimsFrameFlags{0u, 0u, 0u, 0u};
 };
 
 static_assert(sizeof(VolumetricUniformData) == 192);
 
-vk::ShaderModule loadVolShaderModule(VulkanContext& context,
-                                     const std::string& relGlslPath,
+vk::ShaderModule loadVolShaderModule(VulkanContext& context, const std::string& relGlslPath,
                                      const std::string& relSpvPath) {
-    return loadShaderModule(context.getDevice(), relGlslPath, relSpvPath,
-                            Shader::Stage::Compute, "VolumetricPass");
+    return loadShaderModule(context.getDevice(), relGlslPath, relSpvPath, Shader::Stage::Compute, "VolumetricPass");
 }
 
 std::vector<uint16_t> packHalfGrid(const std::vector<float>& src, size_t voxelCount) {
@@ -52,12 +50,18 @@ VolumetricPass::~VolumetricPass() {
     if (m_device) {
         destroyTexture3D(m_densityTex);
         destroyTexture3D(m_emissionTex);
-        if (m_pipeline)            m_device.destroyPipeline(m_pipeline);
-        if (m_pipelineLayout)      m_device.destroyPipelineLayout(m_pipelineLayout);
-        if (m_descriptorPool)      m_device.destroyDescriptorPool(m_descriptorPool);
-        if (m_descriptorSetLayout) m_device.destroyDescriptorSetLayout(m_descriptorSetLayout);
-        if (m_linearBorderSampler) m_device.destroySampler(m_linearBorderSampler);
-        if (m_depthSampler)        m_device.destroySampler(m_depthSampler);
+        if (m_pipeline)
+            m_device.destroyPipeline(m_pipeline);
+        if (m_pipelineLayout)
+            m_device.destroyPipelineLayout(m_pipelineLayout);
+        if (m_descriptorPool)
+            m_device.destroyDescriptorPool(m_descriptorPool);
+        if (m_descriptorSetLayout)
+            m_device.destroyDescriptorSetLayout(m_descriptorSetLayout);
+        if (m_linearBorderSampler)
+            m_device.destroySampler(m_linearBorderSampler);
+        if (m_depthSampler)
+            m_device.destroySampler(m_depthSampler);
     }
 }
 
@@ -81,9 +85,9 @@ bool VolumetricPass::initialize(VulkanContext& context) {
         return false;
     }
 
-    m_device        = context.getDevice();
-    m_allocator     = context.getVmaAllocator();
-    m_ringCursor    = 0u;
+    m_device = context.getDevice();
+    m_allocator = context.getVmaAllocator();
+    m_ringCursor = 0u;
     m_hasVolumeData = false;
 
     if (!createSamplers(context) || !createPipelineAndDescriptors(context)) {
@@ -101,7 +105,7 @@ bool VolumetricPass::initialize(VulkanContext& context) {
         return false;
     }
 
-    m_dimensions  = glm::uvec3(1u, 1u, 1u);
+    m_dimensions = glm::uvec3(1u, 1u, 1u);
     m_initialized = true;
     SPDLOG_INFO("VolumetricPass: Initialized (3D R16_SFLOAT raymarch compute pass)");
     return true;
@@ -126,27 +130,33 @@ void VolumetricPass::cleanup(VulkanContext& context) {
 
     vk::Device dev = context.getDevice() ? context.getDevice() : m_device;
     if (dev) {
-        if (m_pipeline)            dev.destroyPipeline(m_pipeline);
-        if (m_pipelineLayout)      dev.destroyPipelineLayout(m_pipelineLayout);
-        if (m_descriptorPool)      dev.destroyDescriptorPool(m_descriptorPool);
-        if (m_descriptorSetLayout) dev.destroyDescriptorSetLayout(m_descriptorSetLayout);
-        if (m_linearBorderSampler) dev.destroySampler(m_linearBorderSampler);
-        if (m_depthSampler)        dev.destroySampler(m_depthSampler);
+        if (m_pipeline)
+            dev.destroyPipeline(m_pipeline);
+        if (m_pipelineLayout)
+            dev.destroyPipelineLayout(m_pipelineLayout);
+        if (m_descriptorPool)
+            dev.destroyDescriptorPool(m_descriptorPool);
+        if (m_descriptorSetLayout)
+            dev.destroyDescriptorSetLayout(m_descriptorSetLayout);
+        if (m_linearBorderSampler)
+            dev.destroySampler(m_linearBorderSampler);
+        if (m_depthSampler)
+            dev.destroySampler(m_depthSampler);
     }
 
-    m_pipeline            = vk::Pipeline();
-    m_pipelineLayout      = vk::PipelineLayout();
-    m_descriptorPool      = vk::DescriptorPool();
-    m_descriptorSets      = {};
+    m_pipeline = vk::Pipeline();
+    m_pipelineLayout = vk::PipelineLayout();
+    m_descriptorPool = vk::DescriptorPool();
+    m_descriptorSets = {};
     m_descriptorSetLayout = vk::DescriptorSetLayout();
     m_linearBorderSampler = vk::Sampler();
-    m_depthSampler        = vk::Sampler();
-    m_device              = vk::Device();
-    m_allocator           = VK_NULL_HANDLE;
-    m_dimensions          = glm::uvec3(0u);
-    m_ringCursor          = 0u;
-    m_hasVolumeData       = false;
-    m_initialized         = false;
+    m_depthSampler = vk::Sampler();
+    m_device = vk::Device();
+    m_allocator = VK_NULL_HANDLE;
+    m_dimensions = glm::uvec3(0u);
+    m_ringCursor = 0u;
+    m_hasVolumeData = false;
+    m_initialized = false;
 }
 
 bool VolumetricPass::createSamplers(VulkanContext& /*context*/) {
@@ -202,8 +212,7 @@ bool VolumetricPass::createPipelineAndDescriptors(VulkanContext& context) {
     std::array<vk::DescriptorPoolSize, 3> poolSizes = {
         vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, kDescriptorRingSize},
         vk::DescriptorPoolSize{vk::DescriptorType::eCombinedImageSampler, kDescriptorRingSize * 3u},
-        vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, kDescriptorRingSize}
-    };
+        vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, kDescriptorRingSize}};
 
     vk::DescriptorPoolCreateInfo poolInfo{};
     poolInfo.setMaxSets(kDescriptorRingSize);
@@ -244,8 +253,8 @@ bool VolumetricPass::createPipelineAndDescriptors(VulkanContext& context) {
         return false;
     }
 
-    vk::ShaderModule shaderMod = loadVolShaderModule(
-        context, "src/shaders/gi/volumetric_raymarch.comp", "shaders/gi/volumetric_raymarch.comp.spv");
+    vk::ShaderModule shaderMod = loadVolShaderModule(context, "src/shaders/gi/volumetric_raymarch.comp",
+                                                     "shaders/gi/volumetric_raymarch.comp.spv");
     if (!shaderMod) {
         return false;
     }
@@ -268,16 +277,11 @@ bool VolumetricPass::createPipelineAndDescriptors(VulkanContext& context) {
     return true;
 }
 
-bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
-                                              uint32_t dimX,
-                                              uint32_t dimY,
-                                              uint32_t dimZ,
-                                              const std::vector<uint16_t>& halfData,
-                                              VolumeTexture3D& outTex) {
+bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context, uint32_t dimX, uint32_t dimY, uint32_t dimZ,
+                                              const std::vector<uint16_t>& halfData, VolumeTexture3D& outTex) {
     destroyTexture3D(outTex);
 
-    const vk::DeviceSize byteSize =
-        static_cast<vk::DeviceSize>(dimX) * dimY * dimZ * sizeof(uint16_t);
+    const vk::DeviceSize byteSize = static_cast<vk::DeviceSize>(dimX) * dimY * dimZ * sizeof(uint16_t);
 
     vk::ImageCreateInfo imgInfo{};
     imgInfo.setImageType(vk::ImageType::e3D);
@@ -298,11 +302,11 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
     VkImage rawImg = VK_NULL_HANDLE;
     VkResult vmaRes = vmaCreateImage(m_allocator, &rawImgInfo, &allocInfo, &rawImg, &outTex.allocation, nullptr);
     if (vmaRes != VK_SUCCESS) {
-        SPDLOG_ERROR("VolumetricPass: vmaCreateImage(3D {}x{}x{}) failed: {}",
-                     dimX, dimY, dimZ, static_cast<int>(vmaRes));
+        SPDLOG_ERROR("VolumetricPass: vmaCreateImage(3D {}x{}x{}) failed: {}", dimX, dimY, dimZ,
+                     static_cast<int>(vmaRes));
         return false;
     }
-    outTex.image  = vk::Image(rawImg);
+    outTex.image = vk::Image(rawImg);
     outTex.extent = vk::Extent3D{dimX, dimY, dimZ};
 
     vk::ImageViewCreateInfo viewInfo{};
@@ -317,13 +321,9 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
     }
 
     VulkanBuffer staging;
-    if (!staging.createVma(
-            context,
-            byteSize,
-            vk::BufferUsageFlagBits::eTransferSrc,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-            vk::MemoryPropertyFlagBits::eHostVisible)) {
+    if (!staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO,
+                           VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                           vk::MemoryPropertyFlagBits::eHostVisible)) {
         SPDLOG_ERROR("VolumetricPass: Failed to allocate 3D texture staging buffer");
         destroyTexture3D(outTex);
         return false;
@@ -351,10 +351,8 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
     toTransfer.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
     toTransfer.setSrcAccessMask({});
     toTransfer.setDstAccessMask(vk::AccessFlagBits::eTransferWrite);
-    cmd.pipelineBarrier(
-        vk::PipelineStageFlagBits::eTopOfPipe,
-        vk::PipelineStageFlagBits::eTransfer,
-        {}, 0u, nullptr, 0u, nullptr, 1u, &toTransfer);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {}, 0u, nullptr,
+                        0u, nullptr, 1u, &toTransfer);
 
     vk::BufferImageCopy region{};
     region.setBufferOffset(0u);
@@ -374,10 +372,8 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
     toSampled.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
     toSampled.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
     toSampled.setDstAccessMask(vk::AccessFlagBits::eShaderRead);
-    cmd.pipelineBarrier(
-        vk::PipelineStageFlagBits::eTransfer,
-        vk::PipelineStageFlagBits::eComputeShader,
-        {}, 0u, nullptr, 0u, nullptr, 1u, &toSampled);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader, {}, 0u,
+                        nullptr, 0u, nullptr, 1u, &toSampled);
 
     const bool ok = cmdScope.submitAndWait();
     staging.cleanup(context);
@@ -388,14 +384,9 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context,
     return true;
 }
 
-bool VolumetricPass::uploadVolumeData(VulkanContext& context,
-                                      uint32_t dimX,
-                                      uint32_t dimY,
-                                      uint32_t dimZ,
-                                      const std::vector<float>& density,
-                                      const std::vector<float>& emission,
-                                      const glm::vec3& worldMin,
-                                      const glm::vec3& worldMax) {
+bool VolumetricPass::uploadVolumeData(VulkanContext& context, uint32_t dimX, uint32_t dimY, uint32_t dimZ,
+                                      const std::vector<float>& density, const std::vector<float>& emission,
+                                      const glm::vec3& worldMin, const glm::vec3& worldMax) {
     if (!m_initialized) {
         SPDLOG_ERROR("VolumetricPass::uploadVolumeData: Not initialized");
         return false;
@@ -409,7 +400,7 @@ bool VolumetricPass::uploadVolumeData(VulkanContext& context,
     context.waitIdle();
 
     const size_t voxelCount = static_cast<size_t>(dimX) * dimY * dimZ;
-    const std::vector<uint16_t> halfDensity  = packHalfGrid(density, voxelCount);
+    const std::vector<uint16_t> halfDensity = packHalfGrid(density, voxelCount);
     const std::vector<uint16_t> halfEmission = packHalfGrid(emission, voxelCount);
 
     if (!createAndUploadTexture3D(context, dimX, dimY, dimZ, halfDensity, m_densityTex) ||
@@ -418,25 +409,18 @@ bool VolumetricPass::uploadVolumeData(VulkanContext& context,
         return false;
     }
 
-    m_worldMin      = glm::min(worldMin, worldMax);
-    m_worldMax      = glm::max(worldMin, worldMax);
-    m_dimensions    = glm::uvec3(dimX, dimY, dimZ);
+    m_worldMin = glm::min(worldMin, worldMax);
+    m_worldMax = glm::max(worldMin, worldMax);
+    m_dimensions = glm::uvec3(dimX, dimY, dimZ);
     m_hasVolumeData = true;
     return true;
 }
 
-void VolumetricPass::recordRaymarch(vk::CommandBuffer cmd,
-                                    vk::ImageView hdrColorStorageView,
-                                    vk::ImageView depthView,
-                                    const glm::mat4& invViewProj,
-                                    const glm::vec3& cameraPos,
-                                    const glm::vec3& lightDir,
-                                    const glm::vec3& lightColor,
-                                    uint32_t width,
-                                    uint32_t height,
-                                    uint32_t frameIndex) {
-    if (!m_initialized || !m_hasVolumeData || !cmd || !hdrColorStorageView || !depthView ||
-        width == 0u || height == 0u) {
+void VolumetricPass::recordRaymarch(vk::CommandBuffer cmd, vk::ImageView hdrColorStorageView, vk::ImageView depthView,
+                                    const glm::mat4& invViewProj, const glm::vec3& cameraPos, const glm::vec3& lightDir,
+                                    const glm::vec3& lightColor, uint32_t width, uint32_t height, uint32_t frameIndex) {
+    if (!m_initialized || !m_hasVolumeData || !cmd || !hdrColorStorageView || !depthView || width == 0u ||
+        height == 0u) {
         return;
     }
 
@@ -447,15 +431,15 @@ void VolumetricPass::recordRaymarch(vk::CommandBuffer cmd,
     const glm::vec3 normLightDir = (lightLen > 1e-6f) ? (lightDir / lightLen) : glm::vec3(0.0f, 1.0f, 0.0f);
 
     VolumetricUniformData ubo{};
-    ubo.invViewProj         = invViewProj;
-    ubo.cameraPosFrame      = glm::vec4(cameraPos, m_settings.jitterStrength);
-    ubo.lightDirAnisotropy  = glm::vec4(normLightDir, m_settings.anisotropyG);
-    ubo.lightColorDensity   = glm::vec4(lightColor, m_settings.densityScale);
-    ubo.volumeMinSteps      = glm::vec4(m_worldMin, static_cast<float>(std::clamp(m_settings.stepCount, 1u, 128u)));
-    ubo.volumeMaxEmission   = glm::vec4(m_worldMax, m_settings.emissionScale);
+    ubo.invViewProj = invViewProj;
+    ubo.cameraPosFrame = glm::vec4(cameraPos, m_settings.jitterStrength);
+    ubo.lightDirAnisotropy = glm::vec4(normLightDir, m_settings.anisotropyG);
+    ubo.lightColorDensity = glm::vec4(lightColor, m_settings.densityScale);
+    ubo.volumeMinSteps = glm::vec4(m_worldMin, static_cast<float>(std::clamp(m_settings.stepCount, 1u, 128u)));
+    ubo.volumeMaxEmission = glm::vec4(m_worldMax, m_settings.emissionScale);
     ubo.scatterAlbedoAbsorb = glm::vec4(m_settings.scatteringAlbedo, m_settings.absorptionScale);
     ubo.emissionTintExtinct = glm::vec4(m_settings.emissionTint, m_settings.extinctionScale);
-    ubo.dimsFrameFlags      = glm::uvec4(width, height, frameIndex, 0u);
+    ubo.dimsFrameFlags = glm::uvec4(width, height, frameIndex, 0u);
 
     if (m_uniformMapped[slot]) {
         std::memcpy(m_uniformMapped[slot], &ubo, sizeof(ubo));
@@ -467,7 +451,8 @@ void VolumetricPass::recordRaymarch(vk::CommandBuffer cmd,
     vk::DescriptorImageInfo hdrInfo{vk::Sampler(), hdrColorStorageView, vk::ImageLayout::eGeneral};
     vk::DescriptorImageInfo depthInfo{m_depthSampler, depthView, vk::ImageLayout::eShaderReadOnlyOptimal};
     vk::DescriptorImageInfo densInfo{m_linearBorderSampler, m_densityTex.view, vk::ImageLayout::eShaderReadOnlyOptimal};
-    vk::DescriptorImageInfo emissInfo{m_linearBorderSampler, m_emissionTex.view, vk::ImageLayout::eShaderReadOnlyOptimal};
+    vk::DescriptorImageInfo emissInfo{m_linearBorderSampler, m_emissionTex.view,
+                                      vk::ImageLayout::eShaderReadOnlyOptimal};
     vk::DescriptorBufferInfo uboInfo{m_uniformBuffers[slot].getBuffer(), 0u, sizeof(VolumetricUniformData)};
 
     std::array<vk::WriteDescriptorSet, 5> writes{};
@@ -509,16 +494,12 @@ void VolumetricPass::recordRaymarch(vk::CommandBuffer cmd,
 
     vk::MemoryBarrier postBarrier{};
     postBarrier.setSrcAccessMask(vk::AccessFlagBits::eShaderWrite);
-    postBarrier.setDstAccessMask(
-        vk::AccessFlagBits::eShaderRead |
-        vk::AccessFlagBits::eShaderWrite |
-        vk::AccessFlagBits::eTransferRead);
-    cmd.pipelineBarrier(
-        vk::PipelineStageFlagBits::eComputeShader,
-        vk::PipelineStageFlagBits::eComputeShader |
-            vk::PipelineStageFlagBits::eFragmentShader |
-            vk::PipelineStageFlagBits::eTransfer,
-        {}, 1u, &postBarrier, 0u, nullptr, 0u, nullptr);
+    postBarrier.setDstAccessMask(vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite |
+                                 vk::AccessFlagBits::eTransferRead);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
+                        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
+                            vk::PipelineStageFlagBits::eTransfer,
+                        {}, 1u, &postBarrier, 0u, nullptr, 0u, nullptr);
 }
 
 } // namespace usd_vk

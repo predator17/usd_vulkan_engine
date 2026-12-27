@@ -35,11 +35,9 @@ public:
 
     [[nodiscard]] CommandResult validateArgs(std::string_view id, const CommandArgs& args) const;
 
-    [[nodiscard]] std::unique_ptr<ICommand> create(std::string_view id,
-                                                   const CommandArgs& args = {}) const;
+    [[nodiscard]] std::unique_ptr<ICommand> create(std::string_view id, const CommandArgs& args = {}) const;
 
-    [[nodiscard]] CommandResult invoke(std::string_view id,
-                                       const CommandArgs& args = {},
+    [[nodiscard]] CommandResult invoke(std::string_view id, const CommandArgs& args = {},
                                        CommandHistory* history = nullptr) const;
 
 private:
@@ -51,9 +49,7 @@ private:
         [[nodiscard]] size_t operator()(const std::string& s) const noexcept {
             return std::hash<std::string_view>{}(s);
         }
-        [[nodiscard]] size_t operator()(const char* s) const noexcept {
-            return std::hash<std::string_view>{}(s);
-        }
+        [[nodiscard]] size_t operator()(const char* s) const noexcept { return std::hash<std::string_view>{}(s); }
     };
 
     struct Entry {
@@ -63,8 +59,7 @@ private:
 
     [[nodiscard]] static CommandResult validateAgainstDescriptor(const CommandDescriptor& desc,
                                                                  const CommandArgs& args);
-    [[nodiscard]] static CommandArgs applyDefaults(const CommandDescriptor& desc,
-                                                   const CommandArgs& args);
+    [[nodiscard]] static CommandArgs applyDefaults(const CommandDescriptor& desc, const CommandArgs& args);
 
     std::unordered_map<std::string, Entry, TransparentStringHash, std::equal_to<>> m_entries;
 };

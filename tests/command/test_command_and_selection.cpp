@@ -43,23 +43,11 @@ struct TempUsdFile {
 
 class SetValueCommand final : public ICommand {
 public:
-    SetValueCommand(int& target,
-                    int newVal,
-                    std::string displayLabel,
-                    std::vector<std::string>* log = nullptr,
-                    bool coalescable = false,
-                    bool failExecute = false,
-                    bool undoable = true,
+    SetValueCommand(int& target, int newVal, std::string displayLabel, std::vector<std::string>* log = nullptr,
+                    bool coalescable = false, bool failExecute = false, bool undoable = true,
                     RiskTier tier = RiskTier::SessionMutate)
-        : m_target(target)
-        , m_before(target)
-        , m_after(newVal)
-        , m_label(std::move(displayLabel))
-        , m_log(log)
-        , m_coalescable(coalescable)
-        , m_failExecute(failExecute)
-        , m_undoable(undoable)
-        , m_tier(tier) {}
+        : m_target(target), m_before(target), m_after(newVal), m_label(std::move(displayLabel)), m_log(log),
+          m_coalescable(coalescable), m_failExecute(failExecute), m_undoable(undoable), m_tier(tier) {}
 
     [[nodiscard]] std::string_view id() const noexcept override { return "test.set_value"; }
     [[nodiscard]] std::string label() const override { return m_label; }
@@ -236,7 +224,8 @@ TEST_CASE("SelectionSet: Set algebra (Replace, Add, Toggle, Remove) & operator==
     REQUIRE_FALSE(selectionOpFromString("bogus").has_value());
 }
 
-TEST_CASE("SelectionSet: O(1) PrimSelectionSummary, PointInstancer badges & primary ancestors", "[command][selection]") {
+TEST_CASE("SelectionSet: O(1) PrimSelectionSummary, PointInstancer badges & primary ancestors",
+          "[command][selection]") {
     SelectionSet sel;
 
     const SelectionItem p7{"/World/Field", 7};
@@ -297,7 +286,8 @@ TEST_CASE("SelectionSet: O(1) PrimSelectionSummary, PointInstancer badges & prim
 // 2. Scene PointInstancer Canonicalization & Live Selection Bounds
 //==============================================================================
 
-TEST_CASE("Scene: PointInstancer canonicalization and computeSelectionBounds on Scene 04", "[command][scene][selection]") {
+TEST_CASE("Scene: PointInstancer canonicalization and computeSelectionBounds on Scene 04",
+          "[command][scene][selection]") {
     Scene scene;
     REQUIRE(scene.load(dataPath("scenes/04_usd_composition_instancing.usda")));
     REQUIRE(scene.getInstanceCount() > 100);
@@ -560,8 +550,8 @@ def Xform "World" {
     // 5) Degenerate rays safely return std::nullopt
     REQUIRE_FALSE(scene.raycastPickCPU(origin, glm::vec3(0.0f)).has_value());
     REQUIRE_FALSE(scene.raycastPickCPU(origin, glm::vec3(0.0f, 0.0f, 1.0f)).has_value());
-    REQUIRE_FALSE(scene.raycastPickCPU(
-        glm::vec3(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f), dir).has_value());
+    REQUIRE_FALSE(
+        scene.raycastPickCPU(glm::vec3(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f), dir).has_value());
 }
 
 //==============================================================================
@@ -596,13 +586,11 @@ TEST_CASE("CommandValue: Type fidelity (no const char* -> bool trap) and arg hel
     REQUIRE(vItems.isSelectionItems());
     REQUIRE(vItems.asSelectionItems()->size() == 1);
 
-    CommandArgs args{
-        {"op", "add"},
-        {"reveal", true},
-        {"count", 7},
-        {"scale", 1.25},
-        {"items", std::vector<SelectionItem>{SelectionItem{"/World/A", 3}}}
-    };
+    CommandArgs args{{"op", "add"},
+                     {"reveal", true},
+                     {"count", 7},
+                     {"scale", 1.25},
+                     {"items", std::vector<SelectionItem>{SelectionItem{"/World/A", 3}}}};
     REQUIRE(getCommandArgString(args, "op") == "add");
     REQUIRE(getCommandArgString(args, "missing", "fallback") == "fallback");
     REQUIRE(getCommandArgBool(args, "reveal") == true);
@@ -620,8 +608,10 @@ TEST_CASE("CompoundCommand: Atomic execute, reverse undo, and rollback on mid-fl
         std::vector<std::string> log;
 
         CompoundCommand compound("Batch Edit", "test.batch");
-        compound.add(std::make_unique<SetValueCommand>(a, 10, "A=10", &log, false, false, true, RiskTier::ViewportOnly));
-        compound.add(std::make_unique<SetValueCommand>(b, 20, "B=20", &log, false, false, true, RiskTier::SessionMutate));
+        compound.add(
+            std::make_unique<SetValueCommand>(a, 10, "A=10", &log, false, false, true, RiskTier::ViewportOnly));
+        compound.add(
+            std::make_unique<SetValueCommand>(b, 20, "B=20", &log, false, false, true, RiskTier::SessionMutate));
 
         REQUIRE(compound.size() == 2);
         REQUIRE(compound.isUndoable());
@@ -665,9 +655,7 @@ TEST_CASE("CompoundCommand: Atomic execute, reverse undo, and rollback on mid-fl
         REQUIRE(a == 1);
         REQUIRE(b == 2);
         REQUIRE(c == 3);
-        REQUIRE(log == std::vector<std::string>{
-            "exec:A=100", "exec:B=200", "exec:C=fail", "undo:B=200", "undo:A=100"
-        });
+        REQUIRE(log == std::vector<std::string>{"exec:A=100", "exec:B=200", "exec:C=fail", "undo:B=200", "undo:A=100"});
     }
 }
 
@@ -702,15 +690,18 @@ TEST_CASE("CommandHistory: Undo/redo, no-op & non-undoable preservation, coalesc
 
         // Non-undoable viewport command MUST NOT wipe redo stack or push to undo stack
         int viewportCounter = 0;
-        REQUIRE(history.execute(std::make_unique<SetValueCommand>(
-            viewportCounter, 99, "Frame Viewport", nullptr, false, false, /*undoable=*/false, RiskTier::ViewportOnly)).ok);
+        REQUIRE(history
+                    .execute(std::make_unique<SetValueCommand>(viewportCounter, 99, "Frame Viewport", nullptr, false,
+                                                               false, /*undoable=*/false, RiskTier::ViewportOnly))
+                    .ok);
         REQUIRE(viewportCounter == 99);
         REQUIRE(history.undoCount() == 1);
         REQUIRE(history.redoCount() == 1);
 
         // Failed command MUST NOT disturb undo/redo stacks
-        REQUIRE_FALSE(history.execute(std::make_unique<SetValueCommand>(
-            val, 50, "Fail", nullptr, false, /*failExecute=*/true)).ok);
+        REQUIRE_FALSE(
+            history.execute(std::make_unique<SetValueCommand>(val, 50, "Fail", nullptr, false, /*failExecute=*/true))
+                .ok);
         REQUIRE(val == 1);
         REQUIRE(history.undoCount() == 1);
         REQUIRE(history.redoCount() == 1);
@@ -733,16 +724,20 @@ TEST_CASE("CommandHistory: Undo/redo, no-op & non-undoable preservation, coalesc
         int val = 0;
         CommandHistory history(16);
 
-        REQUIRE(history.execute(std::make_unique<SetValueCommand>(val, 10, "Drag 10", nullptr, /*coalescable=*/true)).ok);
-        REQUIRE(history.execute(std::make_unique<SetValueCommand>(val, 20, "Drag 20", nullptr, /*coalescable=*/true)).ok);
-        REQUIRE(history.execute(std::make_unique<SetValueCommand>(val, 30, "Drag 30", nullptr, /*coalescable=*/true)).ok);
+        REQUIRE(
+            history.execute(std::make_unique<SetValueCommand>(val, 10, "Drag 10", nullptr, /*coalescable=*/true)).ok);
+        REQUIRE(
+            history.execute(std::make_unique<SetValueCommand>(val, 20, "Drag 20", nullptr, /*coalescable=*/true)).ok);
+        REQUIRE(
+            history.execute(std::make_unique<SetValueCommand>(val, 30, "Drag 30", nullptr, /*coalescable=*/true)).ok);
         REQUIRE(val == 30);
         REQUIRE(history.undoCount() == 1);
         REQUIRE(history.undoLabel() == "Drag 30");
 
         // Barrier prevents coalescing the next drag gesture
         history.breakCoalescing();
-        REQUIRE(history.execute(std::make_unique<SetValueCommand>(val, 40, "Drag 40", nullptr, /*coalescable=*/true)).ok);
+        REQUIRE(
+            history.execute(std::make_unique<SetValueCommand>(val, 40, "Drag 40", nullptr, /*coalescable=*/true)).ok);
         REQUIRE(history.undoCount() == 2);
 
         REQUIRE(history.undo().ok);
@@ -802,8 +797,7 @@ TEST_CASE("CommandRegistry: Registration, schema validation, defaults, and Selec
     setDesc.params = {
         CommandParamSchema{"items", CommandValueType::SelectionItems, true, "Selection items", {}},
         CommandParamSchema{"op", CommandValueType::String, false, "Selection operation", CommandValue("replace")},
-        CommandParamSchema{"reveal", CommandValueType::Bool, false, "Reveal in Outliner", CommandValue(false)}
-    };
+        CommandParamSchema{"reveal", CommandValueType::Bool, false, "Reveal in Outliner", CommandValue(false)}};
 
     REQUIRE(registry.registerCommand(setDesc, [&selection](const CommandArgs& args) -> std::unique_ptr<ICommand> {
         const auto* itemsPtr = getCommandArgSelectionItems(args, "items");
@@ -818,9 +812,7 @@ TEST_CASE("CommandRegistry: Registration, schema validation, defaults, and Selec
         auto before = std::make_shared<SelectionSet>();
         auto after = std::make_shared<SelectionSet>();
         return std::make_unique<CallbackCommand>(
-            "selection.set",
-            "Set Selection (" + opStr + ")",
-            RiskTier::SessionMutate,
+            "selection.set", "Set Selection (" + opStr + ")", RiskTier::SessionMutate,
             [&selection, items, op = *op, before, after]() {
                 *before = selection;
                 const bool changed = selection.apply(op, items);
@@ -841,7 +833,8 @@ TEST_CASE("CommandRegistry: Registration, schema validation, defaults, and Selec
     // Duplicate registration rejected, empty/null rejected
     REQUIRE_FALSE(registry.registerCommand(setDesc, [](const CommandArgs&) { return nullptr; }));
     REQUIRE_FALSE(registry.registerCommand(CommandDescriptor{}, [](const CommandArgs&) { return nullptr; }));
-    REQUIRE_FALSE(registry.registerCommand(CommandDescriptor{"valid.id", "", "", RiskTier::ReadOnly, false, {}}, nullptr));
+    REQUIRE_FALSE(
+        registry.registerCommand(CommandDescriptor{"valid.id", "", "", RiskTier::ReadOnly, false, {}}, nullptr));
 
     // Register selection.frame (non-undoable ViewportOnly)
     CommandDescriptor frameDesc;
@@ -850,12 +843,11 @@ TEST_CASE("CommandRegistry: Registration, schema validation, defaults, and Selec
     frameDesc.riskTier = RiskTier::ViewportOnly;
     frameDesc.undoable = false;
     REQUIRE(registry.registerCommand(frameDesc, [&frameCalls](const CommandArgs&) {
-        return std::make_unique<CallbackCommand>(
-            "selection.frame", "Frame Selection", RiskTier::ViewportOnly,
-            [&frameCalls]() {
-                ++frameCalls;
-                return CommandResult::success("Framed", true);
-            });
+        return std::make_unique<CallbackCommand>("selection.frame", "Frame Selection", RiskTier::ViewportOnly,
+                                                 [&frameCalls]() {
+                                                     ++frameCalls;
+                                                     return CommandResult::success("Framed", true);
+                                                 });
     }));
 
     // Lookup and deterministic sorted listing
@@ -877,16 +869,13 @@ TEST_CASE("CommandRegistry: Registration, schema validation, defaults, and Selec
     // Invoke selection.set with default op="replace"
     const SelectionItem tall{"/World/Geometry/TallBox", -1};
     const SelectionItem shortBox{"/World/Geometry/ShortBox", -1};
-    REQUIRE(registry.invoke("selection.set",
-                            {{"items", std::vector<SelectionItem>{tall}}},
-                            &history).ok);
+    REQUIRE(registry.invoke("selection.set", {{"items", std::vector<SelectionItem>{tall}}}, &history).ok);
     REQUIRE(selection.items() == std::vector<SelectionItem>{tall});
     REQUIRE(history.undoCount() == 1);
 
     // Invoke selection.set with op="add"
-    REQUIRE(registry.invoke("selection.set",
-                            {{"items", std::vector<SelectionItem>{shortBox}}, {"op", "add"}},
-                            &history).ok);
+    REQUIRE(registry.invoke("selection.set", {{"items", std::vector<SelectionItem>{shortBox}}, {"op", "add"}}, &history)
+                .ok);
     REQUIRE(selection.items() == std::vector<SelectionItem>{tall, shortBox});
     REQUIRE(history.undoCount() == 2);
 

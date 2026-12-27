@@ -13,13 +13,7 @@ namespace usd_vk {
 /**
  * @brief Supported OpenUSD UsdLux light types.
  */
-enum class LightType {
-    Distant = 0,
-    Rect,
-    Sphere,
-    Disk,
-    Dome
-};
+enum class LightType { Distant = 0, Rect, Sphere, Disk, Dome };
 
 /**
  * @brief World-space light representation extracted from UsdLux prims.
@@ -36,14 +30,16 @@ struct SceneLight {
     float intensity = 1.0f;
     float exposure = 0.0f;
     bool normalize = false;
-    bool twoSided = false;            ///< True for double-sided / radial area lights (e.g. UsdLuxCylinderLight)
-    bool isCylinder = false;          ///< True for UsdLuxCylinderLight (axis along tangentU, length=width, radius=radius, area=2*pi*r*L)
-    bool treatAsPoint = false;        ///< UsdLuxSphereLight inputs:treatAsPoint
-    bool treatAsLine = false;         ///< UsdLuxCylinderLight inputs:treatAsLine
-    bool visibleInPrimaryRay = true;  ///< UsdLuxLightAPI inputs:visibleInPrimaryRay
-    float diffuseScale = 1.0f;        ///< UsdLuxLightAPI inputs:diffuse multiplier
-    float specularScale = 1.0f;       ///< UsdLuxLightAPI inputs:specular multiplier
-    float normalizeAreaScale = 1.0f;  ///< metersPerUnit^2 scale factor for normalize=true area lights (1.0 when unnormalized/non-area)
+    bool twoSided = false; ///< True for double-sided / radial area lights (e.g. UsdLuxCylinderLight)
+    bool isCylinder =
+        false; ///< True for UsdLuxCylinderLight (axis along tangentU, length=width, radius=radius, area=2*pi*r*L)
+    bool treatAsPoint = false;       ///< UsdLuxSphereLight inputs:treatAsPoint
+    bool treatAsLine = false;        ///< UsdLuxCylinderLight inputs:treatAsLine
+    bool visibleInPrimaryRay = true; ///< UsdLuxLightAPI inputs:visibleInPrimaryRay
+    float diffuseScale = 1.0f;       ///< UsdLuxLightAPI inputs:diffuse multiplier
+    float specularScale = 1.0f;      ///< UsdLuxLightAPI inputs:specular multiplier
+    float normalizeAreaScale =
+        1.0f; ///< metersPerUnit^2 scale factor for normalize=true area lights (1.0 when unnormalized/non-area)
 
     // World-space transform & derived pose
     glm::mat4 transform{1.0f};
@@ -58,16 +54,16 @@ struct SceneLight {
     std::string domeTextureFormat; ///< UsdLuxDomeLight inputs:texture:format ("latlong", "automatic", etc.)
 
     // Type-specific parameters
-    float angle = 0.53f;  ///< DistantLight angular diameter in degrees (UsdLux default 0.53)
-    float width = 1.0f;   ///< RectLight width (or CylinderLight length) in meters
-    float height = 1.0f;  ///< RectLight height (or CylinderLight 2*radius) in meters
-    float radius = 0.5f;  ///< SphereLight / DiskLight / CylinderLight radius in meters
+    float angle = 0.53f; ///< DistantLight angular diameter in degrees (UsdLux default 0.53)
+    float width = 1.0f;  ///< RectLight width (or CylinderLight length) in meters
+    float height = 1.0f; ///< RectLight height (or CylinderLight 2*radius) in meters
+    float radius = 0.5f; ///< SphereLight / DiskLight / CylinderLight radius in meters
 
     // UsdLuxShapingAPI spotlight / IES parameters
-    float shapingConeAngle = 180.0f;   ///< Cone half-angle in degrees (180 = unshaped)
-    float shapingConeSoftness = 0.0f;  ///< Cone edge softness in [0, 1]
-    float shapingFocus = 0.0f;         ///< Directional focus exponent (>= 0)
-    std::string shapingIesFile;        ///< Resolved IES profile path (empty if none)
+    float shapingConeAngle = 180.0f;  ///< Cone half-angle in degrees (180 = unshaped)
+    float shapingConeSoftness = 0.0f; ///< Cone edge softness in [0, 1]
+    float shapingFocus = 0.0f;        ///< Directional focus exponent (>= 0)
+    std::string shapingIesFile;       ///< Resolved IES profile path (empty if none)
 
     // UsdLux shadow-linking exclusion bitmask (bits 0..7 match SceneInstance::shadowExcludeGroupMask)
     uint32_t shadowExcludeMask = 0u;
@@ -78,9 +74,7 @@ struct SceneLight {
     /**
      * @brief Raw stage-space effective intensity (intensity * 2^exposure).
      */
-    float getEffectiveIntensity() const {
-        return intensity * std::exp2(exposure);
-    }
+    float getEffectiveIntensity() const { return intensity * std::exp2(exposure); }
 
     /**
      * @brief Physical meter-space effective intensity accounting for normalize=true metersPerUnit^2 scaling.
@@ -92,16 +86,12 @@ struct SceneLight {
     /**
      * @brief Effective linear RGB radiance/irradiance factor (color * intensity * 2^exposure).
      */
-    glm::vec3 getEffectiveRadiance() const {
-        return color * getEffectiveIntensity();
-    }
+    glm::vec3 getEffectiveRadiance() const { return color * getEffectiveIntensity(); }
 
     /**
      * @brief Physical meter-space effective linear RGB radiance/irradiance factor.
      */
-    glm::vec3 getPhysicalEffectiveRadiance() const {
-        return color * getPhysicalEffectiveIntensity();
-    }
+    glm::vec3 getPhysicalEffectiveRadiance() const { return color * getPhysicalEffectiveIntensity(); }
 
     /**
      * @brief Physical emitting surface area in square meters.
@@ -111,20 +101,18 @@ struct SceneLight {
             return std::max(2.0f * glm::pi<float>() * std::max(radius, 1e-4f) * std::max(width, 1e-4f), 1e-4f);
         }
         switch (type) {
-            case LightType::Rect:
-                return std::max(width * height, 1e-4f);
-            case LightType::Sphere: {
-                const float r = std::max(radius, 1e-3f);
-                return 4.0f * glm::pi<float>() * r * r;
-            }
-            case LightType::Disk: {
-                const float r = std::max(radius, 1e-3f);
-                return glm::pi<float>() * r * r;
-            }
-            case LightType::Distant:
-            case LightType::Dome:
-            default:
-                return 1.0f;
+        case LightType::Rect: return std::max(width * height, 1e-4f);
+        case LightType::Sphere: {
+            const float r = std::max(radius, 1e-3f);
+            return 4.0f * glm::pi<float>() * r * r;
+        }
+        case LightType::Disk: {
+            const float r = std::max(radius, 1e-3f);
+            return glm::pi<float>() * r * r;
+        }
+        case LightType::Distant:
+        case LightType::Dome:
+        default: return 1.0f;
         }
     }
 };

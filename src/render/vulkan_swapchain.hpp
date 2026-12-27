@@ -1,9 +1,9 @@
 #pragma once
 
-#include <vulkan/vulkan.hpp>
-#include <vk_mem_alloc.h>
 #include <cstdint>
 #include <vector>
+#include <vk_mem_alloc.h>
+#include <vulkan/vulkan.hpp>
 
 namespace usd_vk {
 
@@ -41,9 +41,7 @@ public:
     vk::Image getDepthImage() const { return m_depthImage; }
     vk::ImageView getDepthImageView() const { return m_depthImageView; }
 
-    vk::Result acquireNextImage(VulkanContext& context,
-                                vk::Semaphore signalSemaphore,
-                                uint32_t& outImageIndex,
+    vk::Result acquireNextImage(VulkanContext& context, vk::Semaphore signalSemaphore, uint32_t& outImageIndex,
                                 uint64_t timeout = UINT64_MAX) const;
 
 private:

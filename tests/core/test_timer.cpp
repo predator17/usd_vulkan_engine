@@ -14,7 +14,7 @@ using namespace usd_vk;
 TEST_CASE("Timer: Default construction starts near zero", "[core][timer]") {
     Timer timer;
     const double sec = timer.elapsed();
-    const double ms  = timer.elapsedMs();
+    const double ms = timer.elapsedMs();
 
     REQUIRE(sec >= 0.0);
     REQUIRE(sec < 1.0);
@@ -28,7 +28,7 @@ TEST_CASE("Timer: start() and stop() freeze and resume cleanly", "[core][timer]"
     timer.stop();
 
     const double frozenSec = timer.elapsed();
-    const double frozenMs  = timer.elapsedMs();
+    const double frozenMs = timer.elapsedMs();
     REQUIRE(frozenSec >= 0.010);
     REQUIRE(frozenSec < 2.0);
     REQUIRE(frozenMs == Approx(frozenSec * 1000.0).margin(1e-6));
@@ -95,7 +95,7 @@ TEST_CASE("Timer: Elapsed time in seconds and milliseconds", "[core][timer]") {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         timer.stop();
         const double sec = timer.elapsed();
-        const double ms  = timer.elapsedMs();
+        const double ms = timer.elapsedMs();
         REQUIRE(ms >= 15.0);
         REQUIRE(ms < 2000.0);
         REQUIRE(ms == Approx(sec * 1000.0).margin(1e-6));
@@ -148,9 +148,7 @@ TEST_CASE("Timer: ScopedTimer output reference, named constructor, and non-copya
             ScopedTimer named("ScopedTimerUnitTest");
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        {
-            ScopedTimer nullNamed(static_cast<const char*>(nullptr));
-        }
+        { ScopedTimer nullNamed(static_cast<const char*>(nullptr)); }
         REQUIRE(wall.elapsed() >= 0.003);
         REQUIRE(wall.elapsed() < 2.0);
     }

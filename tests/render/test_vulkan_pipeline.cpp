@@ -1,13 +1,13 @@
+#include "glfw_test_fixture.hpp"
 #include <catch2/catch_all.hpp>
+#include <render/shader.hpp>
+#include <render/shader_compiler.hpp>
 #include <render/vulkan_context.hpp>
 #include <render/vulkan_pipeline.hpp>
 #include <render/vulkan_swapchain.hpp>
-#include <render/shader.hpp>
-#include <render/shader_compiler.hpp>
-#include "glfw_test_fixture.hpp"
 
-#include <glm/glm.hpp>
 #include <array>
+#include <glm/glm.hpp>
 #include <vector>
 
 using usd_vk::PipelineConfig;
@@ -48,8 +48,7 @@ PipelineConfig makeBasicPipelineConfig(VulkanContext& context, vk::PolygonMode m
     cfg.vertexAttributes = {
         vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(TestVertex, pos)),
         vk::VertexInputAttributeDescription(1, 0, vk::Format::eR32G32B32Sfloat, offsetof(TestVertex, color)),
-        vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32G32B32Sfloat, offsetof(TestVertex, normal))
-    };
+        vk::VertexInputAttributeDescription(2, 0, vk::Format::eR32G32B32Sfloat, offsetof(TestVertex, normal))};
     cfg.polygonMode = mode;
     return cfg;
 }
@@ -93,9 +92,7 @@ TEST_CASE("VulkanPipeline: Legacy SPIR-V module creation and pipeline build",
     cfg.renderPass = fx.context.getSwapchain().getRenderPass();
     cfg.extent = fx.context.getSwapchain().getExtent();
     cfg.vertexBinding = vk::VertexInputBindingDescription(0, sizeof(glm::vec3), vk::VertexInputRate::eVertex);
-    cfg.vertexAttributes = {
-        vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, 0)
-    };
+    cfg.vertexAttributes = {vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, 0)};
 
     REQUIRE(pipeline.createGraphicsPipeline(fx.context, cfg));
     REQUIRE(pipeline.getPipeline() != vk::Pipeline());
@@ -120,18 +117,16 @@ TEST_CASE("VulkanPipeline: Descriptor set layouts and push constant layouts",
 
     vk::DescriptorSetLayoutBinding uboBinding{};
     uboBinding.setBinding(0)
-              .setDescriptorType(vk::DescriptorType::eUniformBuffer)
-              .setDescriptorCount(1)
-              .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
+        .setDescriptorType(vk::DescriptorType::eUniformBuffer)
+        .setDescriptorCount(1)
+        .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
 
     REQUIRE(pipeline.createDescriptorSetLayout(fx.context, {uboBinding}));
     REQUIRE(pipeline.getDescriptorSetLayout() != vk::DescriptorSetLayout());
     REQUIRE_FALSE(pipeline.createDescriptorSetLayout(fx.context, {uboBinding}));
 
     vk::PushConstantRange pushRange{};
-    pushRange.setStageFlags(vk::ShaderStageFlagBits::eVertex)
-             .setOffset(0)
-             .setSize(sizeof(glm::mat4));
+    pushRange.setStageFlags(vk::ShaderStageFlagBits::eVertex).setOffset(0).setSize(sizeof(glm::mat4));
 
     REQUIRE(pipeline.createPipelineLayout(fx.context, {pushRange}));
     REQUIRE(pipeline.getPipelineLayout() != vk::PipelineLayout());
@@ -176,9 +171,9 @@ TEST_CASE("VulkanPipeline: Shader object integration with basic.vert and basic.f
 
         vk::DescriptorSetLayoutBinding uboBinding{};
         uboBinding.setBinding(0)
-                  .setDescriptorType(vk::DescriptorType::eUniformBuffer)
-                  .setDescriptorCount(1)
-                  .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
+            .setDescriptorType(vk::DescriptorType::eUniformBuffer)
+            .setDescriptorCount(1)
+            .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment);
         REQUIRE(fillPipeline.createDescriptorSetLayout(fx.context, {uboBinding}));
 
         vk::PushConstantRange pushRange{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4) + sizeof(glm::vec4)};

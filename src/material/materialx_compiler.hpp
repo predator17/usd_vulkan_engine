@@ -69,17 +69,16 @@ struct MaterialCompiledArtifact {
     bool isTransparent = false;
 
     bool hasValidSpirv() const {
-        return success &&
-               !vertexSpirv.empty() && vertexSpirv[0] == 0x07230203u &&
-               !fragmentSpirv.empty() && fragmentSpirv[0] == 0x07230203u;
+        return success && !vertexSpirv.empty() && vertexSpirv[0] == 0x07230203u && !fragmentSpirv.empty() &&
+               fragmentSpirv[0] == 0x07230203u;
     }
 };
 
 struct MaterialCompileOptions {
-    bool compileToSpirv          = true;
-    bool optimizeSpirv           = false;
-    bool bindDefaultLights       = true;
-    bool emitSurfaceEvalSnippet  = true;
+    bool compileToSpirv = true;
+    bool optimizeSpirv = false;
+    bool bindDefaultLights = true;
+    bool emitSurfaceEvalSnippet = true;
     uint32_t maxActiveLightSources = 3;
     std::string targetColorSpace = "lin_rec709";
 };
@@ -117,19 +116,12 @@ class MaterialXCompiler {
 public:
     using CompileOptions = MaterialCompileOptions;
 
-    enum class ShaderStageKind : uint32_t {
-        Vertex   = 0,
-        Fragment = 1
-    };
+    enum class ShaderStageKind : uint32_t { Vertex = 0, Fragment = 1 };
 
     /// Optional external GLSL->SPIR-V compiler hook (defaults to in-process libshaderc Vulkan 1.3 / SPIR-V 1.6)
-    using GlslCompileHook = std::function<bool(
-        const std::string& glslSource,
-        ShaderStageKind stage,
-        const std::string& sourceName,
-        bool optimize,
-        std::vector<uint32_t>& outSpirv,
-        std::string& outError)>;
+    using GlslCompileHook =
+        std::function<bool(const std::string& glslSource, ShaderStageKind stage, const std::string& sourceName,
+                           bool optimize, std::vector<uint32_t>& outSpirv, std::string& outError)>;
 
     MaterialXCompiler();
     ~MaterialXCompiler();
@@ -163,51 +155,44 @@ public:
     /**
      * @brief Compile a `.mtlx` file (and optional named material; defaults to first renderable material).
      */
-    MaterialCompiledArtifact compileFromFile(
-        const std::filesystem::path& mtlxPath,
-        const std::string& materialName = {},
-        const CompileOptions& opts = {}) const;
+    MaterialCompiledArtifact compileFromFile(const std::filesystem::path& mtlxPath,
+                                             const std::string& materialName = {},
+                                             const CompileOptions& opts = {}) const;
 
     /**
      * @brief Compile a raw MaterialX XML string (with optional base directory for relative textures).
      */
-    MaterialCompiledArtifact compileFromXmlString(
-        const std::string& xmlSource,
-        const std::string& materialName = {},
-        const std::filesystem::path& baseDir = {},
-        const CompileOptions& opts = {}) const;
+    MaterialCompiledArtifact compileFromXmlString(const std::string& xmlSource, const std::string& materialName = {},
+                                                  const std::filesystem::path& baseDir = {},
+                                                  const CompileOptions& opts = {}) const;
 
     /**
      * @brief Build an official `ND_open_pbr_surface_surfaceshader` (v1.1.2) MaterialX document
      *        from `OpenPBRParams` and compile via `VkShaderGenerator` -> `shaderc`.
      */
-    MaterialCompiledArtifact compileFromOpenPBR(
-        const OpenPBRParams& params,
-        const std::string& materialName = "OpenPBRMaterial",
-        const CompileOptions& opts = {}) const;
+    MaterialCompiledArtifact compileFromOpenPBR(const OpenPBRParams& params,
+                                                const std::string& materialName = "OpenPBRMaterial",
+                                                const CompileOptions& opts = {}) const;
 
     /**
      * @brief Translate `UsdPreviewSurfaceParams` to OpenPBR v1.1.2 and compile via MaterialX -> SPIR-V.
      */
-    MaterialCompiledArtifact compileFromUsdPreviewSurface(
-        const UsdPreviewSurfaceParams& params,
-        const std::string& materialName = "UsdPreviewSurfaceMaterial",
-        const CompileOptions& opts = {}) const;
+    MaterialCompiledArtifact compileFromUsdPreviewSurface(const UsdPreviewSurfaceParams& params,
+                                                          const std::string& materialName = "UsdPreviewSurfaceMaterial",
+                                                          const CompileOptions& opts = {}) const;
 
     /**
      * @brief Synthesize an official MaterialX v1.39 XML document (`ND_open_pbr_surface_surfaceshader` v1.1.2)
      *        representing `OpenPBRParams` (all 8 lobes + optional texture graphs).
      */
-    std::string buildOpenPBRMaterialXDocument(
-        const OpenPBRParams& params,
-        const std::string& materialName = "OpenPBRMaterial") const;
+    std::string buildOpenPBRMaterialXDocument(const OpenPBRParams& params,
+                                              const std::string& materialName = "OpenPBRMaterial") const;
 
     /**
      * @brief Generate a standalone GLSL 460 surface-evaluation helper for Phase 3C G-buffer / RT shaders.
      */
-    std::string compileSurfaceEvalGLSL(
-        const OpenPBRParams& params,
-        const std::string& functionName = "evalOpenPBRSurfaceParams") const;
+    std::string compileSurfaceEvalGLSL(const OpenPBRParams& params,
+                                       const std::string& functionName = "evalOpenPBRSurfaceParams") const;
 
     /**
      * @brief Compile a `.mtlx` file into a Vulkan 1.3 / GLSL 460 G-Buffer MRT shader pair
@@ -217,20 +202,17 @@ public:
      * to emit real procedural nodegraph GLSL functions and compiles both stages via `shaderc`
      * to SPIR-V 1.6.
      */
-    MaterialCompiledArtifact compileGBufferShader(
-        const std::filesystem::path& mtlxFilePath,
-        const std::string& materialName = {},
-        const CompileOptions& opts = {}) const;
+    MaterialCompiledArtifact compileGBufferShader(const std::filesystem::path& mtlxFilePath,
+                                                  const std::string& materialName = {},
+                                                  const CompileOptions& opts = {}) const;
 
     /**
      * @brief Compile raw MaterialX XML into a Vulkan 1.3 / GLSL 460 G-Buffer MRT shader pair
      *        matching `gbuffer.vert` and our 5-attachment deferred G-Buffer MRT layout.
      */
-    MaterialCompiledArtifact compileGBufferFromXml(
-        const std::string& xmlSource,
-        const std::string& materialName = {},
-        const std::filesystem::path& baseDir = {},
-        const CompileOptions& opts = {}) const;
+    MaterialCompiledArtifact compileGBufferFromXml(const std::string& xmlSource, const std::string& materialName = {},
+                                                   const std::filesystem::path& baseDir = {},
+                                                   const CompileOptions& opts = {}) const;
 
     /**
      * @brief Evaluate procedural MaterialX nodegraphs on CPU into texture maps (albedo, metalness,
@@ -239,19 +221,15 @@ public:
      * Encapsulates all MaterialX DAG traversal inside `usd_vk_material` so render-layer code
      * never needs direct `<MaterialXCore/...>` includes.
      */
-    BakedProceduralMaps bakeProceduralMaps(
-        const std::filesystem::path& mtlxFilePath,
-        const std::string& materialName = {},
-        uint32_t resolution = 256u) const;
+    BakedProceduralMaps bakeProceduralMaps(const std::filesystem::path& mtlxFilePath,
+                                           const std::string& materialName = {}, uint32_t resolution = 256u) const;
 
     /**
      * @brief Inspect a `.mtlx` file and extract constant OpenPBR parameters, texture paths, and
      *        whether procedural MaterialX nodegraphs are present.
      */
-    bool extractOpenPBRParams(
-        const std::filesystem::path& mtlxPath,
-        const std::string& materialName,
-        OpenPBRParams& outParams) const;
+    bool extractOpenPBRParams(const std::filesystem::path& mtlxPath, const std::string& materialName,
+                              OpenPBRParams& outParams) const;
 
     /**
      * @brief Deterministic 64-bit FNV-1a hash helper (and 16-char lowercase hex formatter).

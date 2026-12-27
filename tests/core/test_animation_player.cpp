@@ -1,5 +1,5 @@
-#include <catch2/catch_all.hpp>
 #include <animation/player.hpp>
+#include <catch2/catch_all.hpp>
 
 #include <cmath>
 #include <limits>

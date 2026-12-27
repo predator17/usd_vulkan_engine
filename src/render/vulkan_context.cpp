@@ -1,7 +1,7 @@
 #include "vulkan_context.hpp"
-#include "vulkan_swapchain.hpp"
-#include "gi/gi_types.hpp"
 #include "core/logger.hpp"
+#include "gi/gi_types.hpp"
+#include "vulkan_swapchain.hpp"
 
 #include <GLFW/glfw3.h>
 #include <spdlog/spdlog.h>
@@ -36,15 +36,12 @@ bool isEnvFlagEnabled(const char* name) {
 #endif
 }
 
-VKAPI_ATTR VkBool32 VKAPI_CALL debugUtilsCallback(
-    VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
-    VkDebugUtilsMessageTypeFlagsEXT /*messageType*/,
-    const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
-    void* pUserData)
-{
-    const char* message = (pCallbackData && pCallbackData->pMessage)
-                              ? pCallbackData->pMessage
-                              : "<empty validation message>";
+VKAPI_ATTR VkBool32 VKAPI_CALL debugUtilsCallback(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
+                                                  VkDebugUtilsMessageTypeFlagsEXT /*messageType*/,
+                                                  const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
+                                                  void* pUserData) {
+    const char* message =
+        (pCallbackData && pCallbackData->pMessage) ? pCallbackData->pMessage : "<empty validation message>";
 
     if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
         if (pUserData) {
@@ -67,24 +64,16 @@ VkDebugUtilsMessengerCreateInfoEXT makeDebugMessengerCreateInfo(void* userData) 
     VkDebugUtilsMessengerCreateInfoEXT info{};
     info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
     info.messageSeverity =
-        VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
-        VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-    info.messageType =
-        VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
-        VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-        VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
     info.pfnUserCallback = debugUtilsCallback;
     info.pUserData = userData;
     return info;
 }
 
 uint32_t stripPatchVersion(uint32_t apiVersion) {
-    return VK_MAKE_API_VERSION(
-        0,
-        VK_API_VERSION_MAJOR(apiVersion),
-        VK_API_VERSION_MINOR(apiVersion),
-        0
-    );
+    return VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(apiVersion), VK_API_VERSION_MINOR(apiVersion), 0);
 }
 
 bool queryAvailableDeviceExtensions(vk::PhysicalDevice device, std::set<std::string>& outExtensions) {
@@ -109,33 +98,26 @@ bool queryAvailableDeviceExtensions(vk::PhysicalDevice device, std::set<std::str
 
 } // namespace
 
-VulkanContext::SingleTimeCommandScope::SingleTimeCommandScope(
-    const VulkanContext* ctx,
-    std::unique_lock<std::mutex> poolLock,
-    vk::CommandBuffer cmd) noexcept
-    : m_context(ctx)
-    , m_poolLock(std::move(poolLock))
-    , m_cmd(cmd)
-{}
+VulkanContext::SingleTimeCommandScope::SingleTimeCommandScope(const VulkanContext* ctx,
+                                                              std::unique_lock<std::mutex> poolLock,
+                                                              vk::CommandBuffer cmd) noexcept
+    : m_context(ctx), m_poolLock(std::move(poolLock)), m_cmd(cmd) {}
 
 VulkanContext::SingleTimeCommandScope::~SingleTimeCommandScope() {
     discard();
 }
 
-VulkanContext::SingleTimeCommandScope::SingleTimeCommandScope(
-    SingleTimeCommandScope&& other) noexcept
-    : m_context(std::exchange(other.m_context, nullptr))
-    , m_poolLock(std::move(other.m_poolLock))
-    , m_cmd(std::exchange(other.m_cmd, vk::CommandBuffer()))
-{}
+VulkanContext::SingleTimeCommandScope::SingleTimeCommandScope(SingleTimeCommandScope&& other) noexcept
+    : m_context(std::exchange(other.m_context, nullptr)), m_poolLock(std::move(other.m_poolLock)),
+      m_cmd(std::exchange(other.m_cmd, vk::CommandBuffer())) {}
 
-VulkanContext::SingleTimeCommandScope& VulkanContext::SingleTimeCommandScope::operator=(
-    SingleTimeCommandScope&& other) noexcept {
+VulkanContext::SingleTimeCommandScope&
+VulkanContext::SingleTimeCommandScope::operator=(SingleTimeCommandScope&& other) noexcept {
     if (this != &other) {
         discard();
-        m_context  = std::exchange(other.m_context, nullptr);
+        m_context = std::exchange(other.m_context, nullptr);
         m_poolLock = std::move(other.m_poolLock);
-        m_cmd      = std::exchange(other.m_cmd, vk::CommandBuffer());
+        m_cmd = std::exchange(other.m_cmd, vk::CommandBuffer());
     }
     return *this;
 }
@@ -145,8 +127,8 @@ bool VulkanContext::SingleTimeCommandScope::submitAndWait() {
         return false;
     }
     const VulkanContext* ctx = std::exchange(m_context, nullptr);
-    vk::CommandBuffer cmd    = std::exchange(m_cmd, vk::CommandBuffer());
-    const bool ok            = ctx->submitAndFreeSingleTimeCommandLocked(cmd);
+    vk::CommandBuffer cmd = std::exchange(m_cmd, vk::CommandBuffer());
+    const bool ok = ctx->submitAndFreeSingleTimeCommandLocked(cmd);
     if (m_poolLock.owns_lock()) {
         m_poolLock.unlock();
     }
@@ -157,7 +139,7 @@ void VulkanContext::SingleTimeCommandScope::discard() noexcept {
     if (m_context && m_cmd && m_context->m_device && m_context->m_singleTimeCommandPool) {
         m_context->m_device.freeCommandBuffers(m_context->m_singleTimeCommandPool, 1u, &m_cmd);
     }
-    m_cmd     = vk::CommandBuffer();
+    m_cmd = vk::CommandBuffer();
     m_context = nullptr;
     if (m_poolLock.owns_lock()) {
         m_poolLock.unlock();
@@ -165,57 +147,54 @@ void VulkanContext::SingleTimeCommandScope::discard() noexcept {
 }
 
 VulkanContext::VulkanContext()
-    : m_debugState(std::make_unique<DebugCallbackState>())
-    , m_singleTimeCmdMutex(std::make_unique<std::mutex>())
-    , m_graphicsQueueMutex(std::make_unique<std::mutex>()) {}
+    : m_debugState(std::make_unique<DebugCallbackState>()), m_singleTimeCmdMutex(std::make_unique<std::mutex>()),
+      m_graphicsQueueMutex(std::make_unique<std::mutex>()) {}
 
 VulkanContext::~VulkanContext() {
     shutdown();
 }
 
 VulkanContext::VulkanContext(VulkanContext&& other) noexcept
-    : m_instance(std::exchange(other.m_instance, vk::Instance()))
-    , m_physicalDevice(std::exchange(other.m_physicalDevice, vk::PhysicalDevice()))
-    , m_device(std::exchange(other.m_device, vk::Device()))
-    , m_surface(std::exchange(other.m_surface, vk::SurfaceKHR()))
-    , m_graphicsQueue(std::exchange(other.m_graphicsQueue, vk::Queue()))
-    , m_presentQueue(std::exchange(other.m_presentQueue, vk::Queue()))
-    , m_computeQueue(std::exchange(other.m_computeQueue, vk::Queue()))
-    , m_commandPool(std::exchange(other.m_commandPool, vk::CommandPool()))
-    , m_singleTimeCommandPool(std::exchange(other.m_singleTimeCommandPool, vk::CommandPool()))
-    , m_vmaAllocator(std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE))
-    , m_window(std::exchange(other.m_window, nullptr))
-    , m_swapchain(std::move(other.m_swapchain))
-    , m_queueFamilyIndices(std::exchange(other.m_queueFamilyIndices, VulkanQueueFamilyIndices{}))
-    , m_apiVersion(std::exchange(other.m_apiVersion, VK_API_VERSION_1_3))
-    , m_timestampPeriodNs(std::exchange(other.m_timestampPeriodNs, 0.0f))
-    , m_graphicsTimestampValidBits(std::exchange(other.m_graphicsTimestampValidBits, 0u))
-    , m_computeTimestampValidBits(std::exchange(other.m_computeTimestampValidBits, 0u))
-    , m_initialized(std::exchange(other.m_initialized, false))
-    , m_validationEnabled(std::exchange(other.m_validationEnabled, false))
-    , m_hasDedicatedComputeQueue(std::exchange(other.m_hasDedicatedComputeQueue, false))
-    , m_supportsRayTracing(std::exchange(other.m_supportsRayTracing, false))
-    , m_supportsDynamicRendering(std::exchange(other.m_supportsDynamicRendering, false))
-    , m_supportsBufferDeviceAddress(std::exchange(other.m_supportsBufferDeviceAddress, false))
-    , m_supportsFillModeNonSolid(std::exchange(other.m_supportsFillModeNonSolid, false))
-    , m_supportsDrawIndirectCount(std::exchange(other.m_supportsDrawIndirectCount, false))
-    , m_supportsMultiDrawIndirect(std::exchange(other.m_supportsMultiDrawIndirect, false))
-    , m_supportsDrawIndirectFirstInstance(std::exchange(other.m_supportsDrawIndirectFirstInstance, false))
-    , m_supportsTimelineSemaphore(std::exchange(other.m_supportsTimelineSemaphore, false))
-    , m_supportsDescriptorIndexing(std::exchange(other.m_supportsDescriptorIndexing, false))
-    , m_supportsNonUniformSampledImageIndexing(std::exchange(other.m_supportsNonUniformSampledImageIndexing, false))
-    , m_supportsDescriptorBindingPartiallyBound(std::exchange(other.m_supportsDescriptorBindingPartiallyBound, false))
-    , m_supportsDescriptorBindingSampledImageUpdateAfterBind(std::exchange(other.m_supportsDescriptorBindingSampledImageUpdateAfterBind, false))
-    , m_supportsRuntimeDescriptorArray(std::exchange(other.m_supportsRuntimeDescriptorArray, false))
-    , m_maxBindlessTextures(std::exchange(other.m_maxBindlessTextures, 256u))
-    , m_deviceLocalVramBytes(std::exchange(other.m_deviceLocalVramBytes, 0ull))
-    , m_framebufferResized(std::exchange(other.m_framebufferResized, false))
-    , m_elapsedTime(std::exchange(other.m_elapsedTime, 0.0f))
-    , m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE))
-    , m_debugState(std::move(other.m_debugState))
-    , m_singleTimeCmdMutex(std::move(other.m_singleTimeCmdMutex))
-    , m_graphicsQueueMutex(std::move(other.m_graphicsQueueMutex))
-{}
+    : m_instance(std::exchange(other.m_instance, vk::Instance())),
+      m_physicalDevice(std::exchange(other.m_physicalDevice, vk::PhysicalDevice())),
+      m_device(std::exchange(other.m_device, vk::Device())),
+      m_surface(std::exchange(other.m_surface, vk::SurfaceKHR())),
+      m_graphicsQueue(std::exchange(other.m_graphicsQueue, vk::Queue())),
+      m_presentQueue(std::exchange(other.m_presentQueue, vk::Queue())),
+      m_computeQueue(std::exchange(other.m_computeQueue, vk::Queue())),
+      m_commandPool(std::exchange(other.m_commandPool, vk::CommandPool())),
+      m_singleTimeCommandPool(std::exchange(other.m_singleTimeCommandPool, vk::CommandPool())),
+      m_vmaAllocator(std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE)),
+      m_window(std::exchange(other.m_window, nullptr)), m_swapchain(std::move(other.m_swapchain)),
+      m_queueFamilyIndices(std::exchange(other.m_queueFamilyIndices, VulkanQueueFamilyIndices{})),
+      m_apiVersion(std::exchange(other.m_apiVersion, VK_API_VERSION_1_3)),
+      m_timestampPeriodNs(std::exchange(other.m_timestampPeriodNs, 0.0f)),
+      m_graphicsTimestampValidBits(std::exchange(other.m_graphicsTimestampValidBits, 0u)),
+      m_computeTimestampValidBits(std::exchange(other.m_computeTimestampValidBits, 0u)),
+      m_initialized(std::exchange(other.m_initialized, false)),
+      m_validationEnabled(std::exchange(other.m_validationEnabled, false)),
+      m_hasDedicatedComputeQueue(std::exchange(other.m_hasDedicatedComputeQueue, false)),
+      m_supportsRayTracing(std::exchange(other.m_supportsRayTracing, false)),
+      m_supportsDynamicRendering(std::exchange(other.m_supportsDynamicRendering, false)),
+      m_supportsBufferDeviceAddress(std::exchange(other.m_supportsBufferDeviceAddress, false)),
+      m_supportsFillModeNonSolid(std::exchange(other.m_supportsFillModeNonSolid, false)),
+      m_supportsDrawIndirectCount(std::exchange(other.m_supportsDrawIndirectCount, false)),
+      m_supportsMultiDrawIndirect(std::exchange(other.m_supportsMultiDrawIndirect, false)),
+      m_supportsDrawIndirectFirstInstance(std::exchange(other.m_supportsDrawIndirectFirstInstance, false)),
+      m_supportsTimelineSemaphore(std::exchange(other.m_supportsTimelineSemaphore, false)),
+      m_supportsDescriptorIndexing(std::exchange(other.m_supportsDescriptorIndexing, false)),
+      m_supportsNonUniformSampledImageIndexing(std::exchange(other.m_supportsNonUniformSampledImageIndexing, false)),
+      m_supportsDescriptorBindingPartiallyBound(std::exchange(other.m_supportsDescriptorBindingPartiallyBound, false)),
+      m_supportsDescriptorBindingSampledImageUpdateAfterBind(
+          std::exchange(other.m_supportsDescriptorBindingSampledImageUpdateAfterBind, false)),
+      m_supportsRuntimeDescriptorArray(std::exchange(other.m_supportsRuntimeDescriptorArray, false)),
+      m_maxBindlessTextures(std::exchange(other.m_maxBindlessTextures, 256u)),
+      m_deviceLocalVramBytes(std::exchange(other.m_deviceLocalVramBytes, 0ull)),
+      m_framebufferResized(std::exchange(other.m_framebufferResized, false)),
+      m_elapsedTime(std::exchange(other.m_elapsedTime, 0.0f)),
+      m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE)),
+      m_debugState(std::move(other.m_debugState)), m_singleTimeCmdMutex(std::move(other.m_singleTimeCmdMutex)),
+      m_graphicsQueueMutex(std::move(other.m_graphicsQueueMutex)) {}
 
 VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
     if (this != &other) {
@@ -251,8 +230,10 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_supportsTimelineSemaphore = std::exchange(other.m_supportsTimelineSemaphore, false);
         m_supportsDescriptorIndexing = std::exchange(other.m_supportsDescriptorIndexing, false);
         m_supportsNonUniformSampledImageIndexing = std::exchange(other.m_supportsNonUniformSampledImageIndexing, false);
-        m_supportsDescriptorBindingPartiallyBound = std::exchange(other.m_supportsDescriptorBindingPartiallyBound, false);
-        m_supportsDescriptorBindingSampledImageUpdateAfterBind = std::exchange(other.m_supportsDescriptorBindingSampledImageUpdateAfterBind, false);
+        m_supportsDescriptorBindingPartiallyBound =
+            std::exchange(other.m_supportsDescriptorBindingPartiallyBound, false);
+        m_supportsDescriptorBindingSampledImageUpdateAfterBind =
+            std::exchange(other.m_supportsDescriptorBindingSampledImageUpdateAfterBind, false);
         m_supportsRuntimeDescriptorArray = std::exchange(other.m_supportsRuntimeDescriptorArray, false);
         m_maxBindlessTextures = std::exchange(other.m_maxBindlessTextures, 256u);
         m_deviceLocalVramBytes = std::exchange(other.m_deviceLocalVramBytes, 0ull);
@@ -352,10 +333,7 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
     if (fbWidth <= 0 || fbHeight <= 0) {
         glfwGetWindowSize(window, &fbWidth, &fbHeight);
     }
-    vk::Extent2D extent{
-        static_cast<uint32_t>(std::max(1, fbWidth)),
-        static_cast<uint32_t>(std::max(1, fbHeight))
-    };
+    vk::Extent2D extent{static_cast<uint32_t>(std::max(1, fbWidth)), static_cast<uint32_t>(std::max(1, fbHeight))};
 
     if (!m_swapchain.create(*this, extent)) {
         shutdown();
@@ -399,8 +377,7 @@ void VulkanContext::shutdown() noexcept {
 
     if (m_debugMessenger != VK_NULL_HANDLE && m_instance) {
         auto destroyFn = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
-            m_instance.getProcAddr("vkDestroyDebugUtilsMessengerEXT")
-        );
+            m_instance.getProcAddr("vkDestroyDebugUtilsMessengerEXT"));
         if (destroyFn) {
             destroyFn(static_cast<VkInstance>(m_instance), m_debugMessenger, nullptr);
         }
@@ -454,16 +431,13 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
 
     if (loaderVersion < VK_API_VERSION_1_3) {
         SPDLOG_ERROR("VulkanContext: Vulkan 1.3+ required, loader only reports {}.{}.{}",
-                     VK_API_VERSION_MAJOR(loaderVersion),
-                     VK_API_VERSION_MINOR(loaderVersion),
+                     VK_API_VERSION_MAJOR(loaderVersion), VK_API_VERSION_MINOR(loaderVersion),
                      VK_API_VERSION_PATCH(loaderVersion));
         return false;
     }
 
     // Negotiate up to Vulkan 1.4 if loader supports it, otherwise Vulkan 1.3
-    uint32_t targetApiVersion = (loaderVersion >= VK_API_VERSION_1_4)
-                                    ? VK_API_VERSION_1_4
-                                    : VK_API_VERSION_1_3;
+    uint32_t targetApiVersion = (loaderVersion >= VK_API_VERSION_1_4) ? VK_API_VERSION_1_4 : VK_API_VERSION_1_3;
 
     // Gate validation layers on compile-time macro + runtime flag + layer/extension availability
     bool wantValidation = false;
@@ -550,12 +524,9 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
             if (layerMajorMinor >= VK_API_VERSION_1_3 && layerMajorMinor < targetApiVersion) {
                 SPDLOG_INFO("VulkanContext: Clamping instance API version from {}.{} to {}.{} "
                             "to match {} ({}.{}.{})",
-                            VK_API_VERSION_MAJOR(targetApiVersion),
-                            VK_API_VERSION_MINOR(targetApiVersion),
-                            VK_API_VERSION_MAJOR(layerMajorMinor),
-                            VK_API_VERSION_MINOR(layerMajorMinor),
-                            kValidationLayerName,
-                            VK_API_VERSION_MAJOR(validationLayerSpecVersion),
+                            VK_API_VERSION_MAJOR(targetApiVersion), VK_API_VERSION_MINOR(targetApiVersion),
+                            VK_API_VERSION_MAJOR(layerMajorMinor), VK_API_VERSION_MINOR(layerMajorMinor),
+                            kValidationLayerName, VK_API_VERSION_MAJOR(validationLayerSpecVersion),
                             VK_API_VERSION_MINOR(validationLayerSpecVersion),
                             VK_API_VERSION_PATCH(validationLayerSpecVersion));
                 targetApiVersion = layerMajorMinor;
@@ -603,17 +574,14 @@ bool VulkanContext::createInstance(bool enableValidationLayers) {
         return false;
     }
 
-    SPDLOG_INFO("VulkanContext: Created Vulkan {}.{} instance (validation={})",
-                VK_API_VERSION_MAJOR(m_apiVersion),
-                VK_API_VERSION_MINOR(m_apiVersion),
-                m_validationEnabled ? "ON" : "OFF");
+    SPDLOG_INFO("VulkanContext: Created Vulkan {}.{} instance (validation={})", VK_API_VERSION_MAJOR(m_apiVersion),
+                VK_API_VERSION_MINOR(m_apiVersion), m_validationEnabled ? "ON" : "OFF");
     return true;
 }
 
 bool VulkanContext::setupDebugMessenger() {
-    auto createFn = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
-        m_instance.getProcAddr("vkCreateDebugUtilsMessengerEXT")
-    );
+    auto createFn =
+        reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(m_instance.getProcAddr("vkCreateDebugUtilsMessengerEXT"));
     if (!createFn) {
         return false;
     }
@@ -653,7 +621,7 @@ VulkanQueueFamilyIndices VulkanContext::findQueueFamilies(vk::PhysicalDevice dev
     for (uint32_t i = 0; i < queueFamilyCount; ++i) {
         const vk::QueueFlags flags = queueFamilies[i].queueFlags;
         const bool hasGraphics = static_cast<bool>(flags & vk::QueueFlagBits::eGraphics);
-        const bool hasCompute  = static_cast<bool>(flags & vk::QueueFlagBits::eCompute);
+        const bool hasCompute = static_cast<bool>(flags & vk::QueueFlagBits::eCompute);
 
         vk::Bool32 presentSupport = VK_FALSE;
         vk::Result res = device.getSurfaceSupportKHR(i, m_surface, &presentSupport);
@@ -699,10 +667,8 @@ VulkanQueueFamilyIndices VulkanContext::findQueueFamilies(vk::PhysicalDevice dev
     return indices;
 }
 
-bool VulkanContext::checkDeviceExtensionSupport(
-    vk::PhysicalDevice device,
-    std::span<const char* const> requiredExtensions) const
-{
+bool VulkanContext::checkDeviceExtensionSupport(vk::PhysicalDevice device,
+                                                std::span<const char* const> requiredExtensions) const {
     std::set<std::string> availableExtensions;
     if (!queryAvailableDeviceExtensions(device, availableExtensions)) {
         return false;
@@ -741,10 +707,8 @@ bool VulkanContext::pickPhysicalDevice() {
 
         // Minimum Vulkan 1.3 device required
         if (props.apiVersion < VK_API_VERSION_1_3) {
-            SPDLOG_DEBUG("VulkanContext: Skipping {} (Vulkan {}.{}.{} < 1.3)",
-                         props.deviceName.data(),
-                         VK_API_VERSION_MAJOR(props.apiVersion),
-                         VK_API_VERSION_MINOR(props.apiVersion),
+            SPDLOG_DEBUG("VulkanContext: Skipping {} (Vulkan {}.{}.{} < 1.3)", props.deviceName.data(),
+                         VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
                          VK_API_VERSION_PATCH(props.apiVersion));
             continue;
         }
@@ -782,11 +746,11 @@ bool VulkanContext::pickPhysicalDevice() {
         // Score candidate: discrete GPU (e.g. RTX 3080) strongly ranked above CPU llvmpipe
         int64_t score = 0;
         switch (props.deviceType) {
-            case vk::PhysicalDeviceType::eDiscreteGpu:   score += 10000; break;
-            case vk::PhysicalDeviceType::eIntegratedGpu: score += 2000;  break;
-            case vk::PhysicalDeviceType::eVirtualGpu:    score += 500;   break;
-            case vk::PhysicalDeviceType::eCpu:           score += 100;   break;
-            default:                                     score += 50;    break;
+        case vk::PhysicalDeviceType::eDiscreteGpu: score += 10000; break;
+        case vk::PhysicalDeviceType::eIntegratedGpu: score += 2000; break;
+        case vk::PhysicalDeviceType::eVirtualGpu: score += 500; break;
+        case vk::PhysicalDeviceType::eCpu: score += 100; break;
+        default: score += 50; break;
         }
 
         // Query extensions & features for ranking
@@ -818,11 +782,8 @@ bool VulkanContext::pickPhysicalDevice() {
 
         const bool isCpuDevice = (props.deviceType == vk::PhysicalDeviceType::eCpu);
         const bool allowCpuRT = isEnvFlagEnabled("USD_VK_ALLOW_CPU_RT");
-        if ((!isCpuDevice || allowCpuRT) &&
-            hasAS && hasDHO && hasRQ &&
-            vk12.bufferDeviceAddress &&
-            asFeatures.accelerationStructure &&
-            rqFeatures.rayQuery) {
+        if ((!isCpuDevice || allowCpuRT) && hasAS && hasDHO && hasRQ && vk12.bufferDeviceAddress &&
+            asFeatures.accelerationStructure && rqFeatures.rayQuery) {
             score += 3000;
         }
         if (vk13.dynamicRendering && vk13.synchronization2) {
@@ -852,24 +813,20 @@ bool VulkanContext::pickPhysicalDevice() {
 
     vk::PhysicalDeviceProperties chosenProps = m_physicalDevice.getProperties();
     SPDLOG_INFO("VulkanContext: Selected GPU '{}' (device Vulkan {}.{}.{}, active API {}.{})",
-                chosenProps.deviceName.data(),
-                VK_API_VERSION_MAJOR(chosenProps.apiVersion),
-                VK_API_VERSION_MINOR(chosenProps.apiVersion),
-                VK_API_VERSION_PATCH(chosenProps.apiVersion),
-                VK_API_VERSION_MAJOR(m_apiVersion),
-                VK_API_VERSION_MINOR(m_apiVersion));
+                chosenProps.deviceName.data(), VK_API_VERSION_MAJOR(chosenProps.apiVersion),
+                VK_API_VERSION_MINOR(chosenProps.apiVersion), VK_API_VERSION_PATCH(chosenProps.apiVersion),
+                VK_API_VERSION_MAJOR(m_apiVersion), VK_API_VERSION_MINOR(m_apiVersion));
     return true;
 }
 
 bool VulkanContext::createLogicalDevice() {
-    if (!m_queueFamilyIndices.graphicsFamily.has_value() ||
-        !m_queueFamilyIndices.presentFamily.has_value()) {
+    if (!m_queueFamilyIndices.graphicsFamily.has_value() || !m_queueFamilyIndices.presentFamily.has_value()) {
         SPDLOG_ERROR("VulkanContext::createLogicalDevice: Incomplete queue family indices");
         return false;
     }
 
     const uint32_t graphicsFamily = m_queueFamilyIndices.graphicsFamily.value();
-    const uint32_t presentFamily  = m_queueFamilyIndices.presentFamily.value();
+    const uint32_t presentFamily = m_queueFamilyIndices.presentFamily.value();
 
     std::vector<vk::DeviceQueueCreateInfo> queueCreateInfos;
     std::set<uint32_t> uniqueQueueFamilies = {graphicsFamily, presentFamily};
@@ -940,9 +897,12 @@ bool VulkanContext::createLogicalDevice() {
     enabledVk12.shaderSampledImageArrayNonUniformIndexing = supportedVk12.shaderSampledImageArrayNonUniformIndexing;
     enabledVk12.shaderStorageBufferArrayNonUniformIndexing = supportedVk12.shaderStorageBufferArrayNonUniformIndexing;
     enabledVk12.shaderStorageImageArrayNonUniformIndexing = supportedVk12.shaderStorageImageArrayNonUniformIndexing;
-    enabledVk12.descriptorBindingSampledImageUpdateAfterBind = supportedVk12.descriptorBindingSampledImageUpdateAfterBind;
-    enabledVk12.descriptorBindingStorageBufferUpdateAfterBind = supportedVk12.descriptorBindingStorageBufferUpdateAfterBind;
-    enabledVk12.descriptorBindingStorageImageUpdateAfterBind = supportedVk12.descriptorBindingStorageImageUpdateAfterBind;
+    enabledVk12.descriptorBindingSampledImageUpdateAfterBind =
+        supportedVk12.descriptorBindingSampledImageUpdateAfterBind;
+    enabledVk12.descriptorBindingStorageBufferUpdateAfterBind =
+        supportedVk12.descriptorBindingStorageBufferUpdateAfterBind;
+    enabledVk12.descriptorBindingStorageImageUpdateAfterBind =
+        supportedVk12.descriptorBindingStorageImageUpdateAfterBind;
     enabledVk12.descriptorBindingPartiallyBound = supportedVk12.descriptorBindingPartiallyBound;
     enabledVk12.descriptorBindingVariableDescriptorCount = supportedVk12.descriptorBindingVariableDescriptorCount;
     enabledVk12.runtimeDescriptorArray = supportedVk12.runtimeDescriptorArray;
@@ -953,14 +913,11 @@ bool VulkanContext::createLogicalDevice() {
     m_supportsDrawIndirectCount = (enabledVk12.drawIndirectCount == VK_TRUE);
     m_supportsTimelineSemaphore = (enabledVk12.timelineSemaphore == VK_TRUE);
     m_supportsDescriptorIndexing = (enabledVk12.descriptorIndexing == VK_TRUE);
-    m_supportsNonUniformSampledImageIndexing =
-        (enabledVk12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE);
-    m_supportsDescriptorBindingPartiallyBound =
-        (enabledVk12.descriptorBindingPartiallyBound == VK_TRUE);
+    m_supportsNonUniformSampledImageIndexing = (enabledVk12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE);
+    m_supportsDescriptorBindingPartiallyBound = (enabledVk12.descriptorBindingPartiallyBound == VK_TRUE);
     m_supportsDescriptorBindingSampledImageUpdateAfterBind =
         (enabledVk12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE);
-    m_supportsRuntimeDescriptorArray =
-        (enabledVk12.runtimeDescriptorArray == VK_TRUE);
+    m_supportsRuntimeDescriptorArray = (enabledVk12.runtimeDescriptorArray == VK_TRUE);
 
     // Vulkan 1.3 core features (dynamic rendering, synchronization2, maintenance4, demote to helper)
     enabledVk13.dynamicRendering = supportedVk13.dynamicRendering;
@@ -973,8 +930,7 @@ bool VulkanContext::createLogicalDevice() {
     enabledVk12.pNext = &enabledVk13;
 
     // Device extensions
-    std::vector<const char*> enabledExtensions(
-        s_requiredDeviceExtensions.begin(), s_requiredDeviceExtensions.end());
+    std::vector<const char*> enabledExtensions(s_requiredDeviceExtensions.begin(), s_requiredDeviceExtensions.end());
 
     // Vulkan spec (VUID-VkDeviceCreateInfo-pProperties-04451): if VK_KHR_portability_subset
     // is exposed by the physical device (e.g., MoltenVK on macOS), it MUST be enabled.
@@ -990,11 +946,8 @@ bool VulkanContext::createLogicalDevice() {
     const vk::PhysicalDeviceProperties physicalProps = m_physicalDevice.getProperties();
     const bool isCpuDevice = (physicalProps.deviceType == vk::PhysicalDeviceType::eCpu);
     const bool allowCpuRT = isEnvFlagEnabled("USD_VK_ALLOW_CPU_RT");
-    const bool deviceSupportsRT =
-        hasAS && hasDHO && hasRQ &&
-        (supportedVk12.bufferDeviceAddress == VK_TRUE) &&
-        (supportedAS.accelerationStructure == VK_TRUE) &&
-        (supportedRQ.rayQuery == VK_TRUE);
+    const bool deviceSupportsRT = hasAS && hasDHO && hasRQ && (supportedVk12.bufferDeviceAddress == VK_TRUE) &&
+                                  (supportedAS.accelerationStructure == VK_TRUE) && (supportedRQ.rayQuery == VK_TRUE);
 
     if (deviceSupportsRT && isCpuDevice && !allowCpuRT) {
         SPDLOG_INFO("VulkanContext: Skipping experimental ray tracing on CPU Vulkan device '{}' "
@@ -1024,7 +977,7 @@ bool VulkanContext::createLogicalDevice() {
     createInfo.setPNext(&enabledFeatures2);
     createInfo.setQueueCreateInfoCount(static_cast<uint32_t>(queueCreateInfos.size()));
     createInfo.setPQueueCreateInfos(queueCreateInfos.data());
-    createInfo.setPEnabledFeatures(nullptr);  // Must be null when pNext contains PhysicalDeviceFeatures2
+    createInfo.setPEnabledFeatures(nullptr); // Must be null when pNext contains PhysicalDeviceFeatures2
     createInfo.setEnabledExtensionCount(static_cast<uint32_t>(enabledExtensions.size()));
     createInfo.setPpEnabledExtensionNames(enabledExtensions.data());
 
@@ -1052,25 +1005,21 @@ bool VulkanContext::createLogicalDevice() {
     const vk::PhysicalDeviceProperties& deviceProps = props2.properties;
     m_timestampPeriodNs = deviceProps.limits.timestampPeriod;
     if (deviceProps.limits.maxColorAttachments < 6u) {
-        SPDLOG_ERROR("VulkanContext: Selected device only supports {} color attachments (minimum 6 required for 6-MRT G-Buffer)",
-                     deviceProps.limits.maxColorAttachments);
+        SPDLOG_ERROR(
+            "VulkanContext: Selected device only supports {} color attachments (minimum 6 required for 6-MRT G-Buffer)",
+            deviceProps.limits.maxColorAttachments);
         return false;
     }
 
     {
-        uint32_t sampledLimit = std::min({
-            deviceProps.limits.maxPerStageDescriptorSampledImages,
-            deviceProps.limits.maxPerStageDescriptorSamplers,
-            deviceProps.limits.maxDescriptorSetSampledImages,
-            deviceProps.limits.maxDescriptorSetSamplers
-        });
+        uint32_t sampledLimit = std::min(
+            {deviceProps.limits.maxPerStageDescriptorSampledImages, deviceProps.limits.maxPerStageDescriptorSamplers,
+             deviceProps.limits.maxDescriptorSetSampledImages, deviceProps.limits.maxDescriptorSetSamplers});
         if (m_supportsDescriptorBindingSampledImageUpdateAfterBind) {
-            const uint32_t uabLimit = std::min({
-                vk12Props.maxPerStageDescriptorUpdateAfterBindSampledImages,
-                vk12Props.maxPerStageDescriptorUpdateAfterBindSamplers,
-                vk12Props.maxDescriptorSetUpdateAfterBindSampledImages,
-                vk12Props.maxDescriptorSetUpdateAfterBindSamplers
-            });
+            const uint32_t uabLimit = std::min({vk12Props.maxPerStageDescriptorUpdateAfterBindSampledImages,
+                                                vk12Props.maxPerStageDescriptorUpdateAfterBindSamplers,
+                                                vk12Props.maxDescriptorSetUpdateAfterBindSampledImages,
+                                                vk12Props.maxDescriptorSetUpdateAfterBindSamplers});
             if (uabLimit > 0u) {
                 sampledLimit = std::max(sampledLimit, uabLimit);
             }
@@ -1099,30 +1048,25 @@ bool VulkanContext::createLogicalDevice() {
         m_queueFamilyIndices.graphicsFamily.value() < qfProps.size()) {
         m_graphicsTimestampValidBits = qfProps[m_queueFamilyIndices.graphicsFamily.value()].timestampValidBits;
     }
-    if (m_queueFamilyIndices.computeFamily.has_value() &&
-        m_queueFamilyIndices.computeFamily.value() < qfProps.size()) {
+    if (m_queueFamilyIndices.computeFamily.has_value() && m_queueFamilyIndices.computeFamily.value() < qfProps.size()) {
         m_computeTimestampValidBits = qfProps[m_queueFamilyIndices.computeFamily.value()].timestampValidBits;
     }
 
-    SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={}, GeomShader={}, MaxColorAtts={}, "
+    SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={}, GeomShader={}, "
+                "MaxColorAtts={}, "
                 "AsyncCompute={} [family {}], MultiDrawIndirect={}, DrawIndirectCount={}, "
-                "BindlessMax={}, PartiallyBound={}, UpdateAfterBind={}, RuntimeArray={}, VRAM={:.2f} GiB, TimestampPeriod={}ns)",
-                m_supportsRayTracing ? "ON" : "OFF",
-                m_supportsDynamicRendering ? "ON" : "OFF",
-                m_supportsBufferDeviceAddress ? "ON" : "OFF",
-                m_supportsFillModeNonSolid ? "ON" : "OFF",
+                "BindlessMax={}, PartiallyBound={}, UpdateAfterBind={}, RuntimeArray={}, VRAM={:.2f} GiB, "
+                "TimestampPeriod={}ns)",
+                m_supportsRayTracing ? "ON" : "OFF", m_supportsDynamicRendering ? "ON" : "OFF",
+                m_supportsBufferDeviceAddress ? "ON" : "OFF", m_supportsFillModeNonSolid ? "ON" : "OFF",
                 (enabledFeatures2.features.geometryShader == VK_TRUE) ? "ON" : "OFF",
-                deviceProps.limits.maxColorAttachments,
-                m_hasDedicatedComputeQueue ? "DEDICATED" : "SHARED",
-                getComputeQueueFamilyIndex(),
-                m_supportsMultiDrawIndirect ? "ON" : "OFF",
-                m_supportsDrawIndirectCount ? "ON" : "OFF",
-                m_maxBindlessTextures,
+                deviceProps.limits.maxColorAttachments, m_hasDedicatedComputeQueue ? "DEDICATED" : "SHARED",
+                getComputeQueueFamilyIndex(), m_supportsMultiDrawIndirect ? "ON" : "OFF",
+                m_supportsDrawIndirectCount ? "ON" : "OFF", m_maxBindlessTextures,
                 m_supportsDescriptorBindingPartiallyBound ? "ON" : "OFF",
                 m_supportsDescriptorBindingSampledImageUpdateAfterBind ? "ON" : "OFF",
                 m_supportsRuntimeDescriptorArray ? "ON" : "OFF",
-                static_cast<double>(m_deviceLocalVramBytes) / (1024.0 * 1024.0 * 1024.0),
-                m_timestampPeriodNs);
+                static_cast<double>(m_deviceLocalVramBytes) / (1024.0 * 1024.0 * 1024.0), m_timestampPeriodNs);
     return true;
 }
 
@@ -1209,16 +1153,14 @@ uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFl
 
     vk::PhysicalDeviceMemoryProperties memProperties = m_physicalDevice.getMemoryProperties();
     for (uint32_t i = 0; i < memProperties.memoryTypeCount; ++i) {
-        if ((typeFilter & (1u << i)) &&
-            (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
+        if ((typeFilter & (1u << i)) && (memProperties.memoryTypes[i].propertyFlags & properties) == properties) {
             return i;
         }
     }
     return UINT32_MAX;
 }
 
-vk::Result VulkanContext::submitGraphicsQueue(uint32_t submitCount,
-                                              const vk::SubmitInfo* submits,
+vk::Result VulkanContext::submitGraphicsQueue(uint32_t submitCount, const vk::SubmitInfo* submits,
                                               vk::Fence fence) const {
     if (!m_graphicsQueue) {
         return vk::Result::eErrorDeviceLost;

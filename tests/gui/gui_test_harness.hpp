@@ -42,7 +42,7 @@
 
 namespace usd_vk::gui_test {
 
-constexpr int kGuiWidth  = 1280;
+constexpr int kGuiWidth = 1280;
 constexpr int kGuiHeight = 720;
 
 inline std::filesystem::path dataPath(const char* relPath) {
@@ -81,22 +81,22 @@ inline std::string jsonEscape(std::string_view input) {
     out.reserve(input.size() + 8u);
     for (unsigned char ch : input) {
         switch (ch) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b";  break;
-            case '\f': out += "\\f";  break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (ch < 0x20u) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(ch));
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(ch));
-                }
-                break;
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (ch < 0x20u) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(ch));
+                out += buf;
+            } else {
+                out.push_back(static_cast<char>(ch));
+            }
+            break;
         }
     }
     return out;
@@ -125,13 +125,12 @@ public:
         size_t textInputs = 0;
 
         [[nodiscard]] size_t total() const noexcept {
-            return menus + menuItems + windows + buttons + checkboxes +
-                   sliders + combos + selectables + treeNodes + textInputs;
+            return menus + menuItems + windows + buttons + checkboxes + sliders + combos + selectables + treeNodes +
+                   textInputs;
         }
     };
 
-    explicit GuiCoverageLedger(bool autoFlushOnExit = false) noexcept
-        : m_autoFlushOnExit(autoFlushOnExit) {}
+    explicit GuiCoverageLedger(bool autoFlushOnExit = false) noexcept : m_autoFlushOnExit(autoFlushOnExit) {}
 
     ~GuiCoverageLedger() {
         if (!m_autoFlushOnExit) {
@@ -253,8 +252,8 @@ public:
             .textInputs = m_textInputs.size(),
         };
 
-        auto emitArray = [](std::ostringstream& os, const char* key,
-                            const std::set<std::string>& items, bool trailingComma) {
+        auto emitArray = [](std::ostringstream& os, const char* key, const std::set<std::string>& items,
+                            bool trailingComma) {
             os << "  \"" << key << "\": [";
             bool first = true;
             for (const auto& item : items) {
@@ -328,9 +327,7 @@ public:
     }
 
 private:
-    void insertQualified(std::set<std::string>& bucket,
-                         std::string_view windowName,
-                         std::string_view label) {
+    void insertQualified(std::set<std::string>& bucket, std::string_view windowName, std::string_view label) {
         if (label.empty()) {
             return;
         }
@@ -359,13 +356,13 @@ private:
     std::set<std::string> m_textInputs;
 };
 
-#define INIT_APP_OR_SKIP(app, title, w, h, val, headless)                         \
-    do {                                                                          \
-        if (!usd_vk::gui_test::hasDisplayEnvironment()) {                         \
-            SKIP("No X11/Wayland display available for GUI test");                \
-        }                                                                         \
-        (app).setInputLockedForTesting(true);                                     \
-        REQUIRE((app).initialize((title), (w), (h), (val), (headless)));          \
+#define INIT_APP_OR_SKIP(app, title, w, h, val, headless)                                                              \
+    do {                                                                                                               \
+        if (!usd_vk::gui_test::hasDisplayEnvironment()) {                                                              \
+            SKIP("No X11/Wayland display available for GUI test");                                                     \
+        }                                                                                                              \
+        (app).setInputLockedForTesting(true);                                                                          \
+        REQUIRE((app).initialize((title), (w), (h), (val), (headless)));                                               \
     } while (0)
 
 struct ScopedTempDir {
@@ -384,8 +381,8 @@ struct ScopedTempDir {
 };
 
 struct ImageMetrics {
-    float meanLum       = 0.0f;
-    uint32_t nonFinite  = 0u;
+    float meanLum = 0.0f;
+    uint32_t nonFinite = 0u;
     uint32_t pixelCount = 0u;
 };
 
@@ -468,15 +465,9 @@ struct RecordedWidget {
     bool isTitleBarLayer = false;
     int orderIndex = 0;
 
-    [[nodiscard]] bool isDisabled() const noexcept {
-        return (itemFlags & ImGuiItemFlags_Disabled) != 0;
-    }
-    [[nodiscard]] bool isChecked() const noexcept {
-        return (statusFlags & ImGuiItemStatusFlags_Checked) != 0;
-    }
-    [[nodiscard]] bool isOpened() const noexcept {
-        return (statusFlags & ImGuiItemStatusFlags_Opened) != 0;
-    }
+    [[nodiscard]] bool isDisabled() const noexcept { return (itemFlags & ImGuiItemFlags_Disabled) != 0; }
+    [[nodiscard]] bool isChecked() const noexcept { return (statusFlags & ImGuiItemStatusFlags_Checked) != 0; }
+    [[nodiscard]] bool isOpened() const noexcept { return (statusFlags & ImGuiItemStatusFlags_Opened) != 0; }
     [[nodiscard]] ImVec2 safeClickCenter() const noexcept {
         const ImRect& clip = isTitleBarLayer ? windowOuterClipRect : windowInnerClipRect;
         ImVec2 c = rectNav.GetCenter();
@@ -498,13 +489,9 @@ struct RecordedWidget {
  */
 class WidgetRectTracker final : public IImGuiWidgetRecorder {
 public:
-    explicit WidgetRectTracker(Application& app) : m_app(app) {
-        attach();
-    }
+    explicit WidgetRectTracker(Application& app) : m_app(app) { attach(); }
 
-    ~WidgetRectTracker() override {
-        detach();
-    }
+    ~WidgetRectTracker() override { detach(); }
 
     void attach() {
         if (m_attached) {
@@ -536,10 +523,8 @@ public:
             return;
         }
         // Only touch ::ImGuiContext if the Application's ImGuiContext is still alive.
-        if (m_app.isInitialized() && m_app.getImGuiContext() &&
-            m_app.getImGuiContext()->isInitialized() &&
-            m_app.getImGuiContext()->getRawContext() == m_ctx &&
-            m_ctx != nullptr) {
+        if (m_app.isInitialized() && m_app.getImGuiContext() && m_app.getImGuiContext()->isInitialized() &&
+            m_app.getImGuiContext()->getRawContext() == m_ctx && m_ctx != nullptr) {
             if (m_hookId != 0) {
                 ImGui::RemoveContextHook(m_ctx, m_hookId);
             }
@@ -556,10 +541,7 @@ public:
         m_idToIndex.clear();
     }
 
-    void onItemAdd(::ImGuiContext* ctx,
-                   ImGuiID id,
-                   const ImRect& bb,
-                   const ImGuiLastItemData* itemData) override {
+    void onItemAdd(::ImGuiContext* ctx, ImGuiID id, const ImRect& bb, const ImGuiLastItemData* itemData) override {
         if (!ctx || !ctx->CurrentWindow || id == 0) {
             return;
         }
@@ -583,10 +565,7 @@ public:
         m_idToIndex[id] = idx;
     }
 
-    void onItemInfo(::ImGuiContext* /*ctx*/,
-                    ImGuiID id,
-                    const char* label,
-                    ImGuiItemStatusFlags flags) override {
+    void onItemInfo(::ImGuiContext* /*ctx*/, ImGuiID id, const char* label, ImGuiItemStatusFlags flags) override {
         auto it = m_idToIndex.find(id);
         if (it == m_idToIndex.end() || it->second >= m_widgets.size()) {
             return;
@@ -598,12 +577,9 @@ public:
         }
     }
 
-    [[nodiscard]] const std::vector<RecordedWidget>& widgets() const noexcept {
-        return m_widgets;
-    }
+    [[nodiscard]] const std::vector<RecordedWidget>& widgets() const noexcept { return m_widgets; }
 
-    [[nodiscard]] std::optional<RecordedWidget> findById(const std::string& windowName,
-                                                         ImGuiID id) const {
+    [[nodiscard]] std::optional<RecordedWidget> findById(const std::string& windowName, ImGuiID id) const {
         for (const auto& w : m_widgets) {
             if (w.id == id && (windowName.empty() || w.windowName == windowName || w.rootWindowName == windowName)) {
                 return w;
@@ -612,10 +588,8 @@ public:
         return std::nullopt;
     }
 
-    [[nodiscard]] std::optional<RecordedWidget> find(const std::string& windowName,
-                                                     const std::string& labelOrSubstring,
-                                                     int occurrence = 0,
-                                                     bool allowRootWindowMatch = true) const {
+    [[nodiscard]] std::optional<RecordedWidget> find(const std::string& windowName, const std::string& labelOrSubstring,
+                                                     int occurrence = 0, bool allowRootWindowMatch = true) const {
         auto windowMatches = [&](const RecordedWidget& w) {
             if (windowName.empty()) {
                 return true;
@@ -657,8 +631,7 @@ public:
         {
             int seen = 0;
             for (const auto& w : m_widgets) {
-                if (windowMatches(w) && !w.label.empty() &&
-                    w.label.find(labelOrSubstring) != std::string::npos) {
+                if (windowMatches(w) && !w.label.empty() && w.label.find(labelOrSubstring) != std::string::npos) {
                     if (seen == occurrence) {
                         return w;
                     }
@@ -759,13 +732,7 @@ public:
         step(1, dt);
     }
 
-    void dragMouse(int button,
-                   int mods,
-                   float x0,
-                   float y0,
-                   float dxTotal,
-                   float dyTotal,
-                   int steps = 6,
+    void dragMouse(int button, int mods, float x0, float y0, float dxTotal, float dyTotal, int steps = 6,
                    float dt = 1.0f / 60.0f) {
         m_app.simulateCursorPos(static_cast<double>(x0), static_cast<double>(y0));
         step(1, dt);
@@ -774,23 +741,15 @@ public:
         const int clampedSteps = std::max(1, steps);
         for (int i = 1; i <= clampedSteps; ++i) {
             const float t = static_cast<float>(i) / static_cast<float>(clampedSteps);
-            m_app.simulateCursorPos(static_cast<double>(x0 + dxTotal * t),
-                                    static_cast<double>(y0 + dyTotal * t));
+            m_app.simulateCursorPos(static_cast<double>(x0 + dxTotal * t), static_cast<double>(y0 + dyTotal * t));
             step(1, dt);
         }
         m_app.simulateMouseButton(button, GLFW_RELEASE, 0);
         step(1, dt);
     }
 
-    void performViewportDrag(int button,
-                             int mods,
-                             double x0,
-                             double y0,
-                             double dxTotal,
-                             double dyTotal,
-                             int steps,
-                             ViewportDragMode expectedMode,
-                             float dt = 1.0f / 60.0f) {
+    void performViewportDrag(int button, int mods, double x0, double y0, double dxTotal, double dyTotal, int steps,
+                             ViewportDragMode expectedMode, float dt = 1.0f / 60.0f) {
         m_app.simulateCursorPos(x0, y0);
         step(1, dt);
         m_app.simulateMouseButton(button, GLFW_PRESS, mods);
@@ -811,9 +770,7 @@ public:
      * @brief Advance simulated time beyond io.MouseDoubleClickTime so distinct clicks/drags
      *        at the same coordinates are not coalesced into a double-click.
      */
-    void waitPastDoubleClickWindow() {
-        step(2, 0.22f);
-    }
+    void waitPastDoubleClickWindow() { step(2, 0.22f); }
 
     void pressKey(int key, int mods = 0, float dt = 1.0f / 60.0f) {
         m_app.simulateKey(key, GLFW_PRESS, mods);
@@ -929,8 +886,7 @@ public:
     }
 
     [[nodiscard]] std::optional<RecordedWidget> findWidget(const std::string& windowName,
-                                                           const std::string& labelOrSubstring,
-                                                           int occurrence = 0,
+                                                           const std::string& labelOrSubstring, int occurrence = 0,
                                                            bool allowRootWindowMatch = true) const {
         return m_tracker.find(windowName, labelOrSubstring, occurrence, allowRootWindowMatch);
     }
@@ -938,11 +894,8 @@ public:
     /**
      * @brief Bring window to front if occluded and scroll widget into visible clip rect via mouse wheel.
      */
-    RecordedWidget ensureWidgetVisible(const std::string& windowName,
-                                       const std::string& labelOrSubstring,
-                                       int occurrence = 0,
-                                       bool allowRootWindowMatch = true,
-                                       float dt = 1.0f / 60.0f) {
+    RecordedWidget ensureWidgetVisible(const std::string& windowName, const std::string& labelOrSubstring,
+                                       int occurrence = 0, bool allowRootWindowMatch = true, float dt = 1.0f / 60.0f) {
         auto maybe = findWidget(windowName, labelOrSubstring, occurrence, allowRootWindowMatch);
         REQUIRE(maybe.has_value());
         RecordedWidget w = *maybe;
@@ -980,9 +933,8 @@ public:
                     clickAt(tbClick.x, tbClick.y, 0, dt);
                 } else {
                     const ImRect occTb = occluder->TitleBarRect();
-                    dragMouse(GLFW_MOUSE_BUTTON_LEFT, 0,
-                              occTb.Min.x + 48.0f, occTb.GetCenter().y,
-                              -220.0f, 0.0f, 6, dt);
+                    dragMouse(GLFW_MOUSE_BUTTON_LEFT, 0, occTb.Min.x + 48.0f, occTb.GetCenter().y, -220.0f, 0.0f, 6,
+                              dt);
                 }
                 maybe = findWidget(windowName, labelOrSubstring, occurrence, allowRootWindowMatch);
                 REQUIRE(maybe.has_value());
@@ -1014,11 +966,8 @@ public:
         return w;
     }
 
-    RecordedWidget clickWidget(const std::string& windowName,
-                               const std::string& labelOrSubstring,
-                               int occurrence = 0,
-                               bool allowRootWindowMatch = false,
-                               float dt = 1.0f / 60.0f) {
+    RecordedWidget clickWidget(const std::string& windowName, const std::string& labelOrSubstring, int occurrence = 0,
+                               bool allowRootWindowMatch = false, float dt = 1.0f / 60.0f) {
         const RecordedWidget w =
             ensureWidgetVisible(windowName, labelOrSubstring, occurrence, allowRootWindowMatch, dt);
         const ImVec2 pt = w.safeClickCenter();
@@ -1027,11 +976,8 @@ public:
         return w;
     }
 
-    RecordedWidget doubleClickWidget(const std::string& windowName,
-                                     const std::string& labelOrSubstring,
-                                     int occurrence = 0,
-                                     bool allowRootWindowMatch = false,
-                                     float dt = 1.0f / 60.0f) {
+    RecordedWidget doubleClickWidget(const std::string& windowName, const std::string& labelOrSubstring,
+                                     int occurrence = 0, bool allowRootWindowMatch = false, float dt = 1.0f / 60.0f) {
         const RecordedWidget w =
             ensureWidgetVisible(windowName, labelOrSubstring, occurrence, allowRootWindowMatch, dt);
         const ImVec2 pt = w.safeClickCenter();
@@ -1040,11 +986,8 @@ public:
         return w;
     }
 
-    RecordedWidget clickSelectable(const std::string& windowName,
-                                   const std::string& labelOrSubstring,
-                                   int occurrence = 0,
-                                   bool allowRootWindowMatch = true,
-                                   float dt = 1.0f / 60.0f) {
+    RecordedWidget clickSelectable(const std::string& windowName, const std::string& labelOrSubstring,
+                                   int occurrence = 0, bool allowRootWindowMatch = true, float dt = 1.0f / 60.0f) {
         const RecordedWidget w =
             ensureWidgetVisible(windowName, labelOrSubstring, occurrence, allowRootWindowMatch, dt);
         const ImVec2 pt = w.safeClickCenter();
@@ -1063,17 +1006,14 @@ public:
     /**
      * @brief Click specifically on the disclosure arrow of an OpenOnArrow TreeNodeEx.
      */
-    RecordedWidget clickTreeArrow(const std::string& windowName,
-                                  const std::string& labelOrSubstring,
-                                  int occurrence = 0,
-                                  float dt = 1.0f / 60.0f) {
+    RecordedWidget clickTreeArrow(const std::string& windowName, const std::string& labelOrSubstring,
+                                  int occurrence = 0, float dt = 1.0f / 60.0f) {
         const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, true, dt);
         const ImGuiStyle& style = ImGui::GetStyle();
         const float arrowSpan = ImGui::GetFontSize() + style.FramePadding.x * 2.0f;
         const float arrowX = w.rectNav.Min.x + arrowSpan * 0.5f;
-        const float cy = std::clamp(w.rectNav.GetCenter().y,
-                                    w.windowInnerClipRect.Min.y + 4.0f,
-                                    w.windowInnerClipRect.Max.y - 4.0f);
+        const float cy =
+            std::clamp(w.rectNav.GetCenter().y, w.windowInnerClipRect.Min.y + 4.0f, w.windowInnerClipRect.Max.y - 4.0f);
         clickAt(arrowX, cy, 0, dt);
         const std::string winName = canonicalWindowName(w, windowName);
         GuiCoverageLedger::instance().recordWindow(winName);
@@ -1084,28 +1024,21 @@ public:
     /**
      * @brief Click specifically on the label region (to the right of the arrow) of a TreeNodeEx.
      */
-    RecordedWidget clickTreeLabel(const std::string& windowName,
-                                  const std::string& labelOrSubstring,
-                                  int occurrence = 0,
-                                  float dt = 1.0f / 60.0f) {
+    RecordedWidget clickTreeLabel(const std::string& windowName, const std::string& labelOrSubstring,
+                                  int occurrence = 0, float dt = 1.0f / 60.0f) {
         return clickTreeLabelWithMods(windowName, labelOrSubstring, 0, occurrence, dt);
     }
 
-    RecordedWidget clickTreeLabelWithMods(const std::string& windowName,
-                                          const std::string& labelOrSubstring,
-                                          int mods,
-                                          int occurrence = 0,
-                                          float dt = 1.0f / 60.0f) {
+    RecordedWidget clickTreeLabelWithMods(const std::string& windowName, const std::string& labelOrSubstring, int mods,
+                                          int occurrence = 0, float dt = 1.0f / 60.0f) {
         const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, true, dt);
         const ImGuiStyle& style = ImGui::GetStyle();
         const float arrowSpan = ImGui::GetFontSize() + style.FramePadding.x * 2.0f;
         const float maxX = std::min(w.rectNav.Max.x, w.windowInnerClipRect.Max.x) - 6.0f;
-        const float labelX = std::clamp(w.rectNav.Min.x + arrowSpan + 18.0f,
-                                        w.rectNav.Min.x + arrowSpan + 4.0f,
+        const float labelX = std::clamp(w.rectNav.Min.x + arrowSpan + 18.0f, w.rectNav.Min.x + arrowSpan + 4.0f,
                                         std::max(w.rectNav.Min.x + arrowSpan + 4.0f, maxX));
-        const float cy = std::clamp(w.rectNav.GetCenter().y,
-                                    w.windowInnerClipRect.Min.y + 4.0f,
-                                    w.windowInnerClipRect.Max.y - 4.0f);
+        const float cy =
+            std::clamp(w.rectNav.GetCenter().y, w.windowInnerClipRect.Min.y + 4.0f, w.windowInnerClipRect.Max.y - 4.0f);
         clickAt(labelX, cy, mods, dt);
         const std::string winName = canonicalWindowName(w, windowName);
         GuiCoverageLedger::instance().recordWindow(winName);
@@ -1117,9 +1050,7 @@ public:
      * @brief Project a 3D world-space position into GLFW logical window coordinates (pixels).
      * @return true if the point lies in front of the camera and inside the window bounds.
      */
-    [[nodiscard]] bool projectWorldToScreen(const glm::vec3& worldPos,
-                                            float& outX,
-                                            float& outY) const {
+    [[nodiscard]] bool projectWorldToScreen(const glm::vec3& worldPos, float& outX, float& outY) const {
         const Camera* cam = m_app.getCamera();
         const Renderer* ren = m_app.getRenderer();
         if (!cam || !ren) {
@@ -1136,8 +1067,8 @@ public:
         }
         const float aspect = static_cast<float>(winW) / static_cast<float>(winH);
         const glm::mat4 view = cam->getViewMatrix();
-        const glm::mat4 proj = cam->getProjectionMatrix(
-            aspect, ren->getCameraFovY(), ren->getCameraNearClip(), ren->getCameraFarClip());
+        const glm::mat4 proj =
+            cam->getProjectionMatrix(aspect, ren->getCameraFovY(), ren->getCameraNearClip(), ren->getCameraFarClip());
         const glm::vec4 clip = proj * view * glm::vec4(worldPos, 1.0f);
         if (clip.w <= 1e-5f) {
             return false;
@@ -1160,11 +1091,7 @@ public:
      * @brief Perform a real viewport LMB click (with optional Shift/Ctrl mods) and step frames
      *        so async GPU picking resolves cleanly.
      */
-    void clickViewportAt(float x,
-                         float y,
-                         int mods = 0,
-                         int resolveFrames = 4,
-                         float dt = 1.0f / 60.0f) {
+    void clickViewportAt(float x, float y, int mods = 0, int resolveFrames = 4, float dt = 1.0f / 60.0f) {
         clickAt(x, y, mods, dt);
         if (resolveFrames > 0) {
             step(resolveFrames, dt);
@@ -1175,13 +1102,7 @@ public:
      * @brief Perform a real viewport LMB marquee drag, verifying active rubber-band state mid-drag,
      *        and step frames after release so async GPU marquee pick resolves cleanly.
      */
-    void marqueeViewportDrag(float x0,
-                             float y0,
-                             float x1,
-                             float y1,
-                             int mods = 0,
-                             int steps = 6,
-                             int resolveFrames = 4,
+    void marqueeViewportDrag(float x0, float y0, float x1, float y1, int mods = 0, int steps = 6, int resolveFrames = 4,
                              float dt = 1.0f / 60.0f) {
         m_app.simulateCursorPos(static_cast<double>(x0), static_cast<double>(y0));
         step(1, dt);
@@ -1190,8 +1111,7 @@ public:
         const int clampedSteps = std::max(2, steps);
         for (int i = 1; i <= clampedSteps; ++i) {
             const float t = static_cast<float>(i) / static_cast<float>(clampedSteps);
-            m_app.simulateCursorPos(static_cast<double>(x0 + (x1 - x0) * t),
-                                    static_cast<double>(y0 + (y1 - y0) * t));
+            m_app.simulateCursorPos(static_cast<double>(x0 + (x1 - x0) * t), static_cast<double>(y0 + (y1 - y0) * t));
             step(1, dt);
         }
         REQUIRE(m_app.isMarqueeActive());
@@ -1204,20 +1124,16 @@ public:
         }
     }
 
-    RecordedWidget doubleClickTreeLabel(const std::string& windowName,
-                                        const std::string& labelOrSubstring,
-                                        int occurrence = 0,
-                                        float dt = 1.0f / 60.0f) {
+    RecordedWidget doubleClickTreeLabel(const std::string& windowName, const std::string& labelOrSubstring,
+                                        int occurrence = 0, float dt = 1.0f / 60.0f) {
         const RecordedWidget w = ensureWidgetVisible(windowName, labelOrSubstring, occurrence, true, dt);
         const ImGuiStyle& style = ImGui::GetStyle();
         const float arrowSpan = ImGui::GetFontSize() + style.FramePadding.x * 2.0f;
         const float maxX = std::min(w.rectNav.Max.x, w.windowInnerClipRect.Max.x) - 6.0f;
-        const float labelX = std::clamp(w.rectNav.Min.x + arrowSpan + 18.0f,
-                                        w.rectNav.Min.x + arrowSpan + 4.0f,
+        const float labelX = std::clamp(w.rectNav.Min.x + arrowSpan + 18.0f, w.rectNav.Min.x + arrowSpan + 4.0f,
                                         std::max(w.rectNav.Min.x + arrowSpan + 4.0f, maxX));
-        const float cy = std::clamp(w.rectNav.GetCenter().y,
-                                    w.windowInnerClipRect.Min.y + 4.0f,
-                                    w.windowInnerClipRect.Max.y - 4.0f);
+        const float cy =
+            std::clamp(w.rectNav.GetCenter().y, w.windowInnerClipRect.Min.y + 4.0f, w.windowInnerClipRect.Max.y - 4.0f);
         doubleClickAt(labelX, cy, dt);
         const std::string winName = canonicalWindowName(w, windowName);
         GuiCoverageLedger::instance().recordWindow(winName);
@@ -1242,10 +1158,7 @@ public:
     /**
      * @brief Drag a SliderFloat / SliderInt grab bar to normalized position t01 in [0, 1].
      */
-    void dragSliderToNormalized(const std::string& windowName,
-                                const std::string& label,
-                                float t01,
-                                int steps = 5,
+    void dragSliderToNormalized(const std::string& windowName, const std::string& label, float t01, int steps = 5,
                                 float dt = 1.0f / 60.0f) {
         const RecordedWidget w = ensureWidgetVisible(windowName, label, 0, false, dt);
         const float clampedT = std::clamp(t01, 0.0f, 1.0f);
@@ -1263,9 +1176,7 @@ public:
     /**
      * @brief Set a Slider* or DragFloat numerically via real Ctrl+Click -> Ctrl+A -> text -> Enter.
      */
-    void setSliderByCtrlClick(const std::string& windowName,
-                              const std::string& label,
-                              const std::string& numericText,
+    void setSliderByCtrlClick(const std::string& windowName, const std::string& label, const std::string& numericText,
                               float dt = 1.0f / 60.0f) {
         const RecordedWidget w = ensureWidgetVisible(windowName, label, 0, false, dt);
         const ImVec2 pt = w.safeClickCenter();
@@ -1285,10 +1196,7 @@ public:
     /**
      * @brief Drag a DragFloat horizontally by pixelDx across steps frames.
      */
-    void dragFloatHorizontal(const std::string& windowName,
-                             const std::string& label,
-                             float pixelDx,
-                             int steps = 8,
+    void dragFloatHorizontal(const std::string& windowName, const std::string& label, float pixelDx, int steps = 8,
                              float dt = 1.0f / 60.0f) {
         const RecordedWidget w = ensureWidgetVisible(windowName, label, 0, false, dt);
         const ImVec2 pt = w.safeClickCenter();
@@ -1301,9 +1209,7 @@ public:
     /**
      * @brief Open a Combo dropdown via real click, locate itemLabel in its popup, and click it.
      */
-    void selectComboItem(const std::string& windowName,
-                         const std::string& comboLabel,
-                         const std::string& itemLabel,
+    void selectComboItem(const std::string& windowName, const std::string& comboLabel, const std::string& itemLabel,
                          float dt = 1.0f / 60.0f) {
         const auto popupsBefore = collectActivePopups();
         const RecordedWidget comboWidget = ensureWidgetVisible(windowName, comboLabel, 0, false, dt);
@@ -1334,9 +1240,7 @@ public:
     /**
      * @brief Navigate a Main Menu Bar -> Submenu... -> Leaf path via real clicks and hover cascades.
      */
-    void openMenuPath(const std::vector<std::string>& path,
-                      bool closeMenuAfter = true,
-                      float dt = 1.0f / 60.0f,
+    void openMenuPath(const std::vector<std::string>& path, bool closeMenuAfter = true, float dt = 1.0f / 60.0f,
                       bool recordLeafAsMenuItem = true) {
         REQUIRE(path.size() >= 2u);
         dismissAllPopups(dt);
@@ -1397,14 +1301,9 @@ public:
     /**
      * @brief Click an InputText, select all, clear, type UTF-8 text via simulateTextInput, and optionally press Enter.
      */
-    void typeIntoInputText(const std::string& windowName,
-                           const std::string& inputLabel,
-                           const std::string& text,
-                           bool pressEnter = false,
-                           bool allowRootWindowMatch = false,
-                           float dt = 1.0f / 60.0f) {
-        const RecordedWidget w =
-            ensureWidgetVisible(windowName, inputLabel, 0, allowRootWindowMatch, dt);
+    void typeIntoInputText(const std::string& windowName, const std::string& inputLabel, const std::string& text,
+                           bool pressEnter = false, bool allowRootWindowMatch = false, float dt = 1.0f / 60.0f) {
+        const RecordedWidget w = ensureWidgetVisible(windowName, inputLabel, 0, allowRootWindowMatch, dt);
         const ImVec2 pt = w.safeClickCenter();
         clickAt(pt.x, pt.y, 0, dt);
         REQUIRE(ImGui::GetIO().WantTextInput);
@@ -1437,11 +1336,7 @@ public:
     /**
      * @brief Drag a floating window by its native title bar rect.
      */
-    void dragWindowTitleBar(const std::string& windowName,
-                            float dx,
-                            float dy,
-                            int steps = 6,
-                            float dt = 1.0f / 60.0f) {
+    void dragWindowTitleBar(const std::string& windowName, float dx, float dy, int steps = 6, float dt = 1.0f / 60.0f) {
         ImGuiWindow* win = ImGui::FindWindowByName(windowName.c_str());
         REQUIRE(win != nullptr);
         const ImRect tb = win->TitleBarRect();
@@ -1468,11 +1363,10 @@ public:
             for (size_t j = i + 1; j < rects.size(); ++j) {
                 const ImRect& a = rects[i].second;
                 const ImRect& b = rects[j].second;
-                const bool overlaps = a.Min.x < b.Max.x && a.Max.x > b.Min.x &&
-                                      a.Min.y < b.Max.y && a.Max.y > b.Min.y;
-                INFO("Window '" << rects[i].first << "' (" << a.Min.x << "," << a.Min.y << ")-("
-                                << a.Max.x << "," << a.Max.y << ") vs '" << rects[j].first << "' ("
-                                << b.Min.x << "," << b.Min.y << ")-(" << b.Max.x << "," << b.Max.y << ")");
+                const bool overlaps = a.Min.x < b.Max.x && a.Max.x > b.Min.x && a.Min.y < b.Max.y && a.Max.y > b.Min.y;
+                INFO("Window '" << rects[i].first << "' (" << a.Min.x << "," << a.Min.y << ")-(" << a.Max.x << ","
+                                << a.Max.y << ") vs '" << rects[j].first << "' (" << b.Min.x << "," << b.Min.y << ")-("
+                                << b.Max.x << "," << b.Max.y << ")");
                 REQUIRE_FALSE(overlaps);
             }
         }
@@ -1493,8 +1387,7 @@ private:
         return !w.label.empty() ? w.label : fallback;
     }
 
-    static void recordWidgetClick(const RecordedWidget& w,
-                                  const std::string& windowName,
+    static void recordWidgetClick(const RecordedWidget& w, const std::string& windowName,
                                   const std::string& labelFallback) {
         const std::string winName = canonicalWindowName(w, windowName);
         const std::string lbl = canonicalLabel(w, labelFallback);

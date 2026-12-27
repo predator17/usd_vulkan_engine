@@ -26,9 +26,9 @@ class USDStage;
  * @brief UsdGeomImageable purpose filter controlling which geometry purposes are ingested.
  */
 enum class RenderPurposeMode : uint32_t {
-    Render = 0,         ///< Accept "default" and "render"; skip "guide" and "proxy"
-    Proxy = 1,          ///< Accept "default" and "proxy"; skip "guide" and "render"
-    RenderAndProxy = 2  ///< Accept "default", "render", and "proxy"; skip "guide" only
+    Render = 0,        ///< Accept "default" and "render"; skip "guide" and "proxy"
+    Proxy = 1,         ///< Accept "default" and "proxy"; skip "guide" and "render"
+    RenderAndProxy = 2 ///< Accept "default", "render", and "proxy"; skip "guide" only
 };
 
 /**
@@ -40,7 +40,7 @@ struct SceneLoadOptions {
     MaterialPurposeMode materialPurposeMode = MaterialPurposeMode::Full;
     CurveTessellationMode curveMode = CurveTessellationMode::Auto;
     uint64_t maxCurveVerticesBudget = 3000000u; ///< Global BasisCurves vertex cap (0 = unlimited)
-    std::optional<double> initialTimeCode;      ///< Override initial evaluation timeCode (defaults to stage startTimeCode)
+    std::optional<double> initialTimeCode; ///< Override initial evaluation timeCode (defaults to stage startTimeCode)
 };
 
 /**
@@ -56,17 +56,17 @@ struct SceneCamera {
     glm::vec3 up{0.0f, 1.0f, 0.0f};
     glm::vec3 right{1.0f, 0.0f, 0.0f};
 
-    float focalLength = 50.0f;          ///< Focal length in mm
-    float horizontalAperture = 20.955f; ///< Horizontal filmback aperture in mm
-    float verticalAperture = 15.2908f;  ///< Vertical filmback aperture in mm
+    float focalLength = 50.0f;             ///< Focal length in mm
+    float horizontalAperture = 20.955f;    ///< Horizontal filmback aperture in mm
+    float verticalAperture = 15.2908f;     ///< Vertical filmback aperture in mm
     float horizontalApertureOffset = 0.0f; ///< Horizontal aperture offset in mm
     float verticalApertureOffset = 0.0f;   ///< Vertical aperture offset in mm
-    float fovYDegrees = 45.0f;          ///< Vertical field of view in degrees
-    float fovXDegrees = 60.0f;          ///< Horizontal field of view in degrees
-    float nearClip = 0.1f;              ///< Near clipping distance in meters
-    float farClip = 1000.0f;            ///< Far clipping distance in meters
-    float orthoWidth = 0.0f;            ///< Orthographic horizontal world extent in meters (when isOrthographic)
-    float orthoHeight = 0.0f;           ///< Orthographic vertical world extent in meters (when isOrthographic)
+    float fovYDegrees = 45.0f;             ///< Vertical field of view in degrees
+    float fovXDegrees = 60.0f;             ///< Horizontal field of view in degrees
+    float nearClip = 0.1f;                 ///< Near clipping distance in meters
+    float farClip = 1000.0f;               ///< Far clipping distance in meters
+    float orthoWidth = 0.0f;               ///< Orthographic horizontal world extent in meters (when isOrthographic)
+    float orthoHeight = 0.0f;              ///< Orthographic vertical world extent in meters (when isOrthographic)
     bool isOrthographic = false;
 
     glm::mat4 getViewMatrix() const {
@@ -74,9 +74,7 @@ struct SceneCamera {
         const glm::vec3 safeFwd = (fwdLen > 1e-6f) ? (forward / fwdLen) : glm::vec3(0.0f, 0.0f, -1.0f);
         glm::vec3 safeUp = up;
         if (glm::length(glm::cross(safeFwd, safeUp)) <= 1e-5f) {
-            safeUp = (std::abs(safeFwd.y) < 0.99f)
-                         ? glm::vec3(0.0f, 1.0f, 0.0f)
-                         : glm::vec3(0.0f, 0.0f, -1.0f);
+            safeUp = (std::abs(safeFwd.y) < 0.99f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, -1.0f);
         } else {
             safeUp = glm::normalize(safeUp);
         }
@@ -110,7 +108,8 @@ struct SceneInstance {
     bool isDynamicGeometry = false;
     bool isBasisCurves = false;
     bool visible = true;
-    uint8_t shadowExcludeGroupMask = 0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
+    uint8_t shadowExcludeGroupMask =
+        0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
 };
 
 /**
@@ -235,7 +234,8 @@ struct MeshData {
     bool isDynamicGeometry = false;
     bool isBasisCurves = false;
     bool visible = true;
-    uint8_t shadowExcludeGroupMask = 0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
+    uint8_t shadowExcludeGroupMask =
+        0u; ///< Bits 0..7 matching SceneLight::shadowExcludeMask (UsdLux shadowLink:excludes)
 
     // Accessor helpers matching Mesh interface (transparently backed by `prototype` for instances)
     [[nodiscard]] const std::vector<glm::vec3>& getVertices() const noexcept {
@@ -379,14 +379,11 @@ public:
     [[nodiscard]] static std::string canonicalPrimPath(const SceneInstance& inst);
     [[nodiscard]] SelectionItem selectionItemForInstance(uint32_t sceneInstanceIndex) const;
     [[nodiscard]] Bounds computeSelectionBounds(const SelectionSet& selection) const;
-    [[nodiscard]] std::optional<RaycastPickHit> raycastPickCPU(
-        const glm::vec3& rayOrigin,
-        const glm::vec3& rayDir,
-        const RaycastPickFilter& filter = {}) const;
+    [[nodiscard]] std::optional<RaycastPickHit> raycastPickCPU(const glm::vec3& rayOrigin, const glm::vec3& rayDir,
+                                                               const RaycastPickFilter& filter = {}) const;
 
     // Composition controls (automatically re-extract scene and bump revision counters)
-    bool setVariantSelection(const std::string& primPath,
-                             const std::string& variantSet,
+    bool setVariantSelection(const std::string& primPath, const std::string& variantSet,
                              const std::string& variantName);
     bool setPayloadsLoaded(bool loaded);
     bool arePayloadsLoaded() const;

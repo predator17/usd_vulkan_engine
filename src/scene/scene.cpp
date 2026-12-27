@@ -111,8 +111,7 @@ bool containsUdimTokenScene(const std::string& str) {
 }
 
 bool endsWithString(const std::string& str, const std::string& suffix) {
-    return suffix.size() <= str.size() &&
-           str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+    return suffix.size() <= str.size() && str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 std::string anchorLightPathToLayer(const pxr::SdfLayerHandle& layer, const std::string& raw) {
@@ -178,11 +177,8 @@ std::string resolveTextureAttributePath(const pxr::UsdAttribute& attr, pxr::UsdT
 }
 
 template <typename T>
-bool readLightAttr(const pxr::UsdPrim& prim,
-                   const pxr::UsdAttribute& modernAttr,
-                   const char* legacyAttrName,
-                   pxr::UsdTimeCode timeCode,
-                   T& outValue) {
+bool readLightAttr(const pxr::UsdPrim& prim, const pxr::UsdAttribute& modernAttr, const char* legacyAttrName,
+                   pxr::UsdTimeCode timeCode, T& outValue) {
     if (modernAttr.IsValid() && modernAttr.HasAuthoredValue()) {
         if (modernAttr.Get(&outValue, timeCode)) {
             return true;
@@ -202,10 +198,8 @@ bool readLightAttr(const pxr::UsdPrim& prim,
     return false;
 }
 
-std::string resolveLightTextureAttr(const pxr::UsdPrim& prim,
-                                    const pxr::UsdAttribute& modernAttr,
-                                    const char* legacyAttrName,
-                                    pxr::UsdTimeCode timeCode) {
+std::string resolveLightTextureAttr(const pxr::UsdPrim& prim, const pxr::UsdAttribute& modernAttr,
+                                    const char* legacyAttrName, pxr::UsdTimeCode timeCode) {
     if (modernAttr.IsValid() && modernAttr.HasAuthoredValue()) {
         const std::string p = resolveTextureAttributePath(modernAttr, timeCode);
         if (!p.empty()) {
@@ -235,13 +229,8 @@ glm::mat4 safeInverseMat4(const glm::mat4& m) {
     return glm::inverse(m);
 }
 
-void applyLightWorldTransform(SceneLight& light,
-                              const glm::mat4& worldXf,
-                              float rawWidth,
-                              float rawHeight,
-                              float rawRadius,
-                              double metersPerUnit,
-                              bool stageUpIsZ) {
+void applyLightWorldTransform(SceneLight& light, const glm::mat4& worldXf, float rawWidth, float rawHeight,
+                              float rawRadius, double metersPerUnit, bool stageUpIsZ) {
     light.transform = worldXf;
     light.position = glm::vec3(worldXf[3]);
 
@@ -301,13 +290,9 @@ void applyLightWorldTransform(SceneLight& light,
 
     // Physical metersPerUnit^2 scale factor for normalize=true area lights so cm (mpu=0.01) scenes
     // preserve physical irradiance rather than blowing up 10,000x.
-    const bool isAreaLight = (light.type == LightType::Rect ||
-                              light.type == LightType::Sphere ||
-                              light.type == LightType::Disk ||
-                              light.isCylinder);
-    const float mpuF = (std::isfinite(metersPerUnit) && metersPerUnit > 0.0)
-                           ? static_cast<float>(metersPerUnit)
-                           : 1.0f;
+    const bool isAreaLight = (light.type == LightType::Rect || light.type == LightType::Sphere ||
+                              light.type == LightType::Disk || light.isCylinder);
+    const float mpuF = (std::isfinite(metersPerUnit) && metersPerUnit > 0.0) ? static_cast<float>(metersPerUnit) : 1.0f;
     light.normalizeAreaScale = isAreaLight ? (mpuF * mpuF) : 1.0f;
 
     // DomeLight world-to-local rotation matrix mapping world rays to Y-up equirectangular coordinates
@@ -317,12 +302,11 @@ void applyLightWorldTransform(SceneLight& light,
             localToWorld[0] = -localToWorld[0];
         }
         glm::mat3 worldToLocal = glm::transpose(localToWorld);
-        const bool poleIsLocalZ = (light.domePoleAxis == "Z") ||
-                                  (light.domePoleAxis == "scene" && stageUpIsZ);
+        const bool poleIsLocalZ = (light.domePoleAxis == "Z") || (light.domePoleAxis == "scene" && stageUpIsZ);
         if (poleIsLocalZ) {
             // Map dome local +Z pole to Y-up equirectangular +Y pole
-            const glm::mat3 zPoleToYPole = glm::mat3(
-                glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(1.0f, 0.0f, 0.0f)));
+            const glm::mat3 zPoleToYPole =
+                glm::mat3(glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(1.0f, 0.0f, 0.0f)));
             worldToLocal = zPoleToYPole * worldToLocal;
         }
         light.domeWorldToLocal = worldToLocal;
@@ -331,21 +315,15 @@ void applyLightWorldTransform(SceneLight& light,
     }
 }
 
-void populateLightAttributes(const pxr::UsdPrim& prim,
-                             pxr::UsdTimeCode tc,
-                             SceneLight& light,
-                             float& outRawWidth,
-                             float& outRawHeight,
-                             float& outRawRadius) {
+void populateLightAttributes(const pxr::UsdPrim& prim, pxr::UsdTimeCode tc, SceneLight& light, float& outRawWidth,
+                             float& outRawHeight, float& outRawRadius) {
     const pxr::UsdLuxLightAPI lightAPI(prim);
 
     light.color = glm::vec3(1.0f, 1.0f, 1.0f);
     pxr::GfVec3f color(1.0f, 1.0f, 1.0f);
     if (readLightAttr(prim, lightAPI.GetColorAttr(), "color", tc, color)) {
-        light.color = glm::vec3(
-            std::isfinite(color[0]) ? color[0] : 1.0f,
-            std::isfinite(color[1]) ? color[1] : 1.0f,
-            std::isfinite(color[2]) ? color[2] : 1.0f);
+        light.color = glm::vec3(std::isfinite(color[0]) ? color[0] : 1.0f, std::isfinite(color[1]) ? color[1] : 1.0f,
+                                std::isfinite(color[2]) ? color[2] : 1.0f);
     }
 
     bool enableColorTemp = false;
@@ -388,7 +366,8 @@ void populateLightAttributes(const pxr::UsdPrim& prim,
     }
 
     float specularScale = 1.0f;
-    if (readLightAttr(prim, lightAPI.GetSpecularAttr(), "specular", tc, specularScale) && std::isfinite(specularScale)) {
+    if (readLightAttr(prim, lightAPI.GetSpecularAttr(), "specular", tc, specularScale) &&
+        std::isfinite(specularScale)) {
         light.specularScale = std::max(specularScale, 0.0f);
     } else {
         light.specularScale = 1.0f;
@@ -422,8 +401,7 @@ void populateLightAttributes(const pxr::UsdPrim& prim,
             light.shapingConeSoftness = std::clamp(coneSoft, 0.0f, 1.0f);
         }
         float focus = 0.0f;
-        if (readLightAttr(prim, shaping.GetShapingFocusAttr(), "shaping:focus", tc, focus) &&
-            std::isfinite(focus)) {
+        if (readLightAttr(prim, shaping.GetShapingFocusAttr(), "shaping:focus", tc, focus) && std::isfinite(focus)) {
             light.shapingFocus = std::max(focus, 0.0f);
         }
         light.shapingIesFile = resolveLightTextureAttr(prim, shaping.GetShapingIesFileAttr(), "shaping:ies:file", tc);
@@ -522,19 +500,14 @@ void applyCameraWorldTransform(SceneCamera& cam, const glm::mat4& worldXf) {
     const float lenZ = glm::length(axisZ);
 
     // USD cameras look down local -Z; orthonormalize sheared/mirrored bases cleanly
-    const glm::vec3 fwd = (std::isfinite(lenZ) && lenZ > 1e-6f)
-                              ? (-axisZ / lenZ)
-                              : glm::vec3(0.0f, 0.0f, -1.0f);
-    glm::vec3 rawUp = (std::isfinite(lenY) && lenY > 1e-6f)
-                          ? (axisY / lenY)
-                          : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::vec3 fwd = (std::isfinite(lenZ) && lenZ > 1e-6f) ? (-axisZ / lenZ) : glm::vec3(0.0f, 0.0f, -1.0f);
+    glm::vec3 rawUp = (std::isfinite(lenY) && lenY > 1e-6f) ? (axisY / lenY) : glm::vec3(0.0f, 1.0f, 0.0f);
     glm::vec3 orthoUp = rawUp - fwd * glm::dot(fwd, rawUp);
     if (glm::length(orthoUp) > 1e-5f) {
         orthoUp = glm::normalize(orthoUp);
     } else {
-        const glm::vec3 fallback = (std::abs(fwd.y) < 0.99f)
-                                       ? glm::vec3(0.0f, 1.0f, 0.0f)
-                                       : glm::vec3(0.0f, 0.0f, -1.0f);
+        const glm::vec3 fallback =
+            (std::abs(fwd.y) < 0.99f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, -1.0f);
         orthoUp = glm::normalize(fallback - fwd * glm::dot(fwd, fallback));
     }
     glm::vec3 right = glm::cross(fwd, orthoUp);
@@ -548,11 +521,8 @@ void applyCameraWorldTransform(SceneCamera& cam, const glm::mat4& worldXf) {
     cam.up = orthoUp;
 }
 
-void populateCameraOptics(const pxr::UsdGeomCamera& usdCam,
-                          pxr::UsdTimeCode tc,
-                          const glm::mat4& worldXf,
-                          double metersPerUnit,
-                          SceneCamera& cam) {
+void populateCameraOptics(const pxr::UsdGeomCamera& usdCam, pxr::UsdTimeCode tc, const glm::mat4& worldXf,
+                          double metersPerUnit, SceneCamera& cam) {
     const pxr::GfCamera gfCam = usdCam.GetCamera(tc);
 
     const float rawFocal = gfCam.GetFocalLength();
@@ -579,9 +549,7 @@ void populateCameraOptics(const pxr::UsdGeomCamera& usdCam,
     cam.fovXDegrees = std::clamp(fovX, 1.0f, 175.0f);
 
     const float lenZ = glm::length(glm::vec3(worldXf[2]));
-    const float mpuF = (std::isfinite(metersPerUnit) && metersPerUnit > 0.0)
-                           ? static_cast<float>(metersPerUnit)
-                           : 1.0f;
+    const float mpuF = (std::isfinite(metersPerUnit) && metersPerUnit > 0.0) ? static_cast<float>(metersPerUnit) : 1.0f;
     const float clipScale = (std::isfinite(lenZ) && lenZ > 1e-6f) ? lenZ : mpuF;
 
     const pxr::GfRange1f clipRange = gfCam.GetClippingRange();
@@ -608,12 +576,9 @@ void populateCameraOptics(const pxr::UsdGeomCamera& usdCam,
 }
 
 bool isUsdLuxLightPrim(const pxr::UsdPrim& prim) {
-    return prim.IsA<pxr::UsdLuxDistantLight>() ||
-           prim.IsA<pxr::UsdLuxRectLight>() ||
-           prim.IsA<pxr::UsdLuxSphereLight>() ||
-           prim.IsA<pxr::UsdLuxDiskLight>() ||
-           prim.IsA<pxr::UsdLuxCylinderLight>() ||
-           prim.IsA<pxr::UsdLuxDomeLight>() ||
+    return prim.IsA<pxr::UsdLuxDistantLight>() || prim.IsA<pxr::UsdLuxRectLight>() ||
+           prim.IsA<pxr::UsdLuxSphereLight>() || prim.IsA<pxr::UsdLuxDiskLight>() ||
+           prim.IsA<pxr::UsdLuxCylinderLight>() || prim.IsA<pxr::UsdLuxDomeLight>() ||
            prim.IsA<pxr::UsdLuxDomeLight_1>();
 }
 
@@ -622,19 +587,14 @@ bool isPurposeAllowed(const pxr::TfToken& purpose, RenderPurposeMode mode) {
         return false;
     }
     switch (mode) {
-        case RenderPurposeMode::Render:
-            return purpose != pxr::UsdGeomTokens->proxy;
-        case RenderPurposeMode::Proxy:
-            return purpose != pxr::UsdGeomTokens->render;
-        case RenderPurposeMode::RenderAndProxy:
-            return true;
+    case RenderPurposeMode::Render: return purpose != pxr::UsdGeomTokens->proxy;
+    case RenderPurposeMode::Proxy: return purpose != pxr::UsdGeomTokens->render;
+    case RenderPurposeMode::RenderAndProxy: return true;
     }
     return purpose != pxr::UsdGeomTokens->proxy;
 }
 
-bool isPrimVisibleAndRenderable(const pxr::UsdPrim& prim,
-                                pxr::UsdTimeCode timeCode,
-                                RenderPurposeMode purposeMode) {
+bool isPrimVisibleAndRenderable(const pxr::UsdPrim& prim, pxr::UsdTimeCode timeCode, RenderPurposeMode purposeMode) {
     if (!prim.IsValid()) {
         return false;
     }
@@ -651,9 +611,7 @@ bool isPrimVisibleAndRenderable(const pxr::UsdPrim& prim,
     return true;
 }
 
-bool isProtoSubtreePrimRenderable(const pxr::UsdPrim& pmPrim,
-                                  const pxr::UsdPrim& protoRoot,
-                                  pxr::UsdTimeCode timeCode,
+bool isProtoSubtreePrimRenderable(const pxr::UsdPrim& pmPrim, const pxr::UsdPrim& protoRoot, pxr::UsdTimeCode timeCode,
                                   RenderPurposeMode purposeMode) {
     if (!pmPrim.IsValid()) {
         return false;
@@ -686,9 +644,7 @@ bool isProtoSubtreePrimRenderable(const pxr::UsdPrim& pmPrim,
 
 void cacheEmbeddedAssetIfNeeded(const std::string& resolvedPath,
                                 std::unordered_map<std::string, std::vector<uint8_t>>& cache) {
-    if (resolvedPath.empty() ||
-        containsUdimTokenScene(resolvedPath) ||
-        cache.find(resolvedPath) != cache.end()) {
+    if (resolvedPath.empty() || containsUdimTokenScene(resolvedPath) || cache.find(resolvedPath) != cache.end()) {
         return;
     }
 
@@ -743,10 +699,8 @@ void cacheMaterialEmbeddedAssets(const UsdMaterialData& mat,
     cacheEmbeddedAssetIfNeeded(mat.occlusionTexture, cache);
 }
 
-bool extractRestVertexNormals(const pxr::UsdGeomMesh& usdMesh,
-                              size_t expectedPointCount,
-                              pxr::UsdTimeCode fallbackTimeCode,
-                              pxr::VtVec3fArray& outNormals) {
+bool extractRestVertexNormals(const pxr::UsdGeomMesh& usdMesh, size_t expectedPointCount,
+                              pxr::UsdTimeCode fallbackTimeCode, pxr::VtVec3fArray& outNormals) {
     outNormals.clear();
     if (expectedPointCount == 0) {
         return false;
@@ -760,8 +714,7 @@ bool extractRestVertexNormals(const pxr::UsdGeomMesh& usdMesh,
             const pxr::TfToken interp = normalsPv.GetInterpolation();
             if (interp == pxr::UsdGeomTokens->vertex || interp == pxr::UsdGeomTokens->varying) {
                 pxr::VtVec3fArray flattened;
-                if (normalsPv.ComputeFlattened(&flattened, readTc) &&
-                    flattened.size() == expectedPointCount) {
+                if (normalsPv.ComputeFlattened(&flattened, readTc) && flattened.size() == expectedPointCount) {
                     outNormals = std::move(flattened);
                     return true;
                 }
@@ -772,8 +725,7 @@ bool extractRestVertexNormals(const pxr::UsdGeomMesh& usdMesh,
         const pxr::TfToken attrInterp = usdMesh.GetNormalsInterpolation();
         if (attrInterp == pxr::UsdGeomTokens->vertex || attrInterp == pxr::UsdGeomTokens->varying) {
             pxr::VtVec3fArray attrNormals;
-            if (usdMesh.GetNormalsAttr().Get(&attrNormals, readTc) &&
-                attrNormals.size() == expectedPointCount) {
+            if (usdMesh.GetNormalsAttr().Get(&attrNormals, readTc) && attrNormals.size() == expectedPointCount) {
                 outNormals = std::move(attrNormals);
                 return true;
             }
@@ -790,18 +742,11 @@ bool extractRestVertexNormals(const pxr::UsdGeomMesh& usdMesh,
     return false;
 }
 
-MeshData buildMeshDataFromPrototype(const Mesh& proto,
-                                    const glm::mat4& worldTransform,
-                                    const std::string& primPath,
-                                    const std::string& name,
-                                    int32_t materialIndex,
-                                    const std::string& materialPath,
+MeshData buildMeshDataFromPrototype(const Mesh& proto, const glm::mat4& worldTransform, const std::string& primPath,
+                                    const std::string& name, int32_t materialIndex, const std::string& materialPath,
                                     const std::vector<SubMesh>& subMeshes,
-                                    const std::vector<UsdMaterialData>& materials,
-                                    bool isInstance,
-                                    bool isPointInstance,
-                                    int32_t instanceIndex,
-                                    bool isSkinned) {
+                                    const std::vector<UsdMaterialData>& materials, bool isInstance,
+                                    bool isPointInstance, int32_t instanceIndex, bool isSkinned) {
     MeshData md;
     // Share prototype geometry without deep-copying CPU vertex/index arrays for USD
     // scenegraph instances and PointInstancers (eliminates N× CPU RAM duplication).
@@ -1029,10 +974,7 @@ struct Scene::Impl {
     }
 };
 
-Scene::Scene()
-    : m_impl(std::make_unique<Impl>())
-    , m_stage(std::make_unique<USDStage>())
-{}
+Scene::Scene() : m_impl(std::make_unique<Impl>()), m_stage(std::make_unique<USDStage>()) {}
 
 Scene::~Scene() {
     clear();
@@ -1125,22 +1067,14 @@ bool Scene::load(const std::string& filePath, const SceneLoadOptions& options) {
     ++m_transformRevision;
     ++m_revision;
 
-    usd_vk::Logger::info("Scene loaded '{}': {} meshes ({} prototypes, {} instances), {} materials, {} lights, {} cameras, {} skeletons, {} volumes (timeCode={})",
-                         m_filePath,
-                         m_meshes.size(),
-                         m_prototypes.size(),
-                         m_instances.size(),
-                         m_materials.size(),
-                         m_lights.size(),
-                         m_cameras.size(),
-                         m_skeletons.size(),
-                         m_volumes.size(),
-                         m_currentTimeCode);
+    usd_vk::Logger::info("Scene loaded '{}': {} meshes ({} prototypes, {} instances), {} materials, {} lights, {} "
+                         "cameras, {} skeletons, {} volumes (timeCode={})",
+                         m_filePath, m_meshes.size(), m_prototypes.size(), m_instances.size(), m_materials.size(),
+                         m_lights.size(), m_cameras.size(), m_skeletons.size(), m_volumes.size(), m_currentTimeCode);
     return true;
 }
 
-bool Scene::setVariantSelection(const std::string& primPath,
-                                const std::string& variantSet,
+bool Scene::setVariantSelection(const std::string& primPath, const std::string& variantSet,
                                 const std::string& variantName) {
     if (!m_loaded || !m_stage || !m_stage->isValid()) {
         return false;
@@ -1260,8 +1194,7 @@ const SceneCamera* Scene::findCameraByPathOrName(const std::string& pathOrName) 
     for (const auto& cam : m_cameras) {
         const std::string lowerPath = toLowerAsciiScene(cam.primPath);
         const std::string lowerName = toLowerAsciiScene(cam.name);
-        if (lowerPath == lowerQuery || lowerName == lowerQuery ||
-            endsWithString(lowerPath, lowerSlashSuffix)) {
+        if (lowerPath == lowerQuery || lowerName == lowerQuery || endsWithString(lowerPath, lowerSlashSuffix)) {
             return &cam;
         }
     }
@@ -1322,8 +1255,7 @@ bool Scene::refreshHierarchyVisibility() {
     bool anyChanged = false;
     for (size_t i = 0; i < m_hierarchy.size() && i < m_impl->hierarchyLocalVisible.size(); ++i) {
         SceneHierarchyNode& node = m_hierarchy[i];
-        const bool parentVis = (node.parentIndex >= 0 &&
-                                static_cast<size_t>(node.parentIndex) < m_hierarchy.size())
+        const bool parentVis = (node.parentIndex >= 0 && static_cast<size_t>(node.parentIndex) < m_hierarchy.size())
                                    ? m_hierarchy[static_cast<size_t>(node.parentIndex)].visible
                                    : true;
         const bool effectiveVis = parentVis && m_impl->hierarchyLocalVisible[i];
@@ -1382,8 +1314,7 @@ void Scene::setGpuSkinningEnabled(bool enabled) {
 
 void Scene::restoreRestPoseForSkinnedMeshes() {
     for (const auto& gpuData : m_gpuSkinnedMeshes) {
-        if (gpuData.meshIndex >= m_meshes.size() ||
-            gpuData.prototypeId < 0 ||
+        if (gpuData.meshIndex >= m_meshes.size() || gpuData.prototypeId < 0 ||
             static_cast<size_t>(gpuData.prototypeId) >= m_prototypes.size()) {
             continue;
         }
@@ -1415,10 +1346,8 @@ void Scene::applyCpuSkinningAtTimeCode(double timeCode) {
 
     const pxr::UsdTimeCode tc(timeCode);
     for (const auto& smb : m_impl->skinnedMeshBindings) {
-        if (smb.skeletonIndex >= m_impl->skeletonBindings.size() ||
-            smb.meshIndex >= m_meshes.size() ||
-            smb.prototypeId < 0 ||
-            static_cast<size_t>(smb.prototypeId) >= m_prototypes.size()) {
+        if (smb.skeletonIndex >= m_impl->skeletonBindings.size() || smb.meshIndex >= m_meshes.size() ||
+            smb.prototypeId < 0 || static_cast<size_t>(smb.prototypeId) >= m_prototypes.size()) {
             continue;
         }
         const auto& skelBinding = m_impl->skeletonBindings[smb.skeletonIndex];
@@ -1520,8 +1449,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
     auto resolveOrAddMaterial = [&](const pxr::UsdPrim& prim) -> std::pair<int32_t, std::string> {
         const pxr::UsdShadeMaterial boundMat =
-            MaterialExtractor::computeBoundMaterial(
-                prim, &materialBindingCaches, m_loadOptions.materialPurposeMode);
+            MaterialExtractor::computeBoundMaterial(prim, &materialBindingCaches, m_loadOptions.materialPurposeMode);
         if (!boundMat || !boundMat.GetPrim().IsValid()) {
             return {-1, {}};
         }
@@ -1550,8 +1478,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
             return m_materials[static_cast<size_t>(matIdx)].uvPrimvarName;
         }
         const pxr::UsdGeomImageable img(bindingPrim);
-        const std::vector<pxr::UsdGeomSubset> subsets = pxr::UsdGeomSubset::GetGeomSubsets(
-            img, pxr::UsdGeomTokens->face, pxr::UsdShadeTokens->materialBind);
+        const std::vector<pxr::UsdGeomSubset> subsets =
+            pxr::UsdGeomSubset::GetGeomSubsets(img, pxr::UsdGeomTokens->face, pxr::UsdShadeTokens->materialBind);
         for (const auto& s : subsets) {
             const int32_t sIdx = resolveOrAddMaterial(s.GetPrim()).first;
             if (sIdx >= 0 && static_cast<size_t>(sIdx) < m_materials.size() &&
@@ -1586,8 +1514,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
             }
             uint64_t cCount = 0;
             uint64_t sCount = 0;
-            if (MeshExtractor::estimateBasisCurvesStats(
-                    pxr::UsdGeomBasisCurves(curvePrim), tc, cCount, sCount)) {
+            if (MeshExtractor::estimateBasisCurvesStats(pxr::UsdGeomBasisCurves(curvePrim), tc, cCount, sCount)) {
                 curvePlan.totalCurves += cCount;
                 curvePlan.totalSegments += sCount;
                 ++curvePlan.curvePrimCount;
@@ -1635,10 +1562,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                             continue;
                         }
                         if (pi->IsA<pxr::UsdGeomBasisCurves>()) {
-                            const pxr::UsdPrim src =
-                                pi->IsInstanceProxy() && pi->GetPrimInPrototype().IsValid()
-                                    ? pi->GetPrimInPrototype()
-                                    : *pi;
+                            const pxr::UsdPrim src = pi->IsInstanceProxy() && pi->GetPrimInPrototype().IsValid()
+                                                         ? pi->GetPrimInPrototype()
+                                                         : *pi;
                             countCurveProto(src);
                         }
                     }
@@ -1679,39 +1605,37 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
             };
 
             switch (m_loadOptions.curveMode) {
-                case CurveTessellationMode::Auto:
-                    if (curvePlan.totalSegments <= kAutoRibbonSegmentThreshold &&
-                        (budget == 0 || estTubularFull <= budget)) {
-                        curvePlan.useRibbon = false;
-                        curvePlan.radialSegments = 6u;
-                        curvePlan.subdivisionsPerSegment = 4u;
-                        curvePlan.strandStride = 1u;
-                    } else {
-                        configureRibbonForBudget();
-                    }
-                    break;
-                case CurveTessellationMode::Ribbon:
+            case CurveTessellationMode::Auto:
+                if (curvePlan.totalSegments <= kAutoRibbonSegmentThreshold &&
+                    (budget == 0 || estTubularFull <= budget)) {
+                    curvePlan.useRibbon = false;
+                    curvePlan.radialSegments = 6u;
+                    curvePlan.subdivisionsPerSegment = 4u;
+                    curvePlan.strandStride = 1u;
+                } else {
                     configureRibbonForBudget();
-                    break;
-                case CurveTessellationMode::Tubular:
-                    if (budget == 0 || estTubularFull <= budget) {
-                        curvePlan.useRibbon = false;
-                        curvePlan.radialSegments = 6u;
-                        curvePlan.subdivisionsPerSegment = 4u;
-                        curvePlan.strandStride = 1u;
-                    } else if (estTubularLean <= budget) {
-                        curvePlan.useRibbon = false;
-                        curvePlan.radialSegments = 4u;
-                        curvePlan.subdivisionsPerSegment = 1u;
-                        curvePlan.strandStride = 1u;
-                    } else {
-                        usd_vk::Logger::warn(
-                            "Scene: Tubular BasisCurves estimate ({} verts) exceeds maxCurveVerticesBudget ({}); "
-                            "falling back to strided Ribbon tessellation to prevent OOM",
-                            estTubularLean, budget);
-                        configureRibbonForBudget();
-                    }
-                    break;
+                }
+                break;
+            case CurveTessellationMode::Ribbon: configureRibbonForBudget(); break;
+            case CurveTessellationMode::Tubular:
+                if (budget == 0 || estTubularFull <= budget) {
+                    curvePlan.useRibbon = false;
+                    curvePlan.radialSegments = 6u;
+                    curvePlan.subdivisionsPerSegment = 4u;
+                    curvePlan.strandStride = 1u;
+                } else if (estTubularLean <= budget) {
+                    curvePlan.useRibbon = false;
+                    curvePlan.radialSegments = 4u;
+                    curvePlan.subdivisionsPerSegment = 1u;
+                    curvePlan.strandStride = 1u;
+                } else {
+                    usd_vk::Logger::warn(
+                        "Scene: Tubular BasisCurves estimate ({} verts) exceeds maxCurveVerticesBudget ({}); "
+                        "falling back to strided Ribbon tessellation to prevent OOM",
+                        estTubularLean, budget);
+                    configureRibbonForBudget();
+                }
+                break;
             }
         }
     }
@@ -1724,8 +1648,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     // Deduplicated prototype geometry cache: prototype key -> prototypeId
     std::unordered_map<std::string, int32_t> protoPathToId;
 
-    auto getOrExtractPrototype = [&](const pxr::UsdGeomMesh& usdMesh,
-                                     const pxr::UsdPrim& bindingPrim) -> int32_t {
+    auto getOrExtractPrototype = [&](const pxr::UsdGeomMesh& usdMesh, const pxr::UsdPrim& bindingPrim) -> int32_t {
         const pxr::UsdPrim matPrim = bindingPrim.IsValid() ? bindingPrim : usdMesh.GetPrim();
         const std::string preferredUv = resolvePreferredUvPrimvar(matPrim);
         const std::string rawPath = usdMesh.GetPrim().GetPath().GetString();
@@ -1763,14 +1686,12 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 normalsVary = npv.ValueMightBeTimeVarying();
                 normalsFromPrimvar = true;
                 const pxr::TfToken interp = npv.GetInterpolation();
-                normalsVertexAligned = (interp == pxr::UsdGeomTokens->vertex ||
-                                        interp == pxr::UsdGeomTokens->varying);
+                normalsVertexAligned = (interp == pxr::UsdGeomTokens->vertex || interp == pxr::UsdGeomTokens->varying);
             } else if (usdMesh.GetNormalsAttr().IsValid() && usdMesh.GetNormalsAttr().HasValue()) {
                 normalsVary = usdMesh.GetNormalsAttr().ValueMightBeTimeVarying();
                 normalsFromPrimvar = false;
                 const pxr::TfToken interp = usdMesh.GetNormalsInterpolation();
-                normalsVertexAligned = (interp == pxr::UsdGeomTokens->vertex ||
-                                        interp == pxr::UsdGeomTokens->varying);
+                normalsVertexAligned = (interp == pxr::UsdGeomTokens->vertex || interp == pxr::UsdGeomTokens->varying);
             }
 
             if (pointsVary || topoVary || normalsVary) {
@@ -1779,8 +1700,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     m_dynamicPrototypeIds.push_back(static_cast<uint32_t>(protoId));
                 }
 
-                const pxr::UsdPrim addressableGeom =
-                    usdMesh.GetPrim().IsInPrototype() ? matPrim : usdMesh.GetPrim();
+                const pxr::UsdPrim addressableGeom = usdMesh.GetPrim().IsInPrototype() ? matPrim : usdMesh.GetPrim();
                 Impl::TimeSampledMeshPrototype ts;
                 ts.prototypeId = protoId;
                 ts.geomPrimPath = addressableGeom.GetPath();
@@ -1822,19 +1742,13 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         Mesh protoMesh;
         bool ok = false;
         if (curvePlan.useRibbon) {
-            ok = MeshExtractor::extractBasisCurvesRibbon(
-                usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim,
-                curvePlan.subdivisionsPerSegment,
-                curvePlan.strandStride,
-                false,
-                remainingBudget,
-                preferredUv);
+            ok = MeshExtractor::extractBasisCurvesRibbon(usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim,
+                                                         curvePlan.subdivisionsPerSegment, curvePlan.strandStride,
+                                                         false, remainingBudget, preferredUv);
         } else {
-            ok = MeshExtractor::extractBasisCurves(
-                usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim,
-                curvePlan.radialSegments,
-                curvePlan.subdivisionsPerSegment,
-                preferredUv);
+            ok = MeshExtractor::extractBasisCurves(usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim,
+                                                   curvePlan.radialSegments, curvePlan.subdivisionsPerSegment,
+                                                   preferredUv);
         }
         if (!ok) {
             return -1;
@@ -1850,17 +1764,14 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         protoPathToId.emplace(key, protoId);
 
         const bool countsVary = usdCurves.GetCurveVertexCountsAttr().ValueMightBeTimeVarying();
-        const bool curvesVary =
-            usdCurves.GetPointsAttr().ValueMightBeTimeVarying() ||
-            countsVary ||
-            usdCurves.GetWidthsAttr().ValueMightBeTimeVarying();
+        const bool curvesVary = usdCurves.GetPointsAttr().ValueMightBeTimeVarying() || countsVary ||
+                                usdCurves.GetWidthsAttr().ValueMightBeTimeVarying();
         if (curvesVary) {
             if (!countsVary) {
                 m_prototypes[static_cast<size_t>(protoId)].setIsDynamicGeometry(true);
                 m_dynamicPrototypeIds.push_back(static_cast<uint32_t>(protoId));
             }
-            const pxr::UsdPrim addressableGeom =
-                usdCurves.GetPrim().IsInPrototype() ? matPrim : usdCurves.GetPrim();
+            const pxr::UsdPrim addressableGeom = usdCurves.GetPrim().IsInPrototype() ? matPrim : usdCurves.GetPrim();
             Impl::TimeSampledCurvePrototype tsc;
             tsc.prototypeId = protoId;
             tsc.geomPrimPath = addressableGeom.GetPath();
@@ -1899,16 +1810,14 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         m_prototypes.push_back(std::move(protoMesh));
         protoPathToId.emplace(key, protoId);
 
-        const bool ptsVary =
-            usdPoints.GetPointsAttr().ValueMightBeTimeVarying() ||
-            usdPoints.GetWidthsAttr().ValueMightBeTimeVarying() ||
-            usdPoints.GetNormalsAttr().ValueMightBeTimeVarying() ||
-            usdPoints.GetDisplayColorAttr().ValueMightBeTimeVarying();
+        const bool ptsVary = usdPoints.GetPointsAttr().ValueMightBeTimeVarying() ||
+                             usdPoints.GetWidthsAttr().ValueMightBeTimeVarying() ||
+                             usdPoints.GetNormalsAttr().ValueMightBeTimeVarying() ||
+                             usdPoints.GetDisplayColorAttr().ValueMightBeTimeVarying();
         if (ptsVary) {
             m_prototypes[static_cast<size_t>(protoId)].setIsDynamicGeometry(true);
             m_dynamicPrototypeIds.push_back(static_cast<uint32_t>(protoId));
-            const pxr::UsdPrim addressableGeom =
-                usdPoints.GetPrim().IsInPrototype() ? matPrim : usdPoints.GetPrim();
+            const pxr::UsdPrim addressableGeom = usdPoints.GetPrim().IsInPrototype() ? matPrim : usdPoints.GetPrim();
             Impl::TimeSampledPointsPrototype tsp;
             tsp.prototypeId = protoId;
             tsp.geomPrimPath = addressableGeom.GetPath();
@@ -1923,11 +1832,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     std::unordered_map<std::string, std::vector<uint32_t>> primPathToMeshIndices;
 
     // Resolve per-proxy material & subset bindings when an instance reuses an existing prototype
-    auto resolveInstanceMaterials = [&](const pxr::UsdPrim& queryPrim,
-                                        const Mesh& proto,
-                                        int32_t& outMatIdx,
-                                        std::string& outMatPath,
-                                        std::vector<SubMesh>& outSubMeshes) {
+    auto resolveInstanceMaterials = [&](const pxr::UsdPrim& queryPrim, const Mesh& proto, int32_t& outMatIdx,
+                                        std::string& outMatPath, std::vector<SubMesh>& outSubMeshes) {
         outSubMeshes = proto.getSubMeshes();
         auto [mIdx, mPath] = resolveOrAddMaterial(queryPrim);
         outMatIdx = mIdx;
@@ -1935,9 +1841,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
         // If the query prim itself has GeomSubsets, resolve each subset's material binding
         const pxr::UsdGeomImageable img(queryPrim);
-        const std::vector<pxr::UsdGeomSubset> subsets = pxr::UsdGeomSubset::GetGeomSubsets(
-            img, pxr::UsdGeomTokens->face, pxr::UsdShadeTokens->materialBind
-        );
+        const std::vector<pxr::UsdGeomSubset> subsets =
+            pxr::UsdGeomSubset::GetGeomSubsets(img, pxr::UsdGeomTokens->face, pxr::UsdShadeTokens->materialBind);
         if (!subsets.empty()) {
             std::unordered_map<std::string, std::pair<int32_t, std::string>> subsetMatMap;
             for (const auto& s : subsets) {
@@ -1968,23 +1873,14 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         }
     };
 
-    auto emitMeshInstance = [&](int32_t protoId,
-                                const glm::mat4& worldTransform,
-                                const std::string& primPath,
-                                const std::string& name,
-                                int32_t materialIndex,
-                                const std::string& materialPath,
-                                const std::vector<SubMesh>& subMeshes,
-                                bool isInstance,
-                                bool isPointInstance,
-                                int32_t instanceIndex,
-                                bool isSkinned) -> uint32_t {
+    auto emitMeshInstance = [&](int32_t protoId, const glm::mat4& worldTransform, const std::string& primPath,
+                                const std::string& name, int32_t materialIndex, const std::string& materialPath,
+                                const std::vector<SubMesh>& subMeshes, bool isInstance, bool isPointInstance,
+                                int32_t instanceIndex, bool isSkinned) -> uint32_t {
         const Mesh& proto = m_prototypes[static_cast<size_t>(protoId)];
-        MeshData md = buildMeshDataFromPrototype(
-            proto, worldTransform, primPath, name,
-            materialIndex, materialPath, subMeshes, m_materials,
-            isInstance, isPointInstance, instanceIndex, isSkinned
-        );
+        MeshData md =
+            buildMeshDataFromPrototype(proto, worldTransform, primPath, name, materialIndex, materialPath, subMeshes,
+                                       m_materials, isInstance, isPointInstance, instanceIndex, isSkinned);
 
         const uint32_t meshIdx = static_cast<uint32_t>(m_meshes.size());
 
@@ -2023,11 +1919,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         return meshIdx;
     };
 
-    auto registerSkinnedMesh = [&](uint32_t meshIdx,
-                                   int32_t protoId,
-                                   const pxr::UsdGeomMesh& restUsdMesh,
-                                   const pxr::UsdPrim& meshPrim,
-                                   uint32_t skelIdx,
+    auto registerSkinnedMesh = [&](uint32_t meshIdx, int32_t protoId, const pxr::UsdGeomMesh& restUsdMesh,
+                                   const pxr::UsdPrim& meshPrim, uint32_t skelIdx,
                                    const pxr::UsdSkelSkinningQuery& sq) {
         Impl::SkinnedMeshBinding smb;
         smb.meshIndex = meshIdx;
@@ -2035,12 +1928,10 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         smb.prototypeId = protoId;
         smb.meshPath = meshPrim.GetPath();
         smb.skinningQuery = sq;
-        if (!restUsdMesh.GetPointsAttr().Get(&smb.restPoints, pxr::UsdTimeCode::Default()) ||
-            smb.restPoints.empty()) {
+        if (!restUsdMesh.GetPointsAttr().Get(&smb.restPoints, pxr::UsdTimeCode::Default()) || smb.restPoints.empty()) {
             restUsdMesh.GetPointsAttr().Get(&smb.restPoints, tc);
         }
-        smb.hasRestNormals = extractRestVertexNormals(
-            restUsdMesh, smb.restPoints.size(), tc, smb.restNormals);
+        smb.hasRestNormals = extractRestVertexNormals(restUsdMesh, smb.restPoints.size(), tc, smb.restNormals);
 
         // Build GPU Compute Skinning rest geometry & 4-bone influence payload BEFORE CPU skinning mutates proto
         GpuSkinnedMeshData gpuData;
@@ -2060,11 +1951,10 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         pxr::VtIntArray rawIndices;
         pxr::VtFloatArray rawWeights;
         const int numInfPerPt = std::max(sq.GetNumInfluencesPerComponent(), 1);
-        const bool hasInfluences =
-            restPtCount > 0 &&
-            sq.ComputeVaryingJointInfluences(restPtCount, &rawIndices, &rawWeights, tc) &&
-            rawIndices.size() == restPtCount * static_cast<size_t>(numInfPerPt) &&
-            rawWeights.size() == restPtCount * static_cast<size_t>(numInfPerPt);
+        const bool hasInfluences = restPtCount > 0 &&
+                                   sq.ComputeVaryingJointInfluences(restPtCount, &rawIndices, &rawWeights, tc) &&
+                                   rawIndices.size() == restPtCount * static_cast<size_t>(numInfPerPt) &&
+                                   rawWeights.size() == restPtCount * static_cast<size_t>(numInfPerPt);
 
         const size_t vertCount = restProto.getVertexCount();
         const auto& ptMap = restProto.getOriginalPointIndices();
@@ -2088,8 +1978,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     }
                 }
                 if (infs.size() > 4) {
-                    std::sort(infs.begin(), infs.end(),
-                              [](const auto& a, const auto& b) { return a.first > b.first; });
+                    std::sort(infs.begin(), infs.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
                     infs.resize(4);
                 }
 
@@ -2115,8 +2004,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         // Populate initial animated skinning matrix palette
         pxr::VtMatrix4dArray initSkinXforms;
         if (m_impl->skeletonBindings[skelIdx].skelQuery.ComputeSkinningTransforms(&initSkinXforms, tc)) {
-            gpuData.skinningMatrices = computeMeshSkinningMatrices(
-                initSkinXforms, sq, gpuData.geomBindTransform);
+            gpuData.skinningMatrices = computeMeshSkinningMatrices(initSkinXforms, sq, gpuData.geomBindTransform);
         }
 
         smb.gpuSkinnedIndex = static_cast<uint32_t>(m_gpuSkinnedMeshes.size());
@@ -2135,16 +2023,14 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         populateLightAttributes(prim, tc, light, rawWidth, rawHeight, rawRadius);
 
         const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
-        applyLightWorldTransform(light, worldXf, rawWidth, rawHeight, rawRadius,
-                                 m_impl->metersPerUnit, m_impl->stageUpIsZ);
+        applyLightWorldTransform(light, worldXf, rawWidth, rawHeight, rawRadius, m_impl->metersPerUnit,
+                                 m_impl->stageUpIsZ);
         cacheEmbeddedAssetIfNeeded(light.texturePath, m_embeddedAssets);
         cacheEmbeddedAssetIfNeeded(light.shapingIesFile, m_embeddedAssets);
 
         const uint32_t lightIdx = static_cast<uint32_t>(m_lights.size());
         m_lights.push_back(std::move(light));
-        m_impl->lightBindings.push_back(Impl::LightBinding{
-            lightIdx, prim.GetPath(), rawWidth, rawHeight, rawRadius
-        });
+        m_impl->lightBindings.push_back(Impl::LightBinding{lightIdx, prim.GetPath(), rawWidth, rawHeight, rawRadius});
     };
 
     auto extractCameraPrim = [&](const pxr::UsdPrim& prim) {
@@ -2270,9 +2156,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 m_skeletonInspectors.push_back(std::move(insp));
 
                 skeletonPathToIndex.emplace(skelPath, skelIdx);
-                m_impl->skeletonBindings.push_back(Impl::SkeletonBinding{
-                    skelIdx, skel.GetPrim().GetPath(), skelQuery
-                });
+                m_impl->skeletonBindings.push_back(Impl::SkeletonBinding{skelIdx, skel.GetPrim().GetPath(), skelQuery});
             } else {
                 skelIdx = skelIt->second;
             }
@@ -2321,7 +2205,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         // Dedicated prototype per skinned instance so deformation never mutates shared static geometry
                         const std::string preferredUv = resolvePreferredUvPrimvar(proxyPrim);
                         Mesh skinnedProto;
-                        if (!MeshExtractor::extract(protoUsdMesh, skinnedProto, tc, resolveOrAddMaterial, proxyPrim, preferredUv)) {
+                        if (!MeshExtractor::extract(protoUsdMesh, skinnedProto, tc, resolveOrAddMaterial, proxyPrim,
+                                                    preferredUv)) {
                             continue;
                         }
                         protoId = static_cast<int32_t>(m_prototypes.size());
@@ -2338,38 +2223,25 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     int32_t matIdx = -1;
                     std::string matPath;
                     std::vector<SubMesh> subMeshes;
-                    resolveInstanceMaterials(proxyPrim,
-                                             m_prototypes[static_cast<size_t>(protoId)],
-                                             matIdx, matPath, subMeshes);
+                    resolveInstanceMaterials(proxyPrim, m_prototypes[static_cast<size_t>(protoId)], matIdx, matPath,
+                                             subMeshes);
 
                     const pxr::UsdPrim xformPrim =
-                        isSkinned ? m_impl->skeletonBindings[skelMatch->second.first].skelQuery.GetPrim()
-                                  : proxyPrim;
-                    const glm::mat4 worldXf =
-                        stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(xformPrim));
+                        isSkinned ? m_impl->skeletonBindings[skelMatch->second.first].skelQuery.GetPrim() : proxyPrim;
+                    const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(xformPrim));
 
                     const uint32_t meshIdx = emitMeshInstance(
-                        protoId,
-                        worldXf,
-                        proxyPathStr,
-                        proxyPrim.GetName().GetString(),
-                        matIdx,
-                        matPath,
-                        subMeshes,
+                        protoId, worldXf, proxyPathStr, proxyPrim.GetName().GetString(), matIdx, matPath, subMeshes,
                         true,  // isInstance
                         false, // isPointInstance
-                        -1,
-                        isSkinned
-                    );
+                        -1, isSkinned);
 
-                    m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{
-                        meshIdx, xformPrim.GetPath()
-                    });
+                    m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, xformPrim.GetPath()});
                     primPathToMeshIndices[proxyPathStr].push_back(meshIdx);
 
                     if (isSkinned) {
-                        registerSkinnedMesh(meshIdx, protoId, protoUsdMesh, proxyPrim,
-                                            skelMatch->second.first, skelMatch->second.second);
+                        registerSkinnedMesh(meshIdx, protoId, protoUsdMesh, proxyPrim, skelMatch->second.first,
+                                            skelMatch->second.second);
                     }
                 } else if (proxyPrim.IsA<pxr::UsdGeomBasisCurves>()) {
                     const pxr::UsdPrim protoCurvesPrim = proxyPrim.GetPrimInPrototype();
@@ -2382,18 +2254,13 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     int32_t matIdx = -1;
                     std::string matPath;
                     std::vector<SubMesh> subMeshes;
-                    resolveInstanceMaterials(proxyPrim,
-                                             m_prototypes[static_cast<size_t>(protoId)],
-                                             matIdx, matPath, subMeshes);
+                    resolveInstanceMaterials(proxyPrim, m_prototypes[static_cast<size_t>(protoId)], matIdx, matPath,
+                                             subMeshes);
 
-                    const glm::mat4 worldXf =
-                        stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(proxyPrim));
-                    const uint32_t meshIdx = emitMeshInstance(
-                        protoId, worldXf,
-                        proxyPrim.GetPath().GetString(), proxyPrim.GetName().GetString(),
-                        matIdx, matPath, subMeshes,
-                        true, false, -1, false
-                    );
+                    const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(proxyPrim));
+                    const uint32_t meshIdx = emitMeshInstance(protoId, worldXf, proxyPrim.GetPath().GetString(),
+                                                              proxyPrim.GetName().GetString(), matIdx, matPath,
+                                                              subMeshes, true, false, -1, false);
                     m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, proxyPrim.GetPath()});
                     primPathToMeshIndices[proxyPrim.GetPath().GetString()].push_back(meshIdx);
                 } else if (proxyPrim.IsA<pxr::UsdGeomPoints>()) {
@@ -2407,18 +2274,13 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     int32_t matIdx = -1;
                     std::string matPath;
                     std::vector<SubMesh> subMeshes;
-                    resolveInstanceMaterials(proxyPrim,
-                                             m_prototypes[static_cast<size_t>(protoId)],
-                                             matIdx, matPath, subMeshes);
+                    resolveInstanceMaterials(proxyPrim, m_prototypes[static_cast<size_t>(protoId)], matIdx, matPath,
+                                             subMeshes);
 
-                    const glm::mat4 worldXf =
-                        stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(proxyPrim));
-                    const uint32_t meshIdx = emitMeshInstance(
-                        protoId, worldXf,
-                        proxyPrim.GetPath().GetString(), proxyPrim.GetName().GetString(),
-                        matIdx, matPath, subMeshes,
-                        true, false, -1, false
-                    );
+                    const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(proxyPrim));
+                    const uint32_t meshIdx = emitMeshInstance(protoId, worldXf, proxyPrim.GetPath().GetString(),
+                                                              proxyPrim.GetName().GetString(), matIdx, matPath,
+                                                              subMeshes, true, false, -1, false);
                     m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, proxyPrim.GetPath()});
                     primPathToMeshIndices[proxyPrim.GetPath().GetString()].push_back(meshIdx);
                 } else if (proxyPrim.IsA<pxr::UsdVolVolume>()) {
@@ -2445,12 +2307,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
             pxr::VtMatrix4dArray instanceXforms;
             const bool xformsOk = instancer.ComputeInstanceTransformsAtTime(
-                &instanceXforms,
-                tc,
-                tc,
-                pxr::UsdGeomPointInstancer::IncludeProtoXform,
-                pxr::UsdGeomPointInstancer::IgnoreMask
-            );
+                &instanceXforms, tc, tc, pxr::UsdGeomPointInstancer::IncludeProtoXform,
+                pxr::UsdGeomPointInstancer::IgnoreMask);
 
             // ComputeMaskAtTime accurately honors invisibleIds (empty mask means all visible)
             const std::vector<bool> mask = instancer.ComputeMaskAtTime(tc);
@@ -2459,10 +2317,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 Impl::PointInstancerBinding piBinding;
                 piBinding.instancerPath = prim.GetPath();
                 piBinding.protoGroups.resize(protoTargets.size());
-                piBinding.maskOrProtoTimeVarying =
-                    instancer.GetInvisibleIdsAttr().ValueMightBeTimeVarying() ||
-                    instancer.GetIdsAttr().ValueMightBeTimeVarying() ||
-                    instancer.GetProtoIndicesAttr().ValueMightBeTimeVarying();
+                piBinding.maskOrProtoTimeVarying = instancer.GetInvisibleIdsAttr().ValueMightBeTimeVarying() ||
+                                                   instancer.GetIdsAttr().ValueMightBeTimeVarying() ||
+                                                   instancer.GetProtoIndicesAttr().ValueMightBeTimeVarying();
                 piBinding.initialRawInstanceCount = std::min(protoIndices.size(), instanceXforms.size());
 
                 for (size_t pIdx = 0; pIdx < protoTargets.size(); ++pIdx) {
@@ -2505,16 +2362,14 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         int32_t matIdx = -1;
                         std::string matPath;
                         std::vector<SubMesh> subMeshes;
-                        resolveInstanceMaterials(pmPrim,
-                                                 m_prototypes[static_cast<size_t>(protoId)],
-                                                 matIdx, matPath, subMeshes);
+                        resolveInstanceMaterials(pmPrim, m_prototypes[static_cast<size_t>(protoId)], matIdx, matPath,
+                                                 subMeshes);
 
                         glm::mat4 relToRoot(1.0f);
                         bool resetsStack = false;
                         if (pmPrim != protoRoot) {
-                            relToRoot = gfMatrixToGlm(
-                                xformCache.ComputeRelativeTransform(pmPrim, protoRoot, &resetsStack)
-                            );
+                            relToRoot =
+                                gfMatrixToGlm(xformCache.ComputeRelativeTransform(pmPrim, protoRoot, &resetsStack));
                         }
 
                         Impl::PointInstancerProtoMesh entry;
@@ -2530,8 +2385,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     }
                 }
 
-                const glm::mat4 instancerWorldXf =
-                    stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
+                const glm::mat4 instancerWorldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
                 const std::string instancerPathStr = prim.GetPath().GetString();
 
                 const size_t instanceCount = std::min(protoIndices.size(), instanceXforms.size());
@@ -2551,31 +2405,21 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     for (size_t eIdx = 0; eIdx < groupEntries.size(); ++eIdx) {
                         const auto& entry = groupEntries[eIdx];
                         const glm::mat4 worldXf = entry.resetsStack
-                            ? (stageRoot * entry.relToProtoRoot)
-                            : (instancerWorldXf * instLocalXf * entry.relToProtoRoot);
+                                                      ? (stageRoot * entry.relToProtoRoot)
+                                                      : (instancerWorldXf * instLocalXf * entry.relToProtoRoot);
                         const std::string instMeshPath =
-                            instancerPathStr + "[" + std::to_string(instIdx) + "]/" +
-                            entry.protoMeshPath.GetName();
-                        const std::string instMeshName =
-                            entry.protoMeshPath.GetName() + "_" + std::to_string(instIdx);
+                            instancerPathStr + "[" + std::to_string(instIdx) + "]/" + entry.protoMeshPath.GetName();
+                        const std::string instMeshName = entry.protoMeshPath.GetName() + "_" + std::to_string(instIdx);
 
-                        const uint32_t meshIdx = emitMeshInstance(
-                            entry.prototypeId,
-                            worldXf,
-                            instMeshPath,
-                            instMeshName,
-                            entry.materialIndex,
-                            entry.materialPath,
-                            entry.subMeshes,
-                            true, // isInstance
-                            true, // isPointInstance
-                            static_cast<int32_t>(instIdx),
-                            false
-                        );
+                        const uint32_t meshIdx =
+                            emitMeshInstance(entry.prototypeId, worldXf, instMeshPath, instMeshName,
+                                             entry.materialIndex, entry.materialPath, entry.subMeshes,
+                                             true, // isInstance
+                                             true, // isPointInstance
+                                             static_cast<int32_t>(instIdx), false);
 
-                        piBinding.slots.push_back(Impl::PointInstancerInstanceSlot{
-                            meshIdx, instIdx, static_cast<size_t>(pGroupIdx), eIdx
-                        });
+                        piBinding.slots.push_back(
+                            Impl::PointInstancerInstanceSlot{meshIdx, instIdx, static_cast<size_t>(pGroupIdx), eIdx});
                         primPathToMeshIndices[instancerPathStr].push_back(meshIdx);
                     }
                 }
@@ -2598,38 +2442,26 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
             const std::string primPathStr = prim.GetPath().GetString();
             const auto skelMatch = skinnedMeshLookup.find(primPathStr);
-            const bool isSkinned = (skelMatch != skinnedMeshLookup.end()) &&
-                                   (skelMatch->second.first < m_impl->skeletonBindings.size());
+            const bool isSkinned =
+                (skelMatch != skinnedMeshLookup.end()) && (skelMatch->second.first < m_impl->skeletonBindings.size());
 
             // Per OpenUSD UsdSkel specification, ComputeSkinnedPoints/Normals emit vertices
             // in the bound Skeleton prim's local coordinate space.
             const pxr::UsdPrim xformPrim =
-                isSkinned ? m_impl->skeletonBindings[skelMatch->second.first].skelQuery.GetPrim()
-                          : prim;
+                isSkinned ? m_impl->skeletonBindings[skelMatch->second.first].skelQuery.GetPrim() : prim;
 
             const Mesh& proto = m_prototypes[static_cast<size_t>(protoId)];
             const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(xformPrim));
 
-            const uint32_t meshIdx = emitMeshInstance(
-                protoId,
-                worldXf,
-                primPathStr,
-                prim.GetName().GetString(),
-                proto.getMaterialIndex(),
-                proto.getMaterialPath(),
-                proto.getSubMeshes(),
-                false,
-                false,
-                -1,
-                isSkinned
-            );
+            const uint32_t meshIdx =
+                emitMeshInstance(protoId, worldXf, primPathStr, prim.GetName().GetString(), proto.getMaterialIndex(),
+                                 proto.getMaterialPath(), proto.getSubMeshes(), false, false, -1, isSkinned);
 
             m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, xformPrim.GetPath()});
             primPathToMeshIndices[primPathStr].push_back(meshIdx);
 
             if (isSkinned) {
-                registerSkinnedMesh(meshIdx, protoId, usdMesh, prim,
-                                    skelMatch->second.first, skelMatch->second.second);
+                registerSkinnedMesh(meshIdx, protoId, usdMesh, prim, skelMatch->second.first, skelMatch->second.second);
             }
             continue;
         }
@@ -2646,19 +2478,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
             const Mesh& proto = m_prototypes[static_cast<size_t>(protoId)];
             const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
 
-            const uint32_t meshIdx = emitMeshInstance(
-                protoId,
-                worldXf,
-                primPathStr,
-                prim.GetName().GetString(),
-                proto.getMaterialIndex(),
-                proto.getMaterialPath(),
-                proto.getSubMeshes(),
-                false,
-                false,
-                -1,
-                false
-            );
+            const uint32_t meshIdx =
+                emitMeshInstance(protoId, worldXf, primPathStr, prim.GetName().GetString(), proto.getMaterialIndex(),
+                                 proto.getMaterialPath(), proto.getSubMeshes(), false, false, -1, false);
             m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, prim.GetPath()});
             primPathToMeshIndices[primPathStr].push_back(meshIdx);
             continue;
@@ -2676,19 +2498,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
             const Mesh& proto = m_prototypes[static_cast<size_t>(protoId)];
             const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
 
-            const uint32_t meshIdx = emitMeshInstance(
-                protoId,
-                worldXf,
-                primPathStr,
-                prim.GetName().GetString(),
-                proto.getMaterialIndex(),
-                proto.getMaterialPath(),
-                proto.getSubMeshes(),
-                false,
-                false,
-                -1,
-                false
-            );
+            const uint32_t meshIdx =
+                emitMeshInstance(protoId, worldXf, primPathStr, prim.GetName().GetString(), proto.getMaterialIndex(),
+                                 proto.getMaterialPath(), proto.getSubMeshes(), false, false, -1, false);
             m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, prim.GetPath()});
             primPathToMeshIndices[primPathStr].push_back(meshIdx);
             continue;
@@ -2810,13 +2622,12 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 for (auto& kv : sigToInstances) {
                     groups.push_back(ShadowGroupEntry{kv.first, std::move(kv.second)});
                 }
-                std::sort(groups.begin(), groups.end(),
-                          [](const ShadowGroupEntry& a, const ShadowGroupEntry& b) {
-                              if (a.instances.size() != b.instances.size()) {
-                                  return a.instances.size() > b.instances.size();
-                              }
-                              return a.lights < b.lights;
-                          });
+                std::sort(groups.begin(), groups.end(), [](const ShadowGroupEntry& a, const ShadowGroupEntry& b) {
+                    if (a.instances.size() != b.instances.size()) {
+                        return a.instances.size() > b.instances.size();
+                    }
+                    return a.lights < b.lights;
+                });
 
                 if (groups.size() > kMaxShadowExcludeGroups) {
                     usd_vk::Logger::warn(
@@ -2824,8 +2635,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         groups.size(), kMaxShadowExcludeGroups);
                 }
 
-                const uint32_t assignedCount = static_cast<uint32_t>(
-                    std::min<size_t>(groups.size(), kMaxShadowExcludeGroups));
+                const uint32_t assignedCount =
+                    static_cast<uint32_t>(std::min<size_t>(groups.size(), kMaxShadowExcludeGroups));
                 size_t totalExcludedInstances = 0;
                 for (uint32_t g = 0; g < assignedCount; ++g) {
                     const uint8_t bitMask = static_cast<uint8_t>(1u << g);
@@ -2843,9 +2654,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     }
                 }
                 m_shadowExcludeGroupCount = assignedCount;
-                usd_vk::Logger::info(
-                    "Scene: UsdLux shadowLink resolved {} exclusion group(s) across {} mesh instance(s) and {} light(s)",
-                    assignedCount, totalExcludedInstances, activeShadowLinks.size());
+                usd_vk::Logger::info("Scene: UsdLux shadowLink resolved {} exclusion group(s) across {} mesh "
+                                     "instance(s) and {} light(s)",
+                                     assignedCount, totalExcludedInstances, activeShadowLinks.size());
             }
         }
     }
@@ -2856,16 +2667,11 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     }
 
     if (curvePlan.totalSegments > 0) {
-        usd_vk::Logger::info(
-            "Scene: BasisCurves summary — {} prims, {} curves, {} segments, mode={} (subdiv={}, stride={}), emitted {} / {} verts",
-            curvePlan.curvePrimCount,
-            curvePlan.totalCurves,
-            curvePlan.totalSegments,
-            curvePlan.useRibbon ? "Ribbon" : "Tubular",
-            curvePlan.subdivisionsPerSegment,
-            curvePlan.strandStride,
-            curvePlan.emittedVertices,
-            curvePlan.globalVertexBudget);
+        usd_vk::Logger::info("Scene: BasisCurves summary — {} prims, {} curves, {} segments, mode={} (subdiv={}, "
+                             "stride={}), emitted {} / {} verts",
+                             curvePlan.curvePrimCount, curvePlan.totalCurves, curvePlan.totalSegments,
+                             curvePlan.useRibbon ? "Ribbon" : "Tubular", curvePlan.subdivisionsPerSegment,
+                             curvePlan.strandStride, curvePlan.emittedVertices, curvePlan.globalVertexBudget);
     }
 
     // Collect pure-STL USD VariantSets across stage
@@ -2966,8 +2772,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     // Propagate world bounds bottom-up from children to parent nodes (DFS pre-order: parent < child)
     for (size_t i = m_hierarchy.size(); i > 0; --i) {
         const SceneHierarchyNode& child = m_hierarchy[i - 1];
-        if (child.parentIndex >= 0 &&
-            static_cast<size_t>(child.parentIndex) < m_hierarchy.size() &&
+        if (child.parentIndex >= 0 && static_cast<size_t>(child.parentIndex) < m_hierarchy.size() &&
             child.worldBounds.isValid()) {
             m_hierarchy[static_cast<size_t>(child.parentIndex)].worldBounds.expand(child.worldBounds);
         }
@@ -3056,8 +2861,7 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
     bool anyGeometryChanged = false;
 
     auto preserveInstanceSubMeshMaterials = [](const std::vector<SubMesh>& oldSubs,
-                                               const std::vector<SubMesh>& newProtoSubs,
-                                               int32_t fallbackMatIdx,
+                                               const std::vector<SubMesh>& newProtoSubs, int32_t fallbackMatIdx,
                                                const std::string& fallbackMatPath) -> std::vector<SubMesh> {
         std::unordered_map<std::string, std::pair<int32_t, std::string>> oldMap;
         oldMap.reserve(oldSubs.size());
@@ -3097,8 +2901,8 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             }
             const pxr::UsdGeomImageable img(hPrim);
             pxr::TfToken visTok = pxr::UsdGeomTokens->inherited;
-            const bool localVis = !(img.GetVisibilityAttr().Get(&visTok, tc) &&
-                                    visTok == pxr::UsdGeomTokens->invisible);
+            const bool localVis =
+                !(img.GetVisibilityAttr().Get(&visTok, tc) && visTok == pxr::UsdGeomTokens->invisible);
             if (m_impl->hierarchyLocalVisible[i] != localVis) {
                 m_impl->hierarchyLocalVisible[i] = localVis;
                 anyLocalVisChanged = true;
@@ -3146,12 +2950,9 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
         }
         const pxr::UsdGeomPointInstancer instancer(instPrim);
         pxr::VtMatrix4dArray instanceXforms;
-        if (!instancer.ComputeInstanceTransformsAtTime(
-                &instanceXforms,
-                tc,
-                tc,
-                pxr::UsdGeomPointInstancer::IncludeProtoXform,
-                pxr::UsdGeomPointInstancer::IgnoreMask)) {
+        if (!instancer.ComputeInstanceTransformsAtTime(&instanceXforms, tc, tc,
+                                                       pxr::UsdGeomPointInstancer::IncludeProtoXform,
+                                                       pxr::UsdGeomPointInstancer::IgnoreMask)) {
             continue;
         }
 
@@ -3167,11 +2968,9 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             for (const auto& slot : piBinding.slots) {
                 if (slot.rawInstanceIndex < rawCount) {
                     hasSlotForRaw[slot.rawInstanceIndex] = 1u;
-                    const bool nowVisible = mask.empty() ||
-                                            slot.rawInstanceIndex >= mask.size() ||
-                                            mask[slot.rawInstanceIndex];
-                    if (nowVisible &&
-                        protoIndices[slot.rawInstanceIndex] >= 0 &&
+                    const bool nowVisible =
+                        mask.empty() || slot.rawInstanceIndex >= mask.size() || mask[slot.rawInstanceIndex];
+                    if (nowVisible && protoIndices[slot.rawInstanceIndex] >= 0 &&
                         static_cast<size_t>(protoIndices[slot.rawInstanceIndex]) != slot.protoGroupIndex) {
                         needStructuralReextract = true;
                         break;
@@ -3182,8 +2981,8 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                 for (size_t r = 0; r < rawCount; ++r) {
                     const bool nowVisible = mask.empty() || r >= mask.size() || mask[r];
                     const int pGroup = protoIndices[r];
-                    if (nowVisible && !hasSlotForRaw[r] &&
-                        pGroup >= 0 && static_cast<size_t>(pGroup) < piBinding.protoGroups.size() &&
+                    if (nowVisible && !hasSlotForRaw[r] && pGroup >= 0 &&
+                        static_cast<size_t>(pGroup) < piBinding.protoGroups.size() &&
                         !piBinding.protoGroups[static_cast<size_t>(pGroup)].empty()) {
                         needStructuralReextract = true;
                         break;
@@ -3208,27 +3007,24 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                 const pxr::UsdPrim protoRoot = rawStage->GetPrimAtPath(entry.protoRootPath);
                 if (pmPrim.IsValid() && protoRoot.IsValid() && pmPrim != protoRoot) {
                     bool resetsStack = false;
-                    entry.relToProtoRoot = gfMatrixToGlm(
-                        xformCache.ComputeRelativeTransform(pmPrim, protoRoot, &resetsStack));
+                    entry.relToProtoRoot =
+                        gfMatrixToGlm(xformCache.ComputeRelativeTransform(pmPrim, protoRoot, &resetsStack));
                     entry.resetsStack = resetsStack;
                 }
             }
         }
 
-        const glm::mat4 instancerWorldXf =
-            stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(instPrim));
+        const glm::mat4 instancerWorldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(instPrim));
 
         // Respect parent hierarchy visibility on the PointInstancer node itself
         bool instancerNodeVisible = true;
         if (const auto hIt = m_impl->hierarchyPathToIndex.find(piBinding.instancerPath.GetString());
-            hIt != m_impl->hierarchyPathToIndex.end() &&
-            static_cast<size_t>(hIt->second) < m_hierarchy.size()) {
+            hIt != m_impl->hierarchyPathToIndex.end() && static_cast<size_t>(hIt->second) < m_hierarchy.size()) {
             instancerNodeVisible = m_hierarchy[static_cast<size_t>(hIt->second)].visible;
         }
 
         for (const auto& slot : piBinding.slots) {
-            if (slot.meshIndex >= m_meshes.size() ||
-                slot.protoGroupIndex >= piBinding.protoGroups.size()) {
+            if (slot.meshIndex >= m_meshes.size() || slot.protoGroupIndex >= piBinding.protoGroups.size()) {
                 continue;
             }
             const auto& group = piBinding.protoGroups[slot.protoGroupIndex];
@@ -3241,10 +3037,8 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
 
             const bool inBounds = (slot.rawInstanceIndex < instanceXforms.size()) &&
                                   (protoIndices.empty() || slot.rawInstanceIndex < protoIndices.size());
-            const bool maskVisible = inBounds &&
-                                     (mask.empty() ||
-                                      slot.rawInstanceIndex >= mask.size() ||
-                                      mask[slot.rawInstanceIndex]);
+            const bool maskVisible =
+                inBounds && (mask.empty() || slot.rawInstanceIndex >= mask.size() || mask[slot.rawInstanceIndex]);
             const bool slotVisible = instancerNodeVisible && maskVisible;
             if (md.visible != slotVisible || inst.visible != slotVisible) {
                 md.visible = slotVisible;
@@ -3256,11 +3050,10 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             }
 
             const auto& entry = group[slot.protoSubMeshEntryIndex];
-            const glm::mat4 newWorldXf = entry.resetsStack
-                ? (stageRoot * entry.relToProtoRoot)
-                : (instancerWorldXf *
-                   gfMatrixToGlm(instanceXforms[slot.rawInstanceIndex]) *
-                   entry.relToProtoRoot);
+            const glm::mat4 newWorldXf =
+                entry.resetsStack
+                    ? (stageRoot * entry.relToProtoRoot)
+                    : (instancerWorldXf * gfMatrixToGlm(instanceXforms[slot.rawInstanceIndex]) * entry.relToProtoRoot);
 
             const bool prevDiffersCurr = matricesDiffer(inst.prevTransform, inst.transform);
             inst.prevTransform = inst.transform;
@@ -3309,18 +3102,16 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
 
             // Update GPU skinning matrix palettes & optionally deform CPU meshes bound to this skeleton
             for (const auto& smb : m_impl->skinnedMeshBindings) {
-                if (smb.skeletonIndex != skelBinding.skeletonIndex ||
-                    smb.meshIndex >= m_meshes.size() ||
-                    smb.prototypeId < 0 ||
-                    static_cast<size_t>(smb.prototypeId) >= m_prototypes.size()) {
+                if (smb.skeletonIndex != skelBinding.skeletonIndex || smb.meshIndex >= m_meshes.size() ||
+                    smb.prototypeId < 0 || static_cast<size_t>(smb.prototypeId) >= m_prototypes.size()) {
                     continue;
                 }
 
                 if (smb.gpuSkinnedIndex < m_gpuSkinnedMeshes.size()) {
                     GpuSkinnedMeshData& gpuData = m_gpuSkinnedMeshes[smb.gpuSkinnedIndex];
                     gpuData.geomBindTransform = gfMatrixToGlm(smb.skinningQuery.GetGeomBindTransform(tc));
-                    std::vector<glm::mat4> newPalette = computeMeshSkinningMatrices(
-                        skinXforms, smb.skinningQuery, gpuData.geomBindTransform);
+                    std::vector<glm::mat4> newPalette =
+                        computeMeshSkinningMatrices(skinXforms, smb.skinningQuery, gpuData.geomBindTransform);
                     bool paletteChanged = (newPalette.size() != gpuData.skinningMatrices.size());
                     if (!paletteChanged) {
                         for (size_t j = 0; j < newPalette.size(); ++j) {
@@ -3524,19 +3315,21 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                 }
                 if (changed) {
                     proto = std::move(updatedProto);
-                    statuses[idx] = (topoChanged || !proto.isDynamicGeometry())
-                                        ? TsUpdateStatus::Structural
-                                        : TsUpdateStatus::DynamicVerts;
+                    statuses[idx] = (topoChanged || !proto.isDynamicGeometry()) ? TsUpdateStatus::Structural
+                                                                                : TsUpdateStatus::DynamicVerts;
                 }
             }
         };
 
         if (tsCount >= 4u) {
-            pxr::WorkParallelForN(tsCount, [&](size_t begin, size_t end) {
-                for (size_t i = begin; i < end; ++i) {
-                    processMeshAt(i);
-                }
-            }, 4u);
+            pxr::WorkParallelForN(
+                tsCount,
+                [&](size_t begin, size_t end) {
+                    for (size_t i = begin; i < end; ++i) {
+                        processMeshAt(i);
+                    }
+                },
+                4u);
         } else {
             for (size_t i = 0; i < tsCount; ++i) {
                 processMeshAt(i);
@@ -3567,8 +3360,8 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     }
                 }
                 if (isStructural) {
-                    md.subMeshes = preserveInstanceSubMeshMaterials(
-                        md.subMeshes, proto.getSubMeshes(), md.materialIndex, md.materialPath);
+                    md.subMeshes = preserveInstanceSubMeshMaterials(md.subMeshes, proto.getSubMeshes(),
+                                                                    md.materialIndex, md.materialPath);
                 }
                 md.localBounds = proto.getLocalBounds();
                 md.worldBounds = transformBounds(md.localBounds, md.transform);
@@ -3611,14 +3404,13 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             Mesh updatedProto;
             bool ok = false;
             if (tsc.useRibbon) {
-                ok = MeshExtractor::extractBasisCurvesRibbon(
-                    usdCurves, updatedProto, tc, nullptr, bindPrim,
-                    tsc.subdivisionsPerSegment, tsc.strandStride, false,
-                    tsc.maxVertices, tsc.preferredUvPrimvar);
+                ok = MeshExtractor::extractBasisCurvesRibbon(usdCurves, updatedProto, tc, nullptr, bindPrim,
+                                                             tsc.subdivisionsPerSegment, tsc.strandStride, false,
+                                                             tsc.maxVertices, tsc.preferredUvPrimvar);
             } else {
-                ok = MeshExtractor::extractBasisCurves(
-                    usdCurves, updatedProto, tc, nullptr, bindPrim,
-                    tsc.radialSegments, tsc.subdivisionsPerSegment, tsc.preferredUvPrimvar);
+                ok = MeshExtractor::extractBasisCurves(usdCurves, updatedProto, tc, nullptr, bindPrim,
+                                                       tsc.radialSegments, tsc.subdivisionsPerSegment,
+                                                       tsc.preferredUvPrimvar);
             }
             if (!ok) {
                 return;
@@ -3670,11 +3462,14 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
         };
 
         if (curveCount > 1u) {
-            pxr::WorkParallelForN(curveCount, [&](size_t begin, size_t end) {
-                for (size_t i = begin; i < end; ++i) {
-                    processCurveAt(i);
-                }
-            }, 1u);
+            pxr::WorkParallelForN(
+                curveCount,
+                [&](size_t begin, size_t end) {
+                    for (size_t i = begin; i < end; ++i) {
+                        processCurveAt(i);
+                    }
+                },
+                1u);
         } else {
             processCurveAt(0);
         }
@@ -3699,8 +3494,8 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     md.texCoords = proto.getUVs();
                     md.colors = proto.getColors();
                 }
-                md.subMeshes = preserveInstanceSubMeshMaterials(
-                    md.subMeshes, proto.getSubMeshes(), md.materialIndex, md.materialPath);
+                md.subMeshes = preserveInstanceSubMeshMaterials(md.subMeshes, proto.getSubMeshes(), md.materialIndex,
+                                                                md.materialPath);
                 md.localBounds = proto.getLocalBounds();
                 md.worldBounds = transformBounds(md.localBounds, md.transform);
                 md.isBasisCurves = proto.isBasisCurves();
@@ -3777,8 +3572,8 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     md.texCoords = proto.getUVs();
                     md.colors = proto.getColors();
                 }
-                md.subMeshes = preserveInstanceSubMeshMaterials(
-                    md.subMeshes, proto.getSubMeshes(), md.materialIndex, md.materialPath);
+                md.subMeshes = preserveInstanceSubMeshMaterials(md.subMeshes, proto.getSubMeshes(), md.materialIndex,
+                                                                md.materialPath);
                 md.localBounds = proto.getLocalBounds();
                 md.worldBounds = transformBounds(md.localBounds, md.transform);
                 if (meshIdx < m_instances.size()) {
@@ -3811,27 +3606,22 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
         float rawHeight = lb.rawHeight;
         float rawRadius = lb.rawRadius;
         populateLightAttributes(prim, tc, updated, rawWidth, rawHeight, rawRadius);
-        applyLightWorldTransform(updated, newWorldXf, rawWidth, rawHeight, rawRadius,
-                                 m_impl->metersPerUnit, m_impl->stageUpIsZ);
+        applyLightWorldTransform(updated, newWorldXf, rawWidth, rawHeight, rawRadius, m_impl->metersPerUnit,
+                                 m_impl->stageUpIsZ);
         updated.shadowExcludeMask = light.shadowExcludeMask;
 
         const bool lightChanged =
-            matricesDiffer(light.transform, updated.transform) ||
-            glm::length(light.color - updated.color) > 1e-5f ||
+            matricesDiffer(light.transform, updated.transform) || glm::length(light.color - updated.color) > 1e-5f ||
             std::abs(light.intensity - updated.intensity) > 1e-5f ||
-            std::abs(light.exposure - updated.exposure) > 1e-5f ||
-            light.normalize != updated.normalize ||
+            std::abs(light.exposure - updated.exposure) > 1e-5f || light.normalize != updated.normalize ||
             light.visibleInPrimaryRay != updated.visibleInPrimaryRay ||
             std::abs(light.diffuseScale - updated.diffuseScale) > 1e-5f ||
             std::abs(light.specularScale - updated.specularScale) > 1e-5f ||
-            std::abs(light.width - updated.width) > 1e-5f ||
-            std::abs(light.height - updated.height) > 1e-5f ||
-            std::abs(light.radius - updated.radius) > 1e-5f ||
-            std::abs(light.angle - updated.angle) > 1e-5f ||
+            std::abs(light.width - updated.width) > 1e-5f || std::abs(light.height - updated.height) > 1e-5f ||
+            std::abs(light.radius - updated.radius) > 1e-5f || std::abs(light.angle - updated.angle) > 1e-5f ||
             std::abs(light.shapingConeAngle - updated.shapingConeAngle) > 1e-5f ||
             std::abs(light.shapingConeSoftness - updated.shapingConeSoftness) > 1e-5f ||
-            std::abs(light.shapingFocus - updated.shapingFocus) > 1e-5f ||
-            light.texturePath != updated.texturePath ||
+            std::abs(light.shapingFocus - updated.shapingFocus) > 1e-5f || light.texturePath != updated.texturePath ||
             light.shapingIesFile != updated.shapingIesFile;
 
         if (lightChanged) {
@@ -3907,12 +3697,9 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             if (VolumeExtractor::extract(pxr::UsdVolVolume(prim), updatedVol, newWorldXf, tc)) {
                 updatedVol.visible = vol.visible;
                 const bool volDataChanged =
-                    updatedVol.dimX != vol.dimX ||
-                    updatedVol.dimY != vol.dimY ||
-                    updatedVol.dimZ != vol.dimZ ||
+                    updatedVol.dimX != vol.dimX || updatedVol.dimY != vol.dimY || updatedVol.dimZ != vol.dimZ ||
                     updatedVol.densityFilePath != vol.densityFilePath ||
-                    updatedVol.emissionFilePath != vol.emissionFilePath ||
-                    updatedVol.densityGrid != vol.densityGrid ||
+                    updatedVol.emissionFilePath != vol.emissionFilePath || updatedVol.densityGrid != vol.densityGrid ||
                     updatedVol.emissionGrid != vol.emissionGrid ||
                     std::abs(updatedVol.densityScale - vol.densityScale) > 1e-5f ||
                     std::abs(updatedVol.emissionIntensity - vol.emissionIntensity) > 1e-5f;
@@ -3977,10 +3764,7 @@ SelectionItem Scene::selectionItemForInstance(uint32_t sceneInstanceIndex) const
         return {};
     }
     const SceneInstance& inst = m_instances[sceneInstanceIndex];
-    return SelectionItem{
-        canonicalPrimPath(inst),
-        inst.isPointInstance ? inst.instanceIndex : -1
-    };
+    return SelectionItem{canonicalPrimPath(inst), inst.isPointInstance ? inst.instanceIndex : -1};
 }
 
 Bounds Scene::computeSelectionBounds(const SelectionSet& selection) const {
@@ -3999,8 +3783,7 @@ Bounds Scene::computeSelectionBounds(const SelectionSet& selection) const {
 
         if (item.isPointInstance()) {
             for (const SceneInstance& inst : m_instances) {
-                if (!inst.isPointInstance ||
-                    inst.instanceIndex != item.pointInstanceIndex ||
+                if (!inst.isPointInstance || inst.instanceIndex != item.pointInstanceIndex ||
                     !inst.worldBounds.isValid()) {
                     continue;
                 }
@@ -4051,8 +3834,7 @@ Bounds Scene::computeSelectionBounds(const SelectionSet& selection) const {
         if (!item.isPointInstance()) {
             if (m_impl) {
                 const auto it = m_impl->hierarchyPathToIndex.find(item.primPath);
-                if (it != m_impl->hierarchyPathToIndex.end() &&
-                    it->second >= 0 &&
+                if (it != m_impl->hierarchyPathToIndex.end() && it->second >= 0 &&
                     static_cast<size_t>(it->second) < m_hierarchy.size()) {
                     const Bounds& hb = m_hierarchy[static_cast<size_t>(it->second)].worldBounds;
                     if (hb.isValid()) {
@@ -4074,8 +3856,7 @@ Bounds Scene::computeSelectionBounds(const SelectionSet& selection) const {
     return result;
 }
 
-std::optional<RaycastPickHit> Scene::raycastPickCPU(const glm::vec3& rayOrigin,
-                                                    const glm::vec3& rayDir,
+std::optional<RaycastPickHit> Scene::raycastPickCPU(const glm::vec3& rayOrigin, const glm::vec3& rayDir,
                                                     const RaycastPickFilter& filter) const {
     if (!std::isfinite(rayOrigin.x) || !std::isfinite(rayOrigin.y) || !std::isfinite(rayOrigin.z) ||
         !std::isfinite(rayDir.x) || !std::isfinite(rayDir.y) || !std::isfinite(rayDir.z)) {
@@ -4104,9 +3885,8 @@ std::optional<RaycastPickHit> Scene::raycastPickCPU(const glm::vec3& rayOrigin,
         if (useExcludeSet) {
             return excludeSet.contains(sceneInstIdx);
         }
-        return std::find(filter.excludeSceneInstances.begin(),
-                         filter.excludeSceneInstances.end(),
-                         sceneInstIdx) != filter.excludeSceneInstances.end();
+        return std::find(filter.excludeSceneInstances.begin(), filter.excludeSceneInstances.end(), sceneInstIdx) !=
+               filter.excludeSceneInstances.end();
     };
 
     auto isTransparentGlassMat = [this](int32_t matIdx) noexcept -> bool {
@@ -4117,11 +3897,8 @@ std::optional<RaycastPickHit> Scene::raycastPickCPU(const glm::vec3& rayOrigin,
         return mat.isDielectricGlass || mat.isBacklitTranslucent || mat.transmissionWeight > 0.05f;
     };
 
-    auto rayIntersectsAABB = [](const glm::vec3& origin,
-                                const glm::vec3& unitDir,
-                                const glm::vec3& boxMin,
-                                const glm::vec3& boxMax,
-                                float maxT) noexcept -> bool {
+    auto rayIntersectsAABB = [](const glm::vec3& origin, const glm::vec3& unitDir, const glm::vec3& boxMin,
+                                const glm::vec3& boxMax, float maxT) noexcept -> bool {
         constexpr float kPad = 1e-4f;
         float tNear = -std::numeric_limits<float>::infinity();
         float tFar = maxT;
@@ -4152,12 +3929,8 @@ std::optional<RaycastPickHit> Scene::raycastPickCPU(const glm::vec3& rayOrigin,
         return tFar >= 0.0f && tNear <= maxT;
     };
 
-    auto rayIntersectsTriangle = [](const glm::vec3& origin,
-                                    const glm::vec3& unitDir,
-                                    const glm::vec3& v0,
-                                    const glm::vec3& v1,
-                                    const glm::vec3& v2,
-                                    float& outT) noexcept -> bool {
+    auto rayIntersectsTriangle = [](const glm::vec3& origin, const glm::vec3& unitDir, const glm::vec3& v0,
+                                    const glm::vec3& v1, const glm::vec3& v2, float& outT) noexcept -> bool {
         constexpr float kDetEps = 1e-9f;
         const glm::vec3 edge1 = v1 - v0;
         const glm::vec3 edge2 = v2 - v0;
@@ -4205,30 +3978,25 @@ std::optional<RaycastPickHit> Scene::raycastPickCPU(const glm::vec3& rayOrigin,
 
         const Mesh& proto = m_prototypes[static_cast<size_t>(inst.prototypeId)];
         const MeshData* meshDataPtr = (inst.meshIndex < m_meshes.size()) ? &m_meshes[inst.meshIndex] : nullptr;
-        const std::vector<glm::vec3>& verts =
-            (meshDataPtr != nullptr && !meshDataPtr->getVertices().empty())
-                ? meshDataPtr->getVertices()
-                : proto.getVertices();
-        const std::vector<uint32_t>& indices =
-            (meshDataPtr != nullptr && !meshDataPtr->getIndices().empty())
-                ? meshDataPtr->getIndices()
-                : proto.getIndices();
+        const std::vector<glm::vec3>& verts = (meshDataPtr != nullptr && !meshDataPtr->getVertices().empty())
+                                                  ? meshDataPtr->getVertices()
+                                                  : proto.getVertices();
+        const std::vector<uint32_t>& indices = (meshDataPtr != nullptr && !meshDataPtr->getIndices().empty())
+                                                   ? meshDataPtr->getIndices()
+                                                   : proto.getIndices();
         if (verts.empty() || indices.size() < 3u) {
             continue;
         }
 
         const std::vector<SubMesh>& subMeshes =
-            (meshDataPtr != nullptr && !meshDataPtr->subMeshes.empty())
-                ? meshDataPtr->subMeshes
-                : proto.getSubMeshes();
+            (meshDataPtr != nullptr && !meshDataPtr->subMeshes.empty()) ? meshDataPtr->subMeshes : proto.getSubMeshes();
 
         bool filterPerSubMesh = false;
         if (filter.skipTransparentGlass) {
             if (subMeshes.size() <= 1u) {
-                const int32_t matIdx =
-                    (!subMeshes.empty() && subMeshes[0].materialIndex >= 0)
-                        ? subMeshes[0].materialIndex
-                        : inst.materialIndex;
+                const int32_t matIdx = (!subMeshes.empty() && subMeshes[0].materialIndex >= 0)
+                                           ? subMeshes[0].materialIndex
+                                           : inst.materialIndex;
                 if (isTransparentGlassMat(matIdx)) {
                     continue;
                 }
@@ -4287,13 +4055,8 @@ std::optional<RaycastPickHit> Scene::raycastPickCPU(const glm::vec3& rayOrigin,
                 const glm::vec3 worldHitPos = glm::vec3(inst.transform * glm::vec4(localHitPos, 1.0f));
 
                 bestDistance = worldDist;
-                bestHit = RaycastPickHit{
-                    instIdx,
-                    static_cast<uint32_t>(i / 3u),
-                    worldDist,
-                    worldHitPos,
-                    selectionItemForInstance(instIdx)
-                };
+                bestHit = RaycastPickHit{instIdx, static_cast<uint32_t>(i / 3u), worldDist, worldHitPos,
+                                         selectionItemForInstance(instIdx)};
             }
         };
 

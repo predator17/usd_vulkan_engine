@@ -33,7 +33,7 @@ void ThreadedCommandRecorder::destroyPools(vk::Device device) {
             for (auto& slot : ring.workers) {
                 if (slot.pool) {
                     device.destroyCommandPool(slot.pool);
-                    slot.pool         = vk::CommandPool();
+                    slot.pool = vk::CommandPool();
                     slot.secondaryCmd = vk::CommandBuffer();
                 }
             }
@@ -43,9 +43,7 @@ void ThreadedCommandRecorder::destroyPools(vk::Device device) {
     m_frameRings.clear();
 }
 
-bool ThreadedCommandRecorder::initialize(VulkanContext& context,
-                                         uint32_t framesInFlight,
-                                         uint32_t workerCount) {
+bool ThreadedCommandRecorder::initialize(VulkanContext& context, uint32_t framesInFlight, uint32_t workerCount) {
     if (m_initialized) {
         cleanup(context);
     }
@@ -55,9 +53,9 @@ bool ThreadedCommandRecorder::initialize(VulkanContext& context,
         return false;
     }
 
-    m_device           = context.getDevice();
+    m_device = context.getDevice();
     m_queueFamilyIndex = context.getGraphicsQueueFamilyIndex();
-    m_framesInFlight   = std::max(framesInFlight, 1u);
+    m_framesInFlight = std::max(framesInFlight, 1u);
 
     if (workerCount == 0u) {
         const uint32_t hw = std::thread::hardware_concurrency();
@@ -78,8 +76,8 @@ bool ThreadedCommandRecorder::initialize(VulkanContext& context,
             vk::CommandPool pool;
             vk::Result res = m_device.createCommandPool(&poolInfo, nullptr, &pool);
             if (res != vk::Result::eSuccess) {
-                SPDLOG_ERROR("ThreadedCommandRecorder: createCommandPool failed (frame={}, worker={}): {}",
-                             f, w, vk::to_string(res));
+                SPDLOG_ERROR("ThreadedCommandRecorder: createCommandPool failed (frame={}, worker={}): {}", f, w,
+                             vk::to_string(res));
                 destroyPools(m_device);
                 m_device = vk::Device();
                 return false;
@@ -93,23 +91,23 @@ bool ThreadedCommandRecorder::initialize(VulkanContext& context,
             vk::CommandBuffer secCmd;
             res = m_device.allocateCommandBuffers(&allocInfo, &secCmd);
             if (res != vk::Result::eSuccess) {
-                SPDLOG_ERROR("ThreadedCommandRecorder: allocateCommandBuffers failed (frame={}, worker={}): {}",
-                             f, w, vk::to_string(res));
+                SPDLOG_ERROR("ThreadedCommandRecorder: allocateCommandBuffers failed (frame={}, worker={}): {}", f, w,
+                             vk::to_string(res));
                 m_device.destroyCommandPool(pool);
                 destroyPools(m_device);
                 m_device = vk::Device();
                 return false;
             }
 
-            m_frameRings[f].workers[w].pool         = pool;
+            m_frameRings[f].workers[w].pool = pool;
             m_frameRings[f].workers[w].secondaryCmd = secCmd;
         }
     }
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_stopping       = false;
-        m_jobGeneration  = 0u;
+        m_stopping = false;
+        m_jobGeneration = 0u;
         m_remainingTasks = 0u;
     }
 
@@ -119,8 +117,8 @@ bool ThreadedCommandRecorder::initialize(VulkanContext& context,
     }
 
     m_initialized = true;
-    SPDLOG_INFO("ThreadedCommandRecorder: Initialized ({} workers x {} frames-in-flight)",
-                m_workerCount, m_framesInFlight);
+    SPDLOG_INFO("ThreadedCommandRecorder: Initialized ({} workers x {} frames-in-flight)", m_workerCount,
+                m_framesInFlight);
     return true;
 }
 
@@ -138,11 +136,11 @@ void ThreadedCommandRecorder::cleanup(VulkanContext& context) {
     vk::Device dev = context.getDevice() ? context.getDevice() : m_device;
     destroyPools(dev);
 
-    m_device           = vk::Device();
+    m_device = vk::Device();
     m_queueFamilyIndex = UINT32_MAX;
-    m_framesInFlight   = 0u;
-    m_workerCount      = 0u;
-    m_initialized      = false;
+    m_framesInFlight = 0u;
+    m_workerCount = 0u;
+    m_initialized = false;
 }
 
 void ThreadedCommandRecorder::workerLoop(uint32_t workerIndex) {
@@ -151,9 +149,7 @@ void ThreadedCommandRecorder::workerLoop(uint32_t workerIndex) {
     while (true) {
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_jobCv.wait(lock, [&]() {
-                return m_stopping || (m_jobGeneration > seenGeneration);
-            });
+            m_jobCv.wait(lock, [&]() { return m_stopping || (m_jobGeneration > seenGeneration); });
             if (m_stopping) {
                 return;
             }
@@ -162,11 +158,11 @@ void ThreadedCommandRecorder::workerLoop(uint32_t workerIndex) {
 
         if (workerIndex < m_currentJob.activeWorkers && m_currentJob.recordFn != nullptr) {
             const uint32_t activeWorkers = m_currentJob.activeWorkers;
-            const uint32_t batchCount    = m_currentJob.batchCount;
-            const uint32_t base          = batchCount / activeWorkers;
-            const uint32_t rem           = batchCount % activeWorkers;
-            const uint32_t startBatch    = workerIndex * base + std::min(workerIndex, rem);
-            const uint32_t localCount    = base + (workerIndex < rem ? 1u : 0u);
+            const uint32_t batchCount = m_currentJob.batchCount;
+            const uint32_t base = batchCount / activeWorkers;
+            const uint32_t rem = batchCount % activeWorkers;
+            const uint32_t startBatch = workerIndex * base + std::min(workerIndex, rem);
+            const uint32_t localCount = base + (workerIndex < rem ? 1u : 0u);
 
             WorkerPoolSlot& slot = m_frameRings[m_currentJob.frameSlot].workers[workerIndex];
             bool ok = false;
@@ -175,8 +171,7 @@ void ThreadedCommandRecorder::workerLoop(uint32_t workerIndex) {
                 m_device.resetCommandPool(slot.pool);
 
                 vk::CommandBufferUsageFlags usage = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
-                if (m_currentJob.inheritanceInfo.renderPass ||
-                    m_currentJob.inheritanceInfo.pNext != nullptr) {
+                if (m_currentJob.inheritanceInfo.renderPass || m_currentJob.inheritanceInfo.pNext != nullptr) {
                     usage |= vk::CommandBufferUsageFlagBits::eRenderPassContinue;
                 }
 
@@ -192,8 +187,7 @@ void ThreadedCommandRecorder::workerLoop(uint32_t workerIndex) {
                     ok = true;
                 }
             } catch (const std::exception& e) {
-                SPDLOG_ERROR("ThreadedCommandRecorder: Worker {} threw exception: {}",
-                             workerIndex, e.what());
+                SPDLOG_ERROR("ThreadedCommandRecorder: Worker {} threw exception: {}", workerIndex, e.what());
             } catch (...) {
                 SPDLOG_ERROR("ThreadedCommandRecorder: Worker {} threw unknown exception", workerIndex);
             }
@@ -213,26 +207,24 @@ void ThreadedCommandRecorder::workerLoop(uint32_t workerIndex) {
     }
 }
 
-std::vector<vk::CommandBuffer> ThreadedCommandRecorder::recordParallel(
-    uint32_t frameIdx,
-    const vk::CommandBufferInheritanceInfo& inheritanceInfo,
-    uint32_t batchCount,
-    const RecordBatchFn& recordFn) {
+std::vector<vk::CommandBuffer>
+ThreadedCommandRecorder::recordParallel(uint32_t frameIdx, const vk::CommandBufferInheritanceInfo& inheritanceInfo,
+                                        uint32_t batchCount, const RecordBatchFn& recordFn) {
     std::vector<vk::CommandBuffer> recorded;
     if (!m_initialized || batchCount == 0u || !recordFn || m_workerCount == 0u) {
         return recorded;
     }
 
-    const uint32_t frameSlot     = frameIdx % m_framesInFlight;
+    const uint32_t frameSlot = frameIdx % m_framesInFlight;
     const uint32_t activeWorkers = std::min(batchCount, m_workerCount);
 
     {
         std::unique_lock<std::mutex> lock(m_mutex);
-        m_currentJob.frameSlot       = frameSlot;
-        m_currentJob.activeWorkers   = activeWorkers;
-        m_currentJob.batchCount      = batchCount;
+        m_currentJob.frameSlot = frameSlot;
+        m_currentJob.activeWorkers = activeWorkers;
+        m_currentJob.batchCount = batchCount;
         m_currentJob.inheritanceInfo = inheritanceInfo;
-        m_currentJob.recordFn        = &recordFn;
+        m_currentJob.recordFn = &recordFn;
         m_currentJob.workerSucceeded.assign(activeWorkers, 0u);
         m_remainingTasks = m_workerCount;
         ++m_jobGeneration;
@@ -294,14 +286,14 @@ bool AsyncComputeSync::initialize(VulkanContext& context, uint32_t framesInFligh
         return false;
     }
 
-    m_device              = context.getDevice();
-    m_computeQueue        = context.getComputeQueue();
-    m_graphicsQueue       = context.getGraphicsQueue();
-    m_computeQueueFamily  = context.getComputeQueueFamilyIndex();
+    m_device = context.getDevice();
+    m_computeQueue = context.getComputeQueue();
+    m_graphicsQueue = context.getGraphicsQueue();
+    m_computeQueueFamily = context.getComputeQueueFamilyIndex();
     m_graphicsQueueFamily = context.getGraphicsQueueFamilyIndex();
-    m_dedicatedCompute    = context.hasDedicatedComputeQueue();
-    m_framesInFlight      = std::max(framesInFlight, 1u);
-    m_currentValue        = 0u;
+    m_dedicatedCompute = context.hasDedicatedComputeQueue();
+    m_framesInFlight = std::max(framesInFlight, 1u);
+    m_currentValue = 0u;
 
     vk::SemaphoreTypeCreateInfo timelineInfo{};
     timelineInfo.setSemaphoreType(vk::SemaphoreType::eTimeline);
@@ -344,8 +336,7 @@ bool AsyncComputeSync::initialize(VulkanContext& context, uint32_t framesInFligh
 
     m_initialized = true;
     SPDLOG_INFO("AsyncComputeSync: Initialized ({} queue family {}, {} frames-in-flight, timeline semaphore active)",
-                m_dedicatedCompute ? "DEDICATED async compute" : "SHARED graphics/compute",
-                m_computeQueueFamily,
+                m_dedicatedCompute ? "DEDICATED async compute" : "SHARED graphics/compute", m_computeQueueFamily,
                 m_framesInFlight);
     return true;
 }
@@ -362,15 +353,15 @@ void AsyncComputeSync::cleanup(VulkanContext& context) {
     vk::Device dev = context.getDevice() ? context.getDevice() : m_device;
     destroyResources(dev);
 
-    m_device              = vk::Device();
-    m_computeQueue        = vk::Queue();
-    m_graphicsQueue       = vk::Queue();
-    m_framesInFlight      = 0u;
-    m_computeQueueFamily  = UINT32_MAX;
+    m_device = vk::Device();
+    m_computeQueue = vk::Queue();
+    m_graphicsQueue = vk::Queue();
+    m_framesInFlight = 0u;
+    m_computeQueueFamily = UINT32_MAX;
     m_graphicsQueueFamily = UINT32_MAX;
-    m_currentValue        = 0u;
-    m_dedicatedCompute    = false;
-    m_initialized         = false;
+    m_currentValue = 0u;
+    m_dedicatedCompute = false;
+    m_initialized = false;
 }
 
 vk::CommandBuffer AsyncComputeSync::beginComputeCommands(uint32_t frameIdx) {
@@ -398,9 +389,7 @@ vk::CommandBuffer AsyncComputeSync::beginComputeCommands(uint32_t frameIdx) {
     return cmd;
 }
 
-uint64_t AsyncComputeSync::submitCompute(uint32_t frameIdx,
-                                         uint64_t waitValue,
-                                         vk::PipelineStageFlags waitStage) {
+uint64_t AsyncComputeSync::submitCompute(uint32_t frameIdx, uint64_t waitValue, vk::PipelineStageFlags waitStage) {
     if (!m_initialized || m_computeCommandBuffers.empty()) {
         return 0ull;
     }
@@ -446,10 +435,8 @@ uint64_t AsyncComputeSync::submitCompute(uint32_t frameIdx,
     return signalValue;
 }
 
-bool AsyncComputeSync::submitGraphicsWaitCompute(vk::CommandBuffer graphicsCmd,
-                                                 uint64_t waitComputeValue,
-                                                 vk::PipelineStageFlags waitStage,
-                                                 uint64_t* outGraphicsSignalValue,
+bool AsyncComputeSync::submitGraphicsWaitCompute(vk::CommandBuffer graphicsCmd, uint64_t waitComputeValue,
+                                                 vk::PipelineStageFlags waitStage, uint64_t* outGraphicsSignalValue,
                                                  vk::Fence fence) {
     if (!m_initialized || !graphicsCmd || !m_graphicsQueue) {
         return false;
@@ -499,10 +486,10 @@ bool AsyncComputeSync::waitHost(uint64_t value, uint64_t timeoutNs) const {
 
     VkSemaphore rawSem = static_cast<VkSemaphore>(m_timelineSemaphore);
     VkSemaphoreWaitInfo waitInfo{};
-    waitInfo.sType          = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+    waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
     waitInfo.semaphoreCount = 1u;
-    waitInfo.pSemaphores    = &rawSem;
-    waitInfo.pValues        = &value;
+    waitInfo.pSemaphores = &rawSem;
+    waitInfo.pValues = &value;
 
     VkResult res = vkWaitSemaphores(static_cast<VkDevice>(m_device), &waitInfo, timeoutNs);
     return res == VK_SUCCESS;
@@ -514,9 +501,9 @@ bool AsyncComputeSync::signalHost(uint64_t value) {
     }
 
     VkSemaphoreSignalInfo signalInfo{};
-    signalInfo.sType     = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
+    signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
     signalInfo.semaphore = static_cast<VkSemaphore>(m_timelineSemaphore);
-    signalInfo.value     = value;
+    signalInfo.value = value;
 
     VkResult res = vkSignalSemaphore(static_cast<VkDevice>(m_device), &signalInfo);
     if (res == VK_SUCCESS && value > m_currentValue) {
@@ -531,10 +518,8 @@ uint64_t AsyncComputeSync::getCompletedTimelineValue() const {
     }
 
     uint64_t value = 0ull;
-    VkResult res = vkGetSemaphoreCounterValue(
-        static_cast<VkDevice>(m_device),
-        static_cast<VkSemaphore>(m_timelineSemaphore),
-        &value);
+    VkResult res = vkGetSemaphoreCounterValue(static_cast<VkDevice>(m_device),
+                                              static_cast<VkSemaphore>(m_timelineSemaphore), &value);
     return (res == VK_SUCCESS) ? value : 0ull;
 }
 

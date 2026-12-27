@@ -47,9 +47,7 @@ enum class ViewportDragMode {
 /**
  * @brief Active viewport manipulation tool (Q = Select; W/E/R transform gizmos in Issue #11).
  */
-enum class ViewportTool : uint8_t {
-    Select = 0
-};
+enum class ViewportTool : uint8_t { Select = 0 };
 
 /**
  * @brief Main application class for USD Vulkan Engine.
@@ -73,10 +71,7 @@ public:
     /**
      * @brief Initialize window, Vulkan context, renderer, scene, camera, and UI.
      */
-    bool initialize(const std::string& windowTitle,
-                    int width,
-                    int height,
-                    bool enableValidationLayers = true,
+    bool initialize(const std::string& windowTitle, int width, int height, bool enableValidationLayers = true,
                     bool headless = false);
 
     /**
@@ -114,17 +109,13 @@ public:
     /**
      * @brief Async-signal-safe global shutdown trigger for POSIX/Win32 signal handlers.
      */
-    static void requestGlobalShutdown() noexcept {
-        s_globalShutdownRequested.store(true, std::memory_order_relaxed);
-    }
+    static void requestGlobalShutdown() noexcept { s_globalShutdownRequested.store(true, std::memory_order_relaxed); }
 
     static bool isGlobalShutdownRequested() noexcept {
         return s_globalShutdownRequested.load(std::memory_order_relaxed);
     }
 
-    static void clearGlobalShutdown() noexcept {
-        s_globalShutdownRequested.store(false, std::memory_order_relaxed);
-    }
+    static void clearGlobalShutdown() noexcept { s_globalShutdownRequested.store(false, std::memory_order_relaxed); }
 
     bool isRunning() const noexcept { return m_running.load(std::memory_order_relaxed); }
     bool isInitialized() const noexcept { return m_initialized; }
@@ -157,9 +148,7 @@ public:
     void setIniPersistenceEnabled(bool enabled) { m_iniPersistenceEnabled = enabled; }
     void setInitialUiPanels(bool stats, bool gi, bool outliner, bool skeleton, bool profiler);
     void setSelectedPrimPath(const std::string& primPath);
-    [[nodiscard]] const std::string& getSelectedPrimPath() const noexcept {
-        return m_selection.primaryPrimPath();
-    }
+    [[nodiscard]] const std::string& getSelectedPrimPath() const noexcept { return m_selection.primaryPrimPath(); }
 
     // Selection, Command Bus, Undo/Redo & Viewport Tool State
     [[nodiscard]] const SelectionSet& getSelection() const noexcept { return m_selection; }
@@ -266,9 +255,7 @@ public:
     void syncCursorPositionFromWindow();
     void clearMouseDragState();
 
-    bool isMouseDragging() const {
-        return m_activeDragMode != ViewportDragMode::None;
-    }
+    bool isMouseDragging() const { return m_activeDragMode != ViewportDragMode::None; }
     ViewportDragMode getActiveDragMode() const { return m_activeDragMode; }
 
     // Deterministic input-injection helpers for automated GUI & viewport testing
@@ -306,7 +293,7 @@ private:
     };
 
     static constexpr double kMarqueeDragThresholdPx = 4.0;
-    static constexpr double kDepthCyclePixelRadius  = 2.0;
+    static constexpr double kDepthCyclePixelRadius = 2.0;
 
     bool createWindow(const std::string& title, int width, int height, bool headless);
     void destroyWindow();
@@ -322,12 +309,9 @@ private:
     void cancelActiveMarquee();
     void resetDepthCycleState();
     [[nodiscard]] PickAnchorState capturePickAnchor(double x, double y) const;
-    [[nodiscard]] static bool isSameDepthCycleAnchor(const PickAnchorState& a,
-                                                     const PickAnchorState& b) noexcept;
+    [[nodiscard]] static bool isSameDepthCycleAnchor(const PickAnchorState& a, const PickAnchorState& b) noexcept;
     void cursorToNormalizedUV(double xpos, double ypos, float& outU, float& outV) const;
-    void onVariantSelected(const std::string& primPath,
-                           const std::string& variantSet,
-                           const std::string& variantName);
+    void onVariantSelected(const std::string& primPath, const std::string& variantSet, const std::string& variantName);
     void refreshSceneUIState();
     void pushTelemetryToUI();
     void updateActiveDragMode();
@@ -371,30 +355,30 @@ private:
 
     // Pending / active GI, Wave 2 GPU settings & camera selection
     LumenGISettings m_initialGISettings{};
-    UpscalerConfig  m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
-    bool            m_gpuSkinningEnabled     = false;
-    bool            m_gpuCullingEnabled      = true;
-    bool            m_gpuCullingOverridden   = false;
-    bool            m_mtlxLiveShadersEnabled = false;
-    bool            m_volumetricsEnabled     = true;
-    bool            m_asyncComputeEnabled    = false;
-    bool            m_mtRecordingEnabled     = false;
-    bool            m_shaderHotReloadEnabled = false;
+    UpscalerConfig m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
+    bool m_gpuSkinningEnabled = false;
+    bool m_gpuCullingEnabled = true;
+    bool m_gpuCullingOverridden = false;
+    bool m_mtlxLiveShadersEnabled = false;
+    bool m_volumetricsEnabled = true;
+    bool m_asyncComputeEnabled = false;
+    bool m_mtRecordingEnabled = false;
+    bool m_shaderHotReloadEnabled = false;
     SceneLoadOptions m_sceneLoadOptions{};
-    uint32_t        m_maxTextureDimension          = 0u;
-    uint64_t        m_textureVramBudgetBytes       = 0ull;
-    bool            m_convertExrAcesCgToLinearSrgb = false;
-    int             m_requestedCameraIndex   = 0;
-    std::string     m_requestedCameraName;
-    int             m_activeCameraIndex      = -1;
-    bool            m_cameraHasAuthoredUp    = false;
+    uint32_t m_maxTextureDimension = 0u;
+    uint64_t m_textureVramBudgetBytes = 0ull;
+    bool m_convertExrAcesCgToLinearSrgb = false;
+    int m_requestedCameraIndex = 0;
+    std::string m_requestedCameraName;
+    int m_activeCameraIndex = -1;
+    bool m_cameraHasAuthoredUp = false;
 
     // Selection, Command Bus & Undo/Redo
     CommandRegistry m_commandRegistry;
-    CommandHistory  m_commandHistory;
-    SelectionSet    m_selection;
-    bool            m_selectionOutlineEnabled = true;
-    ViewportTool    m_activeTool = ViewportTool::Select;
+    CommandHistory m_commandHistory;
+    SelectionSet m_selection;
+    bool m_selectionOutlineEnabled = true;
+    ViewportTool m_activeTool = ViewportTool::Select;
 
     // Repeated-click depth-layer cycling state
     bool m_hasLastPickAnchor = false;
@@ -415,7 +399,7 @@ private:
     double m_firstFrameTimeMs = 0.0;
     double m_avgFrameTimeMs = 0.0;
     double m_lastAppliedTimeCode = 0.0;
-    bool   m_hasAppliedTimeCode = false;
+    bool m_hasAppliedTimeCode = false;
     AnimationPlayer m_animPlayer{0.0, 100.0, 24.0};
 
     uint64_t m_maxFrames = 0;

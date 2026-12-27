@@ -28,17 +28,14 @@ namespace usd_vk {
 /**
  * @brief Create a `vk::ShaderModule` from validated SPIR-V words.
  */
-[[nodiscard]] vk::ShaderModule createShaderModuleFromSpirv(vk::Device device,
-                                                           std::span<const uint32_t> spirv);
+[[nodiscard]] vk::ShaderModule createShaderModuleFromSpirv(vk::Device device, std::span<const uint32_t> spirv);
 
 /**
  * @brief Load a `vk::ShaderModule` preferring pre-compiled SPIR-V (`relSpvPath`) with
  *        automatic fallback to in-process GLSL compilation via `ShaderCompiler` (`relGlslPath`).
  */
-[[nodiscard]] vk::ShaderModule loadShaderModule(vk::Device device,
-                                                std::string_view relGlslPath,
-                                                std::string_view relSpvPath,
-                                                Shader::Stage stage,
+[[nodiscard]] vk::ShaderModule loadShaderModule(vk::Device device, std::string_view relGlslPath,
+                                                std::string_view relSpvPath, Shader::Stage stage,
                                                 std::string_view logTag = "ShaderLoader");
 
 } // namespace usd_vk

@@ -1,8 +1,8 @@
 #pragma once
 
-#include <vulkan/vulkan.hpp>
-#include <vk_mem_alloc.h>
 #include <glm/glm.hpp>
+#include <vk_mem_alloc.h>
+#include <vulkan/vulkan.hpp>
 
 #include <array>
 #include <cstdint>
@@ -16,19 +16,13 @@ class VulkanContext;
 // Pluggable Upscaler Backend Interface & Configuration
 // ============================================================================
 
-enum class UpscalerBackend : uint8_t {
-    None        = 0,
-    BuiltinTAAU = 1,
-    DLSS        = 2,
-    FSR         = 3,
-    XeSS        = 4
-};
+enum class UpscalerBackend : uint8_t { None = 0, BuiltinTAAU = 1, DLSS = 2, FSR = 3, XeSS = 4 };
 
 struct UpscalerConfig {
-    UpscalerBackend backend     = UpscalerBackend::BuiltinTAAU;
-    float           renderScale = 1.0f;  // Clamped to [0.5, 1.0]
-    float           sharpness   = 0.25f; // Clamped to [0.0, 1.0]
-    bool            enableRCAS  = true;
+    UpscalerBackend backend = UpscalerBackend::BuiltinTAAU;
+    float renderScale = 1.0f; // Clamped to [0.5, 1.0]
+    float sharpness = 0.25f;  // Clamped to [0.0, 1.0]
+    bool enableRCAS = true;
 };
 
 /**
@@ -49,7 +43,7 @@ struct UpscalerConfig {
  */
 class TemporalUpscaler {
 public:
-    static constexpr uint32_t kJitterPhaseCount   = 16u;
+    static constexpr uint32_t kJitterPhaseCount = 16u;
     static constexpr uint32_t kDescriptorRingSize = 8u;
 
     TemporalUpscaler() = default;
@@ -71,22 +65,14 @@ public:
     /**
      * @brief Allocate GPU images, samplers, descriptors, and compute pipelines for upscaling.
      */
-    bool initialize(VulkanContext& ctx,
-                    uint32_t renderW,
-                    uint32_t renderH,
-                    uint32_t displayW,
-                    uint32_t displayH,
+    bool initialize(VulkanContext& ctx, uint32_t renderW, uint32_t renderH, uint32_t displayW, uint32_t displayH,
                     const UpscalerConfig& config = {});
 
     /**
      * @brief Reallocate display-resolution history and RCAS targets for new render/display extents.
      *        Automatically resets temporal history.
      */
-    bool resize(VulkanContext& ctx,
-                uint32_t renderW,
-                uint32_t renderH,
-                uint32_t displayW,
-                uint32_t displayH);
+    bool resize(VulkanContext& ctx, uint32_t renderW, uint32_t renderH, uint32_t displayW, uint32_t displayH);
 
     /**
      * @brief Mark temporal history invalid so the next `recordUpscale(...)` starts fresh.
@@ -100,12 +86,8 @@ public:
     /**
      * @brief Record the TAAU temporal super-resolution + optional RCAS sharpening compute passes.
      */
-    void recordUpscale(vk::CommandBuffer cmd,
-                       vk::ImageView inputColorHDR,
-                       vk::ImageView depthView,
-                       vk::ImageView motionVectorsView,
-                       uint32_t frameIndex,
-                       float sharpness = 0.25f,
+    void recordUpscale(vk::CommandBuffer cmd, vk::ImageView inputColorHDR, vk::ImageView depthView,
+                       vk::ImageView motionVectorsView, uint32_t frameIndex, float sharpness = 0.25f,
                        vk::ImageView emissiveMatIdView = vk::ImageView());
 
     vk::Image getOutputImage() const { return m_lastOutputImage; }
@@ -118,11 +100,11 @@ public:
 
 private:
     struct InternalImage {
-        vk::Image     image;
+        vk::Image image;
         VmaAllocation allocation = VK_NULL_HANDLE;
         vk::ImageView view;
-        uint32_t      width  = 0;
-        uint32_t      height = 0;
+        uint32_t width = 0;
+        uint32_t height = 0;
 
         bool valid() const {
             return static_cast<bool>(image) && allocation != VK_NULL_HANDLE && static_cast<bool>(view);
@@ -139,15 +121,14 @@ private:
     bool createImage2D(uint32_t width, uint32_t height, InternalImage& outImg);
     void destroyImage2D(InternalImage& img);
 
-    vk::ShaderModule loadComputeShader(const std::string& relGlslPath,
-                                       const std::string& relSpvPath) const;
+    vk::ShaderModule loadComputeShader(const std::string& relGlslPath, const std::string& relSpvPath) const;
 
     void destroyAllInternal();
 
-    vk::Device   m_device;
+    vk::Device m_device;
     VmaAllocator m_allocator = VK_NULL_HANDLE;
 
-    UpscalerConfig  m_config{};
+    UpscalerConfig m_config{};
     UpscalerBackend m_activeBackend = UpscalerBackend::BuiltinTAAU;
 
     vk::Extent2D m_renderExtent{0, 0};
@@ -158,27 +139,27 @@ private:
 
     // Ping-pong display-resolution R16G16B16A16_SFLOAT history + RCAS sharpened output
     std::array<InternalImage, 2> m_history;
-    InternalImage                m_rcasOutput;
+    InternalImage m_rcasOutput;
 
-    vk::DescriptorPool      m_descriptorPool;
+    vk::DescriptorPool m_descriptorPool;
     vk::DescriptorSetLayout m_upscaleSetLayout;
     vk::DescriptorSetLayout m_rcasSetLayout;
 
     std::array<vk::DescriptorSet, kDescriptorRingSize> m_upscaleSets;
-    std::array<vk::DescriptorSet, 2>                   m_rcasSets;
+    std::array<vk::DescriptorSet, 2> m_rcasSets;
 
     vk::PipelineLayout m_upscalePipelineLayout;
-    vk::Pipeline       m_upscalePipeline;
+    vk::Pipeline m_upscalePipeline;
     vk::PipelineLayout m_rcasPipelineLayout;
-    vk::Pipeline       m_rcasPipeline;
+    vk::Pipeline m_rcasPipeline;
 
-    vk::Image     m_lastOutputImage;
+    vk::Image m_lastOutputImage;
     vk::ImageView m_lastOutputView;
 
-    uint32_t m_historyParity       = 0u;
-    uint32_t m_dispatchSerial      = 0u;
-    bool     m_historyResetPending = true;
-    bool     m_initialized         = false;
+    uint32_t m_historyParity = 0u;
+    uint32_t m_dispatchSerial = 0u;
+    bool m_historyResetPending = true;
+    bool m_initialized = false;
 };
 
 } // namespace usd_vk

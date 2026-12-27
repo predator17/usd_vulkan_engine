@@ -1,5 +1,5 @@
-#include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
 
 #include "camera/camera.hpp"
 #include "glfw_test_fixture.hpp"
@@ -48,19 +48,17 @@ using usd_vk::VulkanSwapchain;
 
 namespace {
 
-constexpr uint32_t kTestWidth  = 1280u;
+constexpr uint32_t kTestWidth = 1280u;
 constexpr uint32_t kTestHeight = 720u;
 
 std::filesystem::path getScreenshotDir() {
     std::filesystem::path dir;
-    if (const char* envDir = std::getenv("USD_VK_TEST_SCREENSHOT_DIR");
-        envDir != nullptr && envDir[0] != '\0') {
+    if (const char* envDir = std::getenv("USD_VK_TEST_SCREENSHOT_DIR"); envDir != nullptr && envDir[0] != '\0') {
         dir = envDir;
     } else {
         std::error_code ec;
         const auto tmp = std::filesystem::temp_directory_path(ec);
-        dir = ec ? std::filesystem::path("/tmp/usd_vk_lumen_gi_tests")
-                 : (tmp / "usd_vk_lumen_gi_tests");
+        dir = ec ? std::filesystem::path("/tmp/usd_vk_lumen_gi_tests") : (tmp / "usd_vk_lumen_gi_tests");
     }
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -98,8 +96,8 @@ struct HeadlessHarness {
     Camera camera;
     float activeFovY = 45.0f;
     float activeNear = 0.05f;
-    float activeFar  = 500.0f;
-    bool noDisplay   = false;
+    float activeFar = 500.0f;
+    bool noDisplay = false;
 
     bool init(bool forceDisableRT = false, uint32_t width = kTestWidth, uint32_t height = kTestHeight) {
         auto& guard = usd_vk::test::GlfwProcessGuard::instance();
@@ -112,8 +110,7 @@ struct HeadlessHarness {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
 
-        window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height),
-                                  "LumenGI_Test", nullptr, nullptr);
+        window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height), "LumenGI_Test", nullptr, nullptr);
         if (!window) {
             noDisplay = true;
             cleanup();
@@ -126,9 +123,9 @@ struct HeadlessHarness {
         }
 
         usd_vk::LumenGISettings settings{};
-        settings.renderMode     = usd_vk::RenderMode::LumenGI;
-        settings.debugView      = usd_vk::DebugView::Final;
-        settings.tonemapMode    = usd_vk::TonemapMode::ACES;
+        settings.renderMode = usd_vk::RenderMode::LumenGI;
+        settings.debugView = usd_vk::DebugView::Final;
+        settings.tonemapMode = usd_vk::TonemapMode::ACES;
         settings.forceDisableRT = forceDisableRT;
         renderer.setGISettings(settings);
 
@@ -146,7 +143,7 @@ struct HeadlessHarness {
             camera.frameBounds(scene.getMinBounds(), scene.getMaxBounds(), 45.0f);
             activeFovY = 45.0f;
             activeNear = 0.05f;
-            activeFar  = 500.0f;
+            activeFar = 500.0f;
             renderer.setCameraLens(activeFovY, activeNear, activeFar);
             return;
         }
@@ -164,20 +161,17 @@ struct HeadlessHarness {
         camera.setFromPose(cam.position, cam.position + cam.forward * focusDist, cam.up);
 
         // Always use exact vertical FOV (cam.fovYDegrees), NEVER horizontal fovXDegrees!
-        activeFovY = std::clamp((std::isfinite(cam.fovYDegrees) && cam.fovYDegrees > 1e-3f)
-                                    ? cam.fovYDegrees
-                                    : 45.0f,
+        activeFovY = std::clamp((std::isfinite(cam.fovYDegrees) && cam.fovYDegrees > 1e-3f) ? cam.fovYDegrees : 45.0f,
                                 10.0f, 150.0f);
         activeNear = std::max(cam.nearClip, 0.01f);
-        activeFar  = std::max(cam.farClip, 100.0f);
+        activeFar = std::max(cam.farClip, 100.0f);
         renderer.setCameraLens(activeFovY, activeNear, activeFar);
         renderer.resetTemporalHistory();
     }
 
     glm::mat4 currentViewProj(uint32_t width, uint32_t height) const {
         const float aspect = static_cast<float>(width) / static_cast<float>(std::max(1u, height));
-        return camera.getProjectionMatrix(aspect, activeFovY, activeNear, activeFar) *
-               camera.getViewMatrix();
+        return camera.getProjectionMatrix(aspect, activeFovY, activeNear, activeFar) * camera.getViewMatrix();
     }
 
     void renderFrames(uint32_t count, float timeSec = 0.0f) {
@@ -202,14 +196,14 @@ struct HeadlessHarness {
     ~HeadlessHarness() { cleanup(); }
 };
 
-#define INIT_HARNESS_OR_SKIP(harness, ...)                                    \
-    do {                                                                      \
-        if (!(harness).init(__VA_ARGS__)) {                                   \
-            if ((harness).noDisplay) {                                        \
-                SKIP("No display / GLFW Vulkan support available");           \
-            }                                                                 \
-            FAIL("HeadlessHarness initialization failed");                    \
-        }                                                                     \
+#define INIT_HARNESS_OR_SKIP(harness, ...)                                                                             \
+    do {                                                                                                               \
+        if (!(harness).init(__VA_ARGS__)) {                                                                            \
+            if ((harness).noDisplay) {                                                                                 \
+                SKIP("No display / GLFW Vulkan support available");                                                    \
+            }                                                                                                          \
+            FAIL("HeadlessHarness initialization failed");                                                             \
+        }                                                                                                              \
     } while (0)
 
 struct ImageStats {
@@ -217,7 +211,7 @@ struct ImageStats {
     glm::vec3 stddev{0.0f};
     glm::vec3 maxVal{0.0f};
     float meanLuminance = 0.0f;
-    float lumaStddev    = 0.0f;
+    float lumaStddev = 0.0f;
     uint32_t sampleCount = 0;
     uint32_t nonFiniteCount = 0;
 };
@@ -226,13 +220,8 @@ float luminance(const glm::vec3& c) {
     return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
 }
 
-ImageStats analyzeRect(const std::vector<float>& rgba,
-                       uint32_t width,
-                       uint32_t height,
-                       uint32_t x0,
-                       uint32_t y0,
-                       uint32_t x1,
-                       uint32_t y1) {
+ImageStats analyzeRect(const std::vector<float>& rgba, uint32_t width, uint32_t height, uint32_t x0, uint32_t y0,
+                       uint32_t x1, uint32_t y1) {
     ImageStats s{};
     x0 = std::min(x0, width);
     x1 = std::min(x1, width);
@@ -271,24 +260,20 @@ ImageStats analyzeRect(const std::vector<float>& rgba,
     if (s.sampleCount > 0) {
         const double invN = 1.0 / static_cast<double>(s.sampleCount);
         const glm::dvec3 meanD = sum * invN;
-        const glm::dvec3 varD  = glm::max(sumSq * invN - meanD * meanD, glm::dvec3(0.0));
-        s.mean   = glm::vec3(meanD);
+        const glm::dvec3 varD = glm::max(sumSq * invN - meanD * meanD, glm::dvec3(0.0));
+        s.mean = glm::vec3(meanD);
         s.stddev = glm::vec3(std::sqrt(varD.x), std::sqrt(varD.y), std::sqrt(varD.z));
 
         const double meanL = lumaSum * invN;
-        const double varL  = std::max(lumaSumSq * invN - meanL * meanL, 0.0);
+        const double varL = std::max(lumaSumSq * invN - meanL * meanL, 0.0);
         s.meanLuminance = static_cast<float>(meanL);
-        s.lumaStddev    = static_cast<float>(std::sqrt(varL));
+        s.lumaStddev = static_cast<float>(std::sqrt(varL));
     }
     return s;
 }
 
-bool projectWorldToPixel(const glm::mat4& viewProj,
-                         const glm::vec3& worldPos,
-                         uint32_t width,
-                         uint32_t height,
-                         int& outX,
-                         int& outY) {
+bool projectWorldToPixel(const glm::mat4& viewProj, const glm::vec3& worldPos, uint32_t width, uint32_t height,
+                         int& outX, int& outY) {
     const glm::vec4 clip = viewProj * glm::vec4(worldPos, 1.0f);
     if (clip.w <= 1e-4f) {
         return false;
@@ -302,12 +287,8 @@ bool projectWorldToPixel(const glm::mat4& viewProj,
     return true;
 }
 
-ImageStats sampleWorldROI(const std::vector<float>& rgba,
-                          uint32_t width,
-                          uint32_t height,
-                          const glm::mat4& viewProj,
-                          const glm::vec3& worldPos,
-                          int halfRadiusPx = 14) {
+ImageStats sampleWorldROI(const std::vector<float>& rgba, uint32_t width, uint32_t height, const glm::mat4& viewProj,
+                          const glm::vec3& worldPos, int halfRadiusPx = 14) {
     int cx = 0;
     int cy = 0;
     REQUIRE(projectWorldToPixel(viewProj, worldPos, width, height, cx, cy));
@@ -354,38 +335,38 @@ TEST_CASE("Lumen GI Scene 01: Cornell Box color bleeding, reflections & bounce e
 
     // 1. Red indirect wall bleed onto white floor / ceiling near left red wall (x = -1.0)
     const ImageStats nearRedFloor = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(-0.82f, 0.01f, 0.15f), 16);
-    const ImageStats nearRedCeil  = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(-0.78f, 1.99f, -0.20f), 16);
+    const ImageStats nearRedCeil = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(-0.78f, 1.99f, -0.20f), 16);
     SPDLOG_INFO("Scene01 NearRedFloor RGB=({:.4f},{:.4f},{:.4f}) NearRedCeil RGB=({:.4f},{:.4f},{:.4f})",
-                nearRedFloor.mean.r, nearRedFloor.mean.g, nearRedFloor.mean.b,
-                nearRedCeil.mean.r, nearRedCeil.mean.g, nearRedCeil.mean.b);
+                nearRedFloor.mean.r, nearRedFloor.mean.g, nearRedFloor.mean.b, nearRedCeil.mean.r, nearRedCeil.mean.g,
+                nearRedCeil.mean.b);
     CHECK(nearRedFloor.mean.r > nearRedFloor.mean.b * 1.15f);
-    CHECK(nearRedCeil.mean.r  > nearRedCeil.mean.g * 1.15f);
-    CHECK(nearRedCeil.mean.r  > nearRedCeil.mean.b);
+    CHECK(nearRedCeil.mean.r > nearRedCeil.mean.g * 1.15f);
+    CHECK(nearRedCeil.mean.r > nearRedCeil.mean.b);
 
     // 2. Green indirect wall bleed onto white floor / ceiling near right green wall (x = +1.0)
     const ImageStats nearGreenFloor = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(0.82f, 0.01f, -0.30f), 16);
-    const ImageStats nearGreenCeil  = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(0.78f, 1.99f, 0.25f), 16);
+    const ImageStats nearGreenCeil = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(0.78f, 1.99f, 0.25f), 16);
     SPDLOG_INFO("Scene01 NearGreenFloor RGB=({:.4f},{:.4f},{:.4f}) NearGreenCeil RGB=({:.4f},{:.4f},{:.4f})",
-                nearGreenFloor.mean.r, nearGreenFloor.mean.g, nearGreenFloor.mean.b,
-                nearGreenCeil.mean.r, nearGreenCeil.mean.g, nearGreenCeil.mean.b);
+                nearGreenFloor.mean.r, nearGreenFloor.mean.g, nearGreenFloor.mean.b, nearGreenCeil.mean.r,
+                nearGreenCeil.mean.g, nearGreenCeil.mean.b);
     CHECK(nearGreenFloor.mean.g > nearGreenFloor.mean.r * 1.08f);
-    CHECK(nearGreenCeil.mean.g  > nearGreenCeil.mean.r * 1.12f);
+    CHECK(nearGreenCeil.mean.g > nearGreenCeil.mean.r * 1.12f);
 
     // 3. Blue emissive side strip bounce onto nearby back wall (panel at (0.96, 1.35, -0.55))
     const ImageStats nearBlueBack = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(0.75f, 1.35f, -0.99f), 14);
-    SPDLOG_INFO("Scene01 NearBlueEmissiveBack RGB=({:.4f},{:.4f},{:.4f})",
-                nearBlueBack.mean.r, nearBlueBack.mean.g, nearBlueBack.mean.b);
+    SPDLOG_INFO("Scene01 NearBlueEmissiveBack RGB=({:.4f},{:.4f},{:.4f})", nearBlueBack.mean.r, nearBlueBack.mean.g,
+                nearBlueBack.mean.b);
     CHECK(nearBlueBack.mean.b > nearBlueBack.mean.r * 1.08f);
 
     // 4. Chrome sphere vs Diffuse sphere specular reflection contrast
     // Left flank of mirror chrome sphere reflects the bright red wall, while its center pole
     // reflects the dark open front of the Cornell box; diffuse sphere shows smooth Lambertian GI.
     const ImageStats chromeRedFlank = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(-0.62f, 0.34f, 0.45f), 10);
-    const ImageStats chromeCenter   = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(-0.42f, 0.26f, 0.45f), 10);
-    const ImageStats diffuseROI     = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(0.35f, 0.98f, 0.25f), 22);
-    SPDLOG_INFO("Scene01 ChromeFlank RGB=({:.4f},{:.4f},{:.4f}) ChromeCenter Lum={:.4f} | Diffuse mean=({:.4f},{:.4f},{:.4f}) Lum={:.4f}",
-                chromeRedFlank.mean.r, chromeRedFlank.mean.g, chromeRedFlank.mean.b,
-                chromeCenter.meanLuminance,
+    const ImageStats chromeCenter = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(-0.42f, 0.26f, 0.45f), 10);
+    const ImageStats diffuseROI = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(0.35f, 0.98f, 0.25f), 22);
+    SPDLOG_INFO("Scene01 ChromeFlank RGB=({:.4f},{:.4f},{:.4f}) ChromeCenter Lum={:.4f} | Diffuse "
+                "mean=({:.4f},{:.4f},{:.4f}) Lum={:.4f}",
+                chromeRedFlank.mean.r, chromeRedFlank.mean.g, chromeRedFlank.mean.b, chromeCenter.meanLuminance,
                 diffuseROI.mean.r, diffuseROI.mean.g, diffuseROI.mean.b, diffuseROI.meanLuminance);
     CHECK(chromeRedFlank.mean.r > 0.15f);
     CHECK(chromeRedFlank.meanLuminance > 0.04f);
@@ -400,9 +381,9 @@ TEST_CASE("Lumen GI Scene 01: Cornell Box color bleeding, reflections & bounce e
     REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrDirect));
 
     const ImageStats ceilDirect = sampleWorldROI(hdrDirect, w, hgt, vp, glm::vec3(-0.65f, 1.99f, -0.45f), 16);
-    const ImageStats ceilGI     = sampleWorldROI(hdrGI,     w, hgt, vp, glm::vec3(-0.65f, 1.99f, -0.45f), 16);
-    SPDLOG_INFO("Scene01 CeilingBounce: GI Lum={:.4f} vs DirectOnly Lum={:.4f}",
-                ceilGI.meanLuminance, ceilDirect.meanLuminance);
+    const ImageStats ceilGI = sampleWorldROI(hdrGI, w, hgt, vp, glm::vec3(-0.65f, 1.99f, -0.45f), 16);
+    SPDLOG_INFO("Scene01 CeilingBounce: GI Lum={:.4f} vs DirectOnly Lum={:.4f}", ceilGI.meanLuminance,
+                ceilDirect.meanLuminance);
     CHECK(ceilGI.meanLuminance > ceilDirect.meanLuminance + 0.05f);
 
     REQUIRE(h.context.getValidationErrorCount() == 0);
@@ -439,16 +420,14 @@ TEST_CASE("Lumen GI Scene 02: OpenPBR 8x6 lobe calibration & HDR emission", "[lu
     ImageStats grid[8][6];
     for (int r = 0; r < 8; ++r) {
         for (int c = 0; c < 6; ++c) {
-            const glm::vec3 pos(-3.0f + 1.2f * static_cast<float>(c),
-                                1.2f * static_cast<float>(r),
-                                0.30f);
+            const glm::vec3 pos(-3.0f + 1.2f * static_cast<float>(c), 1.2f * static_cast<float>(r), 0.30f);
             grid[r][c] = sampleWorldROI(hdr, w, hgt, vp, pos, 10);
             REQUIRE(grid[r][c].nonFiniteCount == 0);
             REQUIRE(grid[r][c].sampleCount > 0);
         }
-        SPDLOG_INFO("Scene02 Row {}: C0_Lum={:.4f} C2_Lum={:.4f} C5_Lum={:.4f} C5_Max={:.4f}",
-                    r, grid[r][0].meanLuminance, grid[r][2].meanLuminance,
-                    grid[r][5].meanLuminance, std::max({grid[r][5].maxVal.r, grid[r][5].maxVal.g, grid[r][5].maxVal.b}));
+        SPDLOG_INFO("Scene02 Row {}: C0_Lum={:.4f} C2_Lum={:.4f} C5_Lum={:.4f} C5_Max={:.4f}", r,
+                    grid[r][0].meanLuminance, grid[r][2].meanLuminance, grid[r][5].meanLuminance,
+                    std::max({grid[r][5].maxVal.r, grid[r][5].maxVal.g, grid[r][5].maxVal.b}));
     }
 
     // Row 7: HDR Emission ramps up well above 1.0 linear radiance
@@ -490,8 +469,8 @@ TEST_CASE("Lumen GI Scene 03: Procedural MaterialX showcase spatial variance", "
     h.renderFrames(24, 0.0f);
 
     const usd_vk::LumenGIStats stats = h.renderer.getGIStats();
-    SPDLOG_INFO("Scene03 Stats: materials={}, proceduralMtlX={}, textures={}, blas={}",
-                stats.materialCount, stats.proceduralMaterialCount, stats.textureCount, stats.blasCount);
+    SPDLOG_INFO("Scene03 Stats: materials={}, proceduralMtlX={}, textures={}, blas={}", stats.materialCount,
+                stats.proceduralMaterialCount, stats.textureCount, stats.blasCount);
     REQUIRE(stats.proceduralMaterialCount >= 4u);
 
     uint32_t w = 0, hgt = 0;
@@ -511,12 +490,11 @@ TEST_CASE("Lumen GI Scene 03: Procedural MaterialX showcase spatial variance", "
     for (int i = 0; i < 4; ++i) {
         const glm::vec3 cubePos(pedestalXs[i] - 0.22f, 0.45f, 0.35f);
         const glm::vec3 spherePos(pedestalXs[i] + 0.24f, 0.82f, 0.10f);
-        const ImageStats cubeStats   = sampleWorldROI(hdr, w, hgt, vp, cubePos, 20);
+        const ImageStats cubeStats = sampleWorldROI(hdr, w, hgt, vp, cubePos, 20);
         const ImageStats sphereStats = sampleWorldROI(hdr, w, hgt, vp, spherePos, 20);
         const float combinedStd = cubeStats.lumaStddev + sphereStats.lumaStddev;
-        SPDLOG_INFO("Scene03 Pedestal {}: cubeMeanL={:.4f} std={:.4f} | sphereMeanL={:.4f} std={:.4f}",
-                    i, cubeStats.meanLuminance, cubeStats.lumaStddev,
-                    sphereStats.meanLuminance, sphereStats.lumaStddev);
+        SPDLOG_INFO("Scene03 Pedestal {}: cubeMeanL={:.4f} std={:.4f} | sphereMeanL={:.4f} std={:.4f}", i,
+                    cubeStats.meanLuminance, cubeStats.lumaStddev, sphereStats.meanLuminance, sphereStats.lumaStddev);
         CHECK(cubeStats.meanLuminance + sphereStats.meanLuminance > 0.04f);
         CHECK(combinedStd > 0.015f);
     }
@@ -553,8 +531,7 @@ TEST_CASE("Lumen GI Scene 05: Alcove indirect GI, thin-wall zero-leak & dynamic 
     const glm::mat4 vpAlcove = h.currentViewProj(w, hgt);
     const ImageStats alcoveSphereT0 = sampleWorldROI(hdrAlcoveT0, w, hgt, vpAlcove, glm::vec3(9.2f, 1.0f, 1.5f), 28);
     SPDLOG_INFO("Scene05 Alcove t=0: fullLum={:.4f}, sphereRGB=({:.4f},{:.4f},{:.4f}) lum={:.4f}",
-                alcoveT0Full.meanLuminance,
-                alcoveSphereT0.mean.r, alcoveSphereT0.mean.g, alcoveSphereT0.mean.b,
+                alcoveT0Full.meanLuminance, alcoveSphereT0.mean.r, alcoveSphereT0.mean.g, alcoveSphereT0.mean.b,
                 alcoveSphereT0.meanLuminance);
     CHECK(alcoveT0Full.meanLuminance > 0.005f);
     CHECK(alcoveSphereT0.meanLuminance > 0.005f);
@@ -568,9 +545,9 @@ TEST_CASE("Lumen GI Scene 05: Alcove indirect GI, thin-wall zero-leak & dynamic 
     REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrSealed));
     const ImageStats sealedStats = analyzeRect(hdrSealed, w, hgt, 0, 0, w, hgt);
     REQUIRE(sealedStats.nonFiniteCount == 0);
-    SPDLOG_INFO("Scene05 SealedChamber (0.10m thin-wall vs 8000-nit panel): meanRGB=({:.6f},{:.6f},{:.6f}) meanLum={:.6f} max=({:.5f},{:.5f},{:.5f})",
-                sealedStats.mean.r, sealedStats.mean.g, sealedStats.mean.b,
-                sealedStats.meanLuminance,
+    SPDLOG_INFO("Scene05 SealedChamber (0.10m thin-wall vs 8000-nit panel): meanRGB=({:.6f},{:.6f},{:.6f}) "
+                "meanLum={:.6f} max=({:.5f},{:.5f},{:.5f})",
+                sealedStats.mean.r, sealedStats.mean.g, sealedStats.mean.b, sealedStats.meanLuminance,
                 sealedStats.maxVal.r, sealedStats.maxVal.g, sealedStats.maxVal.b);
     CHECK(sealedStats.meanLuminance < 0.005f);
 
@@ -581,12 +558,11 @@ TEST_CASE("Lumen GI Scene 05: Alcove indirect GI, thin-wall zero-leak & dynamic 
 
     std::vector<float> hdrAlcoveT60;
     REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAlcoveT60));
-    const ImageStats alcoveT60Full  = analyzeRect(hdrAlcoveT60, w, hgt, 0, 0, w, hgt);
+    const ImageStats alcoveT60Full = analyzeRect(hdrAlcoveT60, w, hgt, 0, 0, w, hgt);
     const ImageStats alcoveSphereT60 = sampleWorldROI(hdrAlcoveT60, w, hgt, vpAlcove, glm::vec3(9.2f, 1.0f, 1.5f), 28);
     REQUIRE(alcoveT60Full.nonFiniteCount == 0);
     SPDLOG_INFO("Scene05 Alcove t=60f (MovingBeacon): fullLum={:.4f}, sphereRGB=({:.4f},{:.4f},{:.4f}) lum={:.4f}",
-                alcoveT60Full.meanLuminance,
-                alcoveSphereT60.mean.r, alcoveSphereT60.mean.g, alcoveSphereT60.mean.b,
+                alcoveT60Full.meanLuminance, alcoveSphereT60.mean.r, alcoveSphereT60.mean.g, alcoveSphereT60.mean.b,
                 alcoveSphereT60.meanLuminance);
 
     // Moving 5000-nit cyan beacon at (8.5, 1.6, 0.9) produces dramatic radiance & cyan shift
@@ -600,7 +576,8 @@ TEST_CASE("Lumen GI Scene 05: Alcove indirect GI, thin-wall zero-leak & dynamic 
 // Test 5: Non-RT Fallback Mode (--no-rt / forceDisableRT = true)
 // ============================================================================
 
-TEST_CASE("Lumen GI Non-RT Fallback: Clean SSGI + analytical OpenPBR with zero validation errors", "[lumen_gi][fallback]") {
+TEST_CASE("Lumen GI Non-RT Fallback: Clean SSGI + analytical OpenPBR with zero validation errors",
+          "[lumen_gi][fallback]") {
     HeadlessHarness h;
     INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/true);
     REQUIRE_FALSE(h.renderer.isRayTracingActive());
@@ -617,8 +594,8 @@ TEST_CASE("Lumen GI Non-RT Fallback: Clean SSGI + analytical OpenPBR with zero v
     REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
 
     const ImageStats full = analyzeRect(hdr, w, hgt, 0, 0, w, hgt);
-    SPDLOG_INFO("Non-RT Fallback Scene01: meanRGB=({:.4f},{:.4f},{:.4f}) meanLum={:.4f} nonFinite={}",
-                full.mean.r, full.mean.g, full.mean.b, full.meanLuminance, full.nonFiniteCount);
+    SPDLOG_INFO("Non-RT Fallback Scene01: meanRGB=({:.4f},{:.4f},{:.4f}) meanLum={:.4f} nonFinite={}", full.mean.r,
+                full.mean.g, full.mean.b, full.meanLuminance, full.nonFiniteCount);
     REQUIRE(full.nonFiniteCount == 0);
     REQUIRE(full.meanLuminance > 0.03f);
     REQUIRE(h.context.getValidationErrorCount() == 0);
@@ -628,7 +605,8 @@ TEST_CASE("Lumen GI Non-RT Fallback: Clean SSGI + analytical OpenPBR with zero v
 // Test 6: Outward Front Normals, Negative-Scale Winding, UsdSkel Normals & USDZ Textures
 // ============================================================================
 
-TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdSkel normals & USDZ textures", "[lumen_gi][normals][regression]") {
+TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdSkel normals & USDZ textures",
+          "[lumen_gi][normals][regression]") {
     HeadlessHarness h;
     INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
 
@@ -648,21 +626,24 @@ TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdS
 
         // DiffuseSphere sits at (0.35, 0.86, 0.25) with radius 0.26
         auto decodeN = [](const glm::vec3& rgb) { return rgb * 2.0f - glm::vec3(1.0f); };
-        const glm::vec3 nFront = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 0.86f, 0.51f), 4).mean);
-        const glm::vec3 nTop   = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 1.09f, 0.35f), 4).mean);
-        const glm::vec3 nRight = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.58f, 0.86f, 0.35f), 4).mean);
-        const glm::vec3 nLeft  = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.12f, 0.86f, 0.35f), 4).mean);
-        const glm::vec3 nBot   = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 0.63f, 0.35f), 4).mean);
+        const glm::vec3 nFront =
+            decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 0.86f, 0.51f), 4).mean);
+        const glm::vec3 nTop = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 1.09f, 0.35f), 4).mean);
+        const glm::vec3 nRight =
+            decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.58f, 0.86f, 0.35f), 4).mean);
+        const glm::vec3 nLeft = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.12f, 0.86f, 0.35f), 4).mean);
+        const glm::vec3 nBot = decodeN(sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.35f, 0.63f, 0.35f), 4).mean);
 
-        SPDLOG_INFO("Normals Regression Sphere: front=({:.2f},{:.2f},{:.2f}) top=({:.2f},{:.2f},{:.2f}) right=({:.2f},{:.2f},{:.2f}) left=({:.2f},{:.2f},{:.2f})",
-                    nFront.x, nFront.y, nFront.z, nTop.x, nTop.y, nTop.z,
-                    nRight.x, nRight.y, nRight.z, nLeft.x, nLeft.y, nLeft.z);
+        SPDLOG_INFO("Normals Regression Sphere: front=({:.2f},{:.2f},{:.2f}) top=({:.2f},{:.2f},{:.2f}) "
+                    "right=({:.2f},{:.2f},{:.2f}) left=({:.2f},{:.2f},{:.2f})",
+                    nFront.x, nFront.y, nFront.z, nTop.x, nTop.y, nTop.z, nRight.x, nRight.y, nRight.z, nLeft.x,
+                    nLeft.y, nLeft.z);
 
         CHECK(nFront.z > 0.85f);
-        CHECK(nTop.y   > 0.55f);
+        CHECK(nTop.y > 0.55f);
         CHECK(nRight.x > 0.55f);
-        CHECK(nLeft.x  < -0.55f);
-        CHECK(nBot.y   < -0.55f);
+        CHECK(nLeft.x < -0.55f);
+        CHECK(nBot.y < -0.55f);
     }
 
     // --- Part B: Negative-determinant mirrored closed cube must still output outward +Z front normal ---
@@ -679,9 +660,16 @@ TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdS
                    "def Xform \"World\" {\n"
                    "    def Mesh \"MirroredBox\" {\n"
                    "        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n"
-                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, 20,21,22,23]\n"
-                   "        point3f[] points = [(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1), (1,-1,-1),(-1,-1,-1),(-1,1,-1),(1,1,-1), (-1,1,1),(1,1,1),(1,1,-1),(-1,1,-1), (-1,-1,-1),(1,-1,-1),(1,-1,1),(-1,-1,1), (1,-1,1),(1,-1,-1),(1,1,-1),(1,1,1), (-1,-1,-1),(-1,-1,1),(-1,1,1),(-1,1,-1)]\n"
-                   "        normal3f[] normals = [(0,0,1),(0,0,1),(0,0,1),(0,0,1), (0,0,-1),(0,0,-1),(0,0,-1),(0,0,-1), (0,1,0),(0,1,0),(0,1,0),(0,1,0), (0,-1,0),(0,-1,0),(0,-1,0),(0,-1,0), (1,0,0),(1,0,0),(1,0,0),(1,0,0), (-1,0,0),(-1,0,0),(-1,0,0),(-1,0,0)] (interpolation = \"vertex\")\n"
+                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, "
+                   "20,21,22,23]\n"
+                   "        point3f[] points = [(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1), "
+                   "(1,-1,-1),(-1,-1,-1),(-1,1,-1),(1,1,-1), (-1,1,1),(1,1,1),(1,1,-1),(-1,1,-1), "
+                   "(-1,-1,-1),(1,-1,-1),(1,-1,1),(-1,-1,1), (1,-1,1),(1,-1,-1),(1,1,-1),(1,1,1), "
+                   "(-1,-1,-1),(-1,-1,1),(-1,1,1),(-1,1,-1)]\n"
+                   "        normal3f[] normals = [(0,0,1),(0,0,1),(0,0,1),(0,0,1), "
+                   "(0,0,-1),(0,0,-1),(0,0,-1),(0,0,-1), (0,1,0),(0,1,0),(0,1,0),(0,1,0), "
+                   "(0,-1,0),(0,-1,0),(0,-1,0),(0,-1,0), (1,0,0),(1,0,0),(1,0,0),(1,0,0), "
+                   "(-1,0,0),(-1,0,0),(-1,0,0),(-1,0,0)] (interpolation = \"vertex\")\n"
                    "        float3 xformOp:scale = (-1, 1, 1)\n"
                    "        uniform token[] xformOpOrder = [\"xformOp:scale\"]\n"
                    "    }\n"
@@ -697,7 +685,7 @@ TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdS
         h.camera.setPosition(glm::vec3(0.0f, 0.0f, 4.0f));
         h.activeFovY = 45.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
         h.renderFrames(4, 0.0f);
 
@@ -705,7 +693,8 @@ TEST_CASE("Lumen GI Regression: Outward front normals, mirrored transforms, UsdS
         std::vector<float> hdrNormals;
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrNormals));
         const glm::mat4 vp = h.currentViewProj(w, hgt);
-        const glm::vec3 nFront = sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.0f, 0.0f, 1.0f), 10).mean * 2.0f - glm::vec3(1.0f);
+        const glm::vec3 nFront =
+            sampleWorldROI(hdrNormals, w, hgt, vp, glm::vec3(0.0f, 0.0f, 1.0f), 10).mean * 2.0f - glm::vec3(1.0f);
         SPDLOG_INFO("Normals Regression MirroredBox front=({:.3f},{:.3f},{:.3f})", nFront.x, nFront.y, nFront.z);
         CHECK(nFront.z > 0.95f);
 
@@ -733,16 +722,18 @@ TEST_CASE("Lumen GI Regression: External USDZ BrainStem normals & CesiumMan embe
         Scene scene;
         REQUIRE(scene.load(brainstemPath.string()));
         size_t alignedTris = 0;
-        size_t totalTris   = 0;
+        size_t totalTris = 0;
         for (const auto& mesh : scene.getMeshes()) {
             const auto& v = mesh.getVertices();
             const auto& n = mesh.getNormals();
             const auto& idx = mesh.getIndices();
             for (size_t t = 0; t + 2 < idx.size(); t += 3) {
                 const uint32_t i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
-                if (i0 >= v.size() || i1 >= v.size() || i2 >= v.size()) continue;
+                if (i0 >= v.size() || i1 >= v.size() || i2 >= v.size())
+                    continue;
                 const glm::vec3 faceN = glm::cross(v[i1] - v[i0], v[i2] - v[i0]);
-                if (glm::dot(faceN, faceN) < 1e-12f) continue;
+                if (glm::dot(faceN, faceN) < 1e-12f)
+                    continue;
                 const glm::vec3 avgN = n[i0] + n[i1] + n[i2];
                 ++totalTris;
                 if (glm::dot(faceN, avgN) > 0.0f) {
@@ -775,15 +766,17 @@ TEST_CASE("Lumen GI Regression: External USDZ BrainStem normals & CesiumMan embe
         std::vector<float> hdrAlbedo;
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAlbedo));
         uint32_t chromaticPixels = 0;
-        uint32_t brightPixels    = 0;
+        uint32_t brightPixels = 0;
         for (size_t i = 0; i + 3 < hdrAlbedo.size(); i += 4) {
             const float r = hdrAlbedo[i + 0];
             const float g = hdrAlbedo[i + 1];
             const float b = hdrAlbedo[i + 2];
             const float maxC = std::max({r, g, b});
             const float minC = std::min({r, g, b});
-            if (maxC > 0.5f) ++brightPixels;
-            if (maxC - minC > 0.15f) ++chromaticPixels;
+            if (maxC > 0.5f)
+                ++brightPixels;
+            if (maxC - minC > 0.15f)
+                ++chromaticPixels;
         }
         SPDLOG_INFO("CesiumMan USDZ Albedo Texture: brightPx={} chromaticPx={}", brightPixels, chromaticPixels);
         CHECK(brightPixels > 5000u);
@@ -810,12 +803,10 @@ TEST_CASE("Maya Viewport Controls: Exact Tumble, Track/Pan, Dolly/Zoom math and 
         cam.setElevation(0.0f);
 
         auto projectPt = [&](const glm::vec3& pt) -> glm::vec2 {
-            const glm::mat4 vp = cam.getProjectionMatrix(1280.0f / 720.0f, 45.0f, 0.05f, 100.0f) *
-                                 cam.getViewMatrix();
+            const glm::mat4 vp = cam.getProjectionMatrix(1280.0f / 720.0f, 45.0f, 0.05f, 100.0f) * cam.getViewMatrix();
             const glm::vec4 clip = vp * glm::vec4(pt, 1.0f);
             const glm::vec3 ndc = glm::vec3(clip) / clip.w;
-            return glm::vec2((ndc.x * 0.5f + 0.5f) * 1280.0f,
-                             (ndc.y * 0.5f + 0.5f) * 720.0f);
+            return glm::vec2((ndc.x * 0.5f + 0.5f) * 1280.0f, (ndc.y * 0.5f + 0.5f) * 720.0f);
         };
 
         const glm::vec3 frontPt(0.0f, 0.0f, 1.0f);
@@ -960,14 +951,27 @@ TEST_CASE("Maya Viewport Controls: Exact Tumble, Track/Pan, Dolly/Zoom math and 
                    "    def Mesh \"CenterCube\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
                    "        rel material:binding = </World/Looks/Mat_RedBody>\n"
                    "        int[] faceVertexCounts = [4,4,4,4,4,4]\n"
-                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, 20,21,22,23]\n"
-                   "        point3f[] points = [(-0.5,-0.5,0.5),(0.5,-0.5,0.5),(0.5,0.5,0.5),(-0.5,0.5,0.5), (0.5,-0.5,-0.5),(-0.5,-0.5,-0.5),(-0.5,0.5,-0.5),(0.5,0.5,-0.5), (-0.5,0.5,0.5),(0.5,0.5,0.5),(0.5,0.5,-0.5),(-0.5,0.5,-0.5), (-0.5,-0.5,-0.5),(0.5,-0.5,-0.5),(0.5,-0.5,0.5),(-0.5,-0.5,0.5), (0.5,-0.5,0.5),(0.5,-0.5,-0.5),(0.5,0.5,-0.5),(0.5,0.5,0.5), (-0.5,-0.5,-0.5),(-0.5,-0.5,0.5),(-0.5,0.5,0.5),(-0.5,0.5,-0.5)]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, "
+                   "20,21,22,23]\n"
+                   "        point3f[] points = [(-0.5,-0.5,0.5),(0.5,-0.5,0.5),(0.5,0.5,0.5),(-0.5,0.5,0.5), "
+                   "(0.5,-0.5,-0.5),(-0.5,-0.5,-0.5),(-0.5,0.5,-0.5),(0.5,0.5,-0.5), "
+                   "(-0.5,0.5,0.5),(0.5,0.5,0.5),(0.5,0.5,-0.5),(-0.5,0.5,-0.5), "
+                   "(-0.5,-0.5,-0.5),(0.5,-0.5,-0.5),(0.5,-0.5,0.5),(-0.5,-0.5,0.5), "
+                   "(0.5,-0.5,0.5),(0.5,-0.5,-0.5),(0.5,0.5,-0.5),(0.5,0.5,0.5), "
+                   "(-0.5,-0.5,-0.5),(-0.5,-0.5,0.5),(-0.5,0.5,0.5),(-0.5,0.5,-0.5)]\n"
                    "    }\n"
                    "    def Mesh \"FrontMarker\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
                    "        rel material:binding = </World/Looks/Mat_BlueFront>\n"
                    "        int[] faceVertexCounts = [4,4,4,4,4,4]\n"
-                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, 20,21,22,23]\n"
-                   "        point3f[] points = [(-0.18,-0.18,0.85),(0.18,-0.18,0.85),(0.18,0.18,0.85),(-0.18,0.18,0.85), (0.18,-0.18,0.55),(-0.18,-0.18,0.55),(-0.18,0.18,0.55),(0.18,0.18,0.55), (-0.18,0.18,0.85),(0.18,0.18,0.85),(0.18,0.18,0.55),(-0.18,0.18,0.55), (-0.18,-0.18,0.55),(0.18,-0.18,0.55),(0.18,-0.18,0.85),(-0.18,-0.18,0.85), (0.18,-0.18,0.85),(0.18,-0.18,0.55),(0.18,0.18,0.55),(0.18,0.18,0.85), (-0.18,-0.18,0.55),(-0.18,-0.18,0.85),(-0.18,0.18,0.85),(-0.18,0.18,0.55)]\n"
+                   "        int[] faceVertexIndices = [0,1,2,3, 4,5,6,7, 8,9,10,11, 12,13,14,15, 16,17,18,19, "
+                   "20,21,22,23]\n"
+                   "        point3f[] points = "
+                   "[(-0.18,-0.18,0.85),(0.18,-0.18,0.85),(0.18,0.18,0.85),(-0.18,0.18,0.85), "
+                   "(0.18,-0.18,0.55),(-0.18,-0.18,0.55),(-0.18,0.18,0.55),(0.18,0.18,0.55), "
+                   "(-0.18,0.18,0.85),(0.18,0.18,0.85),(0.18,0.18,0.55),(-0.18,0.18,0.55), "
+                   "(-0.18,-0.18,0.55),(0.18,-0.18,0.55),(0.18,-0.18,0.85),(-0.18,-0.18,0.85), "
+                   "(0.18,-0.18,0.85),(0.18,-0.18,0.55),(0.18,0.18,0.55),(0.18,0.18,0.85), "
+                   "(-0.18,-0.18,0.55),(-0.18,-0.18,0.85),(-0.18,0.18,0.85),(-0.18,0.18,0.55)]\n"
                    "    }\n"
                    "}\n";
         }
@@ -980,7 +984,7 @@ TEST_CASE("Maya Viewport Controls: Exact Tumble, Track/Pan, Dolly/Zoom math and 
         h.renderer.setDebugView(usd_vk::DebugView::Albedo);
         h.activeFovY = 45.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
         auto resetProbeCam = [&]() {
@@ -1074,8 +1078,8 @@ TEST_CASE("Maya Viewport Controls: Exact Tumble, Track/Pan, Dolly/Zoom math and 
         h.camera.track(+100.0f, +75.0f, 720.0f, 45.0f);
         BlobMetrics blueTrack{}, allTrack{};
         measureBlobs(blueTrack, allTrack);
-        SPDLOG_INFO("Maya Visual Track(+100,+75): obj ({:.1f},{:.1f}) -> ({:.1f},{:.1f})",
-                    allBase.cx, allBase.cy, allTrack.cx, allTrack.cy);
+        SPDLOG_INFO("Maya Visual Track(+100,+75): obj ({:.1f},{:.1f}) -> ({:.1f},{:.1f})", allBase.cx, allBase.cy,
+                    allTrack.cx, allTrack.cy);
         CHECK(allTrack.cx == Catch::Approx(allBase.cx + 100.0f).margin(12.0f));
         CHECK(allTrack.cy == Catch::Approx(allBase.cy + 75.0f).margin(12.0f));
 
@@ -1106,7 +1110,8 @@ TEST_CASE("Maya Viewport Controls: Exact Tumble, Track/Pan, Dolly/Zoom math and 
 // Test 8: Dynamic Real-Time Multi-Resolution Viewport Resize + 0x0 Minimize/Restore
 // ============================================================================
 
-TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restore & live variant switch with ImGui & zero VMA VRAM leak",
+TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restore & live variant switch with ImGui & "
+          "zero VMA VRAM leak",
           "[lumen_gi][resize][vram][p0]") {
     auto& guard = usd_vk::test::GlfwProcessGuard::instance();
     if (!guard.isAvailable()) {
@@ -1155,8 +1160,8 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
     REQUIRE(context.initialize(window, /*enableValidationLayers=*/true));
 
     usd_vk::LumenGISettings settings{};
-    settings.renderMode  = usd_vk::RenderMode::LumenGI;
-    settings.debugView   = usd_vk::DebugView::Final;
+    settings.renderMode = usd_vk::RenderMode::LumenGI;
+    settings.debugView = usd_vk::DebugView::Final;
     settings.tonemapMode = usd_vk::TonemapMode::ACES;
     renderer.setGISettings(settings);
     REQUIRE(renderer.initialize(context));
@@ -1184,8 +1189,7 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
         const glm::vec3 center = 0.5f * (scene.getMinBounds() + scene.getMaxBounds());
         const float focusDist = std::clamp(glm::dot(center - cam.position, cam.forward), 0.5f, 100.0f);
         camera.setFromPose(cam.position, cam.position + cam.forward * focusDist, cam.up);
-        renderer.setCameraLens(std::clamp(cam.fovYDegrees, 10.0f, 150.0f),
-                               std::max(cam.nearClip, 0.01f),
+        renderer.setCameraLens(std::clamp(cam.fovYDegrees, 10.0f, 150.0f), std::max(cam.nearClip, 0.01f),
                                std::max(cam.farClip, 100.0f));
     }
 
@@ -1193,14 +1197,11 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
     REQUIRE(imguiCtx.initialize(window, /*enableIniPersistence=*/false));
 
     const VulkanSwapchain& initialSwapchain = context.getSwapchain();
-    REQUIRE(imguiRenderer.initialize(context,
-                                     initialSwapchain.getRenderPass(),
+    REQUIRE(imguiRenderer.initialize(context, initialSwapchain.getRenderPass(),
                                      std::max(initialSwapchain.getMinImageCount(), 2u),
-                                     initialSwapchain.getImageCount(),
-                                     0));
-    renderer.setOverlayRenderCallback([&imguiRenderer](vk::CommandBuffer cmd) {
-        imguiRenderer.renderDrawData(cmd, nullptr);
-    });
+                                     initialSwapchain.getImageCount(), 0));
+    renderer.setOverlayRenderCallback(
+        [&imguiRenderer](vk::CommandBuffer cmd) { imguiRenderer.renderDrawData(cmd, nullptr); });
     renderer.setSwapchainRecreatedCallback([&imguiRenderer](vk::RenderPass rp, uint32_t minCount, uint32_t count) {
         imguiRenderer.onSwapchainRecreated(rp, minCount, count);
     });
@@ -1247,7 +1248,8 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
         REQUIRE(swapExt.height == actH);
         REQUIRE(camera.getViewportWidth() == actW);
         REQUIRE(camera.getViewportHeight() == actH);
-        REQUIRE(camera.getAspectRatio() == Catch::Approx(static_cast<float>(actW) / static_cast<float>(actH)).margin(1e-4f));
+        REQUIRE(camera.getAspectRatio() ==
+                Catch::Approx(static_cast<float>(actW) / static_cast<float>(actH)).margin(1e-4f));
 
         if (verifyCapture) {
             uint32_t capW = 0, capH = 0;
@@ -1289,7 +1291,8 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
     for (const auto& vs : variantSets) {
         if (vs.variants.size() >= 2u) {
             targetVS = &vs;
-            if (vs.variantSetName == "shadingVariant") break;
+            if (vs.variantSetName == "shadingVariant")
+                break;
         }
     }
     REQUIRE(targetVS != nullptr);
@@ -1297,20 +1300,20 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
 
     // 2. Execute 15 resize cycles across diverse aspect ratios + 0x0 minimize/restore + live setVariantSelection()
     const std::array<std::pair<uint32_t, uint32_t>, 15> resizeCycle = {{
-        {640u,  360u},
+        {640u, 360u},
         {1152u, 480u},
-        {500u,  700u},
-        {800u,  600u},
+        {500u, 700u},
+        {800u, 600u},
         {1024u, 576u},
-        {720u,  480u},
-        {960u,  540u},
-        {640u,  480u},
+        {720u, 480u},
+        {960u, 540u},
+        {640u, 480u},
         {1200u, 600u},
-        {540u,  640u},
-        {854u,  480u},
+        {540u, 640u},
+        {854u, 480u},
         {1024u, 640u},
-        {640u,  360u},
-        {800u,  500u},
+        {640u, 360u},
+        {800u, 500u},
         {baseW, baseH},
     }};
 
@@ -1349,13 +1352,14 @@ TEST_CASE("Dynamic Viewport Resize: Multi-resolution resize, 0x0 minimize/restor
     const uint32_t afterAllocCount = afterVma.total.statistics.allocationCount;
     const VkDeviceSize afterAllocBytes = afterVma.total.statistics.allocationBytes;
 
-    const double baseMiB  = static_cast<double>(baseAllocBytes) / (1024.0 * 1024.0);
+    const double baseMiB = static_cast<double>(baseAllocBytes) / (1024.0 * 1024.0);
     const double afterMiB = static_cast<double>(afterAllocBytes) / (1024.0 * 1024.0);
     const int64_t deltaAllocs = static_cast<int64_t>(afterAllocCount) - static_cast<int64_t>(baseAllocCount);
-    const int64_t deltaBytes  = static_cast<int64_t>(afterAllocBytes) - static_cast<int64_t>(baseAllocBytes);
-    SPDLOG_INFO("15-Cycle Resize + Variant VMA Check: base={} allocs ({:.2f} MiB) -> after={} allocs ({:.2f} MiB), delta={} allocs ({:+.2f} MiB)",
-                baseAllocCount, baseMiB, afterAllocCount, afterMiB,
-                deltaAllocs, static_cast<double>(deltaBytes) / (1024.0 * 1024.0));
+    const int64_t deltaBytes = static_cast<int64_t>(afterAllocBytes) - static_cast<int64_t>(baseAllocBytes);
+    SPDLOG_INFO("15-Cycle Resize + Variant VMA Check: base={} allocs ({:.2f} MiB) -> after={} allocs ({:.2f} MiB), "
+                "delta={} allocs ({:+.2f} MiB)",
+                baseAllocCount, baseMiB, afterAllocCount, afterMiB, deltaAllocs,
+                static_cast<double>(deltaBytes) / (1024.0 * 1024.0));
 
     // Strict zero-leak check: no leaked VMA allocations and bytes within 2 MiB tolerance
     REQUIRE(afterAllocCount <= baseAllocCount);
@@ -1395,8 +1399,8 @@ TEST_CASE("Lumen GI Scene 06: BasisCurves, Points & Volumetric Cloud Plume (ON v
     REQUIRE(fullOn.meanLuminance > 0.02f);
 
     const glm::mat4 vp = h.currentViewProj(w, hgt);
-    const ImageStats curvesROI  = sampleWorldROI(hdrVolOn, w, hgt, vp, glm::vec3(-1.20f, 0.55f, 0.15f), 28);
-    const ImageStats pointsROI  = sampleWorldROI(hdrVolOn, w, hgt, vp, glm::vec3(0.00f, 1.15f, 0.20f), 28);
+    const ImageStats curvesROI = sampleWorldROI(hdrVolOn, w, hgt, vp, glm::vec3(-1.20f, 0.55f, 0.15f), 28);
+    const ImageStats pointsROI = sampleWorldROI(hdrVolOn, w, hgt, vp, glm::vec3(0.00f, 1.15f, 0.20f), 28);
     const ImageStats volumeOnROI = sampleWorldROI(hdrVolOn, w, hgt, vp, glm::vec3(1.25f, 1.15f, -0.15f), 36);
     REQUIRE(curvesROI.nonFiniteCount == 0u);
     REQUIRE(pointsROI.nonFiniteCount == 0u);
@@ -1411,16 +1415,16 @@ TEST_CASE("Lumen GI Scene 06: BasisCurves, Points & Volumetric Cloud Plume (ON v
 
     std::vector<float> hdrVolOff;
     REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrVolOff));
-    const ImageStats fullOff      = analyzeRect(hdrVolOff, w, hgt, 0, 0, w, hgt);
+    const ImageStats fullOff = analyzeRect(hdrVolOff, w, hgt, 0, 0, w, hgt);
     const ImageStats volumeOffROI = sampleWorldROI(hdrVolOff, w, hgt, vp, glm::vec3(1.25f, 1.15f, -0.15f), 36);
     REQUIRE(fullOff.nonFiniteCount == 0u);
 
     const float lumDelta = std::abs(volumeOnROI.meanLuminance - volumeOffROI.meanLuminance);
     const float rgbDelta = glm::length(volumeOnROI.mean - volumeOffROI.mean);
-    SPDLOG_INFO("Scene06 Volumetrics ON vs OFF CloudPlume ROI: ON=({:.4f},{:.4f},{:.4f} lum={:.4f}) vs OFF=({:.4f},{:.4f},{:.4f} lum={:.4f}) deltaLum={:.4f}",
+    SPDLOG_INFO("Scene06 Volumetrics ON vs OFF CloudPlume ROI: ON=({:.4f},{:.4f},{:.4f} lum={:.4f}) vs "
+                "OFF=({:.4f},{:.4f},{:.4f} lum={:.4f}) deltaLum={:.4f}",
                 volumeOnROI.mean.r, volumeOnROI.mean.g, volumeOnROI.mean.b, volumeOnROI.meanLuminance,
-                volumeOffROI.mean.r, volumeOffROI.mean.g, volumeOffROI.mean.b, volumeOffROI.meanLuminance,
-                lumDelta);
+                volumeOffROI.mean.r, volumeOffROI.mean.g, volumeOffROI.mean.b, volumeOffROI.meanLuminance, lumDelta);
     CHECK(lumDelta > 0.01f);
     CHECK(rgbDelta > 0.015f);
 
@@ -1453,9 +1457,8 @@ TEST_CASE("Lumen GI Scene 04: 113 instanced meshes with GPU Frustum Culling ON v
     REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrCullOn));
     const ImageStats statsOn = analyzeRect(hdrCullOn, w, hgt, 0, 0, w, hgt);
     const usd_vk::GpuCullStats cullStats = h.renderer.getGpuCullStats();
-    SPDLOG_INFO("Scene04 GPU Culling ON: instances={}, visible={}/{}, meanLum={:.4f}",
-                scene.getInstanceCount(), cullStats.visibleInstances, cullStats.totalInstances,
-                statsOn.meanLuminance);
+    SPDLOG_INFO("Scene04 GPU Culling ON: instances={}, visible={}/{}, meanLum={:.4f}", scene.getInstanceCount(),
+                cullStats.visibleInstances, cullStats.totalInstances, statsOn.meanLuminance);
     REQUIRE(statsOn.nonFiniteCount == 0u);
     REQUIRE(statsOn.meanLuminance > 0.02f);
     REQUIRE(cullStats.totalInstances >= 113u);
@@ -1473,8 +1476,7 @@ TEST_CASE("Lumen GI Scene 04: 113 instanced meshes with GPU Frustum Culling ON v
     REQUIRE(statsOff.meanLuminance > 0.02f);
 
     // Verify radiometric parity between GPU-culled and unculled renders
-    SPDLOG_INFO("Scene04 GPU Culling OFF: meanLum={:.4f} (ON={:.4f})",
-                statsOff.meanLuminance, statsOn.meanLuminance);
+    SPDLOG_INFO("Scene04 GPU Culling OFF: meanLum={:.4f} (ON={:.4f})", statsOff.meanLuminance, statsOn.meanLuminance);
     CHECK(std::abs(statsOn.meanLuminance - statsOff.meanLuminance) < 0.05f);
 
     REQUIRE(h.context.getValidationErrorCount() == 0u);
@@ -1522,8 +1524,8 @@ TEST_CASE("Lumen GI Scene 03: Live MaterialX custom G-Buffer shaders procedural 
                 }
             }
         }
-        SPDLOG_INFO("Scene03 Live MaterialX G-Buffer pipelines compiled: {} / {} materials",
-                    liveMtlxPipelineCount, matCount);
+        SPDLOG_INFO("Scene03 Live MaterialX G-Buffer pipelines compiled: {} / {} materials", liveMtlxPipelineCount,
+                    matCount);
         REQUIRE(liveMtlxPipelineCount >= 4u);
 
         h.context.waitIdle();
@@ -1542,12 +1544,13 @@ TEST_CASE("Lumen GI Scene 03: Live MaterialX custom G-Buffer shaders procedural 
     const glm::mat4 vp = h.currentViewProj(w, hgt);
     const float pedestalXs[4] = {-3.0f, -1.0f, 1.0f, 3.0f};
     for (int i = 0; i < 4; ++i) {
-        const ImageStats cubeStats   = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(pedestalXs[i] - 0.22f, 0.45f, 0.35f), 20);
-        const ImageStats sphereStats = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(pedestalXs[i] + 0.24f, 0.82f, 0.10f), 20);
-        const float combinedStd      = cubeStats.lumaStddev + sphereStats.lumaStddev;
-        SPDLOG_INFO("Scene03 LiveMtlX Pedestal {}: cubeLum={:.4f} std={:.4f} | sphereLum={:.4f} std={:.4f}",
-                    i, cubeStats.meanLuminance, cubeStats.lumaStddev,
-                    sphereStats.meanLuminance, sphereStats.lumaStddev);
+        const ImageStats cubeStats =
+            sampleWorldROI(hdr, w, hgt, vp, glm::vec3(pedestalXs[i] - 0.22f, 0.45f, 0.35f), 20);
+        const ImageStats sphereStats =
+            sampleWorldROI(hdr, w, hgt, vp, glm::vec3(pedestalXs[i] + 0.24f, 0.82f, 0.10f), 20);
+        const float combinedStd = cubeStats.lumaStddev + sphereStats.lumaStddev;
+        SPDLOG_INFO("Scene03 LiveMtlX Pedestal {}: cubeLum={:.4f} std={:.4f} | sphereLum={:.4f} std={:.4f}", i,
+                    cubeStats.meanLuminance, cubeStats.lumaStddev, sphereStats.meanLuminance, sphereStats.lumaStddev);
         CHECK(cubeStats.meanLuminance + sphereStats.meanLuminance > 0.04f);
         CHECK(combinedStd > 0.015f);
     }
@@ -1560,7 +1563,8 @@ TEST_CASE("Lumen GI Scene 03: Live MaterialX custom G-Buffer shaders procedural 
 //          Async Compute, MT Recording, captureTonemappedRGBA8 & saveScreenshotEXR)
 // ============================================================================
 
-TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+BLAS Refit, Async Compute, MT Recording, RGBA8 & EXR",
+TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+BLAS Refit, Async Compute, MT "
+          "Recording, RGBA8 & EXR",
           "[lumen_gi][feature_matrix]") {
     HeadlessHarness h;
     INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false);
@@ -1572,9 +1576,7 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
         h.renderer.setScene(&scene);
         h.applySceneCamera(scene, 0);
 
-        h.renderer.setUpscalerConfig(usd_vk::UpscalerConfig{
-            usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true
-        });
+        h.renderer.setUpscalerConfig(usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
         h.renderFrames(16, 0.0f);
 
         REQUIRE(h.renderer.isUpscalerActive());
@@ -1603,7 +1605,8 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
 
         uint64_t diffBytes = 0;
         for (size_t i = 0; i < rgbaAces.size(); ++i) {
-            if (rgbaAces[i] != rgbaAgx[i]) ++diffBytes;
+            if (rgbaAces[i] != rgbaAgx[i])
+                ++diffBytes;
         }
         REQUIRE(diffBytes > 50000u);
         h.renderer.setTonemapMode(usd_vk::TonemapMode::ACES);
@@ -1631,16 +1634,16 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
             }
 
             VkImageCreateInfo hdrInfo{};
-            hdrInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-            hdrInfo.imageType     = VK_IMAGE_TYPE_2D;
-            hdrInfo.format        = VK_FORMAT_R32G32B32A32_SFLOAT;
-            hdrInfo.extent        = {kTmW, kTmH, 1u};
-            hdrInfo.mipLevels     = 1u;
-            hdrInfo.arrayLayers   = 1u;
-            hdrInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
-            hdrInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
-            hdrInfo.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-            hdrInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+            hdrInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            hdrInfo.imageType = VK_IMAGE_TYPE_2D;
+            hdrInfo.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+            hdrInfo.extent = {kTmW, kTmH, 1u};
+            hdrInfo.mipLevels = 1u;
+            hdrInfo.arrayLayers = 1u;
+            hdrInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+            hdrInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+            hdrInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            hdrInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             hdrInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             VmaAllocationCreateInfo devAllocInfo{};
             devAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -1651,26 +1654,32 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
 
             usd_vk::VulkanBuffer hdrStage;
             const vk::DeviceSize hdrBytes = hdrRamp.size() * sizeof(float);
-            REQUIRE(hdrStage.createVma(h.context, hdrBytes, vk::BufferUsageFlagBits::eTransferSrc,
-                                       VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                                       VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT));
-            REQUIRE(vmaCopyMemoryToAllocation(alloc, hdrRamp.data(), hdrStage.getAllocation(), 0, hdrBytes) == VK_SUCCESS);
+            REQUIRE(hdrStage.createVma(
+                h.context, hdrBytes, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT));
+            REQUIRE(vmaCopyMemoryToAllocation(alloc, hdrRamp.data(), hdrStage.getAllocation(), 0, hdrBytes) ==
+                    VK_SUCCESS);
 
             {
                 vk::CommandBuffer cmd = h.context.beginSingleTimeCommands();
                 vk::ImageMemoryBarrier toDst{};
-                toDst.setOldLayout(vk::ImageLayout::eUndefined).setNewLayout(vk::ImageLayout::eTransferDstOptimal)
-                    .setDstAccessMask(vk::AccessFlagBits::eTransferWrite).setImage(hdrImg)
+                toDst.setOldLayout(vk::ImageLayout::eUndefined)
+                    .setNewLayout(vk::ImageLayout::eTransferDstOptimal)
+                    .setDstAccessMask(vk::AccessFlagBits::eTransferWrite)
+                    .setImage(hdrImg)
                     .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
-                cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
-                                    {}, 0u, nullptr, 0u, nullptr, 1u, &toDst);
+                cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {}, 0u,
+                                    nullptr, 0u, nullptr, 1u, &toDst);
                 vk::BufferImageCopy cp{};
                 cp.setImageSubresource({vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u}).setImageExtent({kTmW, kTmH, 1u});
                 cmd.copyBufferToImage(hdrStage.getBuffer(), hdrImg, vk::ImageLayout::eTransferDstOptimal, 1u, &cp);
                 vk::ImageMemoryBarrier toRead{};
-                toRead.setOldLayout(vk::ImageLayout::eTransferDstOptimal).setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
-                    .setSrcAccessMask(vk::AccessFlagBits::eTransferWrite).setDstAccessMask(vk::AccessFlagBits::eShaderRead)
-                    .setImage(hdrImg).setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
+                toRead.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
+                    .setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
+                    .setSrcAccessMask(vk::AccessFlagBits::eTransferWrite)
+                    .setDstAccessMask(vk::AccessFlagBits::eShaderRead)
+                    .setImage(hdrImg)
+                    .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u});
                 cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eFragmentShader,
                                     {}, 0u, nullptr, 0u, nullptr, 1u, &toRead);
                 REQUIRE(h.context.endSingleTimeCommands(cmd));
@@ -1678,28 +1687,33 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
             hdrStage.cleanup(h.context);
 
             vk::ImageView hdrView;
-            vk::ImageViewCreateInfo hdrVi{{}, hdrImg, vk::ImageViewType::e2D, vk::Format::eR32G32B32A32Sfloat,
-                                          {}, {vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u}};
+            vk::ImageViewCreateInfo hdrVi{{},
+                                          hdrImg,
+                                          vk::ImageViewType::e2D,
+                                          vk::Format::eR32G32B32A32Sfloat,
+                                          {},
+                                          {vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u}};
             REQUIRE(dev.createImageView(&hdrVi, nullptr, &hdrView) == vk::Result::eSuccess);
 
             vk::Sampler hdrSampler;
             vk::SamplerCreateInfo sInfo{};
-            sInfo.setMagFilter(vk::Filter::eNearest).setMinFilter(vk::Filter::eNearest)
+            sInfo.setMagFilter(vk::Filter::eNearest)
+                .setMinFilter(vk::Filter::eNearest)
                 .setAddressModeU(vk::SamplerAddressMode::eClampToEdge)
                 .setAddressModeV(vk::SamplerAddressMode::eClampToEdge);
             REQUIRE(dev.createSampler(&sInfo, nullptr, &hdrSampler) == vk::Result::eSuccess);
 
             VkImageCreateInfo outInfo{};
-            outInfo.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-            outInfo.imageType     = VK_IMAGE_TYPE_2D;
-            outInfo.format        = VK_FORMAT_R8G8B8A8_SRGB;
-            outInfo.extent        = {kTmW, kTmH, 1u};
-            outInfo.mipLevels     = 1u;
-            outInfo.arrayLayers   = 1u;
-            outInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
-            outInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
-            outInfo.usage         = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-            outInfo.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+            outInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            outInfo.imageType = VK_IMAGE_TYPE_2D;
+            outInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
+            outInfo.extent = {kTmW, kTmH, 1u};
+            outInfo.mipLevels = 1u;
+            outInfo.arrayLayers = 1u;
+            outInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+            outInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+            outInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            outInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             outInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             VkImage rawOutImg = VK_NULL_HANDLE;
             VmaAllocation outAlloc = VK_NULL_HANDLE;
@@ -1707,17 +1721,26 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
             vk::Image outImg(rawOutImg);
 
             vk::ImageView outView;
-            vk::ImageViewCreateInfo outVi{{}, outImg, vk::ImageViewType::e2D, vk::Format::eR8G8B8A8Srgb,
-                                          {}, {vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u}};
+            vk::ImageViewCreateInfo outVi{{},
+                                          outImg,
+                                          vk::ImageViewType::e2D,
+                                          vk::Format::eR8G8B8A8Srgb,
+                                          {},
+                                          {vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u}};
             REQUIRE(dev.createImageView(&outVi, nullptr, &outView) == vk::Result::eSuccess);
 
             vk::AttachmentDescription att{};
-            att.setFormat(vk::Format::eR8G8B8A8Srgb).setSamples(vk::SampleCountFlagBits::e1)
-                .setLoadOp(vk::AttachmentLoadOp::eClear).setStoreOp(vk::AttachmentStoreOp::eStore)
-                .setInitialLayout(vk::ImageLayout::eUndefined).setFinalLayout(vk::ImageLayout::eTransferSrcOptimal);
+            att.setFormat(vk::Format::eR8G8B8A8Srgb)
+                .setSamples(vk::SampleCountFlagBits::e1)
+                .setLoadOp(vk::AttachmentLoadOp::eClear)
+                .setStoreOp(vk::AttachmentStoreOp::eStore)
+                .setInitialLayout(vk::ImageLayout::eUndefined)
+                .setFinalLayout(vk::ImageLayout::eTransferSrcOptimal);
             vk::AttachmentReference cRef{0u, vk::ImageLayout::eColorAttachmentOptimal};
             vk::SubpassDescription sp{};
-            sp.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics).setColorAttachmentCount(1u).setPColorAttachments(&cRef);
+            sp.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
+                .setColorAttachmentCount(1u)
+                .setPColorAttachments(&cRef);
             vk::RenderPassCreateInfo rpI{{}, 1u, &att, 1u, &sp};
             vk::RenderPass tmRp;
             REQUIRE(dev.createRenderPass(&rpI, nullptr, &tmRp) == vk::Result::eSuccess);
@@ -1726,7 +1749,8 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
             vk::Framebuffer tmFb;
             REQUIRE(dev.createFramebuffer(&fbI, nullptr, &tmFb) == vk::Result::eSuccess);
 
-            vk::DescriptorSetLayoutBinding tmBind{0u, vk::DescriptorType::eCombinedImageSampler, 1u, vk::ShaderStageFlagBits::eFragment};
+            vk::DescriptorSetLayoutBinding tmBind{0u, vk::DescriptorType::eCombinedImageSampler, 1u,
+                                                  vk::ShaderStageFlagBits::eFragment};
             vk::DescriptorSetLayoutCreateInfo dslI{{}, 1u, &tmBind};
             vk::DescriptorSetLayout tmDsl;
             REQUIRE(dev.createDescriptorSetLayout(&dslI, nullptr, &tmDsl) == vk::Result::eSuccess);
@@ -1742,18 +1766,25 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
             vk::WriteDescriptorSet wds{tmDs, 0u, 0u, 1u, vk::DescriptorType::eCombinedImageSampler, &dii};
             dev.updateDescriptorSets(1u, &wds, 0u, nullptr);
 
-            struct TonemapPush { float exposure; uint32_t tonemapMode; uint32_t debugView; uint32_t pad; };
+            struct TonemapPush {
+                float exposure;
+                uint32_t tonemapMode;
+                uint32_t debugView;
+                uint32_t pad;
+            };
             vk::PushConstantRange pcRange{vk::ShaderStageFlagBits::eFragment, 0u, sizeof(TonemapPush)};
             vk::PipelineLayoutCreateInfo plI{{}, 1u, &tmDsl, 1u, &pcRange};
             vk::PipelineLayout tmPl;
             REQUIRE(dev.createPipelineLayout(&plI, nullptr, &tmPl) == vk::Result::eSuccess);
 
             usd_vk::Shader vertShader, fragShader;
-            REQUIRE(vertShader.loadFromSPIRV(h.context, std::string(TEST_SHADER_DIR) + "/tonemap.vert.spv", usd_vk::Shader::Stage::Vertex));
-            REQUIRE(fragShader.loadFromSPIRV(h.context, std::string(TEST_SHADER_DIR) + "/tonemap.frag.spv", usd_vk::Shader::Stage::Fragment));
+            REQUIRE(vertShader.loadFromSPIRV(h.context, std::string(TEST_SHADER_DIR) + "/tonemap.vert.spv",
+                                             usd_vk::Shader::Stage::Vertex));
+            REQUIRE(fragShader.loadFromSPIRV(h.context, std::string(TEST_SHADER_DIR) + "/tonemap.frag.spv",
+                                             usd_vk::Shader::Stage::Fragment));
 
             std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {{
-                {{}, vk::ShaderStageFlagBits::eVertex,   vertShader.getModule(), "main"},
+                {{}, vk::ShaderStageFlagBits::eVertex, vertShader.getModule(), "main"},
                 {{}, vk::ShaderStageFlagBits::eFragment, fragShader.getModule(), "main"},
             }};
             vk::PipelineVertexInputStateCreateInfo viState{};
@@ -1770,9 +1801,16 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
                                     vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
             vk::PipelineColorBlendStateCreateInfo cbState{{}, VK_FALSE, vk::LogicOp::eCopy, 1u, &cbAtt};
             vk::GraphicsPipelineCreateInfo gpI{};
-            gpI.setStageCount(2u).setPStages(stages.data()).setPVertexInputState(&viState)
-                .setPInputAssemblyState(&iaState).setPViewportState(&vpState).setPRasterizationState(&rsState)
-                .setPMultisampleState(&msState).setPColorBlendState(&cbState).setLayout(tmPl).setRenderPass(tmRp);
+            gpI.setStageCount(2u)
+                .setPStages(stages.data())
+                .setPVertexInputState(&viState)
+                .setPInputAssemblyState(&iaState)
+                .setPViewportState(&vpState)
+                .setPRasterizationState(&rsState)
+                .setPMultisampleState(&msState)
+                .setPColorBlendState(&cbState)
+                .setLayout(tmPl)
+                .setRenderPass(tmRp);
             vk::Pipeline tmPipe;
             REQUIRE(dev.createGraphicsPipelines(nullptr, 1u, &gpI, nullptr, &tmPipe) == vk::Result::eSuccess);
 
@@ -1806,7 +1844,7 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
             };
 
             const auto gpuAces = runGpuTonemap(0u);
-            const auto gpuAgx  = runGpuTonemap(1u);
+            const auto gpuAgx = runGpuTonemap(1u);
             const auto gpuNone = runGpuTonemap(2u);
 
             uint32_t diffAcesAgx = 0u, diffAcesNone = 0u, diffAgxNone = 0u;
@@ -1815,18 +1853,26 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
                 for (uint32_t x = 0; x < kTmW; ++x) {
                     const size_t i = (static_cast<size_t>(y) * kTmW + x) * 4u;
                     if (std::abs(int(gpuAces[i]) - int(gpuAgx[i])) > 2 ||
-                        std::abs(int(gpuAces[i + 1]) - int(gpuAgx[i + 1])) > 2) ++diffAcesAgx;
-                    if (std::abs(int(gpuAces[i]) - int(gpuNone[i])) > 4) ++diffAcesNone;
-                    if (std::abs(int(gpuAgx[i]) - int(gpuNone[i])) > 4) ++diffAgxNone;
+                        std::abs(int(gpuAces[i + 1]) - int(gpuAgx[i + 1])) > 2)
+                        ++diffAcesAgx;
+                    if (std::abs(int(gpuAces[i]) - int(gpuNone[i])) > 4)
+                        ++diffAcesNone;
+                    if (std::abs(int(gpuAgx[i]) - int(gpuNone[i])) > 4)
+                        ++diffAgxNone;
                     if (x > (kTmW * 2u) / 3u && x < (kTmW * 4u) / 5u) {
-                        if (gpuNone[i] == 255u) ++noneClippedCount;
-                        if (gpuAces[i] < 252u)  ++acesRolledOffCount;
-                        if (gpuAgx[i] < 252u)   ++agxRolledOffCount;
+                        if (gpuNone[i] == 255u)
+                            ++noneClippedCount;
+                        if (gpuAces[i] < 252u)
+                            ++acesRolledOffCount;
+                        if (gpuAgx[i] < 252u)
+                            ++agxRolledOffCount;
                     }
                 }
             }
-            SPDLOG_INFO("GPU tonemap.frag verify: diff(ACES,AgX)={}, diff(ACES,None)={}, diff(AgX,None)={}, noneClip={}, acesRoll={}, agxRoll={}",
-                        diffAcesAgx, diffAcesNone, diffAgxNone, noneClippedCount, acesRolledOffCount, agxRolledOffCount);
+            SPDLOG_INFO("GPU tonemap.frag verify: diff(ACES,AgX)={}, diff(ACES,None)={}, diff(AgX,None)={}, "
+                        "noneClip={}, acesRoll={}, agxRoll={}",
+                        diffAcesAgx, diffAcesNone, diffAgxNone, noneClippedCount, acesRolledOffCount,
+                        agxRolledOffCount);
             REQUIRE(diffAcesAgx > 1500u);
             REQUIRE(diffAcesNone > 1500u);
             REQUIRE(diffAgxNone > 1500u);
@@ -1895,9 +1941,7 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
         REQUIRE(maxExrVal > 1.0f); // HDR linear peaks above 1.0 preserved in EXR
 
         // Reset upscaler back to native
-        h.renderer.setUpscalerConfig(usd_vk::UpscalerConfig{
-            usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true
-        });
+        h.renderer.setUpscalerConfig(usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
     }
 
     // --- Part B: Async Compute ON + Multi-Threaded Secondary Recording ON vs Sync/Single-Thread Parity on Scene 04 ---
@@ -1981,8 +2025,7 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
         double absSum = 0.0;
         uint32_t changedPixels = 0u;
         for (size_t i = 0; i + 3 < hdrT6.size(); i += 4) {
-            const float d = std::abs(hdrT6[i] - hdrT18[i]) +
-                            std::abs(hdrT6[i + 1] - hdrT18[i + 1]) +
+            const float d = std::abs(hdrT6[i] - hdrT18[i]) + std::abs(hdrT6[i + 1] - hdrT18[i + 1]) +
                             std::abs(hdrT6[i + 2] - hdrT18[i + 2]);
             absSum += d;
             if (d > 0.05f) {
@@ -2020,10 +2063,10 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
         InitEXRImage(&image);
 
         image.num_channels = 3;
-        image.width        = kSize;
-        image.height       = kSize;
-        float* ptrs[3]     = {pB.data(), pG.data(), pR.data()};
-        image.images       = reinterpret_cast<unsigned char**>(ptrs);
+        image.width = kSize;
+        image.height = kSize;
+        float* ptrs[3] = {pB.data(), pG.data(), pR.data()};
+        image.images = reinterpret_cast<unsigned char**>(ptrs);
 
         header.num_channels = 3;
         header.channels = static_cast<EXRChannelInfo*>(std::calloc(3, sizeof(EXRChannelInfo)));
@@ -2034,13 +2077,14 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
         const char* names[3] = {"rgb.B", "rgb.G", "rgb.R"};
         for (int i = 0; i < 3; ++i) {
             std::snprintf(header.channels[i].name, sizeof(header.channels[i].name), "%s", names[i]);
-            header.pixel_types[i]           = TINYEXR_PIXELTYPE_FLOAT;
+            header.pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
             header.requested_pixel_types[i] = TINYEXR_PIXELTYPE_HALF;
         }
 
         const char* err = nullptr;
         const int ret = SaveEXRImageToFile(&image, &header, outPath.string().c_str(), &err);
-        if (err) FreeEXRErrorMessage(err);
+        if (err)
+            FreeEXRErrorMessage(err);
         std::free(header.channels);
         std::free(header.pixel_types);
         std::free(header.requested_pixel_types);
@@ -2136,7 +2180,7 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
         h.camera.setPosition(glm::vec3(0.0f, 0.0f, 6.0f));
         h.activeFovY = 45.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
         h.renderFrames(4, 0.0f);
@@ -2152,17 +2196,15 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAlb));
         const glm::mat4 vp = h.currentViewProj(w, hgt);
 
-        const ImageStats q1001 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(-1.05f,  1.05f, 0.0f), 10);
-        const ImageStats q1002 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3( 1.05f,  1.05f, 0.0f), 10);
+        const ImageStats q1001 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(-1.05f, 1.05f, 0.0f), 10);
+        const ImageStats q1002 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(1.05f, 1.05f, 0.0f), 10);
         const ImageStats q1011 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(-1.05f, -1.05f, 0.0f), 10);
-        const ImageStats q1111 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3( 1.05f, -1.05f, 0.0f), 10);
+        const ImageStats q1111 = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(1.05f, -1.05f, 0.0f), 10);
 
         SPDLOG_INFO("Multi-UDIM Albedo: 1001=({:.2f},{:.2f},{:.2f}) 1002=({:.2f},{:.2f},{:.2f}) "
                     "1011=({:.2f},{:.2f},{:.2f}) 1111=({:.2f},{:.2f},{:.2f})",
-                    q1001.mean.r, q1001.mean.g, q1001.mean.b,
-                    q1002.mean.r, q1002.mean.g, q1002.mean.b,
-                    q1011.mean.r, q1011.mean.g, q1011.mean.b,
-                    q1111.mean.r, q1111.mean.g, q1111.mean.b);
+                    q1001.mean.r, q1001.mean.g, q1001.mean.b, q1002.mean.r, q1002.mean.g, q1002.mean.b, q1011.mean.r,
+                    q1011.mean.g, q1011.mean.b, q1111.mean.r, q1111.mean.g, q1111.mean.b);
 
         CHECK(q1001.mean.r > 0.70f);
         CHECK(q1001.mean.g < 0.15f);
@@ -2207,10 +2249,12 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
                     writeCustomExrRGB(texFile, 0.1f, 0.1f, 0.1f);
                 }
                 ofs << "        def Material \"Mat_" << m << "\" {\n"
-                    << "            token outputs:surface.connect = </World/Looks/Mat_" << m << "/PBR.outputs:surface>\n"
+                    << "            token outputs:surface.connect = </World/Looks/Mat_" << m
+                    << "/PBR.outputs:surface>\n"
                     << "            def Shader \"PBR\" {\n"
                     << "                uniform token info:id = \"UsdPreviewSurface\"\n"
-                    << "                color3f inputs:diffuseColor.connect = </World/Looks/Mat_" << m << "/Tex.outputs:rgb>\n"
+                    << "                color3f inputs:diffuseColor.connect = </World/Looks/Mat_" << m
+                    << "/Tex.outputs:rgb>\n"
                     << "                token outputs:surface\n"
                     << "            }\n"
                     << "            def Shader \"Tex\" {\n"
@@ -2260,14 +2304,14 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
         h.camera.setPosition(glm::vec3(0.0f, 0.0f, 4.0f));
         h.activeFovY = 45.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
         h.renderFrames(3, 0.0f);
 
         const usd_vk::LumenGIStats stats = h.renderer.getGIStats();
-        SPDLOG_INFO("High-Slot Bindless Test: textures={}, prototypes={}, geoVram={} B",
-                    stats.textureCount, stats.prototypeCount, stats.geometryVramBytes);
+        SPDLOG_INFO("High-Slot Bindless Test: textures={}, prototypes={}, geoVram={} B", stats.textureCount,
+                    stats.prototypeCount, stats.geometryVramBytes);
         REQUIRE(stats.textureCount >= kNumMats + 4u);
 
         uint32_t w = 0, hgt = 0;
@@ -2275,8 +2319,7 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAlb));
         const glm::mat4 vp = h.currentViewProj(w, hgt);
         const ImageStats hero = sampleWorldROI(hdrAlb, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 12);
-        SPDLOG_INFO("High-Slot (>260) Magenta Quad RGB=({:.2f},{:.2f},{:.2f})",
-                    hero.mean.r, hero.mean.g, hero.mean.b);
+        SPDLOG_INFO("High-Slot (>260) Magenta Quad RGB=({:.2f},{:.2f},{:.2f})", hero.mean.r, hero.mean.g, hero.mean.b);
         CHECK(hero.mean.r > 0.75f);
         CHECK(hero.mean.g < 0.15f);
         CHECK(hero.mean.b > 0.75f);
@@ -2293,8 +2336,7 @@ TEST_CASE("Lumen GI Scalability: Multi-UDIM GPU lookup (incl. 1111), >256 bindle
 // ============================================================================
 
 TEST_CASE("Lumen GI Wave 2: Transparent Glass RT Shadows, Multi-Light RIS & Dynamic Geocache Refit",
-          "[lumen_gi][glass][ris][geocache]")
-{
+          "[lumen_gi][glass][ris][geocache]") {
     namespace fs = std::filesystem;
     ScopedTempDir tmpDirGuard("usd_vk_wave2_tests");
     const fs::path& tmpDir = tmpDirGuard.dir;
@@ -2389,7 +2431,7 @@ def Xform "World" {
         h.camera.setPosition(glm::vec3(0.0f, 1.4f, 4.2f));
         h.activeFovY = 48.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
         h.renderFrames(8, 0.0f);
@@ -2398,11 +2440,11 @@ def Xform "World" {
         std::vector<float> hdrDirect;
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrDirect));
         const glm::mat4 vp = h.currentViewProj(w, hgt);
-        const ImageStats underGlass  = sampleWorldROI(hdrDirect, w, hgt, vp, glm::vec3(-1.8f, 0.0f, 0.0f), 10);
-        const ImageStats underOpaque = sampleWorldROI(hdrDirect, w, hgt, vp, glm::vec3( 1.8f, 0.0f, 0.0f), 10);
+        const ImageStats underGlass = sampleWorldROI(hdrDirect, w, hgt, vp, glm::vec3(-1.8f, 0.0f, 0.0f), 10);
+        const ImageStats underOpaque = sampleWorldROI(hdrDirect, w, hgt, vp, glm::vec3(1.8f, 0.0f, 0.0f), 10);
 
-        SPDLOG_INFO("Glass RT Shadow Test: underGlass lum={:.3f} vs underOpaque lum={:.4f}",
-                    underGlass.meanLuminance, underOpaque.meanLuminance);
+        SPDLOG_INFO("Glass RT Shadow Test: underGlass lum={:.3f} vs underOpaque lum={:.4f}", underGlass.meanLuminance,
+                    underOpaque.meanLuminance);
         REQUIRE(underGlass.nonFiniteCount == 0u);
         REQUIRE(underOpaque.nonFiniteCount == 0u);
         CHECK(underGlass.meanLuminance > 0.50f);
@@ -2487,7 +2529,7 @@ def Xform "World" {
         h.camera.setPosition(glm::vec3(0.0f, 2.2f, 3.8f));
         h.activeFovY = 48.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
         h.renderFrames(16, 0.0f);
@@ -2568,7 +2610,7 @@ def Xform "World" {
         REQUIRE(!scene.getDynamicPrototypeIds().empty());
 
         const uint64_t geomRev0 = scene.getGeometryRevision();
-        const uint64_t dynRev0  = scene.getDynamicVertexRevision();
+        const uint64_t dynRev0 = scene.getDynamicVertexRevision();
 
         h.renderer.setScene(&scene);
         h.renderer.setDebugView(usd_vk::DebugView::Albedo);
@@ -2577,7 +2619,7 @@ def Xform "World" {
         h.camera.setPosition(glm::vec3(0.0f, 0.0f, 5.0f));
         h.activeFovY = 45.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
         h.renderFrames(3, 0.0f);
@@ -2586,8 +2628,8 @@ def Xform "World" {
         std::vector<float> albF1;
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, albF1));
         const glm::mat4 vp = h.currentViewProj(w, hgt);
-        const ImageStats leftF1  = sampleWorldROI(albF1, w, hgt, vp, glm::vec3(-1.2f, 0.0f, 0.0f), 8);
-        const ImageStats rightF1 = sampleWorldROI(albF1, w, hgt, vp, glm::vec3( 1.2f, 0.0f, 0.0f), 8);
+        const ImageStats leftF1 = sampleWorldROI(albF1, w, hgt, vp, glm::vec3(-1.2f, 0.0f, 0.0f), 8);
+        const ImageStats rightF1 = sampleWorldROI(albF1, w, hgt, vp, glm::vec3(1.2f, 0.0f, 0.0f), 8);
         CHECK(leftF1.mean.g > 0.70f);
         CHECK(rightF1.mean.g < 0.05f);
 
@@ -2603,10 +2645,10 @@ def Xform "World" {
 
         std::vector<float> albF5;
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, albF5));
-        const ImageStats leftF5  = sampleWorldROI(albF5, w, hgt, vp, glm::vec3(-1.2f, 0.0f, 0.0f), 8);
-        const ImageStats rightF5 = sampleWorldROI(albF5, w, hgt, vp, glm::vec3( 1.2f, 0.0f, 0.0f), 8);
-        SPDLOG_INFO("Dynamic Geocache Refit: F1(L={:.2f},R={:.2f}) -> F5(L={:.2f},R={:.2f})",
-                    leftF1.mean.g, rightF1.mean.g, leftF5.mean.g, rightF5.mean.g);
+        const ImageStats leftF5 = sampleWorldROI(albF5, w, hgt, vp, glm::vec3(-1.2f, 0.0f, 0.0f), 8);
+        const ImageStats rightF5 = sampleWorldROI(albF5, w, hgt, vp, glm::vec3(1.2f, 0.0f, 0.0f), 8);
+        SPDLOG_INFO("Dynamic Geocache Refit: F1(L={:.2f},R={:.2f}) -> F5(L={:.2f},R={:.2f})", leftF1.mean.g,
+                    rightF1.mean.g, leftF5.mean.g, rightF5.mean.g);
         CHECK(leftF5.mean.g < 0.05f);
         CHECK(rightF5.mean.g > 0.70f);
 
@@ -2647,7 +2689,8 @@ def Xform "World" {
             }
             const char* err = nullptr;
             REQUIRE(SaveEXRImageToFile(&image, &header, vcolTex.string().c_str(), &err) == TINYEXR_SUCCESS);
-            if (err) FreeEXRErrorMessage(err);
+            if (err)
+                FreeEXRErrorMessage(err);
             std::free(header.channels);
             std::free(header.pixel_types);
             std::free(header.requested_pixel_types);
@@ -2709,7 +2752,7 @@ def Xform "World" {
         h.camera.setPosition(glm::vec3(0.0f, 0.0f, 4.0f));
         h.activeFovY = 45.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
         h.renderFrames(3, 0.0f);
@@ -2719,8 +2762,8 @@ def Xform "World" {
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, alb));
         const glm::mat4 vp = h.currentViewProj(w, hgt);
         const ImageStats quad = sampleWorldROI(alb, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 12);
-        SPDLOG_INFO("Textured Fur displayColor Guard RGB=({:.2f},{:.2f},{:.2f})",
-                    quad.mean.r, quad.mean.g, quad.mean.b);
+        SPDLOG_INFO("Textured Fur displayColor Guard RGB=({:.2f},{:.2f},{:.2f})", quad.mean.r, quad.mean.g,
+                    quad.mean.b);
         // Must render warm gold-cream from texture (0.92,0.76,0.42) with R > G > B (catches R/B swap & cyan displayColor multiplication!)
         CHECK(quad.mean.r > 0.80f);
         CHECK(quad.mean.g > 0.65f);
@@ -2876,7 +2919,7 @@ def Xform "World" {
     h.camera.setFromPose(glm::vec3(0.0f, 2.1f, 4.8f), glm::vec3(0.0f, 0.8f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
     h.activeFovY = 48.0f;
     h.activeNear = 0.05f;
-    h.activeFar  = 100.0f;
+    h.activeFar = 100.0f;
     h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
     auto runStabilityCheck = [&](const char* label, usd_vk::UpscalerConfig upCfg) {
@@ -2931,16 +2974,20 @@ def Xform "World" {
             pixelDiffs.clear();
             double diffSum = 0.0;
             for (size_t i = 0; i < pxCount; ++i) {
-                const float dr = std::abs(int(framesRgba[f][i * 4u + 0u]) - int(framesRgba[f - 1][i * 4u + 0u])) / 255.0f;
-                const float dg = std::abs(int(framesRgba[f][i * 4u + 1u]) - int(framesRgba[f - 1][i * 4u + 1u])) / 255.0f;
-                const float db = std::abs(int(framesRgba[f][i * 4u + 2u]) - int(framesRgba[f - 1][i * 4u + 2u])) / 255.0f;
+                const float dr =
+                    std::abs(int(framesRgba[f][i * 4u + 0u]) - int(framesRgba[f - 1][i * 4u + 0u])) / 255.0f;
+                const float dg =
+                    std::abs(int(framesRgba[f][i * 4u + 1u]) - int(framesRgba[f - 1][i * 4u + 1u])) / 255.0f;
+                const float db =
+                    std::abs(int(framesRgba[f][i * 4u + 2u]) - int(framesRgba[f - 1][i * 4u + 2u])) / 255.0f;
                 const float avgRgb = (dr + dg + db) / 3.0f;
                 diffSum += avgRgb;
                 pixelDiffs.push_back(std::max({dr, dg, db}));
             }
             const double mad = diffSum / static_cast<double>(pxCount);
             const size_t p99Idx = (pixelDiffs.size() * 99u) / 100u;
-            std::nth_element(pixelDiffs.begin(), pixelDiffs.begin() + static_cast<std::ptrdiff_t>(p99Idx), pixelDiffs.end());
+            std::nth_element(pixelDiffs.begin(), pixelDiffs.begin() + static_cast<std::ptrdiff_t>(p99Idx),
+                             pixelDiffs.end());
             const double p99 = pixelDiffs[p99Idx];
             const double lumaPumpPct =
                 (std::abs(frameMeanLuma[f] - frameMeanLuma[f - 1]) / std::max(frameMeanLuma[f - 1], 1e-4)) * 100.0;
@@ -2950,7 +2997,8 @@ def Xform "World" {
             worstLumaPumpPct = std::max(worstLumaPumpPct, lumaPumpPct);
         }
 
-        SPDLOG_INFO("P0 Temporal Stability [{}] (f24..f28, 18 lights): worstMAD={:.5f} (<0.01), worstP99={:.4f} (<0.06), worstLumaPump={:.3f}% (<1.5%)",
+        SPDLOG_INFO("P0 Temporal Stability [{}] (f24..f28, 18 lights): worstMAD={:.5f} (<0.01), worstP99={:.4f} "
+                    "(<0.06), worstLumaPump={:.3f}% (<1.5%)",
                     label, worstMad, worstP99, worstLumaPumpPct);
         REQUIRE(worstMad < 0.01);
         REQUIRE(worstP99 < 0.06);
@@ -3084,7 +3132,7 @@ def Xform "World" {
         h.camera.setFromPose(glm::vec3(0.0f, 0.2f, 4.2f), glm::vec3(0.0f, 0.1f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         h.activeFovY = 48.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
         h.renderFrames(16, 0.0f);
@@ -3097,16 +3145,16 @@ def Xform "World" {
 
         const glm::mat4 vp = h.currentViewProj(w, hgt);
         const ImageStats emissiveGlass = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-0.85f, 0.65f, -1.6f), 10);
-        const ImageStats emissiveRef   = sampleWorldROI(hdr, w, hgt, vp, glm::vec3( 0.85f, 0.65f, -1.6f), 10);
+        const ImageStats emissiveRef = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(0.85f, 0.65f, -1.6f), 10);
         const ImageStats backdropGlass = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-0.85f, -0.45f, -2.0f), 12);
-        const ImageStats backdropRef   = sampleWorldROI(hdr, w, hgt, vp, glm::vec3( 0.85f, -0.45f, -2.0f), 12);
-        const ImageStats grazingPane   = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-2.05f, 0.10f, 0.0f), 6);
+        const ImageStats backdropRef = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(0.85f, -0.45f, -2.0f), 12);
+        const ImageStats grazingPane = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-2.05f, 0.10f, 0.0f), 6);
 
-        SPDLOG_INFO("2-Wall Refractive Glass: emissiveGlass=({:.2f},{:.2f},{:.2f}) ref=({:.2f},{:.2f},{:.2f}) | backdropGlass=({:.2f},{:.2f},{:.2f}) ref=({:.2f},{:.2f},{:.2f}) | grazingLum={:.3f}",
-                    emissiveGlass.mean.r, emissiveGlass.mean.g, emissiveGlass.mean.b,
-                    emissiveRef.mean.r, emissiveRef.mean.g, emissiveRef.mean.b,
-                    backdropGlass.mean.r, backdropGlass.mean.g, backdropGlass.mean.b,
-                    backdropRef.mean.r, backdropRef.mean.g, backdropRef.mean.b,
+        SPDLOG_INFO("2-Wall Refractive Glass: emissiveGlass=({:.2f},{:.2f},{:.2f}) ref=({:.2f},{:.2f},{:.2f}) | "
+                    "backdropGlass=({:.2f},{:.2f},{:.2f}) ref=({:.2f},{:.2f},{:.2f}) | grazingLum={:.3f}",
+                    emissiveGlass.mean.r, emissiveGlass.mean.g, emissiveGlass.mean.b, emissiveRef.mean.r,
+                    emissiveRef.mean.g, emissiveRef.mean.b, backdropGlass.mean.r, backdropGlass.mean.g,
+                    backdropGlass.mean.b, backdropRef.mean.r, backdropRef.mean.g, backdropRef.mean.b,
                     grazingPane.meanLuminance);
 
         REQUIRE(emissiveGlass.mean.g > 0.80f);
@@ -3215,7 +3263,7 @@ def Xform "World" {
         h.camera.setFromPose(glm::vec3(0.0f, 1.0f, 3.2f), glm::vec3(0.0f, 3.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         h.activeFovY = 55.0f;
         h.activeNear = 0.05f;
-        h.activeFar  = 100.0f;
+        h.activeFar = 100.0f;
         h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
         h.renderFrames(12, 0.0f);
 
@@ -3223,10 +3271,10 @@ def Xform "World" {
         std::vector<float> hdrUp;
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrUp));
         const glm::mat4 vpUp = h.currentViewProj(w, hgt);
-        const ImageStats skyROI  = sampleWorldROI(hdrUp, w, hgt, vpUp, glm::vec3(-1.6f, 3.0f, 0.0f), 10);
-        const ImageStats roofROI = sampleWorldROI(hdrUp, w, hgt, vpUp, glm::vec3( 1.6f, 3.0f, 0.0f), 10);
-        SPDLOG_INFO("Backlit Skylight Ceiling View: skylightLum={:.3f} vs opaqueRoofLum={:.4f}",
-                    skyROI.meanLuminance, roofROI.meanLuminance);
+        const ImageStats skyROI = sampleWorldROI(hdrUp, w, hgt, vpUp, glm::vec3(-1.6f, 3.0f, 0.0f), 10);
+        const ImageStats roofROI = sampleWorldROI(hdrUp, w, hgt, vpUp, glm::vec3(1.6f, 3.0f, 0.0f), 10);
+        SPDLOG_INFO("Backlit Skylight Ceiling View: skylightLum={:.3f} vs opaqueRoofLum={:.4f}", skyROI.meanLuminance,
+                    roofROI.meanLuminance);
         REQUIRE(skyROI.nonFiniteCount == 0u);
         REQUIRE(roofROI.nonFiniteCount == 0u);
         REQUIRE(skyROI.meanLuminance > 0.25f);
@@ -3239,8 +3287,8 @@ def Xform "World" {
         std::vector<float> hdrFloor;
         REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrFloor));
         const glm::mat4 vpFloor = h.currentViewProj(w, hgt);
-        const ImageStats floorUnderSky  = sampleWorldROI(hdrFloor, w, hgt, vpFloor, glm::vec3(-1.8f, 0.0f, 0.0f), 10);
-        const ImageStats floorUnderRoof = sampleWorldROI(hdrFloor, w, hgt, vpFloor, glm::vec3( 1.8f, 0.0f, 0.0f), 10);
+        const ImageStats floorUnderSky = sampleWorldROI(hdrFloor, w, hgt, vpFloor, glm::vec3(-1.8f, 0.0f, 0.0f), 10);
+        const ImageStats floorUnderRoof = sampleWorldROI(hdrFloor, w, hgt, vpFloor, glm::vec3(1.8f, 0.0f, 0.0f), 10);
         SPDLOG_INFO("Backlit Skylight Floor View: underSkylightLum={:.3f} vs underOpaqueRoofLum={:.4f}",
                     floorUnderSky.meanLuminance, floorUnderRoof.meanLuminance);
         REQUIRE(floorUnderSky.nonFiniteCount == 0u);
@@ -3356,14 +3404,16 @@ def Xform "World" {
 
         ofs << "        int[] curveVertexCounts = [";
         for (int s = 0; s < kStrandCount; ++s) {
-            if (s > 0) ofs << ", ";
+            if (s > 0)
+                ofs << ", ";
             ofs << "4";
         }
         ofs << "]\n";
 
         ofs << "        float[] widths = [";
         for (int s = 0; s < kStrandCount; ++s) {
-            if (s > 0) ofs << ", ";
+            if (s > 0)
+                ofs << ", ";
             ofs << "0.024, 0.020, 0.014, 0.008";
         }
         ofs << "] (interpolation = \"vertex\")\n";
@@ -3386,19 +3436,23 @@ def Xform "World" {
 
                     const std::array<glm::vec3, 4> pts = {
                         glm::vec3(rx, 0.03f, rz),
-                        glm::vec3(rx + archX * 0.35f + swayX * 0.30f, 0.03f + hScale * 0.36f - dropY * 0.25f, rz + archZ * 0.35f),
-                        glm::vec3(rx + archX * 0.80f + swayX * 0.75f, 0.03f + hScale * 0.72f - dropY * 0.70f, rz + archZ * 0.75f),
-                        glm::vec3(rx + archX * 1.15f + swayX * 1.15f, 0.03f + hScale * 1.00f - dropY * 1.00f, rz + archZ * 1.10f)
-                    };
+                        glm::vec3(rx + archX * 0.35f + swayX * 0.30f, 0.03f + hScale * 0.36f - dropY * 0.25f,
+                                  rz + archZ * 0.35f),
+                        glm::vec3(rx + archX * 0.80f + swayX * 0.75f, 0.03f + hScale * 0.72f - dropY * 0.70f,
+                                  rz + archZ * 0.75f),
+                        glm::vec3(rx + archX * 1.15f + swayX * 1.15f, 0.03f + hScale * 1.00f - dropY * 1.00f,
+                                  rz + archZ * 1.10f)};
                     for (const glm::vec3& p : pts) {
-                        if (!firstPt) ofs << ", ";
+                        if (!firstPt)
+                            ofs << ", ";
                         firstPt = false;
                         ofs << "(" << p.x << ", " << p.y << ", " << p.z << ")";
                     }
                 }
             }
             ofs << "]";
-            if (frame < 3) ofs << ",";
+            if (frame < 3)
+                ofs << ",";
             ofs << "\n";
         }
         ofs << "        }\n";
@@ -3424,9 +3478,9 @@ def Xform "World" {
     REQUIRE(furProto.isBasisCurves());
     REQUIRE(furProto.isDynamicGeometry());
 
-    const auto& verts      = furProto.getVertices();
-    const auto& normals    = furProto.getNormals();
-    const auto& tangents   = furProto.getTangents();
+    const auto& verts = furProto.getVertices();
+    const auto& normals = furProto.getNormals();
+    const auto& tangents = furProto.getTangents();
     const auto& halfWidths = furProto.getCurveHalfWidths();
 
     REQUIRE(verts.size() >= 144u * 4u);
@@ -3442,7 +3496,7 @@ def Xform "World" {
         REQUIRE(std::isfinite(wL));
         REQUIRE(std::isfinite(wR));
         REQUIRE(wL < -1e-4f);
-        REQUIRE(wR >  1e-4f);
+        REQUIRE(wR > 1e-4f);
         REQUIRE(std::abs(wL + wR) < 1e-5f);
 
         const glm::vec3 nL = glm::normalize(normals[v + 0u]);
@@ -3499,17 +3553,13 @@ def Xform "World" {
     h.camera.setFromPose(glm::vec3(0.0f, 0.85f, 2.30f), glm::vec3(0.0f, 0.42f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
     h.activeFovY = 45.0f;
     h.activeNear = 0.05f;
-    h.activeFar  = 100.0f;
+    h.activeFar = 100.0f;
     h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
 
-    auto computeRectMadRGBA8 = [](const std::vector<uint8_t>& a,
-                                  const std::vector<uint8_t>& b,
-                                  uint32_t width,
-                                  uint32_t x0,
-                                  uint32_t y0,
-                                  uint32_t x1,
-                                  uint32_t y1) -> double {
-        if (x1 <= x0 || y1 <= y0) return 0.0;
+    auto computeRectMadRGBA8 = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t width,
+                                  uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) -> double {
+        if (x1 <= x0 || y1 <= y0)
+            return 0.0;
         double sum = 0.0;
         uint64_t count = 0u;
         for (uint32_t y = y0; y < y1; ++y) {
@@ -3570,26 +3620,29 @@ def Xform "World" {
         const uint32_t fx1 = static_cast<uint32_t>(std::min(static_cast<int>(w), floorCx + 60));
         const uint32_t fy1 = static_cast<uint32_t>(std::min(static_cast<int>(hgt), floorCy + 20));
 
-        double worstTuftMad  = 0.0;
+        double worstTuftMad = 0.0;
         double worstFloorMad = 0.0;
-        double worstFullMad  = 0.0;
+        double worstFullMad = 0.0;
         for (size_t f = 1; f < kFrameCount; ++f) {
-            worstTuftMad  = std::max(worstTuftMad,  computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, tx0, ty0, tx1, ty1));
-            worstFloorMad = std::max(worstFloorMad, computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, fx0, fy0, fx1, fy1));
-            worstFullMad  = std::max(worstFullMad,  computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, 0, 0, w, hgt));
+            worstTuftMad =
+                std::max(worstTuftMad, computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, tx0, ty0, tx1, ty1));
+            worstFloorMad =
+                std::max(worstFloorMad, computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, fx0, fy0, fx1, fy1));
+            worstFullMad =
+                std::max(worstFullMad, computeRectMadRGBA8(framesRgba[f], framesRgba[f - 1], w, 0, 0, w, hgt));
         }
 
-        SPDLOG_INFO("BasisCurves Fur Stability [{}] (f20..f23): tuftMAD={:.5f} ({:.2f}/255), floorMAD={:.5f} ({:.2f}/255), fullMAD={:.5f} ({:.2f}/255)",
-                    label, worstTuftMad, worstTuftMad * 255.0,
-                    worstFloorMad, worstFloorMad * 255.0,
-                    worstFullMad, worstFullMad * 255.0);
+        SPDLOG_INFO("BasisCurves Fur Stability [{}] (f20..f23): tuftMAD={:.5f} ({:.2f}/255), floorMAD={:.5f} "
+                    "({:.2f}/255), fullMAD={:.5f} ({:.2f}/255)",
+                    label, worstTuftMad, worstTuftMad * 255.0, worstFloorMad, worstFloorMad * 255.0, worstFullMad,
+                    worstFullMad * 255.0);
         REQUIRE(worstTuftMad < 0.015);
         REQUIRE(worstFloorMad < 0.012);
         REQUIRE(worstFullMad < 0.010);
         REQUIRE(h.context.getValidationErrorCount() == 0u);
     };
 
-    runCurveStability("Native",     usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None,        1.0f,  0.25f, true});
+    runCurveStability("Native", usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
     runCurveStability("TAAU 0.67x", usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
 
     // --- Part (c): Animated per-vertex motion vectors (m_prevDynamicPosBuffer BDA) & pause catch-up guard ---
@@ -3610,7 +3663,7 @@ def Xform "World" {
 
     // Advance 1 animated timeCode (1.0 -> 2.0): must update in-place via dynamicVertexRevision without structural rebuild
     const uint64_t geomRevBefore = scene.getGeometryRevision();
-    const uint64_t dynRevBefore  = scene.getDynamicVertexRevision();
+    const uint64_t dynRevBefore = scene.getDynamicVertexRevision();
     REQUIRE(scene.setTimeCode(2.0));
     REQUIRE(scene.getGeometryRevision() == geomRevBefore);
     REQUIRE(scene.getDynamicVertexRevision() > dynRevBefore);
@@ -3621,11 +3674,11 @@ def Xform "World" {
     REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motAnim));
 
     // DebugView::MotionVectors outputs vec3(abs(motGeo.xy) * 20.0, 0.0)
-    const ImageStats tuftAnimMot     = sampleWorldROI(motAnim, w, hgt, vp, glm::vec3(0.10f, 0.48f, 0.0f), 48);
+    const ImageStats tuftAnimMot = sampleWorldROI(motAnim, w, hgt, vp, glm::vec3(0.10f, 0.48f, 0.0f), 48);
     const ImageStats backdropAnimMot = sampleWorldROI(motAnim, w, hgt, vp, glm::vec3(-1.45f, 1.35f, -2.2f), 20);
-    SPDLOG_INFO("BasisCurves Per-Vertex Motion (t=1->2): tuftMean=({:.4f},{:.4f}) tuftMax=({:.4f},{:.4f}) | backdropMax=({:.5f},{:.5f})",
-                tuftAnimMot.mean.r, tuftAnimMot.mean.g,
-                tuftAnimMot.maxVal.r, tuftAnimMot.maxVal.g,
+    SPDLOG_INFO("BasisCurves Per-Vertex Motion (t=1->2): tuftMean=({:.4f},{:.4f}) tuftMax=({:.4f},{:.4f}) | "
+                "backdropMax=({:.5f},{:.5f})",
+                tuftAnimMot.mean.r, tuftAnimMot.mean.g, tuftAnimMot.maxVal.r, tuftAnimMot.maxVal.g,
                 backdropAnimMot.maxVal.r, backdropAnimMot.maxVal.g);
     REQUIRE(tuftAnimMot.nonFiniteCount == 0u);
     REQUIRE(tuftAnimMot.mean.r > 0.05f);
@@ -3676,8 +3729,8 @@ TEST_CASE("Wave 3 Hardening: Renderer RAII destructor cleanup & Vulkan 8.2 compo
         const uint64_t vmaBefore = fx.context.getVmaAllocatedBytes();
         {
             usd_vk::LumenGIPipeline giPipeline;
-            REQUIRE(giPipeline.initialize(
-                fx.context, fx.context.getSwapchain().getRenderPass(), fx.context.getSwapchain().getExtent()));
+            REQUIRE(giPipeline.initialize(fx.context, fx.context.getSwapchain().getRenderPass(),
+                                          fx.context.getSwapchain().getExtent()));
             REQUIRE(fx.context.getVmaAllocatedBytes() > vmaBefore);
             // Intentionally omit giPipeline.cleanup(fx.context) to verify ~LumenGIPipeline() RAII cleanup!
         }
@@ -3760,10 +3813,7 @@ TEST_CASE("Wave 3 Hardening: Renderer RAII destructor cleanup & Vulkan 8.2 compo
 
 namespace {
 
-bool projectWorldToNormalizedUV(const glm::mat4& vp,
-                                const glm::vec3& worldPos,
-                                float& outU,
-                                float& outV) {
+bool projectWorldToNormalizedUV(const glm::mat4& vp, const glm::vec3& worldPos, float& outU, float& outV) {
     const glm::vec4 clip = vp * glm::vec4(worldPos, 1.0f);
     if (clip.w <= 1e-5f) {
         return false;
@@ -3789,7 +3839,8 @@ std::optional<uint32_t> findSceneInstanceByPath(const Scene& scene, std::string_
 
 } // namespace
 
-TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scene 03), Hidden Prim Remapping & PointInstancer (Scene 04)",
+TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scene 03), Hidden Prim Remapping & "
+          "PointInstancer (Scene 04)",
           "[lumen_gi][selection][picking][VulkanGPUTests]") {
     // --- Part A: Cornell Box Picking across Native 1.0, TAAU 0.67, TAAU 0.5, Async Pick & Hidden Prim Remapping ---
     {
@@ -3801,18 +3852,18 @@ TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scen
         h.renderer.setScene(&scene);
         h.applySceneCamera(scene, 0);
 
-        const auto tallIdxOpt  = findSceneInstanceByPath(scene, "/World/Geometry/TallBox");
+        const auto tallIdxOpt = findSceneInstanceByPath(scene, "/World/Geometry/TallBox");
         const auto shortIdxOpt = findSceneInstanceByPath(scene, "/World/Geometry/ShortBox");
-        const auto backIdxOpt  = findSceneInstanceByPath(scene, "/World/Geometry/BackWall");
+        const auto backIdxOpt = findSceneInstanceByPath(scene, "/World/Geometry/BackWall");
         REQUIRE(tallIdxOpt.has_value());
         REQUIRE(shortIdxOpt.has_value());
         REQUIRE(backIdxOpt.has_value());
 
-        const uint32_t tallIdx  = *tallIdxOpt;
+        const uint32_t tallIdx = *tallIdxOpt;
         const uint32_t shortIdx = *shortIdxOpt;
-        const uint32_t backIdx  = *backIdxOpt;
+        const uint32_t backIdx = *backIdxOpt;
 
-        const glm::vec3 tallWorld  = scene.getInstances()[tallIdx].worldBounds.getCenter();
+        const glm::vec3 tallWorld = scene.getInstances()[tallIdx].worldBounds.getCenter();
         const glm::vec3 shortWorld = scene.getInstances()[shortIdx].worldBounds.getCenter();
         const glm::mat4 vp = h.currentViewProj(640u, 360u);
 
@@ -3822,9 +3873,9 @@ TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scen
         REQUIRE(projectWorldToNormalizedUV(vp, shortWorld, shortU, shortV));
 
         const std::array<std::pair<const char*, usd_vk::UpscalerConfig>, 3> modes = {{
-            {"Native 1.0",  {usd_vk::UpscalerBackend::None,        1.00f, 0.25f, true}},
-            {"TAAU 0.67x",  {usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true}},
-            {"TAAU 0.50x",  {usd_vk::UpscalerBackend::BuiltinTAAU, 0.50f, 0.25f, true}},
+            {"Native 1.0", {usd_vk::UpscalerBackend::None, 1.00f, 0.25f, true}},
+            {"TAAU 0.67x", {usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true}},
+            {"TAAU 0.50x", {usd_vk::UpscalerBackend::BuiltinTAAU, 0.50f, 0.25f, true}},
         }};
 
         for (const auto& [label, cfg] : modes) {
@@ -3835,13 +3886,15 @@ TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scen
             const auto tallPick = h.renderer.pickAtNormalizedSync(h.context, tallU, tallV);
             REQUIRE(tallPick.hit);
             REQUIRE(tallPick.sceneInstanceIndex == tallIdx);
-            const auto& tallProto = scene.getPrototypes()[static_cast<size_t>(scene.getInstances()[tallIdx].prototypeId)];
+            const auto& tallProto =
+                scene.getPrototypes()[static_cast<size_t>(scene.getInstances()[tallIdx].prototypeId)];
             REQUIRE(tallPick.triangleIndex < tallProto.getTriangleCount());
 
             const auto shortPick = h.renderer.pickAtNormalizedSync(h.context, shortU, shortV);
             REQUIRE(shortPick.hit);
             REQUIRE(shortPick.sceneInstanceIndex == shortIdx);
-            const auto& shortProto = scene.getPrototypes()[static_cast<size_t>(scene.getInstances()[shortIdx].prototypeId)];
+            const auto& shortProto =
+                scene.getPrototypes()[static_cast<size_t>(scene.getInstances()[shortIdx].prototypeId)];
             REQUIRE(shortPick.triangleIndex < shortProto.getTriangleCount());
         }
 
@@ -3850,14 +3903,13 @@ TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scen
         h.renderFrames(2, 0.0f);
 
         std::vector<usd_vk::GpuPickResult> asyncResults;
-        h.renderer.setPickResultCallback([&asyncResults](const usd_vk::GpuPickResult& res) {
-            asyncResults.push_back(res);
-        });
+        h.renderer.setPickResultCallback(
+            [&asyncResults](const usd_vk::GpuPickResult& res) { asyncResults.push_back(res); });
 
         usd_vk::GpuPickRequest asyncReq{};
-        asyncReq.normU   = shortU;
-        asyncReq.normV   = shortV;
-        asyncReq.op      = usd_vk::SelectionOp::Add;
+        asyncReq.normU = shortU;
+        asyncReq.normV = shortV;
+        asyncReq.op = usd_vk::SelectionOp::Add;
         asyncReq.userTag = 0xCAFEBABEull;
         h.renderer.requestPointPick(asyncReq);
 
@@ -3917,7 +3969,7 @@ TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scen
             if (!inst.visible || !inst.worldBounds.isValid()) {
                 continue;
             }
-            const bool isCube   = inst.primPath.find("HeroCube") != std::string::npos;
+            const bool isCube = inst.primPath.find("HeroCube") != std::string::npos;
             const bool isSphere = inst.primPath.find("HeroSphere") != std::string::npos;
             if (!isCube && !isSphere) {
                 continue;
@@ -3925,9 +3977,8 @@ TEST_CASE("Issue #9 GPU Picking: Native 1.0, TAAU 0.5/0.67, Live MaterialX (Scen
             // HeroSphere sits slightly behind HeroCube on each pedestal; on right-side pedestals
             // (x > 0), HeroCube partially overlaps the sphere's exact center from MainCamera,
             // so sample the unoccluded upper-right crown of each sphere (and verify GPU == RT).
-            const glm::vec3 samplePt = isSphere
-                ? (inst.worldBounds.getCenter() + glm::vec3(0.18f, 0.22f, 0.0f))
-                : inst.worldBounds.getCenter();
+            const glm::vec3 samplePt = isSphere ? (inst.worldBounds.getCenter() + glm::vec3(0.18f, 0.22f, 0.0f))
+                                                : inst.worldBounds.getCenter();
             float u = 0.0f, v = 0.0f;
             if (!projectWorldToNormalizedUV(vp, samplePt, u, v)) {
                 continue;
@@ -4002,13 +4053,14 @@ TEST_CASE("Issue #9 Bitset Marquee, Glass Depth-Layer Cycling (RT & CPU Fallback
         h.applySceneCamera(cornell, 0);
         h.renderFrames(3, 0.0f);
 
-        const uint32_t tallIdx  = findSceneInstanceByPath(cornell, "/World/Geometry/TallBox").value();
+        const uint32_t tallIdx = findSceneInstanceByPath(cornell, "/World/Geometry/TallBox").value();
         const uint32_t shortIdx = findSceneInstanceByPath(cornell, "/World/Geometry/ShortBox").value();
         const glm::mat4 vp = h.currentViewProj(640u, 360u);
 
         float tallU = 0.0f, tallV = 0.0f, shortU = 0.0f, shortV = 0.0f;
         REQUIRE(projectWorldToNormalizedUV(vp, cornell.getInstances()[tallIdx].worldBounds.getCenter(), tallU, tallV));
-        REQUIRE(projectWorldToNormalizedUV(vp, cornell.getInstances()[shortIdx].worldBounds.getCenter(), shortU, shortV));
+        REQUIRE(
+            projectWorldToNormalizedUV(vp, cornell.getInstances()[shortIdx].worldBounds.getCenter(), shortU, shortV));
 
         const float u0 = std::min(tallU, shortU) - 0.05f;
         const float v0 = std::min(tallV, shortV) - 0.05f;
@@ -4018,16 +4070,15 @@ TEST_CASE("Issue #9 Bitset Marquee, Glass Depth-Layer Cycling (RT & CPU Fallback
         const auto marqueeSync = h.renderer.pickMarqueeNormalizedSync(h.context, u0, v0, u1, v1);
         REQUIRE(marqueeSync.hit);
         REQUIRE(marqueeSync.isMarquee);
-        REQUIRE(std::find(marqueeSync.marqueeSceneInstances.begin(),
-                          marqueeSync.marqueeSceneInstances.end(), tallIdx) != marqueeSync.marqueeSceneInstances.end());
-        REQUIRE(std::find(marqueeSync.marqueeSceneInstances.begin(),
-                          marqueeSync.marqueeSceneInstances.end(), shortIdx) != marqueeSync.marqueeSceneInstances.end());
+        REQUIRE(std::find(marqueeSync.marqueeSceneInstances.begin(), marqueeSync.marqueeSceneInstances.end(),
+                          tallIdx) != marqueeSync.marqueeSceneInstances.end());
+        REQUIRE(std::find(marqueeSync.marqueeSceneInstances.begin(), marqueeSync.marqueeSceneInstances.end(),
+                          shortIdx) != marqueeSync.marqueeSceneInstances.end());
 
         // Async marquee via requestMarqueePick()
         std::vector<usd_vk::GpuPickResult> asyncMarquee;
-        h.renderer.setPickResultCallback([&asyncMarquee](const usd_vk::GpuPickResult& res) {
-            asyncMarquee.push_back(res);
-        });
+        h.renderer.setPickResultCallback(
+            [&asyncMarquee](const usd_vk::GpuPickResult& res) { asyncMarquee.push_back(res); });
         h.renderer.requestMarqueePick({u0, v0, u1, v1, usd_vk::SelectionOp::Toggle, 777ull});
         for (uint32_t f = 0; f < 3u; ++f) {
             h.renderer.render(h.context, 0.0f);
@@ -4135,8 +4186,8 @@ TEST_CASE("Issue #9 Bitset Marquee, Glass Depth-Layer Cycling (RT & CPU Fallback
             h.renderFrames(3, 0.0f);
 
             const uint32_t glassIdx = findSceneInstanceByPath(scene, "/World/FrontGlass").value();
-            const uint32_t midIdx   = findSceneInstanceByPath(scene, "/World/MidOpaqueBox").value();
-            const uint32_t backIdx  = findSceneInstanceByPath(scene, "/World/BackOpaqueWall").value();
+            const uint32_t midIdx = findSceneInstanceByPath(scene, "/World/MidOpaqueBox").value();
+            const uint32_t backIdx = findSceneInstanceByPath(scene, "/World/BackOpaqueWall").value();
 
             // 1. Default front-most click hits FrontGlass
             const auto p0 = h.renderer.pickAtNormalizedSync(h.context, 0.5f, 0.5f);
@@ -4157,7 +4208,8 @@ TEST_CASE("Issue #9 Bitset Marquee, Glass Depth-Layer Cycling (RT & CPU Fallback
             REQUIRE(p2.hit);
             REQUIRE(p2.sceneInstanceIndex == backIdx);
 
-            const auto p3 = h.renderer.pickAtNormalizedSync(h.context, 0.5f, 0.5f, false, false, {glassIdx, midIdx, backIdx});
+            const auto p3 =
+                h.renderer.pickAtNormalizedSync(h.context, 0.5f, 0.5f, false, false, {glassIdx, midIdx, backIdx});
             REQUIRE_FALSE(p3.hit);
 
             // 4. Async ray pick with exclusion list
@@ -4194,7 +4246,7 @@ TEST_CASE("Issue #9 Bitset Marquee, Glass Depth-Layer Cycling (RT & CPU Fallback
         h.renderer.setWireframeMode(true);
         h.renderFrames(3, 0.0f);
 
-        const uint32_t tallIdx  = findSceneInstanceByPath(scene, "/World/Geometry/TallBox").value();
+        const uint32_t tallIdx = findSceneInstanceByPath(scene, "/World/Geometry/TallBox").value();
         const uint32_t shortIdx = findSceneInstanceByPath(scene, "/World/Geometry/ShortBox").value();
         const glm::mat4 vp = h.currentViewProj(640u, 360u);
 
@@ -4209,12 +4261,11 @@ TEST_CASE("Issue #9 Bitset Marquee, Glass Depth-Layer Cycling (RT & CPU Fallback
 
         // Wireframe marquee works via CPU bounds/vertex projection
         const auto wfMarquee = h.renderer.pickMarqueeNormalizedSync(
-            h.context,
-            std::min(tallU, shortU) - 0.05f, std::min(tallV, shortV) - 0.05f,
+            h.context, std::min(tallU, shortU) - 0.05f, std::min(tallV, shortV) - 0.05f,
             std::max(tallU, shortU) + 0.05f, std::max(tallV, shortV) + 0.05f);
         REQUIRE(wfMarquee.hit);
-        REQUIRE(std::find(wfMarquee.marqueeSceneInstances.begin(),
-                          wfMarquee.marqueeSceneInstances.end(), tallIdx) != wfMarquee.marqueeSceneInstances.end());
+        REQUIRE(std::find(wfMarquee.marqueeSceneInstances.begin(), wfMarquee.marqueeSceneInstances.end(), tallIdx) !=
+                wfMarquee.marqueeSceneInstances.end());
 
         // Wireframe highlight paints selected mesh edges in primary orange (#FF7A1A)
         uint32_t w = 0u, hgt = 0u;
@@ -4243,7 +4294,8 @@ TEST_CASE("Issue #9 Bitset Marquee, Glass Depth-Layer Cycling (RT & CPU Fallback
     }
 }
 
-TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Timestamp Budgets & Resize/TAAU VMA Leak Safety",
+TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Timestamp Budgets & Resize/TAAU VMA Leak "
+          "Safety",
           "[lumen_gi][selection][highlight][timestamps][vma][VulkanGPUTests]") {
     // --- Part A: Outline Visibility in captureCompositeRGBA8 vs Exact 0.0 Diff in captureLinearHDR ---
     {
@@ -4285,23 +4337,23 @@ TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Ti
 
         // 2. Crisp primary orange & secondary cyan outlines visible in captureCompositeRGBA8()
         uint32_t orangeOutlinePx = 0u;
-        uint32_t cyanOutlinePx   = 0u;
+        uint32_t cyanOutlinePx = 0u;
         for (size_t i = 0; i + 3 < compSelected.size(); i += 4) {
             const uint8_t r = compSelected[i + 0u];
             const uint8_t g = compSelected[i + 1u];
             const uint8_t b = compSelected[i + 2u];
-            const bool changed = (r != compUnselected[i + 0u]) ||
-                                 (g != compUnselected[i + 1u]) ||
-                                 (b != compUnselected[i + 2u]);
-            if (!changed) continue;
+            const bool changed =
+                (r != compUnselected[i + 0u]) || (g != compUnselected[i + 1u]) || (b != compUnselected[i + 2u]);
+            if (!changed)
+                continue;
             if (r > 210u && g > 85u && g < 175u && b < 75u) {
                 ++orangeOutlinePx;
             } else if (r < 110u && g > 150u && b > 210u) {
                 ++cyanOutlinePx;
             }
         }
-        SPDLOG_INFO("Post-tonemap selection outline pixels: primaryOrange={}, secondaryCyan={}",
-                    orangeOutlinePx, cyanOutlinePx);
+        SPDLOG_INFO("Post-tonemap selection outline pixels: primaryOrange={}, secondaryCyan={}", orangeOutlinePx,
+                    cyanOutlinePx);
         REQUIRE(orangeOutlinePx > 250u);
         REQUIRE(cyanOutlinePx > 150u);
 
@@ -4319,8 +4371,8 @@ TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Ti
             REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compTaau));
             uint32_t taauOrange = 0u;
             for (size_t i = 0; i + 3 < compTaau.size(); i += 4) {
-                if (compTaau[i + 0u] > 210u && compTaau[i + 1u] > 85u &&
-                    compTaau[i + 1u] < 175u && compTaau[i + 2u] < 75u) {
+                if (compTaau[i + 0u] > 210u && compTaau[i + 1u] > 85u && compTaau[i + 1u] < 175u &&
+                    compTaau[i + 2u] < 75u) {
                     ++taauOrange;
                 }
             }
@@ -4333,11 +4385,12 @@ TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Ti
         h.renderer.setDebugView(usd_vk::DebugView::Final);
         if (h.renderer.isGpuProfilerSupported()) {
             double bestHighlightMs = 1e9;
-            double bestPickMs      = 1e9;
+            double bestPickMs = 1e9;
             bool sawHighlight = false;
-            bool sawPick      = false;
+            bool sawPick = false;
             for (int iter = 0; iter < 6; ++iter) {
-                h.renderer.requestPointPick({0.5f, 0.5f, usd_vk::SelectionOp::Replace, false, false, {}, static_cast<uint64_t>(iter)});
+                h.renderer.requestPointPick(
+                    {0.5f, 0.5f, usd_vk::SelectionOp::Replace, false, false, {}, static_cast<uint64_t>(iter)});
                 h.renderer.render(h.context, 0.0f);
                 for (const auto& t : h.renderer.getGpuPassTimings()) {
                     if (t.name == "SelectionHighlight") {
@@ -4351,7 +4404,8 @@ TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Ti
                 }
             }
             h.context.waitIdle();
-            SPDLOG_INFO("Issue #9 GPU Pass Timings: PickCopy={:.4f} ms (budget <0.10 ms), SelectionHighlight={:.4f} ms (budget <0.25 ms)",
+            SPDLOG_INFO("Issue #9 GPU Pass Timings: PickCopy={:.4f} ms (budget <0.10 ms), SelectionHighlight={:.4f} ms "
+                        "(budget <0.25 ms)",
                         bestPickMs, bestHighlightMs);
             REQUIRE(sawHighlight);
             REQUIRE(sawPick);

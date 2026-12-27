@@ -38,13 +38,11 @@ double Timer::elapsedMs() const {
     return elapsed() * 1000.0;
 }
 
-ScopedTimer::ScopedTimer(const char* name)
-    : m_name(name) {
+ScopedTimer::ScopedTimer(const char* name) : m_name(name) {
     m_timer.start();
 }
 
-ScopedTimer::ScopedTimer(double& output)
-    : m_output(&output) {
+ScopedTimer::ScopedTimer(double& output) : m_output(&output) {
     m_timer.start();
 }
 

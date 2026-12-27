@@ -1,9 +1,9 @@
 #include "vulkan_pipeline.hpp"
-#include "vulkan_context.hpp"
 #include "shader.hpp"
+#include "vulkan_context.hpp"
 
-#include <spdlog/spdlog.h>
 #include <array>
+#include <spdlog/spdlog.h>
 #include <utility>
 
 namespace usd_vk {
@@ -16,21 +16,20 @@ VulkanPipeline::~VulkanPipeline() {
 }
 
 VulkanPipeline::VulkanPipeline(VulkanPipeline&& other) noexcept
-    : m_device(std::exchange(other.m_device, vk::Device()))
-    , m_vertexShader(std::exchange(other.m_vertexShader, nullptr))
-    , m_fragmentShader(std::exchange(other.m_fragmentShader, nullptr))
-    , m_vertexShaderModule(std::exchange(other.m_vertexShaderModule, vk::ShaderModule()))
-    , m_fragmentShaderModule(std::exchange(other.m_fragmentShaderModule, vk::ShaderModule()))
-    , m_descriptorSetLayout(std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout()))
-    , m_pipelineLayout(std::exchange(other.m_pipelineLayout, vk::PipelineLayout()))
-    , m_pipeline(std::exchange(other.m_pipeline, vk::Pipeline()))
-    , m_hasVertexShader(std::exchange(other.m_hasVertexShader, false))
-    , m_hasFragmentShader(std::exchange(other.m_hasFragmentShader, false))
-    , m_hasDescriptorSetLayout(std::exchange(other.m_hasDescriptorSetLayout, false))
-    , m_hasPipelineLayout(std::exchange(other.m_hasPipelineLayout, false))
-    , m_hasPipeline(std::exchange(other.m_hasPipeline, false))
-    , m_usesShaderObjects(std::exchange(other.m_usesShaderObjects, false))
-{}
+    : m_device(std::exchange(other.m_device, vk::Device())),
+      m_vertexShader(std::exchange(other.m_vertexShader, nullptr)),
+      m_fragmentShader(std::exchange(other.m_fragmentShader, nullptr)),
+      m_vertexShaderModule(std::exchange(other.m_vertexShaderModule, vk::ShaderModule())),
+      m_fragmentShaderModule(std::exchange(other.m_fragmentShaderModule, vk::ShaderModule())),
+      m_descriptorSetLayout(std::exchange(other.m_descriptorSetLayout, vk::DescriptorSetLayout())),
+      m_pipelineLayout(std::exchange(other.m_pipelineLayout, vk::PipelineLayout())),
+      m_pipeline(std::exchange(other.m_pipeline, vk::Pipeline())),
+      m_hasVertexShader(std::exchange(other.m_hasVertexShader, false)),
+      m_hasFragmentShader(std::exchange(other.m_hasFragmentShader, false)),
+      m_hasDescriptorSetLayout(std::exchange(other.m_hasDescriptorSetLayout, false)),
+      m_hasPipelineLayout(std::exchange(other.m_hasPipelineLayout, false)),
+      m_hasPipeline(std::exchange(other.m_hasPipeline, false)),
+      m_usesShaderObjects(std::exchange(other.m_usesShaderObjects, false)) {}
 
 VulkanPipeline& VulkanPipeline::operator=(VulkanPipeline&& other) noexcept {
     if (this != &other) {
@@ -95,13 +94,9 @@ bool VulkanPipeline::attachShader(VulkanContext& context, Shader& shader) {
     }
 
     switch (shader.getStage()) {
-        case Shader::Stage::Vertex:
-            return attachVertexShader(context, shader);
-        case Shader::Stage::Fragment:
-            return attachFragmentShader(context, shader);
-        default:
-            SPDLOG_ERROR("VulkanPipeline: Unsupported shader stage for graphics pipeline");
-            return false;
+    case Shader::Stage::Vertex: return attachVertexShader(context, shader);
+    case Shader::Stage::Fragment: return attachFragmentShader(context, shader);
+    default: SPDLOG_ERROR("VulkanPipeline: Unsupported shader stage for graphics pipeline"); return false;
     }
 }
 
@@ -157,8 +152,7 @@ bool VulkanPipeline::checkForShaderReload(VulkanContext& context, const Pipeline
     return false;
 }
 
-bool VulkanPipeline::createVertexShaderModule(VulkanContext& context,
-                                              const std::vector<uint32_t>& spirvCode) {
+bool VulkanPipeline::createVertexShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode) {
     if (spirvCode.empty() || m_hasVertexShader || m_usesShaderObjects) {
         return false;
     }
@@ -181,8 +175,7 @@ bool VulkanPipeline::createVertexShaderModule(VulkanContext& context,
     return false;
 }
 
-bool VulkanPipeline::createFragmentShaderModule(VulkanContext& context,
-                                                const std::vector<uint32_t>& spirvCode) {
+bool VulkanPipeline::createFragmentShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode) {
     if (spirvCode.empty() || m_hasFragmentShader || m_usesShaderObjects) {
         return false;
     }
@@ -205,15 +198,12 @@ bool VulkanPipeline::createFragmentShaderModule(VulkanContext& context,
     return false;
 }
 
-bool VulkanPipeline::createShaderModule(VulkanContext& context,
-                                        const std::vector<uint32_t>& spirvCode) {
+bool VulkanPipeline::createShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode) {
     return createVertexShaderModule(context, spirvCode);
 }
 
-bool VulkanPipeline::createDescriptorSetLayout(
-    VulkanContext& context,
-    const std::vector<vk::DescriptorSetLayoutBinding>& bindings)
-{
+bool VulkanPipeline::createDescriptorSetLayout(VulkanContext& context,
+                                               const std::vector<vk::DescriptorSetLayoutBinding>& bindings) {
     if (bindings.empty() || m_hasDescriptorSetLayout) {
         return false;
     }
@@ -240,10 +230,8 @@ bool VulkanPipeline::createPipelineLayout(VulkanContext& context) {
     return createPipelineLayout(context, std::vector<vk::PushConstantRange>{});
 }
 
-bool VulkanPipeline::createPipelineLayout(
-    VulkanContext& context,
-    const std::vector<vk::PushConstantRange>& pushConstantRanges)
-{
+bool VulkanPipeline::createPipelineLayout(VulkanContext& context,
+                                          const std::vector<vk::PushConstantRange>& pushConstantRanges) {
     std::vector<vk::DescriptorSetLayout> setLayouts;
     if (m_hasDescriptorSetLayout && m_descriptorSetLayout) {
         setLayouts.push_back(m_descriptorSetLayout);
@@ -251,11 +239,9 @@ bool VulkanPipeline::createPipelineLayout(
     return createPipelineLayout(context, setLayouts, pushConstantRanges);
 }
 
-bool VulkanPipeline::createPipelineLayout(
-    VulkanContext& context,
-    const std::vector<vk::DescriptorSetLayout>& externalSetLayouts,
-    const std::vector<vk::PushConstantRange>& pushConstantRanges)
-{
+bool VulkanPipeline::createPipelineLayout(VulkanContext& context,
+                                          const std::vector<vk::DescriptorSetLayout>& externalSetLayouts,
+                                          const std::vector<vk::PushConstantRange>& pushConstantRanges) {
     if (m_hasPipelineLayout) {
         return false;
     }
@@ -323,8 +309,7 @@ bool VulkanPipeline::createGraphicsPipeline(VulkanContext& context, const Pipeli
         vertexInputInfo.setPVertexBindingDescriptions(&config.vertexBinding);
         vertexInputInfo.setVertexAttributeDescriptionCount(static_cast<uint32_t>(config.vertexAttributes.size()));
         vertexInputInfo.setPVertexAttributeDescriptions(
-            config.vertexAttributes.empty() ? nullptr : config.vertexAttributes.data()
-        );
+            config.vertexAttributes.empty() ? nullptr : config.vertexAttributes.data());
     }
 
     vk::PipelineInputAssemblyStateCreateInfo inputAssembly{};
@@ -332,10 +317,7 @@ bool VulkanPipeline::createGraphicsPipeline(VulkanContext& context, const Pipeli
     inputAssembly.setPrimitiveRestartEnable(VK_FALSE);
 
     // Dynamic viewport and scissor state (100% spec-compliant with cmdBuffer.setViewport/setScissor)
-    std::array<vk::DynamicState, 2> dynamicStates = {
-        vk::DynamicState::eViewport,
-        vk::DynamicState::eScissor
-    };
+    std::array<vk::DynamicState, 2> dynamicStates = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
 
     vk::PipelineDynamicStateCreateInfo dynamicState{};
     dynamicState.setDynamicStateCount(static_cast<uint32_t>(dynamicStates.size()));
@@ -374,10 +356,8 @@ bool VulkanPipeline::createGraphicsPipeline(VulkanContext& context, const Pipeli
     depthStencil.setStencilTestEnable(VK_FALSE);
 
     vk::PipelineColorBlendAttachmentState colorBlendAttachment{};
-    colorBlendAttachment.setColorWriteMask(
-        vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
-        vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
-    );
+    colorBlendAttachment.setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                                           vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
     colorBlendAttachment.setBlendEnable(VK_FALSE);
 
     vk::PipelineColorBlendStateCreateInfo colorBlending{};

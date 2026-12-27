@@ -21,16 +21,17 @@
 #include <vector>
 
 #if defined(__linux__) || defined(__APPLE__)
-#  include <sys/resource.h>
+#include <sys/resource.h>
 #elif defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#  include <psapi.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <psapi.h>
 #endif
 
 namespace usd_vk {
@@ -70,8 +71,7 @@ bool imguiBlocksViewportHotkeys() {
     if (ImGui::GetCurrentContext() == nullptr) {
         return false;
     }
-    return ImGui::GetIO().WantTextInput ||
-           ImGui::IsAnyItemActive() ||
+    return ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive() ||
            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 }
 
@@ -88,8 +88,7 @@ bool imguiBlocksViewportMousePress() {
         return false;
     }
     return ImGui::GetIO().WantCaptureMouse ||
-           ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow |
-                                  ImGuiHoveredFlags_AllowWhenBlockedByPopup |
+           ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByPopup |
                                   ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 }
@@ -97,18 +96,12 @@ bool imguiBlocksViewportMousePress() {
 class SelectionSetCommand final : public ICommand {
 public:
     using ApplyItemsFn = std::function<void(std::span<const SelectionItem>, bool)>;
-    using ReadFn       = std::function<const SelectionSet&()>;
+    using ReadFn = std::function<const SelectionSet&()>;
 
-    SelectionSetCommand(ReadFn readSelection,
-                        ApplyItemsFn applySelectionItems,
-                        std::vector<SelectionItem> items,
-                        std::string opStr,
-                        bool revealInOutliner)
-        : m_readSelection(std::move(readSelection))
-        , m_applySelectionItems(std::move(applySelectionItems))
-        , m_items(std::move(items))
-        , m_opStr(std::move(opStr))
-        , m_revealInOutliner(revealInOutliner) {}
+    SelectionSetCommand(ReadFn readSelection, ApplyItemsFn applySelectionItems, std::vector<SelectionItem> items,
+                        std::string opStr, bool revealInOutliner)
+        : m_readSelection(std::move(readSelection)), m_applySelectionItems(std::move(applySelectionItems)),
+          m_items(std::move(items)), m_opStr(std::move(opStr)), m_revealInOutliner(revealInOutliner) {}
 
     [[nodiscard]] std::string_view id() const noexcept override { return "selection.set"; }
     [[nodiscard]] std::string label() const override { return m_label; }
@@ -179,11 +172,10 @@ private:
 class SelectionClearCommand final : public ICommand {
 public:
     using ApplyItemsFn = std::function<void(std::span<const SelectionItem>, bool)>;
-    using ReadFn       = std::function<const SelectionSet&()>;
+    using ReadFn = std::function<const SelectionSet&()>;
 
     SelectionClearCommand(ReadFn readSelection, ApplyItemsFn applySelectionItems)
-        : m_readSelection(std::move(readSelection))
-        , m_applySelectionItems(std::move(applySelectionItems)) {}
+        : m_readSelection(std::move(readSelection)), m_applySelectionItems(std::move(applySelectionItems)) {}
 
     [[nodiscard]] std::string_view id() const noexcept override { return "selection.clear"; }
     [[nodiscard]] std::string label() const override { return "Clear Selection"; }
@@ -225,73 +217,72 @@ private:
 };
 
 bool isSrgbSwapchainFormat(vk::Format format) {
-    return format == vk::Format::eB8G8R8A8Srgb ||
-           format == vk::Format::eR8G8B8A8Srgb ||
+    return format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eR8G8B8A8Srgb ||
            format == vk::Format::eA8B8G8R8SrgbPack32;
 }
 
 ImGuiKey glfwKeyToImGuiKey(int key) {
     switch (key) {
-        case GLFW_KEY_TAB: return ImGuiKey_Tab;
-        case GLFW_KEY_LEFT: return ImGuiKey_LeftArrow;
-        case GLFW_KEY_RIGHT: return ImGuiKey_RightArrow;
-        case GLFW_KEY_UP: return ImGuiKey_UpArrow;
-        case GLFW_KEY_DOWN: return ImGuiKey_DownArrow;
-        case GLFW_KEY_PAGE_UP: return ImGuiKey_PageUp;
-        case GLFW_KEY_PAGE_DOWN: return ImGuiKey_PageDown;
-        case GLFW_KEY_HOME: return ImGuiKey_Home;
-        case GLFW_KEY_END: return ImGuiKey_End;
-        case GLFW_KEY_INSERT: return ImGuiKey_Insert;
-        case GLFW_KEY_DELETE: return ImGuiKey_Delete;
-        case GLFW_KEY_BACKSPACE: return ImGuiKey_Backspace;
-        case GLFW_KEY_SPACE: return ImGuiKey_Space;
-        case GLFW_KEY_ENTER: return ImGuiKey_Enter;
-        case GLFW_KEY_ESCAPE: return ImGuiKey_Escape;
-        case GLFW_KEY_APOSTROPHE: return ImGuiKey_Apostrophe;
-        case GLFW_KEY_COMMA: return ImGuiKey_Comma;
-        case GLFW_KEY_MINUS: return ImGuiKey_Minus;
-        case GLFW_KEY_PERIOD: return ImGuiKey_Period;
-        case GLFW_KEY_SLASH: return ImGuiKey_Slash;
-        case GLFW_KEY_SEMICOLON: return ImGuiKey_Semicolon;
-        case GLFW_KEY_EQUAL: return ImGuiKey_Equal;
-        case GLFW_KEY_LEFT_BRACKET: return ImGuiKey_LeftBracket;
-        case GLFW_KEY_BACKSLASH: return ImGuiKey_Backslash;
-        case GLFW_KEY_WORLD_1:
-        case GLFW_KEY_WORLD_2: return ImGuiKey_Oem102;
-        case GLFW_KEY_RIGHT_BRACKET: return ImGuiKey_RightBracket;
-        case GLFW_KEY_GRAVE_ACCENT: return ImGuiKey_GraveAccent;
-        case GLFW_KEY_CAPS_LOCK: return ImGuiKey_CapsLock;
-        case GLFW_KEY_SCROLL_LOCK: return ImGuiKey_ScrollLock;
-        case GLFW_KEY_NUM_LOCK: return ImGuiKey_NumLock;
-        case GLFW_KEY_PRINT_SCREEN: return ImGuiKey_PrintScreen;
-        case GLFW_KEY_PAUSE: return ImGuiKey_Pause;
-        case GLFW_KEY_MENU: return ImGuiKey_Menu;
-        case GLFW_KEY_KP_0: return ImGuiKey_Keypad0;
-        case GLFW_KEY_KP_1: return ImGuiKey_Keypad1;
-        case GLFW_KEY_KP_2: return ImGuiKey_Keypad2;
-        case GLFW_KEY_KP_3: return ImGuiKey_Keypad3;
-        case GLFW_KEY_KP_4: return ImGuiKey_Keypad4;
-        case GLFW_KEY_KP_5: return ImGuiKey_Keypad5;
-        case GLFW_KEY_KP_6: return ImGuiKey_Keypad6;
-        case GLFW_KEY_KP_7: return ImGuiKey_Keypad7;
-        case GLFW_KEY_KP_8: return ImGuiKey_Keypad8;
-        case GLFW_KEY_KP_9: return ImGuiKey_Keypad9;
-        case GLFW_KEY_KP_DECIMAL: return ImGuiKey_KeypadDecimal;
-        case GLFW_KEY_KP_DIVIDE: return ImGuiKey_KeypadDivide;
-        case GLFW_KEY_KP_MULTIPLY: return ImGuiKey_KeypadMultiply;
-        case GLFW_KEY_KP_SUBTRACT: return ImGuiKey_KeypadSubtract;
-        case GLFW_KEY_KP_ADD: return ImGuiKey_KeypadAdd;
-        case GLFW_KEY_KP_ENTER: return ImGuiKey_KeypadEnter;
-        case GLFW_KEY_KP_EQUAL: return ImGuiKey_KeypadEqual;
-        case GLFW_KEY_LEFT_CONTROL: return ImGuiKey_LeftCtrl;
-        case GLFW_KEY_RIGHT_CONTROL: return ImGuiKey_RightCtrl;
-        case GLFW_KEY_LEFT_SHIFT: return ImGuiKey_LeftShift;
-        case GLFW_KEY_RIGHT_SHIFT: return ImGuiKey_RightShift;
-        case GLFW_KEY_LEFT_ALT: return ImGuiKey_LeftAlt;
-        case GLFW_KEY_RIGHT_ALT: return ImGuiKey_RightAlt;
-        case GLFW_KEY_LEFT_SUPER: return ImGuiKey_LeftSuper;
-        case GLFW_KEY_RIGHT_SUPER: return ImGuiKey_RightSuper;
-        default: break;
+    case GLFW_KEY_TAB: return ImGuiKey_Tab;
+    case GLFW_KEY_LEFT: return ImGuiKey_LeftArrow;
+    case GLFW_KEY_RIGHT: return ImGuiKey_RightArrow;
+    case GLFW_KEY_UP: return ImGuiKey_UpArrow;
+    case GLFW_KEY_DOWN: return ImGuiKey_DownArrow;
+    case GLFW_KEY_PAGE_UP: return ImGuiKey_PageUp;
+    case GLFW_KEY_PAGE_DOWN: return ImGuiKey_PageDown;
+    case GLFW_KEY_HOME: return ImGuiKey_Home;
+    case GLFW_KEY_END: return ImGuiKey_End;
+    case GLFW_KEY_INSERT: return ImGuiKey_Insert;
+    case GLFW_KEY_DELETE: return ImGuiKey_Delete;
+    case GLFW_KEY_BACKSPACE: return ImGuiKey_Backspace;
+    case GLFW_KEY_SPACE: return ImGuiKey_Space;
+    case GLFW_KEY_ENTER: return ImGuiKey_Enter;
+    case GLFW_KEY_ESCAPE: return ImGuiKey_Escape;
+    case GLFW_KEY_APOSTROPHE: return ImGuiKey_Apostrophe;
+    case GLFW_KEY_COMMA: return ImGuiKey_Comma;
+    case GLFW_KEY_MINUS: return ImGuiKey_Minus;
+    case GLFW_KEY_PERIOD: return ImGuiKey_Period;
+    case GLFW_KEY_SLASH: return ImGuiKey_Slash;
+    case GLFW_KEY_SEMICOLON: return ImGuiKey_Semicolon;
+    case GLFW_KEY_EQUAL: return ImGuiKey_Equal;
+    case GLFW_KEY_LEFT_BRACKET: return ImGuiKey_LeftBracket;
+    case GLFW_KEY_BACKSLASH: return ImGuiKey_Backslash;
+    case GLFW_KEY_WORLD_1:
+    case GLFW_KEY_WORLD_2: return ImGuiKey_Oem102;
+    case GLFW_KEY_RIGHT_BRACKET: return ImGuiKey_RightBracket;
+    case GLFW_KEY_GRAVE_ACCENT: return ImGuiKey_GraveAccent;
+    case GLFW_KEY_CAPS_LOCK: return ImGuiKey_CapsLock;
+    case GLFW_KEY_SCROLL_LOCK: return ImGuiKey_ScrollLock;
+    case GLFW_KEY_NUM_LOCK: return ImGuiKey_NumLock;
+    case GLFW_KEY_PRINT_SCREEN: return ImGuiKey_PrintScreen;
+    case GLFW_KEY_PAUSE: return ImGuiKey_Pause;
+    case GLFW_KEY_MENU: return ImGuiKey_Menu;
+    case GLFW_KEY_KP_0: return ImGuiKey_Keypad0;
+    case GLFW_KEY_KP_1: return ImGuiKey_Keypad1;
+    case GLFW_KEY_KP_2: return ImGuiKey_Keypad2;
+    case GLFW_KEY_KP_3: return ImGuiKey_Keypad3;
+    case GLFW_KEY_KP_4: return ImGuiKey_Keypad4;
+    case GLFW_KEY_KP_5: return ImGuiKey_Keypad5;
+    case GLFW_KEY_KP_6: return ImGuiKey_Keypad6;
+    case GLFW_KEY_KP_7: return ImGuiKey_Keypad7;
+    case GLFW_KEY_KP_8: return ImGuiKey_Keypad8;
+    case GLFW_KEY_KP_9: return ImGuiKey_Keypad9;
+    case GLFW_KEY_KP_DECIMAL: return ImGuiKey_KeypadDecimal;
+    case GLFW_KEY_KP_DIVIDE: return ImGuiKey_KeypadDivide;
+    case GLFW_KEY_KP_MULTIPLY: return ImGuiKey_KeypadMultiply;
+    case GLFW_KEY_KP_SUBTRACT: return ImGuiKey_KeypadSubtract;
+    case GLFW_KEY_KP_ADD: return ImGuiKey_KeypadAdd;
+    case GLFW_KEY_KP_ENTER: return ImGuiKey_KeypadEnter;
+    case GLFW_KEY_KP_EQUAL: return ImGuiKey_KeypadEqual;
+    case GLFW_KEY_LEFT_CONTROL: return ImGuiKey_LeftCtrl;
+    case GLFW_KEY_RIGHT_CONTROL: return ImGuiKey_RightCtrl;
+    case GLFW_KEY_LEFT_SHIFT: return ImGuiKey_LeftShift;
+    case GLFW_KEY_RIGHT_SHIFT: return ImGuiKey_RightShift;
+    case GLFW_KEY_LEFT_ALT: return ImGuiKey_LeftAlt;
+    case GLFW_KEY_RIGHT_ALT: return ImGuiKey_RightAlt;
+    case GLFW_KEY_LEFT_SUPER: return ImGuiKey_LeftSuper;
+    case GLFW_KEY_RIGHT_SUPER: return ImGuiKey_RightSuper;
+    default: break;
     }
     if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z) {
         return static_cast<ImGuiKey>(ImGuiKey_A + (key - GLFW_KEY_A));
@@ -314,10 +305,8 @@ void injectImGuiModifiers(ImGuiIO& io, int mods) {
 
 void framebufferResizeCallback(GLFWwindow* window, int width, int height) {
     if (auto* app = getAppFromWindow(window)) {
-        app->handleFramebufferResize(
-            static_cast<uint32_t>(std::max(width, 0)),
-            static_cast<uint32_t>(std::max(height, 0))
-        );
+        app->handleFramebufferResize(static_cast<uint32_t>(std::max(width, 0)),
+                                     static_cast<uint32_t>(std::max(height, 0)));
     }
 }
 
@@ -465,10 +454,7 @@ void Application::shutdown() {
     }
 }
 
-bool Application::initialize(const std::string& windowTitle,
-                             int width,
-                             int height,
-                             bool enableValidationLayers,
+bool Application::initialize(const std::string& windowTitle, int width, int height, bool enableValidationLayers,
                              bool headless) {
     if (m_initialized) {
         SPDLOG_ERROR("Application already initialized");
@@ -543,11 +529,7 @@ bool Application::initialize(const std::string& windowTitle,
     const uint32_t minImageCount = std::max(swapchain.getMinImageCount(), 2u);
 
     m_imguiRenderer = std::make_unique<ImGuiRenderer>();
-    if (!m_imguiRenderer->initialize(*m_context,
-                                     swapchain.getRenderPass(),
-                                     minImageCount,
-                                     imageCount,
-                                     0)) {
+    if (!m_imguiRenderer->initialize(*m_context, swapchain.getRenderPass(), minImageCount, imageCount, 0)) {
         SPDLOG_ERROR("Failed to initialize ImGui renderer");
         shutdown();
         return false;
@@ -565,9 +547,7 @@ bool Application::initialize(const std::string& windowTitle,
             }
         });
     m_renderer->setSelectionOutlineEnabled(m_selectionOutlineEnabled);
-    m_renderer->setPickResultCallback([this](const GpuPickResult& result) {
-        handleGpuPickResult(result);
-    });
+    m_renderer->setPickResultCallback([this](const GpuPickResult& result) { handleGpuPickResult(result); });
 
     m_imguiUI = std::make_unique<ImGuiUI>();
     m_imguiUI->setLinearizeColorsForSrgb(srgbSwapchain);
@@ -609,10 +589,8 @@ bool Application::initialize(const std::string& windowTitle,
     m_initialized = true;
     m_running.store(true, std::memory_order_relaxed);
 
-    SPDLOG_INFO("Application initialized: {}x{} (validation={}, headless={}, RT={}, Upscaler={})",
-                width, height,
-                m_context->isValidationEnabled() ? "on" : "off",
-                headless ? "on" : "off",
+    SPDLOG_INFO("Application initialized: {}x{} (validation={}, headless={}, RT={}, Upscaler={})", width, height,
+                m_context->isValidationEnabled() ? "on" : "off", headless ? "on" : "off",
                 m_renderer->isRayTracingActive() ? "active" : "fallback",
                 TemporalUpscaler::getBackendName(m_renderer->getActiveUpscalerBackend()));
     return true;
@@ -641,9 +619,9 @@ bool Application::loadScene(const std::string& filePath, const SceneLoadOptions&
     m_commandHistory.clear();
 
     // Synchronize AnimationPlayer range & FPS with loaded USD stage
-    const double fps     = (m_scene->getFps() > 0.0) ? m_scene->getFps() : 24.0;
+    const double fps = (m_scene->getFps() > 0.0) ? m_scene->getFps() : 24.0;
     const double startTC = m_scene->getStartTimeCode();
-    const double endTC   = m_scene->getEndTimeCode();
+    const double endTC = m_scene->getEndTimeCode();
     if (endTC > startTC) {
         m_animPlayer.setTimeCodeRange(startTC, endTC, fps);
     } else {
@@ -653,11 +631,11 @@ bool Application::loadScene(const std::string& filePath, const SceneLoadOptions&
         m_animPlayer.seekTimeCode(*options.initialTimeCode);
     }
     m_lastAppliedTimeCode = m_animPlayer.getCurrentTimeCode();
-    m_hasAppliedTimeCode  = true;
+    m_hasAppliedTimeCode = true;
 
     if (m_imguiUI) {
         const auto uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
-        const auto uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
+        const auto uiEnd = static_cast<float>(m_animPlayer.getEndTimeCode());
         m_imguiUI->setFrameRange(uiStart, std::max(uiEnd, uiStart + 1.0f));
         m_imguiUI->setCurrentFile(filePath);
     }
@@ -684,15 +662,14 @@ bool Application::loadScene(const std::string& filePath, const SceneLoadOptions&
         if (!m_requestedCameraName.empty()) {
             selected = selectSceneCameraByPathOrName(m_requestedCameraName);
             if (!selected) {
-                SPDLOG_WARN("Requested USD camera '{}' not found; falling back to camera [0]",
-                            m_requestedCameraName);
+                SPDLOG_WARN("Requested USD camera '{}' not found; falling back to camera [0]", m_requestedCameraName);
             }
         }
         if (!selected) {
-            const int camIdx = (m_requestedCameraIndex >= 0 &&
-                                std::cmp_less(m_requestedCameraIndex, m_scene->getCameras().size()))
-                                   ? m_requestedCameraIndex
-                                   : 0;
+            const int camIdx =
+                (m_requestedCameraIndex >= 0 && std::cmp_less(m_requestedCameraIndex, m_scene->getCameras().size()))
+                    ? m_requestedCameraIndex
+                    : 0;
             selectSceneCamera(camIdx);
         }
     } else {
@@ -762,12 +739,10 @@ bool Application::selectSceneCamera(int index) {
     m_camera->setTarget(cam.position + cam.forward * focusDist);
     m_camera->setPosition(cam.position);
 
-    const float fovY = std::clamp(
-        (std::isfinite(cam.fovYDegrees) && cam.fovYDegrees > 1e-3f) ? cam.fovYDegrees : 45.0f,
-        10.0f, 150.0f);
-    const float nearClip = (std::isfinite(cam.nearClip) && cam.nearClip > 1e-4f)
-                               ? std::max(cam.nearClip, 0.001f)
-                               : 0.01f;
+    const float fovY = std::clamp((std::isfinite(cam.fovYDegrees) && cam.fovYDegrees > 1e-3f) ? cam.fovYDegrees : 45.0f,
+                                  10.0f, 150.0f);
+    const float nearClip =
+        (std::isfinite(cam.nearClip) && cam.nearClip > 1e-4f) ? std::max(cam.nearClip, 0.001f) : 0.01f;
     const float farClip = (std::isfinite(cam.farClip) && cam.farClip > nearClip + 0.1f)
                               ? std::max(cam.farClip, 100.0f)
                               : std::max(nearClip + 100.0f, 100.0f);
@@ -777,8 +752,8 @@ bool Application::selectSceneCamera(int index) {
     }
 
     m_activeCameraIndex = clamped;
-    SPDLOG_INFO("Selected USD camera [{}] '{}' (pos=({:.2f},{:.2f},{:.2f}), fovY={:.2f} deg)",
-                clamped, cam.name, cam.position.x, cam.position.y, cam.position.z, fovY);
+    SPDLOG_INFO("Selected USD camera [{}] '{}' (pos=({:.2f},{:.2f},{:.2f}), fovY={:.2f} deg)", clamped, cam.name,
+                cam.position.x, cam.position.y, cam.position.z, fovY);
     refreshSceneUIState();
     return true;
 }
@@ -800,7 +775,7 @@ void Application::frameBounds(const Bounds& bounds) {
     m_cameraHasAuthoredUp = false;
     if (m_renderer) {
         const float nearClip = std::clamp(boundRadius * 0.01f, 0.0001f, 0.05f);
-        const float farClip  = std::max(boundRadius * 100.0f, 500.0f);
+        const float farClip = std::max(boundRadius * 100.0f, 500.0f);
         m_renderer->setCameraLens(fovY, nearClip, farClip);
         m_renderer->resetTemporalHistory();
     }
@@ -849,12 +824,10 @@ void Application::refreshSceneUIState() {
     uiVariants.reserve(sceneVariantSets.size());
     for (const auto& vs : sceneVariantSets) {
         if (!vs.variants.empty()) {
-            uiVariants.push_back(VariantSetUIInfo{
-                .primPath = vs.primPath,
-                .variantSetName = vs.variantSetName,
-                .variants = vs.variants,
-                .currentSelection = vs.currentSelection
-            });
+            uiVariants.push_back(VariantSetUIInfo{.primPath = vs.primPath,
+                                                  .variantSetName = vs.variantSetName,
+                                                  .variants = vs.variants,
+                                                  .currentSelection = vs.currentSelection});
         }
     }
     m_imguiUI->setVariantSets(uiVariants);
@@ -872,32 +845,32 @@ void Application::pushTelemetryToUI() {
     auto& info = m_imguiUI->mutableGpuTelemetry();
     const auto& srcTimings = m_renderer->getGpuPassTimings();
     info.passTimings.assign(srcTimings.begin(), srcTimings.end());
-    info.totalGpuMs            = m_renderer->getTotalGpuMs();
-    info.profilerSupported     = m_renderer->isGpuProfilerSupported();
-    info.cullStats             = m_renderer->getGpuCullStats();
-    info.textureResidency      = m_renderer->getTextureResidencyStats();
+    info.totalGpuMs = m_renderer->getTotalGpuMs();
+    info.profilerSupported = m_renderer->isGpuProfilerSupported();
+    info.cullStats = m_renderer->getGpuCullStats();
+    info.textureResidency = m_renderer->getTextureResidencyStats();
     info.dedicatedAsyncCompute = m_renderer->isUsingDedicatedComputeQueue();
-    info.recorderWorkerCount   = m_renderer->getRecorderWorkerCount();
+    info.recorderWorkerCount = m_renderer->getRecorderWorkerCount();
     const vk::Extent2D renderExt = m_renderer->getInternalRenderExtent();
-    info.renderWidth           = renderExt.width;
-    info.renderHeight          = renderExt.height;
+    info.renderWidth = renderExt.width;
+    info.renderHeight = renderExt.height;
     if (m_context && m_context->isInitialized()) {
         const vk::Extent2D dispExt = m_context->getSwapchain().getExtent();
-        info.displayWidth  = dispExt.width;
+        info.displayWidth = dispExt.width;
         info.displayHeight = dispExt.height;
     } else {
-        info.displayWidth  = 0u;
+        info.displayWidth = 0u;
         info.displayHeight = 0u;
     }
-    info.volumeCount        = m_renderer->getVolumeCount();
-    info.shaderReloadCount  = m_renderer->getShaderReloadCount();
+    info.volumeCount = m_renderer->getVolumeCount();
+    info.shaderReloadCount = m_renderer->getShaderReloadCount();
     info.shaderReloadStatus.assign(m_renderer->getLastShaderReloadStatus());
 }
 
 void Application::setInitialUiPanels(bool stats, bool gi, bool outliner, bool skeleton, bool profiler) {
-    m_uiPanelsCustomized  = true;
-    m_initialShowStats    = stats;
-    m_initialShowGI       = gi;
+    m_uiPanelsCustomized = true;
+    m_initialShowStats = stats;
+    m_initialShowGI = gi;
     m_initialShowOutliner = outliner;
     m_initialShowSkeleton = skeleton;
     m_initialShowProfiler = profiler;
@@ -948,9 +921,7 @@ void Application::setSelection(const SelectionSet& selection, bool revealInOutli
     args["items"] = selection.items();
     args["op"] = std::string("replace");
     args["reveal"] = revealInOutliner;
-    CommandHistory* history = (m_initialized && m_scene && m_scene->isLoaded())
-                                  ? &m_commandHistory
-                                  : nullptr;
+    CommandHistory* history = (m_initialized && m_scene && m_scene->isLoaded()) ? &m_commandHistory : nullptr;
     (void)m_commandRegistry.invoke("selection.set", args, history);
 }
 
@@ -994,32 +965,24 @@ void Application::registerCommands() {
         desc.riskTier = RiskTier::ViewportOnly;
         desc.undoable = true;
         desc.params = {
-            CommandParamSchema{
-                .name = "items",
-                .type = CommandValueType::SelectionItems,
-                .required = false,
-                .description = "Canonical SelectionItem list",
-                .defaultValue = std::vector<SelectionItem>{}
-            },
-            CommandParamSchema{
-                .name = "op",
-                .type = CommandValueType::String,
-                .required = false,
-                .description = "Set operation: replace, add, toggle, or remove",
-                .defaultValue = std::string("replace")
-            },
-            CommandParamSchema{
-                .name = "reveal",
-                .type = CommandValueType::Bool,
-                .required = false,
-                .description = "Expand collapsed Outliner ancestors and scroll to primary item",
-                .defaultValue = false
-            }
-        };
+            CommandParamSchema{.name = "items",
+                               .type = CommandValueType::SelectionItems,
+                               .required = false,
+                               .description = "Canonical SelectionItem list",
+                               .defaultValue = std::vector<SelectionItem>{}},
+            CommandParamSchema{.name = "op",
+                               .type = CommandValueType::String,
+                               .required = false,
+                               .description = "Set operation: replace, add, toggle, or remove",
+                               .defaultValue = std::string("replace")},
+            CommandParamSchema{.name = "reveal",
+                               .type = CommandValueType::Bool,
+                               .required = false,
+                               .description = "Expand collapsed Outliner ancestors and scroll to primary item",
+                               .defaultValue = false}};
 
         m_commandRegistry.registerCommand(
-            std::move(desc),
-            [this](const CommandArgs& args) -> std::unique_ptr<ICommand> {
+            std::move(desc), [this](const CommandArgs& args) -> std::unique_ptr<ICommand> {
                 std::vector<SelectionItem> items;
                 if (const auto* argItems = getCommandArgSelectionItems(args, "items")) {
                     items = *argItems;
@@ -1028,12 +991,8 @@ void Application::registerCommands() {
                 const bool reveal = getCommandArgBool(args, "reveal", false);
                 return std::make_unique<SelectionSetCommand>(
                     [this]() -> const SelectionSet& { return m_selection; },
-                    [this](std::span<const SelectionItem> nextItems, bool rev) {
-                        applySelectionItems(nextItems, rev);
-                    },
-                    std::move(items),
-                    opStr,
-                    reveal);
+                    [this](std::span<const SelectionItem> nextItems, bool rev) { applySelectionItems(nextItems, rev); },
+                    std::move(items), opStr, reveal);
             });
     }
 
@@ -1045,15 +1004,11 @@ void Application::registerCommands() {
         desc.riskTier = RiskTier::ViewportOnly;
         desc.undoable = true;
 
-        m_commandRegistry.registerCommand(
-            std::move(desc),
-            [this](const CommandArgs&) -> std::unique_ptr<ICommand> {
-                return std::make_unique<SelectionClearCommand>(
-                    [this]() -> const SelectionSet& { return m_selection; },
-                    [this](std::span<const SelectionItem> nextItems, bool rev) {
-                        applySelectionItems(nextItems, rev);
-                    });
-            });
+        m_commandRegistry.registerCommand(std::move(desc), [this](const CommandArgs&) -> std::unique_ptr<ICommand> {
+            return std::make_unique<SelectionClearCommand>(
+                [this]() -> const SelectionSet& { return m_selection; },
+                [this](std::span<const SelectionItem> nextItems, bool rev) { applySelectionItems(nextItems, rev); });
+        });
     }
 
     {
@@ -1064,18 +1019,13 @@ void Application::registerCommands() {
         desc.riskTier = RiskTier::ViewportOnly;
         desc.undoable = false;
 
-        m_commandRegistry.registerCommand(
-            std::move(desc),
-            [this](const CommandArgs&) -> std::unique_ptr<ICommand> {
-                return std::make_unique<CallbackCommand>(
-                    "selection.frame",
-                    "Frame Selection",
-                    RiskTier::ViewportOnly,
-                    [this]() -> CommandResult {
-                        frameSelectionBoundsInternal();
-                        return CommandResult::success("Framed selection", true);
-                    });
-            });
+        m_commandRegistry.registerCommand(std::move(desc), [this](const CommandArgs&) -> std::unique_ptr<ICommand> {
+            return std::make_unique<CallbackCommand>("selection.frame", "Frame Selection", RiskTier::ViewportOnly,
+                                                     [this]() -> CommandResult {
+                                                         frameSelectionBoundsInternal();
+                                                         return CommandResult::success("Framed selection", true);
+                                                     });
+        });
     }
 }
 
@@ -1171,7 +1121,7 @@ void Application::setExposure(float exposure) {
 void Application::setUpscalerConfig(const UpscalerConfig& config) {
     m_upscalerConfig = config;
     m_upscalerConfig.renderScale = std::clamp(m_upscalerConfig.renderScale, 0.5f, 1.0f);
-    m_upscalerConfig.sharpness   = std::clamp(m_upscalerConfig.sharpness, 0.0f, 1.0f);
+    m_upscalerConfig.sharpness = std::clamp(m_upscalerConfig.sharpness, 0.0f, 1.0f);
     if (m_renderer) {
         m_renderer->setUpscalerConfig(m_upscalerConfig);
     }
@@ -1195,7 +1145,7 @@ void Application::setGpuSkinningEnabled(bool enabled) {
 
 void Application::setGpuCullingEnabled(bool enabled) {
     m_gpuCullingOverridden = true;
-    m_gpuCullingEnabled    = enabled;
+    m_gpuCullingEnabled = enabled;
     if (m_renderer) {
         m_renderer->setGpuCullingEnabled(enabled);
     }
@@ -1307,7 +1257,8 @@ void Application::logDiagnosticsSummary() const {
         if (!passes.empty() || totalGpuMs > 0.0) {
             gpuBreakdown = fmt::format(" gpuTotal={:.2f} ms [", totalGpuMs);
             for (size_t i = 0; i < passes.size(); ++i) {
-                if (i > 0u) gpuBreakdown += ", ";
+                if (i > 0u)
+                    gpuBreakdown += ", ";
                 gpuBreakdown += fmt::format("{}={:.2f}", passes[i].name, passes[i].durationMs);
             }
             gpuBreakdown += "]";
@@ -1318,23 +1269,9 @@ void Application::logDiagnosticsSummary() const {
                 "textures={} (udimSets={} udimTiles={} droppedMips={}) "
                 "texVRAM={:.2f} MB geo+BLAS={:.2f} MB totalVMA={:.2f} MB "
                 "peakRSS={:.2f} MB avgFrame={:.2f} ms (firstFrame={:.2f} ms){} frames={} validationErrors={}",
-                gi.prototypeCount,
-                gi.instanceCount,
-                gi.triangleCount,
-                gi.prototypeTriangleCount,
-                gi.textureCount,
-                gi.udimSetCount,
-                gi.udimTileCount,
-                tex.droppedMipLevels,
-                texVramMB,
-                geoBlasMB,
-                totalVmaMB,
-                peakRssMB,
-                m_avgFrameTimeMs,
-                m_firstFrameTimeMs,
-                gpuBreakdown,
-                m_renderedFrames,
-                valErrors);
+                gi.prototypeCount, gi.instanceCount, gi.triangleCount, gi.prototypeTriangleCount, gi.textureCount,
+                gi.udimSetCount, gi.udimTileCount, tex.droppedMipLevels, texVramMB, geoBlasMB, totalVmaMB, peakRssMB,
+                m_avgFrameTimeMs, m_firstFrameTimeMs, gpuBreakdown, m_renderedFrames, valErrors);
 }
 
 void Application::run() {
@@ -1384,7 +1321,7 @@ void Application::seekFrame(double frame) {
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
         m_scene->updateAnimationAtTimeCode(tc);
         m_lastAppliedTimeCode = tc;
-        m_hasAppliedTimeCode  = true;
+        m_hasAppliedTimeCode = true;
     }
 }
 
@@ -1395,7 +1332,7 @@ void Application::stepFrames(int delta) {
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
         m_scene->updateAnimationAtTimeCode(tc);
         m_lastAppliedTimeCode = tc;
-        m_hasAppliedTimeCode  = true;
+        m_hasAppliedTimeCode = true;
     }
 }
 
@@ -1439,8 +1376,7 @@ void Application::handleFramebufferResize(uint32_t width, uint32_t height) {
 
 void Application::handleWindowRefresh() {
     if (!m_initialized || m_headless || m_inFrameRender || m_simulatedMinimized ||
-        !m_running.load(std::memory_order_relaxed) ||
-        s_globalShutdownRequested.load(std::memory_order_relaxed)) {
+        !m_running.load(std::memory_order_relaxed) || s_globalShutdownRequested.load(std::memory_order_relaxed)) {
         return;
     }
 
@@ -1496,59 +1432,54 @@ void Application::handleKey(int key, int /*scancode*/, int action, int mods) {
 
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
         switch (key) {
-            case GLFW_KEY_ESCAPE:
-                if (action == GLFW_PRESS) {
-                    // Non-quitting layered Esc (Maya / Houdini / Blender standard):
-                    // 1) Dismiss active popup/menu/dialog (popups already handled by ImGui above)
-                    if (m_imguiUI && m_imguiUI->dismissActiveDialog()) {
-                        break;
-                    }
-                    // 2) Cancel active marquee drag without mutating selection
-                    if (m_marqueeActive || m_lmbSelectPending) {
-                        cancelActiveMarquee();
-                        break;
-                    }
-                    // 3) Clear non-empty selection (undoable via CommandHistory)
-                    if (!m_selection.empty()) {
-                        clearSelection();
-                        break;
-                    }
-                    // Esc NEVER quits the application (use Ctrl+Q, Alt+F4, or File -> Exit)
+        case GLFW_KEY_ESCAPE:
+            if (action == GLFW_PRESS) {
+                // Non-quitting layered Esc (Maya / Houdini / Blender standard):
+                // 1) Dismiss active popup/menu/dialog (popups already handled by ImGui above)
+                if (m_imguiUI && m_imguiUI->dismissActiveDialog()) {
+                    break;
                 }
-                break;
-            case GLFW_KEY_Q:
-                if (action == GLFW_PRESS && !hasModifierChord) {
-                    setActiveTool(ViewportTool::Select);
+                // 2) Cancel active marquee drag without mutating selection
+                if (m_marqueeActive || m_lmbSelectPending) {
+                    cancelActiveMarquee();
+                    break;
                 }
-                break;
-            case GLFW_KEY_SPACE:
-                if (action == GLFW_PRESS) {
-                    togglePlayback();
+                // 3) Clear non-empty selection (undoable via CommandHistory)
+                if (!m_selection.empty()) {
+                    clearSelection();
+                    break;
                 }
-                break;
-            case GLFW_KEY_F:
-                if (action == GLFW_PRESS && !hasModifierChord) {
-                    frameSelection();
-                }
-                break;
-            case GLFW_KEY_A:
-                if (action == GLFW_PRESS && !hasModifierChord) {
-                    frameSceneBounds();
-                }
-                break;
-            case GLFW_KEY_HOME:
-                if (action == GLFW_PRESS) {
-                    resetCameraToSceneDefault();
-                }
-                break;
-            case GLFW_KEY_LEFT:
-                previousFrame();
-                break;
-            case GLFW_KEY_RIGHT:
-                nextFrame();
-                break;
-            default:
-                break;
+                // Esc NEVER quits the application (use Ctrl+Q, Alt+F4, or File -> Exit)
+            }
+            break;
+        case GLFW_KEY_Q:
+            if (action == GLFW_PRESS && !hasModifierChord) {
+                setActiveTool(ViewportTool::Select);
+            }
+            break;
+        case GLFW_KEY_SPACE:
+            if (action == GLFW_PRESS) {
+                togglePlayback();
+            }
+            break;
+        case GLFW_KEY_F:
+            if (action == GLFW_PRESS && !hasModifierChord) {
+                frameSelection();
+            }
+            break;
+        case GLFW_KEY_A:
+            if (action == GLFW_PRESS && !hasModifierChord) {
+                frameSceneBounds();
+            }
+            break;
+        case GLFW_KEY_HOME:
+            if (action == GLFW_PRESS) {
+                resetCameraToSceneDefault();
+            }
+            break;
+        case GLFW_KEY_LEFT: previousFrame(); break;
+        case GLFW_KEY_RIGHT: nextFrame(); break;
+        default: break;
         }
     }
 }
@@ -1580,8 +1511,7 @@ bool Application::createWindow(const std::string& title, int width, int height, 
     glfwSetMouseButtonCallback(m_window, mouseButtonCallback);
     glfwSetWindowFocusCallback(m_window, windowFocusCallback);
 
-    SPDLOG_INFO("Window created: {}x{} (headless={}, resizable=true)",
-                width, height, headless ? "true" : "false");
+    SPDLOG_INFO("Window created: {}x{} (headless={}, resizable=true)", width, height, headless ? "true" : "false");
     return true;
 }
 
@@ -1596,9 +1526,7 @@ void Application::destroyWindow() {
     }
 }
 
-bool Application::renderFrameInternal(float fixedDeltaTime,
-                                      bool pollEvents,
-                                      bool* outSkippedMinimized) {
+bool Application::renderFrameInternal(float fixedDeltaTime, bool pollEvents, bool* outSkippedMinimized) {
     if (outSkippedMinimized) {
         *outSkippedMinimized = false;
     }
@@ -1607,8 +1535,7 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
         return false;
     }
 
-    if (!m_running.load(std::memory_order_relaxed) ||
-        s_globalShutdownRequested.load(std::memory_order_relaxed) ||
+    if (!m_running.load(std::memory_order_relaxed) || s_globalShutdownRequested.load(std::memory_order_relaxed) ||
         glfwWindowShouldClose(m_window)) {
         return false;
     }
@@ -1622,8 +1549,7 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
     if (pollEvents) {
         glfwPollEvents();
 
-        if (!m_running.load(std::memory_order_relaxed) ||
-            s_globalShutdownRequested.load(std::memory_order_relaxed) ||
+        if (!m_running.load(std::memory_order_relaxed) || s_globalShutdownRequested.load(std::memory_order_relaxed) ||
             glfwWindowShouldClose(m_window)) {
             return false;
         }
@@ -1665,7 +1591,7 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
             if (timeChanged) {
                 m_scene->updateAnimationAtTimeCode(tc);
                 m_lastAppliedTimeCode = tc;
-                m_hasAppliedTimeCode  = true;
+                m_hasAppliedTimeCode = true;
                 if (m_imguiUI && !m_scene->getSkeletonInspectors().empty()) {
                     m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
                 }
@@ -1679,19 +1605,14 @@ bool Application::renderFrameInternal(float fixedDeltaTime,
         m_imguiUI->setPlaybackSpeed(static_cast<float>(m_animPlayer.getSpeed()));
         m_imguiUI->setLoop(m_animPlayer.isLooping());
         m_imguiUI->setSelectionOutlineEnabled(m_selectionOutlineEnabled);
-        m_imguiUI->setUndoRedoState(
-            m_commandHistory.canUndo(),
-            m_commandHistory.undoLabel(),
-            m_commandHistory.canRedo(),
-            m_commandHistory.redoLabel());
-        m_imguiUI->setMarqueeOverlay(MarqueeOverlayState{
-            .active = m_marqueeActive,
-            .x0 = static_cast<float>(m_lmbPressX),
-            .y0 = static_cast<float>(m_lmbPressY),
-            .x1 = static_cast<float>(m_lmbCurrentX),
-            .y1 = static_cast<float>(m_lmbCurrentY),
-            .op = m_pendingSelectOp
-        });
+        m_imguiUI->setUndoRedoState(m_commandHistory.canUndo(), m_commandHistory.undoLabel(),
+                                    m_commandHistory.canRedo(), m_commandHistory.redoLabel());
+        m_imguiUI->setMarqueeOverlay(MarqueeOverlayState{.active = m_marqueeActive,
+                                                         .x0 = static_cast<float>(m_lmbPressX),
+                                                         .y0 = static_cast<float>(m_lmbPressY),
+                                                         .x1 = static_cast<float>(m_lmbCurrentX),
+                                                         .y1 = static_cast<float>(m_lmbCurrentY),
+                                                         .op = m_pendingSelectOp});
         if (m_renderer) {
             m_imguiUI->setGISettings(m_renderer->getGISettings());
             m_imguiUI->setGIStats(m_renderer->getGIStats());
@@ -1735,10 +1656,8 @@ void Application::mainLoop() {
     m_avgFrameTimeMs = 0.0;
     double steadyTotalFrameMs = 0.0;
 
-    while (m_running.load(std::memory_order_relaxed) &&
-           !s_globalShutdownRequested.load(std::memory_order_relaxed) &&
-           m_window != nullptr &&
-           !glfwWindowShouldClose(m_window)) {
+    while (m_running.load(std::memory_order_relaxed) && !s_globalShutdownRequested.load(std::memory_order_relaxed) &&
+           m_window != nullptr && !glfwWindowShouldClose(m_window)) {
         const auto frameStart = std::chrono::steady_clock::now();
         bool skippedMinimized = false;
         if (!renderFrameInternal(0.0f, /*pollEvents=*/true, &skippedMinimized)) {
@@ -1754,7 +1673,7 @@ void Application::mainLoop() {
         const double frameMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
         if (m_renderedFrames == 1u) {
             m_firstFrameTimeMs = frameMs;
-            m_avgFrameTimeMs   = frameMs;
+            m_avgFrameTimeMs = frameMs;
         } else if (m_renderedFrames > 1u) {
             steadyTotalFrameMs += frameMs;
             m_avgFrameTimeMs = steadyTotalFrameMs / static_cast<double>(m_renderedFrames - 1u);
@@ -1777,8 +1696,7 @@ void Application::mainLoop() {
         }
         if (!m_screenshotUiPath.empty()) {
             if (!m_renderer->saveCompositeScreenshotPNG(*m_context, m_screenshotUiPath)) {
-                SPDLOG_ERROR("Failed to save composite UI PNG screenshot to '{}'",
-                             m_screenshotUiPath.string());
+                SPDLOG_ERROR("Failed to save composite UI PNG screenshot to '{}'", m_screenshotUiPath.string());
             }
         }
         if (!m_exrOutputPath.empty()) {
@@ -1791,8 +1709,7 @@ void Application::mainLoop() {
     logDiagnosticsSummary();
 }
 
-void Application::onVariantSelected(const std::string& primPath,
-                                    const std::string& variantSet,
+void Application::onVariantSelected(const std::string& primPath, const std::string& variantSet,
                                     const std::string& variantName) {
     if (m_scene && m_scene->setVariantSelection(primPath, variantSet, variantName)) {
         SPDLOG_INFO("Switched USD variant {}[{}] -> {}", primPath, variantSet, variantName);
@@ -1805,9 +1722,7 @@ void Application::setupUICallbacks() {
         return;
     }
 
-    m_imguiUI->setLoadFileCallback([this](const std::string& path) {
-        loadScene(path);
-    });
+    m_imguiUI->setLoadFileCallback([this](const std::string& path) { loadScene(path); });
 
     m_imguiUI->setExitCallback([this]() {
         requestShutdown();
@@ -1816,25 +1731,15 @@ void Application::setupUICallbacks() {
         }
     });
 
-    m_imguiUI->setPlayPauseCallback([this]() {
-        togglePlayback();
-    });
+    m_imguiUI->setPlayPauseCallback([this]() { togglePlayback(); });
 
-    m_imguiUI->setStepFrameCallback([this](int delta) {
-        stepFrames(delta);
-    });
+    m_imguiUI->setStepFrameCallback([this](int delta) { stepFrames(delta); });
 
-    m_imguiUI->setSeekFrameCallback([this](float frame) {
-        seekFrame(frame);
-    });
+    m_imguiUI->setSeekFrameCallback([this](float frame) { seekFrame(frame); });
 
-    m_imguiUI->setPlaybackSpeedCallback([this](float speed) {
-        setPlaybackSpeed(speed);
-    });
+    m_imguiUI->setPlaybackSpeedCallback([this](float speed) { setPlaybackSpeed(speed); });
 
-    m_imguiUI->setLoopCallback([this](bool loop) {
-        setLoop(loop);
-    });
+    m_imguiUI->setLoopCallback([this](bool loop) { setLoop(loop); });
 
     m_imguiUI->setWireframeCallback([this](bool wireframe) {
         if (m_renderer) {
@@ -1866,19 +1771,14 @@ void Application::setupUICallbacks() {
         }
     });
 
-    m_imguiUI->setCameraSelectCallback([this](int idx) {
-        selectSceneCamera(idx);
-    });
+    m_imguiUI->setCameraSelectCallback([this](int idx) { selectSceneCamera(idx); });
 
     m_imguiUI->setVariantSelectCallback(
         [this](const std::string& primPath, const std::string& variantSet, const std::string& variantName) {
             onVariantSelected(primPath, variantSet, variantName);
-        }
-    );
+        });
 
-    m_imguiUI->setResetCameraCallback([this]() {
-        resetCameraToSceneDefault();
-    });
+    m_imguiUI->setResetCameraCallback([this]() { resetCameraToSceneDefault(); });
 
     m_imguiUI->setPrimVisibilityCallback([this](const std::string& primPath, bool visible) {
         if (m_scene && m_scene->setPrimVisible(primPath, visible)) {
@@ -1886,9 +1786,7 @@ void Application::setupUICallbacks() {
         }
     });
 
-    m_imguiUI->setPrimSelectCallback([this](const std::string& primPath) {
-        setSelectedPrimPath(primPath);
-    });
+    m_imguiUI->setPrimSelectCallback([this](const std::string& primPath) { setSelectedPrimPath(primPath); });
 
     m_imguiUI->setSelectionSelectCallback([this](const SelectionItem& item, SelectionOp op) {
         resetDepthCycleState();
@@ -1899,61 +1797,33 @@ void Application::setupUICallbacks() {
         (void)m_commandRegistry.invoke("selection.set", args, &m_commandHistory);
     });
 
-    m_imguiUI->setClearSelectionCallback([this]() {
-        clearSelection();
-    });
+    m_imguiUI->setClearSelectionCallback([this]() { clearSelection(); });
 
-    m_imguiUI->setFrameSelectionCallback([this]() {
-        frameSelection();
-    });
+    m_imguiUI->setFrameSelectionCallback([this]() { frameSelection(); });
 
-    m_imguiUI->setUndoCallback([this]() {
-        (void)undo();
-    });
+    m_imguiUI->setUndoCallback([this]() { (void)undo(); });
 
-    m_imguiUI->setRedoCallback([this]() {
-        (void)redo();
-    });
+    m_imguiUI->setRedoCallback([this]() { (void)redo(); });
 
-    m_imguiUI->setSelectionOutlineCallback([this](bool enabled) {
-        setSelectionOutlineEnabled(enabled);
-    });
+    m_imguiUI->setSelectionOutlineCallback([this](bool enabled) { setSelectionOutlineEnabled(enabled); });
 
-    m_imguiUI->setFrameBoundsCallback([this](const Bounds& bounds) {
-        frameBounds(bounds);
-    });
+    m_imguiUI->setFrameBoundsCallback([this](const Bounds& bounds) { frameBounds(bounds); });
 
-    m_imguiUI->setGpuSkinningCallback([this](bool enabled) {
-        setGpuSkinningEnabled(enabled);
-    });
+    m_imguiUI->setGpuSkinningCallback([this](bool enabled) { setGpuSkinningEnabled(enabled); });
 
-    m_imguiUI->setGpuCullingCallback([this](bool enabled) {
-        setGpuCullingEnabled(enabled);
-    });
+    m_imguiUI->setGpuCullingCallback([this](bool enabled) { setGpuCullingEnabled(enabled); });
 
-    m_imguiUI->setMaterialXLiveShadersCallback([this](bool enabled) {
-        setMaterialXLiveShadersEnabled(enabled);
-    });
+    m_imguiUI->setMaterialXLiveShadersCallback([this](bool enabled) { setMaterialXLiveShadersEnabled(enabled); });
 
-    m_imguiUI->setVolumetricsCallback([this](bool enabled) {
-        setVolumetricsEnabled(enabled);
-    });
+    m_imguiUI->setVolumetricsCallback([this](bool enabled) { setVolumetricsEnabled(enabled); });
 
-    m_imguiUI->setUpscalerConfigCallback([this](const UpscalerConfig& cfg) {
-        setUpscalerConfig(cfg);
-    });
+    m_imguiUI->setUpscalerConfigCallback([this](const UpscalerConfig& cfg) { setUpscalerConfig(cfg); });
 
-    m_imguiUI->setAsyncComputeCallback([this](bool enabled) {
-        setAsyncComputeEnabled(enabled);
-    });
+    m_imguiUI->setAsyncComputeCallback([this](bool enabled) { setAsyncComputeEnabled(enabled); });
 
-    m_imguiUI->setMultithreadedRecordingCallback([this](bool enabled) {
-        setMultithreadedRecording(enabled);
-    });
+    m_imguiUI->setMultithreadedRecordingCallback([this](bool enabled) { setMultithreadedRecording(enabled); });
 
-    m_imguiUI->setShaderHotReloadCallback([this](bool enabled) {
-        setShaderHotReloadEnabled(enabled);
-    });
+    m_imguiUI->setShaderHotReloadCallback([this](bool enabled) { setShaderHotReloadEnabled(enabled); });
 
     m_imguiUI->setManualShaderReloadCallback([this]() {
         if (m_renderer && m_context) {
@@ -1962,7 +1832,7 @@ void Application::setupUICallbacks() {
     });
 
     const auto uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
-    const auto uiEnd   = static_cast<float>(m_animPlayer.getEndTimeCode());
+    const auto uiEnd = static_cast<float>(m_animPlayer.getEndTimeCode());
     m_imguiUI->setFrameRange(uiStart, std::max(uiEnd, uiStart + 1.0f));
 }
 
@@ -2011,33 +1881,30 @@ Application::PickAnchorState Application::capturePickAnchor(double x, double y) 
     state.x = x;
     state.y = y;
     if (m_camera) {
-        state.camPos    = m_camera->getPosition();
+        state.camPos = m_camera->getPosition();
         state.camTarget = m_camera->getTarget();
-        state.vpW       = m_camera->getViewportWidth();
-        state.vpH       = m_camera->getViewportHeight();
+        state.vpW = m_camera->getViewportWidth();
+        state.vpH = m_camera->getViewportHeight();
     }
     if (m_renderer) {
         state.fovY = m_renderer->getCameraFovY();
     }
     if (m_scene) {
-        state.sceneRev     = m_scene->getRevision();
+        state.sceneRev = m_scene->getRevision();
         state.transformRev = m_scene->getTransformRevision();
     }
     return state;
 }
 
-bool Application::isSameDepthCycleAnchor(const PickAnchorState& a,
-                                         const PickAnchorState& b) noexcept {
+bool Application::isSameDepthCycleAnchor(const PickAnchorState& a, const PickAnchorState& b) noexcept {
     const double pixelDist = std::hypot(a.x - b.x, a.y - b.y);
     if (pixelDist > kDepthCyclePixelRadius) {
         return false;
     }
-    if (a.vpW != b.vpW || a.vpH != b.vpH ||
-        a.sceneRev != b.sceneRev || a.transformRev != b.transformRev) {
+    if (a.vpW != b.vpW || a.vpH != b.vpH || a.sceneRev != b.sceneRev || a.transformRev != b.transformRev) {
         return false;
     }
-    if (glm::length(a.camPos - b.camPos) > 1e-4f ||
-        glm::length(a.camTarget - b.camTarget) > 1e-4f ||
+    if (glm::length(a.camPos - b.camPos) > 1e-4f || glm::length(a.camTarget - b.camTarget) > 1e-4f ||
         std::abs(a.fovY - b.fovY) > 1e-3f) {
         return false;
     }
@@ -2069,11 +1936,9 @@ void Application::submitViewportPointPick(double cursorX, double cursorY, Select
     cursorToNormalizedUV(cursorX, cursorY, normU, normV);
 
     const PickAnchorState curAnchor = capturePickAnchor(cursorX, cursorY);
-    const bool isDepthCycle =
-        (op == SelectionOp::Replace) &&
-        m_hasLastPickAnchor &&
-        !m_depthCycleExcludedInstances.empty() &&
-        isSameDepthCycleAnchor(curAnchor, m_lastPickAnchor);
+    const bool isDepthCycle = (op == SelectionOp::Replace) && m_hasLastPickAnchor &&
+                              !m_depthCycleExcludedInstances.empty() &&
+                              isSameDepthCycleAnchor(curAnchor, m_lastPickAnchor);
 
     GpuPickRequest req{};
     req.normU = normU;
@@ -2090,12 +1955,8 @@ void Application::submitViewportPointPick(double cursorX, double cursorY, Select
         }
     }
     req.userTag = ++m_nextPickTag;
-    m_pendingPickContexts[req.userTag] = PendingPickContext{
-        .anchor = curAnchor,
-        .normU = normU,
-        .normV = normV,
-        .isDepthCycle = isDepthCycle
-    };
+    m_pendingPickContexts[req.userTag] =
+        PendingPickContext{.anchor = curAnchor, .normU = normU, .normV = normV, .isDepthCycle = isDepthCycle};
 
     m_renderer->requestPointPick(req);
 }
@@ -2187,8 +2048,7 @@ void Application::handleGpuPickResult(const GpuPickResult& result) {
             if (!pickCtx.isDepthCycle) {
                 m_depthCycleExcludedInstances.clear();
                 m_depthCycleExcludedInstances.push_back(result.sceneInstanceIndex);
-            } else if (std::find(m_depthCycleExcludedInstances.begin(),
-                                 m_depthCycleExcludedInstances.end(),
+            } else if (std::find(m_depthCycleExcludedInstances.begin(), m_depthCycleExcludedInstances.end(),
                                  result.sceneInstanceIndex) == m_depthCycleExcludedInstances.end()) {
                 m_depthCycleExcludedInstances.push_back(result.sceneInstanceIndex);
             }
@@ -2365,24 +2225,21 @@ void Application::handleMouseMotion(double xpos, double ypos) {
     const auto dy = static_cast<float>(deltaY);
 
     switch (m_activeDragMode) {
-        case ViewportDragMode::Tumble:
-            if (m_cameraHasAuthoredUp && (dx != 0.0f || dy != 0.0f)) {
-                m_camera->setUp(glm::vec3(0.0f, 1.0f, 0.0f));
-                m_cameraHasAuthoredUp = false;
-            }
-            m_camera->tumble(dx, dy);
-            break;
-        case ViewportDragMode::Track: {
-            const float fovY = m_renderer ? m_renderer->getCameraFovY() : 45.0f;
-            m_camera->track(dx, dy, getViewportHeightForTrack(), fovY);
-            break;
+    case ViewportDragMode::Tumble:
+        if (m_cameraHasAuthoredUp && (dx != 0.0f || dy != 0.0f)) {
+            m_camera->setUp(glm::vec3(0.0f, 1.0f, 0.0f));
+            m_cameraHasAuthoredUp = false;
         }
-        case ViewportDragMode::Dolly:
-            m_camera->dolly(dx, dy);
-            break;
-        case ViewportDragMode::Marquee:
-        case ViewportDragMode::None:
-            break;
+        m_camera->tumble(dx, dy);
+        break;
+    case ViewportDragMode::Track: {
+        const float fovY = m_renderer ? m_renderer->getCameraFovY() : 45.0f;
+        m_camera->track(dx, dy, getViewportHeightForTrack(), fovY);
+        break;
+    }
+    case ViewportDragMode::Dolly: m_camera->dolly(dx, dy); break;
+    case ViewportDragMode::Marquee:
+    case ViewportDragMode::None: break;
     }
 }
 
@@ -2463,8 +2320,7 @@ void Application::simulateKey(int key, int action, int mods, int scancode) {
         ImGuiIO& io = ImGui::GetIO();
         injectImGuiModifiers(io, mods);
         const ImGuiKey igKey = glfwKeyToImGuiKey(key);
-        if (igKey != ImGuiKey_None &&
-            (action == GLFW_PRESS || action == GLFW_RELEASE || action == GLFW_REPEAT)) {
+        if (igKey != ImGuiKey_None && (action == GLFW_PRESS || action == GLFW_RELEASE || action == GLFW_REPEAT)) {
             io.AddKeyEvent(igKey, action != GLFW_RELEASE);
         }
     }

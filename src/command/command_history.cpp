@@ -4,8 +4,7 @@
 
 namespace usd_vk {
 
-CommandHistory::CommandHistory(size_t maxDepth)
-    : m_maxDepth(maxDepth) {}
+CommandHistory::CommandHistory(size_t maxDepth) : m_maxDepth(maxDepth) {}
 
 CommandResult CommandHistory::execute(std::unique_ptr<ICommand> cmd) {
     if (!cmd) {

@@ -16,21 +16,15 @@ namespace usd_vk {
 /**
  * @brief Safety classification for commands routed through CommandRegistry.
  */
-enum class RiskTier : uint8_t {
-    ReadOnly = 0,
-    ViewportOnly = 1,
-    SessionMutate = 2,
-    DiskWrite = 3,
-    ExternalNetwork = 4
-};
+enum class RiskTier : uint8_t { ReadOnly = 0, ViewportOnly = 1, SessionMutate = 2, DiskWrite = 3, ExternalNetwork = 4 };
 
 [[nodiscard]] constexpr std::string_view riskTierToString(RiskTier tier) noexcept {
     switch (tier) {
-        case RiskTier::ReadOnly: return "ReadOnly";
-        case RiskTier::ViewportOnly: return "ViewportOnly";
-        case RiskTier::SessionMutate: return "SessionMutate";
-        case RiskTier::DiskWrite: return "DiskWrite";
-        case RiskTier::ExternalNetwork: return "ExternalNetwork";
+    case RiskTier::ReadOnly: return "ReadOnly";
+    case RiskTier::ViewportOnly: return "ViewportOnly";
+    case RiskTier::SessionMutate: return "SessionMutate";
+    case RiskTier::DiskWrite: return "DiskWrite";
+    case RiskTier::ExternalNetwork: return "ExternalNetwork";
     }
     return "SessionMutate";
 }
@@ -50,13 +44,13 @@ enum class CommandValueType : uint8_t {
 
 [[nodiscard]] constexpr std::string_view commandValueTypeToString(CommandValueType type) noexcept {
     switch (type) {
-        case CommandValueType::Null: return "null";
-        case CommandValueType::Bool: return "bool";
-        case CommandValueType::Int64: return "int64";
-        case CommandValueType::Double: return "double";
-        case CommandValueType::String: return "string";
-        case CommandValueType::StringList: return "string[]";
-        case CommandValueType::SelectionItems: return "SelectionItem[]";
+    case CommandValueType::Null: return "null";
+    case CommandValueType::Bool: return "bool";
+    case CommandValueType::Int64: return "int64";
+    case CommandValueType::Double: return "double";
+    case CommandValueType::String: return "string";
+    case CommandValueType::StringList: return "string[]";
+    case CommandValueType::SelectionItems: return "SelectionItem[]";
     }
     return "null";
 }
@@ -65,14 +59,8 @@ enum class CommandValueType : uint8_t {
  * @brief Zero-dependency typed argument/payload value for CommandRegistry.
  */
 struct CommandValue {
-    using Storage = std::variant<
-        std::monostate,
-        bool,
-        int64_t,
-        double,
-        std::string,
-        std::vector<std::string>,
-        std::vector<SelectionItem>>;
+    using Storage = std::variant<std::monostate, bool, int64_t, double, std::string, std::vector<std::string>,
+                                 std::vector<SelectionItem>>;
 
     Storage value{std::monostate{}};
 
@@ -90,39 +78,20 @@ struct CommandValue {
     CommandValue(std::vector<std::string> v) noexcept : value(std::move(v)) {}
     CommandValue(std::vector<SelectionItem> v) noexcept : value(std::move(v)) {}
 
-    [[nodiscard]] CommandValueType type() const noexcept {
-        return static_cast<CommandValueType>(value.index());
-    }
+    [[nodiscard]] CommandValueType type() const noexcept { return static_cast<CommandValueType>(value.index()); }
 
-    [[nodiscard]] bool isNull() const noexcept {
-        return std::holds_alternative<std::monostate>(value);
-    }
-    [[nodiscard]] bool isBool() const noexcept {
-        return std::holds_alternative<bool>(value);
-    }
-    [[nodiscard]] bool isInt() const noexcept {
-        return std::holds_alternative<int64_t>(value);
-    }
-    [[nodiscard]] bool isDouble() const noexcept {
-        return std::holds_alternative<double>(value);
-    }
-    [[nodiscard]] bool isNumber() const noexcept {
-        return isInt() || isDouble();
-    }
-    [[nodiscard]] bool isString() const noexcept {
-        return std::holds_alternative<std::string>(value);
-    }
-    [[nodiscard]] bool isStringList() const noexcept {
-        return std::holds_alternative<std::vector<std::string>>(value);
-    }
+    [[nodiscard]] bool isNull() const noexcept { return std::holds_alternative<std::monostate>(value); }
+    [[nodiscard]] bool isBool() const noexcept { return std::holds_alternative<bool>(value); }
+    [[nodiscard]] bool isInt() const noexcept { return std::holds_alternative<int64_t>(value); }
+    [[nodiscard]] bool isDouble() const noexcept { return std::holds_alternative<double>(value); }
+    [[nodiscard]] bool isNumber() const noexcept { return isInt() || isDouble(); }
+    [[nodiscard]] bool isString() const noexcept { return std::holds_alternative<std::string>(value); }
+    [[nodiscard]] bool isStringList() const noexcept { return std::holds_alternative<std::vector<std::string>>(value); }
     [[nodiscard]] bool isSelectionItems() const noexcept {
         return std::holds_alternative<std::vector<SelectionItem>>(value);
     }
 
-    template <typename T>
-    [[nodiscard]] const T* getIf() const noexcept {
-        return std::get_if<T>(&value);
-    }
+    template <typename T> [[nodiscard]] const T* getIf() const noexcept { return std::get_if<T>(&value); }
 
     [[nodiscard]] std::optional<bool> asBool() const noexcept {
         if (const auto* p = std::get_if<bool>(&value)) {
@@ -168,14 +137,12 @@ struct CommandValue {
 
 using CommandArgs = std::unordered_map<std::string, CommandValue>;
 
-[[nodiscard]] inline const CommandValue* findCommandArg(const CommandArgs& args,
-                                                        const std::string& key) noexcept {
+[[nodiscard]] inline const CommandValue* findCommandArg(const CommandArgs& args, const std::string& key) noexcept {
     const auto it = args.find(key);
     return (it != args.end()) ? &it->second : nullptr;
 }
 
-[[nodiscard]] inline bool getCommandArgBool(const CommandArgs& args,
-                                            const std::string& key,
+[[nodiscard]] inline bool getCommandArgBool(const CommandArgs& args, const std::string& key,
                                             bool defaultValue = false) noexcept {
     if (const CommandValue* v = findCommandArg(args, key)) {
         if (const auto b = v->asBool()) {
@@ -185,8 +152,7 @@ using CommandArgs = std::unordered_map<std::string, CommandValue>;
     return defaultValue;
 }
 
-[[nodiscard]] inline int64_t getCommandArgInt(const CommandArgs& args,
-                                              const std::string& key,
+[[nodiscard]] inline int64_t getCommandArgInt(const CommandArgs& args, const std::string& key,
                                               int64_t defaultValue = 0) noexcept {
     if (const CommandValue* v = findCommandArg(args, key)) {
         if (const auto i = v->asInt()) {
@@ -196,8 +162,7 @@ using CommandArgs = std::unordered_map<std::string, CommandValue>;
     return defaultValue;
 }
 
-[[nodiscard]] inline double getCommandArgDouble(const CommandArgs& args,
-                                                const std::string& key,
+[[nodiscard]] inline double getCommandArgDouble(const CommandArgs& args, const std::string& key,
                                                 double defaultValue = 0.0) noexcept {
     if (const CommandValue* v = findCommandArg(args, key)) {
         if (const auto d = v->asDouble()) {
@@ -207,8 +172,7 @@ using CommandArgs = std::unordered_map<std::string, CommandValue>;
     return defaultValue;
 }
 
-[[nodiscard]] inline std::string getCommandArgString(const CommandArgs& args,
-                                                     const std::string& key,
+[[nodiscard]] inline std::string getCommandArgString(const CommandArgs& args, const std::string& key,
                                                      std::string defaultValue = {}) {
     if (const CommandValue* v = findCommandArg(args, key)) {
         if (const auto s = v->asString()) {
@@ -218,9 +182,8 @@ using CommandArgs = std::unordered_map<std::string, CommandValue>;
     return defaultValue;
 }
 
-[[nodiscard]] inline const std::vector<SelectionItem>* getCommandArgSelectionItems(
-    const CommandArgs& args,
-    const std::string& key) noexcept {
+[[nodiscard]] inline const std::vector<SelectionItem>* getCommandArgSelectionItems(const CommandArgs& args,
+                                                                                   const std::string& key) noexcept {
     if (const CommandValue* v = findCommandArg(args, key)) {
         return v->asSelectionItems();
     }
@@ -263,9 +226,7 @@ struct CommandResult {
     std::string message;
     CommandValue payload;
 
-    [[nodiscard]] static CommandResult success(std::string msg = {},
-                                               bool stateChanged = true,
-                                               CommandValue data = {}) {
+    [[nodiscard]] static CommandResult success(std::string msg = {}, bool stateChanged = true, CommandValue data = {}) {
         return CommandResult{true, stateChanged, std::move(msg), std::move(data)};
     }
 

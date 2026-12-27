@@ -3,8 +3,8 @@
 #include "usd/mesh.hpp"
 
 #if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wcpp"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcpp"
 #endif
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/timeCode.h>
@@ -12,7 +12,7 @@
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/points.h>
 #if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic pop
+#pragma GCC diagnostic pop
 #endif
 
 #include <cstdint>
@@ -53,21 +53,17 @@ public:
      * @param preferredUvPrimvar Optional preferred UV primvar name (e.g. from bound material's UsdPrimvarReader).
      * @return true if valid non-empty triangle geometry was extracted.
      */
-    static bool extract(const pxr::UsdGeomMesh& usdMesh,
-                        Mesh& outMesh,
+    static bool extract(const pxr::UsdGeomMesh& usdMesh, Mesh& outMesh,
                         pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
                         const MaterialResolver& materialResolver = nullptr,
-                        const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(),
-                        const std::string& preferredUvPrimvar = {});
+                        const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(), const std::string& preferredUvPrimvar = {});
 
     /**
      * @brief Fast metadata-only pre-scan estimating total strand count and curve segment count
      *        without reading or tessellating curve control points.
      */
-    static bool estimateBasisCurvesStats(const pxr::UsdGeomBasisCurves& usdCurves,
-                                         pxr::UsdTimeCode timeCode,
-                                         uint64_t& outCurveCount,
-                                         uint64_t& outSegmentCount);
+    static bool estimateBasisCurvesStats(const pxr::UsdGeomBasisCurves& usdCurves, pxr::UsdTimeCode timeCode,
+                                         uint64_t& outCurveCount, uint64_t& outSegmentCount);
 
     /**
      * @brief Tessellate a UsdGeomBasisCurves prim (linear or cubic bezier/bspline/catmullRom)
@@ -83,14 +79,11 @@ public:
      * @param preferredUvPrimvar Optional preferred UV primvar name (e.g. from bound material).
      * @return true if valid non-empty triangle geometry was produced.
      */
-    static bool extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
-                                   Mesh& outMesh,
+    static bool extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves, Mesh& outMesh,
                                    pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
                                    const MaterialResolver& materialResolver = nullptr,
-                                   const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(),
-                                   uint32_t radialSegments = 6,
-                                   uint32_t subdivisionsPerSegment = 4,
-                                   const std::string& preferredUvPrimvar = {});
+                                   const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(), uint32_t radialSegments = 6,
+                                   uint32_t subdivisionsPerSegment = 4, const std::string& preferredUvPrimvar = {});
 
     /**
      * @brief Tessellate a UsdGeomBasisCurves prim into ultra-lean flat (or cross) ribbon strips
@@ -99,15 +92,12 @@ public:
      * Supports strand striding (`strandStride >= 1`) with automatic `width * sqrt(strandStride)`
      * volume compensation and an optional hard `maxVertices` safety cap (0 = unlimited).
      */
-    static bool extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdCurves,
-                                         Mesh& outMesh,
+    static bool extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdCurves, Mesh& outMesh,
                                          pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
                                          const MaterialResolver& materialResolver = nullptr,
                                          const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(),
-                                         uint32_t subdivisionsPerSegment = 1,
-                                         uint32_t strandStride = 1,
-                                         bool crossRibbon = false,
-                                         uint64_t maxVertices = 0,
+                                         uint32_t subdivisionsPerSegment = 1, uint32_t strandStride = 1,
+                                         bool crossRibbon = false, uint64_t maxVertices = 0,
                                          const std::string& preferredUvPrimvar = {});
 
     /**
@@ -121,8 +111,7 @@ public:
      * @param bindingPrim Optional prim to query material bindings on.
      * @return true if valid non-empty triangle geometry was produced.
      */
-    static bool extractPoints(const pxr::UsdGeomPoints& usdPoints,
-                              Mesh& outMesh,
+    static bool extractPoints(const pxr::UsdGeomPoints& usdPoints, Mesh& outMesh,
                               pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
                               const MaterialResolver& materialResolver = nullptr,
                               const pxr::UsdPrim& bindingPrim = pxr::UsdPrim());

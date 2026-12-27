@@ -12,8 +12,8 @@
 #include "render/vulkan_buffer.hpp"
 #include "scene/scene.hpp"
 
-#include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include <vulkan/vulkan.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -28,43 +28,44 @@ class VulkanContext;
 class SelectionSet;
 
 struct GpuPrototypeMesh {
-    VulkanBuffer         vertexBuffer; // Allocated ONLY for dynamic GPU-skinned prototypes (empty for static!)
-    vk::DeviceAddress    vertexBDA          = 0;
-    vk::DeviceAddress    indexBDA           = 0;
-    vk::DeviceAddress    prevPosBDA         = 0; // BDA of previous-frame vec4(pos, halfWidth) slice (0 if static/no BDA)
-    uint32_t             vertexCount        = 0;
-    uint32_t             indexCount         = 0;
-    uint32_t             mergedVertexOffset = 0;
-    uint32_t             mergedIndexOffset  = 0;
-    uint32_t             prevPosSliceOffset = 0; // Element offset (in vec4) inside m_prevDynamicPosBuffer
+    VulkanBuffer vertexBuffer; // Allocated ONLY for dynamic GPU-skinned prototypes (empty for static!)
+    vk::DeviceAddress vertexBDA = 0;
+    vk::DeviceAddress indexBDA = 0;
+    vk::DeviceAddress prevPosBDA = 0; // BDA of previous-frame vec4(pos, halfWidth) slice (0 if static/no BDA)
+    uint32_t vertexCount = 0;
+    uint32_t indexCount = 0;
+    uint32_t mergedVertexOffset = 0;
+    uint32_t mergedIndexOffset = 0;
+    uint32_t prevPosSliceOffset = 0; // Element offset (in vec4) inside m_prevDynamicPosBuffer
     std::vector<SubMesh> subMeshes;
-    bool                 isDynamic          = false; // True for GPU-skinned prototypes (dedicated VB)
-    bool                 isDynamicGeocache  = false; // True for constant-topology animated geocaches (in-place merged VB + BLAS refit)
-    bool                 hasDynamicMotion   = false; // True ONLY on the frame immediately after this prototype's vertices updated in-place
-    bool                 valid              = false;
+    bool isDynamic = false;         // True for GPU-skinned prototypes (dedicated VB)
+    bool isDynamicGeocache = false; // True for constant-topology animated geocaches (in-place merged VB + BLAS refit)
+    bool hasDynamicMotion =
+        false; // True ONLY on the frame immediately after this prototype's vertices updated in-place
+    bool valid = false;
 };
 
 struct DrawSubMeshCommand {
-    uint32_t  prototypeId     = 0;
-    uint32_t  instanceId      = 0;
-    uint32_t  subMeshRefIndex = 0;
-    uint32_t  indexOffset     = 0;
-    uint32_t  indexCount      = 0;
-    uint32_t  materialIndex   = 0;
+    uint32_t prototypeId = 0;
+    uint32_t instanceId = 0;
+    uint32_t subMeshRefIndex = 0;
+    uint32_t indexOffset = 0;
+    uint32_t indexCount = 0;
+    uint32_t materialIndex = 0;
     glm::vec3 worldBoundsMin{0.0f};
     glm::vec3 worldBoundsMax{0.0f};
-    bool      hasValidBounds  = false;
-    bool      isSkinned       = false;
+    bool hasValidBounds = false;
+    bool isSkinned = false;
 };
 
 struct SceneSyncFlags {
-    bool geometryRebuilt      = false;
-    bool transformsUpdated    = false;
-    bool descriptorsDirty     = false;
+    bool geometryRebuilt = false;
+    bool transformsUpdated = false;
+    bool descriptorsDirty = false;
     bool bindlessTexturesDirty = false;
-    bool cullInstancesDirty   = false;
-    bool clearSurfaceCache    = false;
-    bool resetHistory         = false;
+    bool cullInstancesDirty = false;
+    bool clearSurfaceCache = false;
+    bool resetHistory = false;
 };
 
 /**
@@ -97,22 +98,15 @@ public:
     void setMaterialXLiveShadersEnabled(bool enabled);
     bool isMaterialXLiveShadersEnabled() const { return m_materialXLiveShadersEnabled; }
     bool hasLiveMaterialXShader(uint32_t materialIndex) const;
-    vk::Pipeline getMaterialGBufferPipeline(VulkanContext& context,
-                                            uint32_t materialIndex,
-                                            vk::RenderPass renderPass,
+    vk::Pipeline getMaterialGBufferPipeline(VulkanContext& context, uint32_t materialIndex, vk::RenderPass renderPass,
                                             vk::PipelineLayout pipelineLayout);
     void clearMaterialGBufferPipelines(VulkanContext& context);
 
     // Volumetric 3D Raymarching accessors & dispatcher
     bool hasActiveVolumes() const;
     uint32_t getVolumeCount() const { return static_cast<uint32_t>(m_volumes.size()); }
-    void recordVolumetrics(vk::CommandBuffer cmd,
-                           vk::ImageView hdrStorageView,
-                           vk::ImageView depthView,
-                           const glm::mat4& invViewProj,
-                           const glm::vec3& cameraPos,
-                           uint32_t width,
-                           uint32_t height,
+    void recordVolumetrics(vk::CommandBuffer cmd, vk::ImageView hdrStorageView, vk::ImageView depthView,
+                           const glm::mat4& invViewProj, const glm::vec3& cameraPos, uint32_t width, uint32_t height,
                            uint32_t frameIndex);
 
     /**
@@ -142,8 +136,8 @@ public:
     vk::Buffer getMergedVertexBuffer() const { return m_mergedVertexBuffer.getBuffer(); }
     vk::Buffer getMergedIndexBuffer() const { return m_mergedIndexBuffer.getBuffer(); }
     bool hasMergedGeometry() const {
-        return m_mergedVertexCount > 0u && m_mergedIndexCount > 0u &&
-               m_mergedVertexBuffer.isInitialized() && m_mergedIndexBuffer.isInitialized();
+        return m_mergedVertexCount > 0u && m_mergedIndexCount > 0u && m_mergedVertexBuffer.isInitialized() &&
+               m_mergedIndexBuffer.isInitialized();
     }
 
     vk::Buffer getMaterialBuffer() const { return m_materialBuffer.getBuffer(); }
@@ -181,38 +175,33 @@ public:
     [[nodiscard]] std::optional<uint32_t> mapGpuInstanceToSceneIndex(uint32_t gpuInstId) const;
     [[nodiscard]] std::optional<uint32_t> mapSceneIndexToGpuInstance(uint32_t sceneInstanceIndex) const;
     [[nodiscard]] uint64_t getInstanceMappingRevision() const { return m_instanceMappingRevision; }
-    void buildSelectionMaskWords(const Scene& scene,
-                                 const SelectionSet& selection,
-                                 std::vector<uint32_t>& outWords,
+    void buildSelectionMaskWords(const Scene& scene, const SelectionSet& selection, std::vector<uint32_t>& outWords,
                                  bool& outHasAnySelected) const;
 
     bool isInitialized() const { return m_initialized; }
 
 private:
     struct MaterialGBufferShaderEntry {
-        std::string           mtlxPath;
-        std::string           mtlxMatName;
-        bool                  hasProceduralGraph = false;
-        bool                  attemptedCompile   = false;
-        uint64_t              contentHash        = 0;
+        std::string mtlxPath;
+        std::string mtlxMatName;
+        bool hasProceduralGraph = false;
+        bool attemptedCompile = false;
+        uint64_t contentHash = 0;
         std::vector<uint32_t> vertSpirv;
         std::vector<uint32_t> fragSpirv;
 
-        bool hasValidSpirv() const {
-            return !vertSpirv.empty() && !fragSpirv.empty();
-        }
+        bool hasValidSpirv() const { return !vertSpirv.empty() && !fragSpirv.empty(); }
     };
 
     struct GpuVolumeEntry {
         std::unique_ptr<VolumetricPass> pass;
-        std::string                     primPath;
-        bool                            visible = true;
+        std::string primPath;
+        bool visible = true;
     };
 
     bool uploadDummyBuffers(VulkanContext& context);
     bool rebuildPrototypesAndBLAS(VulkanContext& context, const Scene& scene);
-    bool updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context,
-                                              const Scene& scene,
+    bool updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context, const Scene& scene,
                                               const std::vector<uint32_t>& dirtyProtoIds);
     bool rebuildMaterials(VulkanContext& context, const Scene& scene);
     bool rebuildLights(VulkanContext& context, const Scene& scene);
@@ -223,37 +212,37 @@ private:
     void destroyPrototypes(VulkanContext& context);
     void destroyVolumes(VulkanContext& context);
 
-    bool bakeProceduralMaterialX(VulkanContext& context,
-                                 const std::string& mtlxPath,
-                                 const std::string& mtlxMatName,
-                                 OpenPBRParams& inOutParams,
-                                 OpenPBRTextureSlots& inOutSlots);
+    bool bakeProceduralMaterialX(VulkanContext& context, const std::string& mtlxPath, const std::string& mtlxMatName,
+                                 OpenPBRParams& inOutParams, OpenPBRTextureSlots& inOutSlots);
 
     void updateSceneBoundsMetrics(const Scene& scene);
 
-    TextureManager        m_textureManager;
-    MaterialXCompiler     m_mtlxCompiler;
+    TextureManager m_textureManager;
+    MaterialXCompiler m_mtlxCompiler;
     MaterialPipelineCache m_materialCache;
     AccelStructureManager m_accelStructures;
-    GpuSkinner            m_gpuSkinner;
+    GpuSkinner m_gpuSkinner;
 
-    std::vector<GpuPrototypeMesh>           m_prototypes;
-    std::vector<DrawSubMeshCommand>         m_drawCommands;
-    std::vector<uint32_t>                   m_gpuToSceneInstanceIdx;
-    std::vector<uint32_t>                   m_sceneToGpuInstanceIdx;
-    uint64_t                                m_instanceMappingRevision = 0u;
+    std::vector<GpuPrototypeMesh> m_prototypes;
+    std::vector<DrawSubMeshCommand> m_drawCommands;
+    std::vector<uint32_t> m_gpuToSceneInstanceIdx;
+    std::vector<uint32_t> m_sceneToGpuInstanceIdx;
+    uint64_t m_instanceMappingRevision = 0u;
     std::vector<MaterialGBufferShaderEntry> m_materialGBufferShaders;
-    std::vector<GpuVolumeEntry>             m_volumes;
+    std::vector<GpuVolumeEntry> m_volumes;
 
     VulkanBuffer m_mergedVertexBuffer;
     VulkanBuffer m_mergedIndexBuffer;
-    VulkanBuffer m_prevDynamicPosBuffer; // Compact device-local BDA buffer of vec4(prevLocalPos, prevSignedHalfWidth) for dynamic geocaches/curves
+    VulkanBuffer
+        m_prevDynamicPosBuffer; // Compact device-local BDA buffer of vec4(prevLocalPos, prevSignedHalfWidth) for dynamic geocaches/curves
     VulkanBuffer m_dynamicVertexStagingBuffer;
-    std::vector<glm::vec4> m_prevDynamicPosCpu; // CPU mirror of current-frame vec4(pos, halfWidth) for dynamic geocaches/curves
-    uint32_t     m_mergedVertexCount   = 0;
-    uint32_t     m_mergedIndexCount    = 0;
-    uint32_t     m_prevDynamicPosCount = 0;
-    bool         m_hasDynamicMotion    = false; // True when >=1 dynamic prototype emitted non-zero prevVertMeta.xy on previous syncScene()
+    std::vector<glm::vec4>
+        m_prevDynamicPosCpu; // CPU mirror of current-frame vec4(pos, halfWidth) for dynamic geocaches/curves
+    uint32_t m_mergedVertexCount = 0;
+    uint32_t m_mergedIndexCount = 0;
+    uint32_t m_prevDynamicPosCount = 0;
+    bool m_hasDynamicMotion =
+        false; // True when >=1 dynamic prototype emitted non-zero prevVertMeta.xy on previous syncScene()
     std::vector<uint8_t> m_materialNonOpaque;
 
     VulkanBuffer m_materialBuffer;
@@ -265,36 +254,36 @@ private:
     std::unordered_set<uint32_t> m_activeMaterialTexSlots;
     std::unordered_set<uint32_t> m_activeLightTexSlots;
 
-    uint32_t m_materialCount           = 0;
-    uint32_t m_defaultMaterialIndex    = 0;
+    uint32_t m_materialCount = 0;
+    uint32_t m_defaultMaterialIndex = 0;
     uint32_t m_proceduralMaterialCount = 0;
-    uint32_t m_lightCount              = 0;
-    uint32_t m_instanceCount           = 0;
-    uint32_t m_udimSetCount            = 0;
-    uint32_t m_udimTileCount           = 0;
-    uint32_t m_maxBindlessTextures     = kMaxBindlessTextures;
-    uint64_t m_totalTriangleCount      = 0;
-    uint64_t m_prototypeTriangleCount  = 0;
-    int32_t  m_domeEnvTexSlot          = -1;
+    uint32_t m_lightCount = 0;
+    uint32_t m_instanceCount = 0;
+    uint32_t m_udimSetCount = 0;
+    uint32_t m_udimTileCount = 0;
+    uint32_t m_maxBindlessTextures = kMaxBindlessTextures;
+    uint64_t m_totalTriangleCount = 0;
+    uint64_t m_prototypeTriangleCount = 0;
+    int32_t m_domeEnvTexSlot = -1;
 
     glm::vec3 m_sceneCenter{0.0f, 0.0f, 0.0f};
-    float     m_sceneExtent          = 1.0f;
-    float     m_surfaceCacheCellSize = 0.075f;
+    float m_sceneExtent = 1.0f;
+    float m_surfaceCacheCellSize = 0.075f;
 
     glm::vec3 m_primaryLightToDir{0.55f, 0.78f, 0.42f};
     glm::vec3 m_primaryLightColor{3.0f, 2.88f, 2.64f};
 
-    const Scene* m_lastScenePtr                 = nullptr;
-    uint64_t     m_lastGeometryRevision         = UINT64_MAX;
-    uint64_t     m_lastDynamicVertexRevision    = UINT64_MAX;
-    uint64_t     m_lastTransformRevision        = UINT64_MAX;
-    bool         m_gpuSkinningEnabled           = false;
-    bool         m_lastEffectiveGpuSkinning     = false;
-    bool         m_pendingGpuSkinning           = false;
-    bool         m_materialXLiveShadersEnabled  = false;
-    bool         m_materialXLiveShadersDirty    = false;
-    bool         m_forceFullRebuild             = true;
-    bool         m_initialized                  = false;
+    const Scene* m_lastScenePtr = nullptr;
+    uint64_t m_lastGeometryRevision = UINT64_MAX;
+    uint64_t m_lastDynamicVertexRevision = UINT64_MAX;
+    uint64_t m_lastTransformRevision = UINT64_MAX;
+    bool m_gpuSkinningEnabled = false;
+    bool m_lastEffectiveGpuSkinning = false;
+    bool m_pendingGpuSkinning = false;
+    bool m_materialXLiveShadersEnabled = false;
+    bool m_materialXLiveShadersDirty = false;
+    bool m_forceFullRebuild = true;
+    bool m_initialized = false;
 };
 
 } // namespace usd_vk

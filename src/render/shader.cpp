@@ -1,11 +1,11 @@
 #include "shader.hpp"
+#include "core/path_utils.hpp"
 #include "shader_compiler.hpp"
 #include "vulkan_context.hpp"
-#include "core/path_utils.hpp"
 
-#include <spdlog/spdlog.h>
 #include <cstring>
 #include <fstream>
+#include <spdlog/spdlog.h>
 #include <utility>
 
 namespace usd_vk {
@@ -15,14 +15,10 @@ Shader::~Shader() {
 }
 
 Shader::Shader(Shader&& other) noexcept
-    : m_device(std::exchange(other.m_device, vk::Device()))
-    , m_shaderModule(std::exchange(other.m_shaderModule, vk::ShaderModule()))
-    , m_stage(other.m_stage)
-    , m_path(std::move(other.m_path))
-    , m_lastWriteTime(other.m_lastWriteTime)
-    , m_initialized(std::exchange(other.m_initialized, false))
-    , m_isGLSL(std::exchange(other.m_isGLSL, false))
-{
+    : m_device(std::exchange(other.m_device, vk::Device())),
+      m_shaderModule(std::exchange(other.m_shaderModule, vk::ShaderModule())), m_stage(other.m_stage),
+      m_path(std::move(other.m_path)), m_lastWriteTime(other.m_lastWriteTime),
+      m_initialized(std::exchange(other.m_initialized, false)), m_isGLSL(std::exchange(other.m_isGLSL, false)) {
     other.m_path.clear();
 }
 
@@ -241,42 +237,41 @@ void Shader::cleanup(VulkanContext& context) {
 
 vk::ShaderStageFlagBits Shader::getVkStage() const {
     switch (m_stage) {
-        case Stage::Vertex:         return vk::ShaderStageFlagBits::eVertex;
-        case Stage::Fragment:       return vk::ShaderStageFlagBits::eFragment;
-        case Stage::Geometry:       return vk::ShaderStageFlagBits::eGeometry;
-        case Stage::TessControl:    return vk::ShaderStageFlagBits::eTessellationControl;
-        case Stage::TessEvaluation: return vk::ShaderStageFlagBits::eTessellationEvaluation;
-        case Stage::Compute:        return vk::ShaderStageFlagBits::eCompute;
-        default:                    return vk::ShaderStageFlagBits::eVertex;
+    case Stage::Vertex: return vk::ShaderStageFlagBits::eVertex;
+    case Stage::Fragment: return vk::ShaderStageFlagBits::eFragment;
+    case Stage::Geometry: return vk::ShaderStageFlagBits::eGeometry;
+    case Stage::TessControl: return vk::ShaderStageFlagBits::eTessellationControl;
+    case Stage::TessEvaluation: return vk::ShaderStageFlagBits::eTessellationEvaluation;
+    case Stage::Compute: return vk::ShaderStageFlagBits::eCompute;
+    default: return vk::ShaderStageFlagBits::eVertex;
     }
 }
 
 const char* Shader::getStageExtension(Stage stage) {
     switch (stage) {
-        case Stage::Vertex:         return ".vert";
-        case Stage::Fragment:       return ".frag";
-        case Stage::Geometry:       return ".geom";
-        case Stage::TessControl:    return ".tesc";
-        case Stage::TessEvaluation: return ".tese";
-        case Stage::Compute:        return ".comp";
-        default:                    return ".vert";
+    case Stage::Vertex: return ".vert";
+    case Stage::Fragment: return ".frag";
+    case Stage::Geometry: return ".geom";
+    case Stage::TessControl: return ".tesc";
+    case Stage::TessEvaluation: return ".tese";
+    case Stage::Compute: return ".comp";
+    default: return ".vert";
     }
 }
 
 const char* Shader::getStageName(Stage stage) {
     switch (stage) {
-        case Stage::Vertex:         return "vertex";
-        case Stage::Fragment:       return "fragment";
-        case Stage::Geometry:       return "geometry";
-        case Stage::TessControl:    return "tess_control";
-        case Stage::TessEvaluation: return "tess_evaluation";
-        case Stage::Compute:        return "compute";
-        default:                    return "unknown";
+    case Stage::Vertex: return "vertex";
+    case Stage::Fragment: return "fragment";
+    case Stage::Geometry: return "geometry";
+    case Stage::TessControl: return "tess_control";
+    case Stage::TessEvaluation: return "tess_evaluation";
+    case Stage::Compute: return "compute";
+    default: return "unknown";
     }
 }
 
-bool Shader::createShaderModule(VulkanContext& context,
-                                const std::vector<uint32_t>& spirvCode,
+bool Shader::createShaderModule(VulkanContext& context, const std::vector<uint32_t>& spirvCode,
                                 vk::ShaderModule& outModule) {
     if (spirvCode.empty()) {
         SPDLOG_ERROR("Shader: Empty SPIR-V code");

@@ -67,10 +67,9 @@ glm::vec3 Bounds::getSize() const {
     }
     const glm::dvec3 diff = glm::dvec3(m_max) - glm::dvec3(m_min);
     const double maxFloat = static_cast<double>(std::numeric_limits<float>::max());
-    return glm::vec3(
-        static_cast<float>(std::clamp(diff.x, 0.0, maxFloat)),
-        static_cast<float>(std::clamp(diff.y, 0.0, maxFloat)),
-        static_cast<float>(std::clamp(diff.z, 0.0, maxFloat)));
+    return glm::vec3(static_cast<float>(std::clamp(diff.x, 0.0, maxFloat)),
+                     static_cast<float>(std::clamp(diff.y, 0.0, maxFloat)),
+                     static_cast<float>(std::clamp(diff.z, 0.0, maxFloat)));
 }
 
 float Bounds::getRadius() const {
@@ -87,18 +86,16 @@ bool Bounds::contains(const glm::vec3& point) const {
     if (!m_valid || !isFiniteVec3(point)) {
         return false;
     }
-    return point.x >= m_min.x && point.x <= m_max.x &&
-           point.y >= m_min.y && point.y <= m_max.y &&
-           point.z >= m_min.z && point.z <= m_max.z;
+    return point.x >= m_min.x && point.x <= m_max.x && point.y >= m_min.y && point.y <= m_max.y && point.z >= m_min.z &&
+           point.z <= m_max.z;
 }
 
 bool Bounds::intersects(const Bounds& other) const {
     if (!m_valid || !other.isValid()) {
         return false;
     }
-    return m_min.x <= other.m_max.x && m_max.x >= other.m_min.x &&
-           m_min.y <= other.m_max.y && m_max.y >= other.m_min.y &&
-           m_min.z <= other.m_max.z && m_max.z >= other.m_min.z;
+    return m_min.x <= other.m_max.x && m_max.x >= other.m_min.x && m_min.y <= other.m_max.y &&
+           m_max.y >= other.m_min.y && m_min.z <= other.m_max.z && m_max.z >= other.m_min.z;
 }
 
 } // namespace usd_vk

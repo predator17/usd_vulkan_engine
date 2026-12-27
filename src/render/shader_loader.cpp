@@ -81,8 +81,7 @@ bool readSpirvBinary(const std::filesystem::path& path, std::vector<uint32_t>& o
     return true;
 }
 
-vk::ShaderModule createShaderModuleFromSpirv(vk::Device device,
-                                             std::span<const uint32_t> spirv) {
+vk::ShaderModule createShaderModuleFromSpirv(vk::Device device, std::span<const uint32_t> spirv) {
     if (!device || spirv.empty() || spirv[0] != kSpirvMagic) {
         return vk::ShaderModule();
     }
@@ -97,11 +96,8 @@ vk::ShaderModule createShaderModuleFromSpirv(vk::Device device,
     return mod;
 }
 
-vk::ShaderModule loadShaderModule(vk::Device device,
-                                  std::string_view relGlslPath,
-                                  std::string_view relSpvPath,
-                                  Shader::Stage stage,
-                                  std::string_view logTag) {
+vk::ShaderModule loadShaderModule(vk::Device device, std::string_view relGlslPath, std::string_view relSpvPath,
+                                  Shader::Stage stage, std::string_view logTag) {
     if (!device) {
         return vk::ShaderModule();
     }
@@ -135,8 +131,7 @@ vk::ShaderModule loadShaderModule(vk::Device device,
 
         auto compiled = ShaderCompiler::compileGLSLFile(glslPath.string(), stage, includeDirs, false);
         if (!compiled.success) {
-            SPDLOG_ERROR("{}: GLSL compile failed for '{}': {}",
-                         logTag, glslPath.string(), compiled.errorMessage);
+            SPDLOG_ERROR("{}: GLSL compile failed for '{}': {}", logTag, glslPath.string(), compiled.errorMessage);
             return vk::ShaderModule();
         }
         spirv = std::move(compiled.spirvCode);

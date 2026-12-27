@@ -28,11 +28,8 @@ USDStage::USDStage() : m_impl(std::make_unique<Impl>()) {}
 USDStage::~USDStage() = default;
 
 USDStage::USDStage(USDStage&& other) noexcept
-    : m_impl(std::move(other.m_impl))
-    , m_path(std::move(other.m_path))
-    , m_valid(std::exchange(other.m_valid, false))
-    , m_payloadsLoaded(std::exchange(other.m_payloadsLoaded, false))
-{}
+    : m_impl(std::move(other.m_impl)), m_path(std::move(other.m_path)), m_valid(std::exchange(other.m_valid, false)),
+      m_payloadsLoaded(std::exchange(other.m_payloadsLoaded, false)) {}
 
 USDStage& USDStage::operator=(USDStage&& other) noexcept {
     if (this != &other) {
@@ -64,8 +61,7 @@ bool USDStage::load(const std::string& path, bool loadPayloads) {
     }
 
     const pxr::UsdStage::InitialLoadSet loadSet =
-        loadPayloads ? pxr::UsdStage::InitialLoadSet::LoadAll
-                     : pxr::UsdStage::InitialLoadSet::LoadNone;
+        loadPayloads ? pxr::UsdStage::InitialLoadSet::LoadAll : pxr::UsdStage::InitialLoadSet::LoadNone;
 
     pxr::TfErrorMark errorMark;
     pxr::UsdStageRefPtr opened = pxr::UsdStage::Open(path, loadSet);
@@ -87,14 +83,8 @@ bool USDStage::load(const std::string& path, bool loadPayloads) {
     m_payloadsLoaded = loadPayloads;
 
     usd_vk::Logger::info("USDStage: Loaded '{}' (root='{}', range=[{}, {}] @ {} fps, upAxis={}, mpu={}, payloads={})",
-                         m_path,
-                         getRootPrimPath(),
-                         getStartTimeCode(),
-                         getEndTimeCode(),
-                         getTimeCodesPerSecond(),
-                         getUpAxis(),
-                         getMetersPerUnit(),
-                         loadPayloads ? "loaded" : "unloaded");
+                         m_path, getRootPrimPath(), getStartTimeCode(), getEndTimeCode(), getTimeCodesPerSecond(),
+                         getUpAxis(), getMetersPerUnit(), loadPayloads ? "loaded" : "unloaded");
     return true;
 }
 
@@ -223,8 +213,7 @@ bool USDStage::unloadPayloads() {
     return true;
 }
 
-bool USDStage::setVariantSelection(const std::string& primPath,
-                                   const std::string& variantSet,
+bool USDStage::setVariantSelection(const std::string& primPath, const std::string& variantSet,
                                    const std::string& variantName) {
     if (!m_valid || !m_impl || !m_impl->stage || primPath.empty() || variantSet.empty()) {
         return false;
@@ -238,8 +227,7 @@ bool USDStage::setVariantSelection(const std::string& primPath,
 
     pxr::UsdVariantSets vsets = prim.GetVariantSets();
     if (!vsets.HasVariantSet(variantSet)) {
-        usd_vk::Logger::warn("USDStage::setVariantSelection: Prim '{}' has no variantSet '{}'",
-                             primPath, variantSet);
+        usd_vk::Logger::warn("USDStage::setVariantSelection: Prim '{}' has no variantSet '{}'", primPath, variantSet);
         return false;
     }
 
@@ -254,8 +242,8 @@ bool USDStage::setVariantSelection(const std::string& primPath,
             }
         }
         if (!found) {
-            usd_vk::Logger::warn("USDStage::setVariantSelection: Variant '{}' not found in '{}:{}'",
-                                 variantName, primPath, variantSet);
+            usd_vk::Logger::warn("USDStage::setVariantSelection: Variant '{}' not found in '{}:{}'", variantName,
+                                 primPath, variantSet);
             return false;
         }
     }
@@ -263,8 +251,7 @@ bool USDStage::setVariantSelection(const std::string& primPath,
     return vset.SetVariantSelection(variantName);
 }
 
-std::string USDStage::getVariantSelection(const std::string& primPath,
-                                          const std::string& variantSet) const {
+std::string USDStage::getVariantSelection(const std::string& primPath, const std::string& variantSet) const {
     if (!m_valid || !m_impl || !m_impl->stage || primPath.empty() || variantSet.empty()) {
         return {};
     }
@@ -297,8 +284,7 @@ std::vector<std::string> USDStage::getVariantSetNames(const std::string& primPat
     return result;
 }
 
-std::vector<std::string> USDStage::getVariantNames(const std::string& primPath,
-                                                   const std::string& variantSet) const {
+std::vector<std::string> USDStage::getVariantNames(const std::string& primPath, const std::string& variantSet) const {
     if (!m_valid || !m_impl || !m_impl->stage || primPath.empty() || variantSet.empty()) {
         return {};
     }

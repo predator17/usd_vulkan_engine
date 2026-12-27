@@ -25,15 +25,15 @@ TEST_CASE("GUI Render 1: All 4 Render Modes, Wireframe Toggle, 9 Debug Views & 3
     GuiHumanDriver driver(app);
     driver.step(6);
 
-    Renderer* ren      = app.getRenderer();
+    Renderer* ren = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
 
     // 1. All 4 Render Modes via View -> Render Mode
     const std::pair<const char*, RenderMode> renderModes[] = {
-        {"Lumen GI (Hybrid RT)",   RenderMode::LumenGI},
+        {"Lumen GI (Hybrid RT)", RenderMode::LumenGI},
         {"OpenPBR (Direct + Env)", RenderMode::OpenPBR},
-        {"Solid",                  RenderMode::Solid},
-        {"Wireframe",              RenderMode::Wireframe},
+        {"Solid", RenderMode::Solid},
+        {"Wireframe", RenderMode::Wireframe},
     };
     for (const auto& [label, mode] : renderModes) {
         driver.openMenuPath({"View", "Render Mode", label});
@@ -71,15 +71,15 @@ TEST_CASE("GUI Render 1: All 4 Render Modes, Wireframe Toggle, 9 Debug Views & 3
 
     // 3. All 9 GI / Material Debug views via View -> GI / Material Debug
     const std::pair<const char*, DebugView> debugViews[] = {
-        {"Final",                DebugView::Final},
-        {"Albedo",               DebugView::Albedo},
-        {"Normals",              DebugView::Normals},
+        {"Final", DebugView::Final},
+        {"Albedo", DebugView::Albedo},
+        {"Normals", DebugView::Normals},
         {"Roughness / Metallic", DebugView::RoughnessMetallic},
-        {"Direct Lighting",      DebugView::DirectLighting},
-        {"Indirect GI",          DebugView::IndirectGI},
-        {"Reflections",          DebugView::Reflections},
-        {"Surface Cache",        DebugView::SurfaceCache},
-        {"Motion Vectors",       DebugView::MotionVectors},
+        {"Direct Lighting", DebugView::DirectLighting},
+        {"Indirect GI", DebugView::IndirectGI},
+        {"Reflections", DebugView::Reflections},
+        {"Surface Cache", DebugView::SurfaceCache},
+        {"Motion Vectors", DebugView::MotionVectors},
     };
     for (const auto& [label, view] : debugViews) {
         driver.openMenuPath({"View", "GI / Material Debug", label});
@@ -128,8 +128,9 @@ TEST_CASE("GUI Render 1: All 4 Render Modes, Wireframe Toggle, 9 Debug Views & 3
 // Combo Popups, Real Mouse Wheel Scrolling) + Composite ImGui Pixel Verification
 // ============================================================================
 
-TEST_CASE("GUI Render 2: All 24 Controls in Lumen GI Controls (with Real Wheel Scroll) & Composite Screenshot Verification",
-          "[gui][lumen][controls][composite][widgets]") {
+TEST_CASE(
+    "GUI Render 2: All 24 Controls in Lumen GI Controls (with Real Wheel Scroll) & Composite Screenshot Verification",
+    "[gui][lumen][controls][composite][widgets]") {
     Application app;
     INIT_APP_OR_SKIP(app, "GUI_Test_AllGIControls", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
@@ -137,7 +138,7 @@ TEST_CASE("GUI Render 2: All 24 Controls in Lumen GI Controls (with Real Wheel S
     GuiHumanDriver driver(app);
     driver.step(6);
 
-    Renderer* ren      = app.getRenderer();
+    Renderer* ren = app.getRenderer();
     VulkanContext* ctx = app.getVulkanContext();
     const std::string kWin = "Lumen GI Controls";
 
@@ -221,7 +222,7 @@ TEST_CASE("GUI Render 2: All 24 Controls in Lumen GI Controls (with Real Wheel S
             }
             return count ? (sum / static_cast<double>(count)) : 0.0;
         };
-        const double lowMean  = meanRgb(imgLowExp);
+        const double lowMean = meanRgb(imgLowExp);
         const double highMean = meanRgb(imgHighExp);
         SPDLOG_INFO("GUI Render 2 Exposure 0.50 vs 2.50 mean RGB: {:.2f} -> {:.2f}", lowMean, highMean);
         REQUIRE(highMean > lowMean + 15.0);
@@ -384,10 +385,8 @@ TEST_CASE("GUI Render 2: All 24 Controls in Lumen GI Controls (with Real Wheel S
         ScopedTempDir tempGuard(tempShaderDir);
 
         std::error_code ec;
-        fs::copy(fs::path(TEST_SHADER_SOURCE_DIR),
-                 tempShaderDir,
-                 fs::copy_options::recursive | fs::copy_options::overwrite_existing,
-                 ec);
+        fs::copy(fs::path(TEST_SHADER_SOURCE_DIR), tempShaderDir,
+                 fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
         REQUIRE_FALSE(ec);
 
         const fs::path watchedFrag = tempShaderDir / "tonemap.frag";
@@ -493,8 +492,7 @@ TEST_CASE("GUI Render 2: All 24 Controls in Lumen GI Controls (with Real Wheel S
         // Save composite PNG to temp path and verify via stbi_load!
         namespace fs = std::filesystem;
         static std::atomic<uint64_t> pngTmpCnt{0};
-        const fs::path pngDir =
-            fs::temp_directory_path() / ("usd_vk_gui_composite_png_" + std::to_string(++pngTmpCnt));
+        const fs::path pngDir = fs::temp_directory_path() / ("usd_vk_gui_composite_png_" + std::to_string(++pngTmpCnt));
         ScopedTempDir pngGuard(pngDir);
         const fs::path outPng = pngDir / "composite_ui.png";
         REQUIRE(ren->saveCompositeScreenshotPNG(*ctx, outPng));
