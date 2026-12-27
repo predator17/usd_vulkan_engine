@@ -2061,7 +2061,7 @@ class Bootstrapper:
                 raise BootstrapError(
                     "`--github-output` was passed, but GITHUB_OUTPUT is not set in the environment."
                 )
-            with Path(gh_out).open("a", encoding="utf-8") as fh:
+            with Path(gh_out).open("a", encoding="utf-8", newline="\n") as fh:
                 for line in lines:
                     fh.write(line + "\n")
         return 0
