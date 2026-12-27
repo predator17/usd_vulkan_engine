@@ -1990,7 +1990,7 @@ struct ExrMultipartHeadersDeleter {
                 std::free(ptr[p]);
             }
         }
-        std::free(static_cast<void*>(ptr));
+        std::free(reinterpret_cast<void*>(ptr));
     }
 };
 
