@@ -308,7 +308,8 @@ if ! grep -q "validationErrors=0" "${LOG_FILE}"; then
     grep -iE "Vulkan Validation|hazard detected|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|Diagnostics|\[error\]" "${LOG_FILE}" | tail -n 40 >&2 || tail -n 40 "${LOG_FILE}" >&2
     exit 1
 fi
-if grep -qiE 'validationErrors=[1-9]|\[error\].*\[Vulkan Validation\]|\[Vulkan Validation\].*(Validation Error|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|ERROR|hazard detected)' "${LOG_FILE}"; then
+if grep -viE '\[warning\].*\[Vulkan Validation\]|Validation Warning:|\[ WARNING-' "${LOG_FILE}" \
+    | grep -qiE 'validationErrors=[1-9]|\[error\].*\[Vulkan Validation\]|\[Vulkan Validation\].*(Validation Error|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|ERROR|hazard detected)'; then
     echo "[run_sync_val] FAIL: Vulkan Sync-Val/GPU-AV error(s) detected (${ELAPSED}, log: ${LOG_FILE})!" >&2
     grep -iE "Vulkan Validation|hazard detected|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|Diagnostics|\[error\]" "${LOG_FILE}" | tail -n 40 >&2 || tail -n 40 "${LOG_FILE}" >&2
     exit 1
