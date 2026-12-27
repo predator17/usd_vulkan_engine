@@ -1,0 +1,38 @@
+# LeakSanitizer (LSan) suppressions for usd_vulkan_engine ASan/UBSan test runs.
+#
+# Pixar OpenUSD (pxr) and oneTBB allocate process-lifetime registries, plugin descriptors,
+# schema type registries, token tables, and worker thread arenas as intentional leaky
+# singletons that are never freed at process exit.
+#
+# Usage:
+#   ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
+#   LSAN_OPTIONS=suppressions=${PWD}/.agents/lsan.supp \
+#   ctest --preset linux-gcc-asan -R "^(usd_vk_core_tests|usd_vk_command_tests|usd_vk_usd_tests)$"
+
+# OpenUSD core registries, tokens, plugin registry, type system & asset resolver singletons
+leak:pxrInternal_v0_26_11__pxrReserved__
+leak:libusd_tf.so
+leak:libusd_plug.so
+leak:libusd_sdf.so
+leak:libusd_ar.so
+leak:libusd_usd.so
+leak:libusd_vt.so
+leak:libusd_gf.so
+leak:libusd_work.so
+leak:libusd_pcp.so
+leak:libusd_usdGeom.so
+leak:libusd_usdShade.so
+leak:libusd_usdLux.so
+leak:libusd_usdSkel.so
+leak:libusd_usdVol.so
+leak:libusd_usdMtlx.so
+
+# oneTBB global task arena & thread-local allocator pools
+leak:libtbb.so
+leak:tbb::detail
+
+# MaterialX global type/node definition registries
+leak:libMaterialXCore.so
+leak:libMaterialXFormat.so
+leak:libMaterialXGenShader.so
+leak:libMaterialXGenGlsl.so

@@ -1,0 +1,223 @@
+name: ASan & clang-tidy
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - '.clang-tidy'
+      - '.agents/lsan.supp'
+      - '.github/workflows/asan-and-tidy.yml'
+  schedule:
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  linux-asan:
+    name: Linux ASan + UBSan (Core, Command & OpenUSD Suites)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux OS boundaries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            curl \
+            tar \
+            unzip \
+            python3 \
+            libx11-dev \
+            libxext-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxi-dev \
+            libxrender-dev \
+            libxkbcommon-dev \
+            libxcb1-dev
+
+      - name: Compute deterministic 3-tier cache keys
+        id: cache-keys
+        run: python3 scripts/bootstrap.py cache-keys --github-output
+
+      - name: Restore Tier-1 project-local toolchain cache
+        id: cache-toolchain
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .toolchain/cmake
+            .toolchain/ninja
+            .toolchain/vulkan
+          key: toolchain-linux-${{ steps.cache-keys.outputs.toolchain_hash }}
+
+      - name: Bootstrap Tier-1 project-local toolchain (cache miss)
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: python3 scripts/bootstrap.py toolchain --ci --prune-sources --no-proxy --no-generate-configs
+
+      - name: Save Tier-1 project-local toolchain cache
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .toolchain/cmake
+            .toolchain/ninja
+            .toolchain/vulkan
+          key: ${{ steps.cache-toolchain.outputs.cache-primary-key }}
+
+      - name: Activate project-local toolchain on PATH
+        run: |
+          echo "${PWD}/.toolchain/cmake/3.31.8/bin" >> "${GITHUB_PATH}"
+          echo "${PWD}/.toolchain/ninja/1.12.1" >> "${GITHUB_PATH}"
+          echo "${PWD}/.toolchain/vulkan/1.4.370.0/x86_64/bin" >> "${GITHUB_PATH}"
+
+      - name: Restore Tier-2 source packages cache (full)
+        id: cache-src
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/src
+          key: src-linux-full-${{ steps.cache-keys.outputs.deps_full_hash }}
+
+      - name: Bootstrap Tier-2 source packages (full, cache miss)
+        if: steps.cache-src.outputs.cache-hit != 'true'
+        run: python3 scripts/bootstrap.py deps --profile full --ci --prune-sources --no-proxy --no-generate-configs
+
+      - name: Save Tier-2 source packages cache (full)
+        if: steps.cache-src.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/src
+          key: ${{ steps.cache-src.outputs.cache-primary-key }}
+
+      - name: Restore Tier-3 OpenUSD + MaterialX + oneTBB native stack cache
+        id: cache-openusd
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: openusd-ubuntu2404-gcc-${{ steps.cache-keys.outputs.native_stack_hash }}
+
+      - name: Ensure Tier-3 OpenUSD + MaterialX + oneTBB native stack (cache miss)
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        run: |
+          CC="$(command -v gcc)" \
+          CXX="$(command -v g++)" \
+          python3 scripts/bootstrap.py native-stack --ci --prune-sources --no-proxy --no-generate-configs
+
+      - name: Save Tier-3 OpenUSD + MaterialX + oneTBB native stack cache
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: ${{ steps.cache-openusd.outputs.cache-primary-key }}
+
+      - name: Generate project-local CMake bindings
+        run: python3 scripts/bootstrap.py generate-configs
+
+      - name: Configure linux-gcc-asan (ASan + UBSan + -Werror)
+        run: |
+          .toolchain/cmake/3.31.8/bin/cmake --preset linux-gcc-asan \
+            -DUSD_VULKAN_ENGINE_VALIDATION=OFF \
+            -DUSD_VK_WARNINGS_AS_ERRORS=ON
+
+      - name: Build CPU test suites under ASan/UBSan
+        run: |
+          .toolchain/cmake/3.31.8/bin/cmake --build --preset linux-gcc-asan --parallel \
+            --target usd_vk_core_tests usd_vk_command_tests usd_vk_usd_tests
+
+      - name: Run core, command & OpenUSD suites under ASan + UBSan + LSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/.agents/lsan.supp
+        run: |
+          .toolchain/cmake/3.31.8/bin/ctest --preset linux-gcc-asan \
+            -R "^(usd_vk_core_tests|usd_vk_command_tests|usd_vk_usd_tests)$" \
+            --output-on-failure
+
+  clang-tidy:
+    name: clang-tidy Static Analysis (Core C++23 Targets)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install build tools & clang-tidy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            clang \
+            clang-tidy \
+            python3
+          clang++ --version
+          clang-tidy --version
+
+      - name: Compute deterministic cache keys
+        id: cache-keys
+        run: python3 scripts/bootstrap.py cache-keys --github-output
+
+      - name: Restore Tier-2 source packages cache (core)
+        id: cache-src-core
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/src
+          key: src-linux-core-${{ steps.cache-keys.outputs.deps_core_hash }}
+
+      - name: Bootstrap Tier-2 source packages (core) & LocalDeps.cmake
+        run: python3 scripts/bootstrap.py deps --profile core --ci --prune-sources --no-proxy
+
+      - name: Save Tier-2 source packages cache (core)
+        if: steps.cache-src-core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/src
+          key: ${{ steps.cache-src-core.outputs.cache-primary-key }}
+
+      - name: Configure core compile_commands.json (Clang + Ninja)
+        run: |
+          cmake -S . -B build/tidy -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DUSD_VK_REQUIRE_USD=OFF \
+            -DUSD_VK_STRICT_LOCAL_DEPS=OFF \
+            -DUSD_VULKAN_ENGINE_BUILD_TESTS=OFF \
+            -DUSD_VULKAN_ENGINE_VALIDATION=OFF
+
+      - name: Run clang-tidy on core, camera & animation C++23 modules
+        run: |
+          clang-tidy -p build/tidy \
+            src/core/*.cpp \
+            src/camera/*.cpp \
+            src/animation/*.cpp

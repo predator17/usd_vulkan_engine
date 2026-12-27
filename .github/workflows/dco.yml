@@ -1,0 +1,68 @@
+name: DCO Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    name: Developer Certificate of Origin (Signed-off-by)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify Signed-off-by trailer on all non-merge PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+          rev_range = f"{base_sha}..{head_sha}"
+
+          revs = subprocess.check_output(
+              ["git", "rev-list", "--no-merges", rev_range],
+              text=True,
+          ).splitlines()
+
+          if not revs:
+              print(f"No non-merge commits found in {rev_range}; DCO check passed.")
+              sys.exit(0)
+
+          dco_re = re.compile(r"^Signed-off-by:\s+.+\s+<[^<>\s]+@[^<>\s]+>\s*$", re.MULTILINE)
+          missing = []
+          for sha in revs:
+              msg = subprocess.check_output(["git", "show", "-s", "--format=%B", sha], text=True)
+              subject = subprocess.check_output(["git", "show", "-s", "--format=%s", sha], text=True).strip()
+              if not dco_re.search(msg):
+                  missing.append((sha[:12], subject))
+
+          if missing:
+              print("ERROR: The following commit(s) are missing a valid DCO Signed-off-by trailer:", file=sys.stderr)
+              for short_sha, subject in missing:
+                  print(f"  - {short_sha}: {subject}", file=sys.stderr)
+              print("", file=sys.stderr)
+              print("To fix the latest commit:", file=sys.stderr)
+              print("  git commit --amend -s --no-edit && git push --force-with-lease", file=sys.stderr)
+              print("To sign off multiple commits on your branch:", file=sys.stderr)
+              print(f"  git rebase --signoff {base_sha[:12]} && git push --force-with-lease", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"DCO check passed: all {len(revs)} non-merge commit(s) carry a valid Signed-off-by trailer.")
+          PY

@@ -1,0 +1,63 @@
+# Doxygen configuration for usd_vulkan_engine (C++23 / Vulkan 1.3-1.4 / OpenUSD / MaterialX)
+
+PROJECT_NAME           = "usd_vulkan_engine"
+PROJECT_BRIEF          = "Real-time C++23 / Vulkan 1.3-1.4 / OpenUSD v26.11.1 / MaterialX v1.39.6 Hybrid Hardware-RT Lumen GI Viewer & Authoring Engine"
+OUTPUT_DIRECTORY       = build/doxygen
+CREATE_SUBDIRS         = NO
+ALLOW_UNICODE_NAMES    = YES
+
+INPUT                  = src docs README.md GOVERNANCE.md MAINTAINERS.md CONTRIBUTING.md CHANGELOG.md CODE_OF_CONDUCT.md SECURITY.md THIRD_PARTY_LICENSES.md
+FILE_PATTERNS          = *.hpp *.h *.cpp *.md
+RECURSIVE              = YES
+EXCLUDE                = build third_party .toolchain docs/images
+EXCLUDE_PATTERNS       = */third_party/* */.toolchain/* */build/* */_deps/*
+USE_MDFILE_AS_MAINPAGE = README.md
+IMAGE_PATH             = docs/images
+
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+EXTRACT_LOCAL_CLASSES  = YES
+HIDE_UNDOC_MEMBERS     = NO
+HIDE_UNDOC_CLASSES     = NO
+SORT_BRIEF_DOCS        = YES
+
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_DOC_ERROR      = YES
+WARN_NO_PARAMDOC       = NO
+WARN_AS_ERROR          = NO
+
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+HTML_COLORSTYLE_HUE    = 210
+HTML_COLORSTYLE_SAT    = 60
+HTML_COLORSTYLE_GAMMA  = 80
+HTML_DYNAMIC_SECTIONS  = YES
+GENERATE_TREEVIEW      = YES
+SEARCHENGINE           = YES
+
+GENERATE_LATEX         = NO
+GENERATE_MAN           = NO
+GENERATE_RTF           = NO
+GENERATE_XML           = NO
+
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED             = USD_VK_HAS_USD=1 \
+                         USD_VULKAN_ENGINE_VALIDATION=1 \
+                         IMGUI_ENABLE_TEST_ENGINE=1
+
+HAVE_DOT               = YES
+DOT_GRAPH_MAX_NODES    = 100
+DOT_IMAGE_FORMAT       = svg
+INTERACTIVE_SVG        = YES
+CLASS_GRAPH            = YES
+COLLABORATION_GRAPH    = NO
+INCLUDE_GRAPH          = YES
+INCLUDED_BY_GRAPH      = NO
+CALL_GRAPH             = NO
+CALLER_GRAPH           = NO
+DOT_MULTI_TARGETS      = YES

@@ -1,0 +1,59 @@
+# Automatic Pull Request labeling rules for actions/labeler v7+
+# Schema: https://github.com/actions/labeler
+
+rendering:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'src/render/**'
+          - 'src/camera/**'
+
+shaders:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'src/shaders/**'
+
+usd:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'src/usd/**'
+          - 'src/scene/**'
+          - 'src/animation/**'
+          - 'data/scenes/**'
+
+materials:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'src/material/**'
+          - 'data/materials/**'
+
+ui-ux:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'src/ui/**'
+          - 'src/app/**'
+          - 'src/command/**'
+
+tests:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'tests/**'
+          - '.agents/scripts/**'
+
+documentation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'docs/**'
+          - '*.md'
+          - 'Doxyfile'
+
+ci-and-build:
+  - changed-files:
+      - any-glob-to-any-file:
+          - '.github/**'
+          - 'cmake/**'
+          - 'scripts/**'
+          - 'CMakeLists.txt'
+          - 'CMakePresets.json'
+          - 'deps.manifest.json'
+          - '.clang-format'
+          - '.clang-tidy'

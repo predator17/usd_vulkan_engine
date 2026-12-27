@@ -185,9 +185,10 @@ Three shared architectural rails underpin all authoring milestones without break
 | [`docs/usd_test_datasets.md`](docs/usd_test_datasets.md) | Tier-1 (`data/scenes/`) & Tier-2 (`scripts/download_usd_test_assets.sh`) catalog + `tools/alab_tailor/` GPU tailoring guide |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history and architecture / tooling milestones |
 | [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) | Software pins (commit SHAs vs. release tags), licenses, and external dataset attributions |
+| [`Doxyfile`](Doxyfile) / [`.github/workflows/docs.yml`](.github/workflows/docs.yml) | Generated C++23 Doxygen API reference (`doxygen Doxyfile`; auto-publishes to GitHub Pages once Pages workflow deployment is enabled) |
 
 ---
 
-## Contributing & License
+## Contributing, Governance & License
 
-Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`SECURITY.md`](SECURITY.md). Released under the **MIT License** ([`LICENSE`](LICENSE)). External ASWF DPEL ALab screenshots are used strictly for visual demonstration with attribution under the **ASWF Digital Assets License v1.1**.
+Contributions are welcome (please sign commits with `git commit -s` per our DCO policy) — see [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GOVERNANCE.md`](GOVERNANCE.md), [`MAINTAINERS.md`](MAINTAINERS.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`SECURITY.md`](SECURITY.md). Released under the **MIT License** ([`LICENSE`](LICENSE)). External ASWF DPEL ALab screenshots are used strictly for visual demonstration with attribution under the **ASWF Digital Assets License v1.1**.

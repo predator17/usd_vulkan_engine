@@ -1,0 +1,118 @@
+name: Release & Supply-Chain Attestation
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-attest:
+    name: Build Release Bundle, SBOM & SLSA Provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            python3
+
+      - name: Compute deterministic cache keys
+        id: cache-keys
+        run: python3 scripts/bootstrap.py cache-keys --github-output
+
+      - name: Restore Tier-2 source packages cache (core)
+        id: cache-src-core
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/src
+          key: src-linux-core-${{ steps.cache-keys.outputs.deps_core_hash }}
+
+      - name: Bootstrap Tier-2 source packages (core) & LocalDeps.cmake
+        run: python3 scripts/bootstrap.py deps --profile core --ci --prune-sources --no-proxy
+
+      - name: Save Tier-2 source packages cache (core)
+        if: steps.cache-src-core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/src
+          key: ${{ steps.cache-src-core.outputs.cache-primary-key }}
+
+      - name: Build & test core C++23 release libraries (-Werror)
+        run: |
+          cmake -S . -B build/release-core -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSD_VK_REQUIRE_USD=OFF \
+            -DUSD_VK_STRICT_LOCAL_DEPS=OFF \
+            -DUSD_VULKAN_ENGINE_BUILD_TESTS=ON \
+            -DUSD_VULKAN_ENGINE_VALIDATION=OFF \
+            -DUSD_VK_WARNINGS_AS_ERRORS=ON
+          cmake --build build/release-core --parallel
+          ctest --test-dir build/release-core --output-on-failure
+
+      - name: Package core release bundle & SHA-256 checksums
+        id: pkg
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          SAFE_TAG="${TAG//\//-}"
+          DIST_DIR="dist"
+          STAGE_DIR="${DIST_DIR}/usd_vulkan_engine-${SAFE_TAG}-linux-x86_64-core"
+          mkdir -p "${STAGE_DIR}/lib"
+          cp -v build/release-core/src/core/libusd_vk_core.a "${STAGE_DIR}/lib/"
+          cp -v build/release-core/src/camera/libusd_vk_camera.a "${STAGE_DIR}/lib/"
+          cp -v build/release-core/src/animation/libusd_vk_animation.a "${STAGE_DIR}/lib/"
+          cp -v LICENSE THIRD_PARTY_LICENSES.md README.md deps.manifest.json "${STAGE_DIR}/"
+          ARCHIVE="${DIST_DIR}/usd_vulkan_engine-${SAFE_TAG}-linux-x86_64-core.tar.gz"
+          tar -C "${DIST_DIR}" -czf "${ARCHIVE}" "usd_vulkan_engine-${SAFE_TAG}-linux-x86_64-core"
+          (cd "${DIST_DIR}" && sha256sum "$(basename "${ARCHIVE}")" > SHA256SUMS.txt)
+          echo "archive=${ARCHIVE}" >> "${GITHUB_OUTPUT}"
+          echo "sbom=${DIST_DIR}/usd_vulkan_engine-${SAFE_TAG}.spdx.json" >> "${GITHUB_OUTPUT}"
+          echo "safe_tag=${SAFE_TAG}" >> "${GITHUB_OUTPUT}"
+          cat "${DIST_DIR}/SHA256SUMS.txt"
+
+      - name: Generate SPDX 2.3 JSON SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: ${{ steps.pkg.outputs.sbom }}
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.pkg.outputs.archive }}
+
+      - name: Attest SPDX SBOM
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-path: ${{ steps.pkg.outputs.archive }}
+          sbom-path: ${{ steps.pkg.outputs.sbom }}
+
+      - name: Upload release bundle, SBOM & SHA256SUMS
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle-${{ steps.pkg.outputs.safe_tag }}
+          path: |
+            ${{ steps.pkg.outputs.archive }}
+            ${{ steps.pkg.outputs.sbom }}
+            dist/SHA256SUMS.txt
+          retention-days: 30

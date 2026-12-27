@@ -29,6 +29,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Linux OS boundaries (GCC, X11/XCB, Mesa llvmpipe & Xvfb)
         run: |
@@ -158,7 +160,7 @@ jobs:
 
       - name: Configure (linux-gcc-release with project-local toolchain)
         run: |
-          .toolchain/cmake/3.31.8/bin/cmake --preset linux-gcc-release
+          .toolchain/cmake/3.31.8/bin/cmake --preset linux-gcc-release -DUSD_VK_WARNINGS_AS_ERRORS=ON
           grep -q '^USD_VK_STRICT_LOCAL_DEPS:BOOL=ON$' build/linux-gcc-release/CMakeCache.txt
           grep -q '^USD_VK_LOCAL_VULKAN_SDK:PATH=.*\.toolchain/vulkan/1\.4\.370\.0/x86_64$' build/linux-gcc-release/CMakeCache.txt
 
@@ -253,6 +255,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Configure MSVC 2022 x64 Developer Environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
@@ -299,7 +303,7 @@ jobs:
 
       - name: Configure (msvc-release)
         shell: pwsh
-        run: cmake --preset msvc-release -DUSD_VK_REQUIRE_USD=OFF -DUSD_VK_STRICT_LOCAL_DEPS=OFF
+        run: cmake --preset msvc-release -DUSD_VK_REQUIRE_USD=OFF -DUSD_VK_STRICT_LOCAL_DEPS=OFF -DUSD_VK_WARNINGS_AS_ERRORS=ON
 
       - name: Build (msvc-release)
         shell: pwsh
@@ -320,6 +324,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Ninja via Homebrew
         run: |
@@ -362,7 +368,7 @@ jobs:
           key: ${{ steps.cache-src-macos.outputs.cache-primary-key }}
 
       - name: Configure (macos-release)
-        run: cmake --preset macos-release -DUSD_VK_REQUIRE_USD=OFF -DUSD_VK_STRICT_LOCAL_DEPS=OFF
+        run: cmake --preset macos-release -DUSD_VK_REQUIRE_USD=OFF -DUSD_VK_STRICT_LOCAL_DEPS=OFF -DUSD_VK_WARNINGS_AS_ERRORS=ON
 
       - name: Build (macos-release)
         run: cmake --build --preset macos-release --parallel
@@ -381,6 +387,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Validate CMakePresets.json schema & required presets
         run: |
@@ -420,6 +428,8 @@ jobs:
               "README.md",
               "AGENTS.md",
               "CONTRIBUTING.md",
+              "GOVERNANCE.md",
+              "MAINTAINERS.md",
               "THIRD_PARTY_LICENSES.md",
               "SECURITY.md",
               "CODE_OF_CONDUCT.md",

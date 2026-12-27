@@ -1,0 +1,125 @@
+name: API Docs (Doxygen + GitHub Pages)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'docs/**'
+      - 'Doxyfile'
+      - 'README.md'
+      - 'GOVERNANCE.md'
+      - 'MAINTAINERS.md'
+      - 'CONTRIBUTING.md'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'docs/**'
+      - 'Doxyfile'
+      - 'README.md'
+      - 'GOVERNANCE.md'
+      - 'MAINTAINERS.md'
+      - 'CONTRIBUTING.md'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-docs:
+    name: Build Doxygen API Docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      pages_enabled: ${{ steps.check-pages.outputs.enabled || 'false' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Doxygen & Graphviz
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen graphviz
+          doxygen --version
+          dot -V
+
+      - name: Generate HTML documentation via Doxygen
+        run: |
+          doxygen Doxyfile
+          test -s build/doxygen/html/index.html
+          touch build/doxygen/html/.nojekyll
+          echo "Doxygen HTML generated cleanly: $(find build/doxygen/html -type f | wc -l) files."
+
+      - name: Check whether GitHub Pages (workflow mode) is enabled
+        id: check-pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type="$(
+            curl -fsS \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" 2>/dev/null \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin).get("build_type", ""))' 2>/dev/null \
+            || true
+          )"
+          if [ "${build_type}" = "workflow" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+            echo "GitHub Pages (workflow mode) is enabled — proceeding with deployment."
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+            echo "GitHub Pages (workflow mode) is not enabled (build_type='${build_type:-none}') — uploading preview artifact instead."
+          fi
+
+      - name: Upload Doxygen HTML preview artifact
+        if: steps.check-pages.outputs.enabled != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: doxygen-html-preview
+          path: build/doxygen/html
+          retention-days: 7
+
+      - name: Configure GitHub Pages
+        if: steps.check-pages.outputs.enabled == 'true'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload GitHub Pages artifact
+        if: steps.check-pages.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: build/doxygen/html
+
+  deploy-pages:
+    name: Deploy API Docs to GitHub Pages
+    needs: build-docs
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build-docs.outputs.pages_enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

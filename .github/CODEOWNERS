@@ -1,0 +1,29 @@
+# Code Owners for usd_vulkan_engine
+# GitHub automatically requests reviews from listed owners on pull requests touching these paths.
+# See GOVERNANCE.md and MAINTAINERS.md for subsystem stewardship and review policies.
+
+# Default owner across the repository
+* @predator17
+
+# Core rendering, Lumen GI & GLSL shaders
+/src/render/ @predator17
+/src/shaders/ @predator17
+
+# OpenUSD ingestion, scene graph & MaterialX / OpenPBR compiler
+/src/usd/ @predator17
+/src/scene/ @predator17
+/src/material/ @predator17
+
+# Viewport UI, command bus & application lifecycle
+/src/ui/ @predator17
+/src/command/ @predator17
+/src/app/ @predator17
+
+# Build system, CI/CD security workflows & hermetic dependency bootstrap
+/CMakeLists.txt @predator17
+/CMakePresets.json @predator17
+/deps.manifest.json @predator17
+/cmake/ @predator17
+/scripts/ @predator17
+/.github/ @predator17
+/.agents/ @predator17

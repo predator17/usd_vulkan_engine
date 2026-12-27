@@ -1,17 +1,20 @@
 # Contributing to `usd_vulkan_engine`
 
-Thank you for helping improve `usd_vulkan_engine`! All development targets the canonical **`main`** branch. Please also review our [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) and [`SECURITY.md`](SECURITY.md).
+Thank you for helping improve `usd_vulkan_engine`! All development targets the canonical **`main`** branch. Please also review our [`GOVERNANCE.md`](GOVERNANCE.md), [`MAINTAINERS.md`](MAINTAINERS.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`SECURITY.md`](SECURITY.md).
+
+**Developer Certificate of Origin (DCO):** Every non-merge commit in a pull request MUST include a `Signed-off-by:` trailer (verified automatically by [`.github/workflows/dco.yml`](.github/workflows/dco.yml)). Sign commits cleanly with `git commit -s` (or retroactively with `git rebase --signoff main`).
 
 ---
 
 ## 1. Development Environment & CI Matrix
 
 - **Primary Live-GPU Target:** Native **Rocky Linux 9.9 (`x86_64`)**, `gcc-toolset-15` (GCC `15.2.1`, `-std=c++23`), `/usr/bin/cmake` (`3.31.8`, min `3.27`), Ninja, LunarG **Vulkan SDK `1.4.370.0`**, and relocatable native OpenUSD stack in `third_party/openusd/`.
-- **GitHub Actions CI Matrix ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):**
-  - **Linux (`ubuntu-24.04`, `linux-gcc-release`):** Full OpenUSD/MaterialX stack, `usdchecker --strict` Tier-1 scene validation, SPIR-V compilation + `spirv-val` verification, `usd_vk_core_tests`, `usd_vk_usd_tests` & `usd_vk_command_tests`, plus `xvfb-run` Mesa `llvmpipe` runs of `usd_vk_render_tests`, `usd_vk_material_tests`, `usd_vk_gui_tests`, and headless `--no-rt` smoke tests.
-  - **Windows 11 (`windows-latest`, `msvc-release`):** MSVC 2022+ x64 + Ninja + C++23 + Vulkan SDK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
-  - **macOS 15 (`macos-15`, `macos-release`):** AppleClang + Ninja + C++23 + LunarG Vulkan SDK / MoltenVK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
-  - **Docs, Presets, Scripts & Tier-1 Assets Lint:** Validates all 9 `CMakePresets.json` user presets (including `linux-gcc-asan`), checks 100% of relative Markdown links across root docs and `docs/**/*.md`, validates `bash -n scripts/*.sh`, runs an advisory `clang-format` check, and verifies all 10 Tier-1 `.usda` files + `procedural_showcase.mtlx` (`<= 500 KiB`).
+- **GitHub Actions CI Matrix ([`.github/workflows/ci.yml`](.github/workflows/ci.yml) + Security/QA Workflows):**
+  - **Linux (`ubuntu-24.04`, `linux-gcc-release`, `-DUSD_VK_WARNINGS_AS_ERRORS=ON`):** Full OpenUSD/MaterialX stack, `usdchecker --strict` Tier-1 scene validation, SPIR-V compilation + `spirv-val` verification, `usd_vulkan_ground_truth.py` + `check_spirv_contracts.py`, `usd_vk_core_tests`, `usd_vk_usd_tests` & `usd_vk_command_tests`, plus `xvfb-run` Mesa `llvmpipe` runs of `usd_vk_render_tests`, `usd_vk_material_tests`, `usd_vk_gui_tests`, and headless `--no-rt` smoke tests.
+  - **Windows 11 (`windows-latest`, `msvc-release`, `-DUSD_VK_WARNINGS_AS_ERRORS=ON`):** MSVC 2022+ x64 + Ninja + C++23 + Vulkan SDK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
+  - **macOS 15 (`macos-15`, `macos-release`, `-DUSD_VK_WARNINGS_AS_ERRORS=ON`):** AppleClang + Ninja + C++23 + LunarG Vulkan SDK / MoltenVK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
+  - **Docs, Presets, Scripts & Tier-1 Assets Lint:** Validates all 9 `CMakePresets.json` user presets (including `linux-gcc-asan`), checks 100% of relative Markdown links across root docs (`README.md`, `GOVERNANCE.md`, `MAINTAINERS.md`, `CONTRIBUTING.md`, etc.) and `docs/**/*.md`, validates `bash -n`, `py_compile`, 40-char SHA-pinned Actions, advisory `clang-format`, and Tier-1 asset budgets (`<= 500 KiB`).
+  - **Dedicated Governance, Security & Docs Workflows:** [DCO Sign-Off](.github/workflows/dco.yml), [PR Auto-Labeler](.github/workflows/labeler.yml), [ASan/UBSan & `clang-tidy`](.github/workflows/asan-and-tidy.yml), [CodeQL](.github/workflows/codeql.yml), [OpenSSF Scorecard](.github/workflows/scorecard.yml), [Doxygen API Docs & Pages](.github/workflows/docs.yml), and [Tagged Release + SBOM/SLSA Attestation](.github/workflows/release.yml).
 - **Secondary Target:** WSL2 Linux on Windows 11 (best-effort; preserve X11/WSLg and `--no-rt` fallback paths).
 - Review [`docs/roadmap.md`](docs/roadmap.md) and open GitHub Issues — Phase 0 stability & polish ([`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2)–[`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6)) and the **`[TO-DO]`** 3D Authoring Agent RFCs ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)–[`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16); Phase 1A [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9) is implemented) — or open a new GitHub Issue before starting major architectural changes (e.g., new render passes, vendor upscaler SDK integrations, new USD schema extractors, or roadmap phase milestones).
 

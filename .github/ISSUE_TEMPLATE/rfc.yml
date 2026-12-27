@@ -1,0 +1,57 @@
+name: Architecture / API RFC
+description: Propose a significant architectural change, new subsystem, public API contract, or roadmap milestone.
+title: "[RFC]: "
+labels: ["rfc", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for significant architectural proposals, new modules, shader/G-Buffer contract changes, new dependencies in `deps.manifest.json`, or roadmap milestones. See `GOVERNANCE.md` and `docs/roadmap.md`.
+
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Primary Affected Subsystems
+      multiple: true
+      options:
+        - OpenUSD / Scene Graph (src/usd, src/scene)
+        - MaterialX / OpenPBR / Textures (src/material)
+        - Vulkan Renderer / Lumen GI / Shaders (src/render, src/shaders)
+        - Command Bus / Authoring (src/command)
+        - Viewport UI / Application (src/ui, src/app)
+        - Hermetic Build / CI / Security (cmake, scripts, .github)
+        - Testing / Verification Oracles (tests, .agents)
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary & Motivation
+      description: Concisely describe the problem, production workflow need, and goals/non-goals.
+    validations:
+      required: true
+
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed Architecture & Module Boundaries
+      description: Detail data structures, Vulkan/SPIR-V ABI impact, CLI/UI surface, and how Hydra-clean boundaries (zero <pxr/...> / <MaterialX*> leaks, acyclic layering, namespace usd_vk, VMA ownership) are preserved.
+    validations:
+      required: true
+
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: Alternatives Considered & Trade-Offs
+      description: Compare alternative designs, cross-platform impact (Linux/Windows/macOS, RT vs --no-rt/llvmpipe), and performance or dependency footprint.
+    validations:
+      required: true
+
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification, Migration & Rollback Plan
+      description: Specify Catch2/CTest suites, SPIR-V/ground-truth oracles, visual/radiometric regression checks, documentation updates, and safe rollback steps.
+    validations:
+      required: true

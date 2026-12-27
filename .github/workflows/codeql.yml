@@ -1,0 +1,87 @@
+name: CodeQL
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL Analysis (C/C++)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            python3
+
+      - name: Compute deterministic cache keys
+        id: cache-keys
+        run: python3 scripts/bootstrap.py cache-keys --github-output
+
+      - name: Restore Tier-2 source packages cache (core)
+        id: cache-src-core
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/src
+          key: src-linux-core-${{ steps.cache-keys.outputs.deps_core_hash }}
+
+      - name: Bootstrap Tier-2 source packages (core) & LocalDeps.cmake
+        run: python3 scripts/bootstrap.py deps --profile core --ci --prune-sources --no-proxy
+
+      - name: Save Tier-2 source packages cache (core)
+        if: steps.cache-src-core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/src
+          key: ${{ steps.cache-src-core.outputs.cache-primary-key }}
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-extended
+
+      - name: Build core C++23 targets for CodeQL extraction
+        run: |
+          cmake -S . -B build/codeql -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSD_VK_REQUIRE_USD=OFF \
+            -DUSD_VK_STRICT_LOCAL_DEPS=OFF \
+            -DUSD_VULKAN_ENGINE_BUILD_TESTS=OFF \
+            -DUSD_VULKAN_ENGINE_VALIDATION=OFF
+          cmake --build build/codeql --parallel
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: "/language:c-cpp"

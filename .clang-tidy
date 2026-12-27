@@ -21,7 +21,10 @@ Checks: >-
   -bugprone-suspicious-stringview-data-usage,
   -clang-analyzer-optin.cplusplus.VirtualCall,
   -modernize-avoid-c-arrays,
+  -modernize-use-default-member-init,
   -modernize-use-nodiscard,
+  -modernize-use-ranges,
+  -modernize-use-std-print,
   -modernize-use-trailing-return-type,
   -performance-avoid-endl
 
@@ -36,13 +39,19 @@ Checks: >-
 #       False positive on std::from_chars(sv.data(), sv.data() + sv.size(), ...).
 #   - modernize-avoid-c-arrays:
 #       Vulkan C structs and fixed descriptor/vertex binding arrays use C arrays idiomatically.
+#   - modernize-use-default-member-init:
+#       Constructor initializer lists remain preferred where fields depend on argument ordering.
 #   - modernize-use-nodiscard:
 #       Adopted selectively on public APIs rather than mechanically on every helper.
+#   - modernize-use-ranges:
+#       Avoids GCC/Clang/AppleClang C++23 <ranges> library parity churn across platforms.
+#   - modernize-use-std-print:
+#       Engine logging routes through spdlog/std::fprintf rather than C++23 <print> (AppleClang gap).
 #   - modernize-use-trailing-return-type:
 #       Codebase consistently uses standard leading return types.
 
 WarningsAsErrors: ''
-HeaderFilterRegex: '^src/.*'
+HeaderFilterRegex: '(^|[/\\])src[/\\](core|camera|animation|usd|scene|material|command|render|ui|app)[/\\].*'
 FormatStyle: file
 
 CheckOptions:

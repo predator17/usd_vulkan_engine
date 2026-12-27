@@ -20,6 +20,7 @@ function(add_usd_vk_core_test test_name)
             usd_vk_core
             usd_vk_camera
             usd_vk_animation
+            usd_vk_compiler_options
             Catch2::Catch2WithMain
             Vulkan::Vulkan
             glm::glm
@@ -34,9 +35,6 @@ function(add_usd_vk_core_test test_name)
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
-    )
-    target_compile_options(${test_name} PRIVATE
-        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_test(NAME ${test_name}
         COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
@@ -55,6 +53,7 @@ function(add_usd_vk_usd_test test_name)
             usd_vk_core
             usd_vk_usd
             usd_vk_scene
+            usd_vk_compiler_options
             Catch2::Catch2WithMain
             Threads::Threads
     )
@@ -66,9 +65,6 @@ function(add_usd_vk_usd_test test_name)
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
-    )
-    target_compile_options(${test_name} PRIVATE
-        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_test(NAME ${test_name}
         COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
@@ -103,9 +99,6 @@ function(add_usd_vk_command_test test_name)
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
     )
-    target_compile_options(${test_name} PRIVATE
-        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
-    )
     add_test(NAME ${test_name}
         COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
@@ -124,6 +117,7 @@ function(add_usd_vk_material_test test_name)
             usd_vk_render
             usd_vk_material
             usd_vk_usd
+            usd_vk_compiler_options
             stb::stb
             tinyexr::tinyexr
             Catch2::Catch2WithMain
@@ -140,9 +134,6 @@ function(add_usd_vk_material_test test_name)
         TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
         TEST_REPO_ROOT="${PROJECT_SOURCE_DIR}"
-    )
-    target_compile_options(${test_name} PRIVATE
-        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name}
@@ -161,6 +152,7 @@ function(add_usd_vk_render_test test_name)
         PRIVATE
             usd_vk_core
             usd_vk_render
+            usd_vk_compiler_options
             stb::stb
             tinyexr::tinyexr
             Catch2::Catch2WithMain
@@ -179,9 +171,6 @@ function(add_usd_vk_render_test test_name)
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
-    )
-    target_compile_options(${test_name} PRIVATE
-        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name}
@@ -205,6 +194,7 @@ function(add_usd_vk_lumen_gi_test test_name)
             usd_vk_camera
             usd_vk_material
             usd_vk_usd
+            usd_vk_compiler_options
             stb::stb
             tinyexr::tinyexr
             Catch2::Catch2WithMain
@@ -225,9 +215,6 @@ function(add_usd_vk_lumen_gi_test test_name)
         TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
         TEST_REPO_ROOT="${PROJECT_SOURCE_DIR}"
-    )
-    target_compile_options(${test_name} PRIVATE
-        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name}
@@ -253,6 +240,7 @@ function(add_usd_vk_gui_test test_name)
             usd_vk_material
             usd_vk_usd
             usd_vk_core
+            usd_vk_compiler_options
             stb::stb
             Catch2::Catch2WithMain
             Vulkan::Vulkan
@@ -274,9 +262,6 @@ function(add_usd_vk_gui_test test_name)
         TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
         TEST_REPO_ROOT="${PROJECT_SOURCE_DIR}"
-    )
-    target_compile_options(${test_name} PRIVATE
-        "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall;-Wextra>"
     )
     add_dependencies(${test_name} shaders)
     add_test(NAME ${test_name}
