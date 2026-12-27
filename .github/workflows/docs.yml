@@ -60,6 +60,7 @@ jobs:
 
       - name: Generate HTML documentation via Doxygen
         run: |
+          mkdir -p build/doxygen
           doxygen Doxyfile
           test -s build/doxygen/html/index.html
           touch build/doxygen/html/.nojekyll

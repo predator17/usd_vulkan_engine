@@ -273,7 +273,7 @@ All companion workflows enforce 100% 40-char SHA-pinned remote Actions and least
 - **DCO & PR Labeling:** [`.github/workflows/dco.yml`](../.github/workflows/dco.yml) (`git commit -s` `Signed-off-by:` check) and [`.github/workflows/labeler.yml`](../.github/workflows/labeler.yml) ([`.github/labeler.yml`](../.github/labeler.yml), safe `pull_request_target` with zero PR checkout).
 - **ASan/UBSan & `clang-tidy`:** [`.github/workflows/asan-and-tidy.yml`](../.github/workflows/asan-and-tidy.yml) runs `linux-gcc-asan` across `usd_vk_core_tests`, `usd_vk_command_tests`, and `usd_vk_usd_tests` with [`.agents/lsan.supp`](../.agents/lsan.supp), plus `clang-tidy` on core C++23 targets using [`.clang-tidy`](../.clang-tidy).
 - **Security & Supply Chain:** [`.github/workflows/codeql.yml`](../.github/workflows/codeql.yml) (C/C++ `security-extended` on core targets), [`.github/workflows/scorecard.yml`](../.github/workflows/scorecard.yml) (OpenSSF Scorecard), and [`.github/workflows/release.yml`](../.github/workflows/release.yml) (tagged `v*.*.*` archive, SPDX 2.3 JSON SBOM, and SLSA Build Provenance attestations).
-- **Doxygen API Docs:** [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) builds [`Doxyfile`](../Doxyfile) (`doxygen Doxyfile` locally -> `build/doxygen/html/index.html`) and publishes `main` to GitHub Pages.
+- **Doxygen API Docs:** [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) builds [`Doxyfile`](../Doxyfile) (`mkdir -p build/doxygen && doxygen Doxyfile` locally -> `build/doxygen/html/index.html`) and publishes `main` to GitHub Pages.
 
 ### Windows 11 (MSVC 2022+ / Ninja)
 
