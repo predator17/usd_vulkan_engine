@@ -12,7 +12,7 @@ Real-time **C++23 / Vulkan 1.3–1.4 / OpenUSD `v26.11.1` / MaterialX `v1.39.6` 
 
 ## 2. Verified Build, Static Check, Test & Validation Commands
 
-> **Hermetic Flow:** Run `python3 scripts/bootstrap.py all` once to populate gitignored `.toolchain/` (CMake `3.31.8`, Ninja `1.12.1`, slim Vulkan SDK `1.4.370.0`), `third_party/{src,openusd}/`, `cmake/LocalDeps.cmake`, and `CMakeUserPresets.json`. Without `.toolchain/`, invoke `/usr/bin/cmake` explicitly on Rocky 9.9.
+> **Hermetic Flow:** `python3 scripts/bootstrap.py all` populates gitignored `.toolchain/` (CMake `3.31.8`, Ninja `1.12.1`, slim Vulkan SDK `1.4.370.0`), `third_party/{src,openusd}/`, `cmake/LocalDeps.cmake`, and `CMakeUserPresets.json`.
 
 ```bash
 # Hermetic project-local build, test, pre-compile clangd & header-leak audit (preferred)
@@ -25,22 +25,27 @@ python3 scripts/bootstrap.py audit-headers --build-dir build/local-release
 # Classic Rocky 9.9 GCC 15 presets (Debug enables validation; 7 Catch2 suites w/ --warn NoAssertions --warn UnmatchedTestSpec)
 /usr/bin/cmake --preset gcc15-release && /usr/bin/cmake --build --preset gcc15-release --parallel
 /usr/bin/cmake --preset gcc15-debug   && /usr/bin/cmake --build --preset gcc15-debug --parallel
-/usr/bin/ctest --preset gcc15-release --output-on-failure
 
-# Strict OpenUSD (10 Tier-1 .usda) & SPIR-V (20 .spv) validation
+# Strict OpenUSD (10 Tier-1 .usda), SPIR-V (20 .spv), & Phase 3A verification oracles
 ( set -euo pipefail; shopt -s nullglob; files=(data/scenes/*.usda data/scenes/lib/*.usda); test "${#files[@]}" -eq 10; \
   for f in "${files[@]}"; do ./third_party/openusd/install/26.11.1/bin/usdchecker --strict "$f"; done )
 ( set -euo pipefail; mapfile -d '' -t files < <(find build/local-release/shaders -name '*.spv' -print0 | sort -z); test "${#files[@]}" -gt 0; \
   for f in "${files[@]}"; do .toolchain/vulkan/1.4.370.0/x86_64/bin/spirv-val --target-env vulkan1.3 "$f"; done )
+python3 .agents/scripts/usd_vulkan_ground_truth.py
+python3 .agents/scripts/check_spirv_contracts.py --build-dir build/local-release
+.agents/scripts/run_sync_val.sh                       # Sync-Val (~1s); opt-in --sync-heuristic/--gpu-av/--gdb
+python3 .agents/scripts/coverage_report.py --build-dir build/local-coverage
+python3 .agents/scripts/mutate_cpp.py --targets src/core/transform.cpp --max-mutants 5
 ```
 
 ## 3. Hard Module Boundaries & Invariants
 
-- **100% `namespace usd_vk`:** Every engine type and utility across `src/` lives inside `namespace usd_vk`.
-- **Zero `<pxr/...>` / `<MaterialX*>` leaks:** `<pxr/...>` compiles ONLY in `src/usd/` (`stage_internal.hpp` keeps `<pxr/usd/usd/stage.h>` out of `stage.hpp`) and `src/scene/scene.cpp`; `<MaterialX*>` compiles ONLY in `src/material/materialx_compiler.cpp`.
-- **Decoupled acyclic layering:** `src/render/` NEVER includes `ui/...` (use `OverlayRenderCallback` / `SwapchainRecreatedCallback`); `src/command/` (`usd_vk_command`) has zero `ui`, `render`, `<pxr>`, or `<MaterialX*>` deps; `src/usd/volume_data.hpp` owns `SceneVolume`.
-- **Vulkan / VMA / portability:** Allocate GPU memory via VMA (`0` leaks across resizes/`0×0` minimize); use `SingleTimeCommandScope` for transient uploads; preserve both Hardware-RT and non-RT (`--no-rt` / `eCpu` llvmpipe) paths; avoid `std::jthread` in macOS core targets (`src/{core,camera,animation}`, `tests/core`); never write stray `./imgui.ini` or hardcode `/tmp/` paths in C++ source/tests.
-- **Hermetic deps:** [`deps.manifest.json`](deps.manifest.json) + [`scripts/bootstrap.py`](scripts/bootstrap.py) provision gitignored `.toolchain/`, `third_party/`, `cmake/LocalDeps.cmake`, and `CMakeUserPresets.json`. Run `audit-headers` for zero `/usr/include` leaks; use `/bootstrap-deps` before adding native deps.
+- **Test integrity gate:** `qa.test_integrity_gate: true` in [`.agents/harness.json`](.agents/harness.json) blocks tautologies, unapproved `SKIP`s, and `--warn NoAssertions` removal.
+- **100% `namespace usd_vk`:** All engine types/utilities across `src/` live inside `namespace usd_vk`.
+- **Zero `<pxr/...>` / `<MaterialX*>` leaks:** `<pxr/...>` compiles ONLY in `src/usd/` (`stage_internal.hpp` shields `stage.hpp`) and `src/scene/scene.cpp`; `<MaterialX*>` compiles ONLY in `src/material/materialx_compiler.cpp`.
+- **Acyclic layering:** `src/render/` NEVER includes `ui/...` (use callbacks); `src/command/` has zero `ui`/`render`/`<pxr>`/`<MaterialX*>` deps; `src/usd/volume_data.hpp` owns `SceneVolume`.
+- **Vulkan / VMA / portability:** GPU memory via VMA (`0` leaks across resizes/`0×0` minimize); `SingleTimeCommandScope` for transient uploads; preserve RT & `--no-rt`/`llvmpipe` paths; no `std::jthread` in macOS core (`src/{core,camera,animation}`, `tests/core`); no stray `./imgui.ini` or hardcoded `/tmp/` in C++.
+- **Hermetic deps:** [`deps.manifest.json`](deps.manifest.json) + [`scripts/bootstrap.py`](scripts/bootstrap.py) provision gitignored `.toolchain/`, `third_party/`, `cmake/LocalDeps.cmake`, `CMakeUserPresets.json`. Run `audit-headers`; use `/bootstrap-deps` before adding native deps.
 
 ## 4. Dual Visual Oracle & Interactive UAT (`DISPLAY=:1`)
 

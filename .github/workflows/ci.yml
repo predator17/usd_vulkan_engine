@@ -205,6 +205,11 @@ jobs:
           print(f"Verified & spirv-val validated {len(sources)} compiled SPIR-V shaders cleanly.")
           PY
 
+      - name: Verify architecture ground-truth & SPIR-V <-> C++ ABI contracts
+        run: |
+          python3 .agents/scripts/usd_vulkan_ground_truth.py
+          python3 .agents/scripts/check_spirv_contracts.py --build-dir build/linux-gcc-release
+
       - name: Run core, OpenUSD & command unit tests (CTest)
         run: .toolchain/cmake/3.31.8/bin/ctest --preset linux-gcc-release -R "^(usd_vk_core_tests|usd_vk_usd_tests|usd_vk_command_tests)$" --output-on-failure
 
@@ -462,10 +467,11 @@ jobs:
             bash -n "${script}"
           done
 
-      - name: Validate deps.manifest.json & scripts/bootstrap.py
+      - name: Validate deps.manifest.json, scripts/bootstrap.py & Phase 3A ground-truth oracles
         run: |
-          python3 -m py_compile scripts/bootstrap.py .agents/scripts/visual_diff.py
+          python3 -m py_compile scripts/bootstrap.py .agents/scripts/*.py
           python3 scripts/bootstrap.py cache-keys
+          python3 .agents/scripts/usd_vulkan_ground_truth.py
           python3 - <<'PY'
           import json, re
 

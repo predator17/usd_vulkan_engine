@@ -60,7 +60,16 @@
     "visual_diff": "python3 .agents/scripts/visual_diff.py",
     "preflight_uat": ".agents/scripts/preflight_uat.sh",
     "preflight_uat_validation": ".agents/scripts/preflight_uat.sh --require-validation",
-    "lint": "bash -n scripts/*.sh .agents/scripts/*.sh && python3 -m py_compile scripts/bootstrap.py .agents/scripts/visual_diff.py"
+    "ground_truth": "python3 .agents/scripts/usd_vulkan_ground_truth.py",
+    "spirv_contracts": "python3 .agents/scripts/check_spirv_contracts.py --build-dir build/local-release",
+    "sync_val": ".agents/scripts/run_sync_val.sh",
+    "coverage_report": "python3 .agents/scripts/coverage_report.py --build-dir build/local-coverage",
+    "mutate_cpp": "python3 .agents/scripts/mutate_cpp.py",
+    "audit_tests_static": "bash -c 'for p in \"${PREDATOR_HARNESS_DIR:-}/skills/qa-anti-gaming/scripts/audit_tests_static.py\" \"${HOME}/.gemini/antigravity/plugins/predator-harness/skills/qa-anti-gaming/scripts/audit_tests_static.py\" \"../predator-harness/skills/qa-anti-gaming/scripts/audit_tests_static.py\"; do if [ -f \"$p\" ]; then exec python3 \"$p\" tests/; fi; done; echo \"audit_tests_static.py not found (set PREDATOR_HARNESS_DIR or install predator-harness plugin)\" >&2; exit 1'",
+    "lint": "bash -n scripts/*.sh .agents/scripts/*.sh && python3 -m py_compile scripts/bootstrap.py .agents/scripts/*.py"
+  },
+  "qa": {
+    "test_integrity_gate": true
   },
   "hermetic_deps": {
     "enabled": true,

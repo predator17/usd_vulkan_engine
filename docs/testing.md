@@ -205,10 +205,34 @@ Local agent and developer verification helpers live under `.agents/scripts/` and
    - Pass **`--require-validation`** to prefer Debug presets (`build/local-debug` → `build/gcc15-debug`) and fail closed if Vulkan validation layers are inactive (`validation=OFF`).
    - Golden baselines live in **local gitignored `.agents/baselines/<slug>/{clean,ui}.png`** (collision-free slug incorporating relative scene path, RT mode, camera, `--ui-panels`, and `--select-prim`; blocked from accidental commit by `.gitignore` and `.agents/harness.json` `forbidden_paths`) and are recorded on demand via `--update-baseline`.
    - Supports `--no-rt`, `--camera <spec>`, `--dry-run`, and explicit opt-in `--launch-ui` (spawns the interactive viewer detached via `setsid -f` ONLY after headless capture and visual diff pass, performs a post-launch liveness check failing with log tail if the process exits immediately, and stores PID/log in a private per-user runtime dir `${XDG_RUNTIME_DIR:-/tmp/usd_vk_uat_$UID}/uat_<slug>.{pid,log}`).
+4. **Architecture Ground-Truth Oracle (`.agents/scripts/usd_vulkan_ground_truth.py`):**
+   - Pure-stdlib static verifier enforcing `<pxr/...>` / `<MaterialX*>` isolation, `src/render/` ↔ `ui/` decoupling, `src/command/` isolation, zero `std::jthread` in macOS core targets, VMA-only GPU memory allocation, `namespace usd_vk`, zero unconditional `/tmp/` literals, exact Tier-1 `.usda` (`10`) / GLSL (`20`) / `CMakePresets.json` (`9`) counts, `AGENTS.md < 6,144 B`, and VFX CY2026 version pins (`C++23`, OpenUSD `26.11.1`, MaterialX `1.39.6`, oneTBB `2023.2.0`, Vulkan SDK `1.4.370.0`).
+5. **SPIR-V ↔ C++ ABI Contract Oracle (`.agents/scripts/check_spirv_contracts.py`):**
+   - Pairs file-first `spirv-cross <file.spv> --reflect` JSON with `spirv-reflect <file.spv>` across all 20 compiled `.spv` shaders, cross-checking entrypoint/stage/workgroup metadata, descriptor bindings, push-constant byte sizes (`<= 128 B`), live-parsed C++ `static_assert(sizeof(...))` & `PushConstantRange` sizes in `src/`, and cross-shader Lumen GI global Set 0 descriptor consistency.
+6. **Vulkan Sync-Val & Opt-In GPU-AV / GDB Runner (`.agents/scripts/run_sync_val.sh`):**
+   - Defaults to fast **Synchronization Validation** (`VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true`, `~1 s` on RTX 3080) against Debug builds (`build/local-debug` → `build/gcc15-debug`), failing closed if `validation=OFF` or any hazard/VUID error appears, with zero stray `./imgui.ini`.
+   - Supports opt-in `--sync-heuristic` (`VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC=true`), opt-in `--gpu-av` using Vulkan SDK `1.4.370.0`'s native `VK_KHRONOS_VALIDATION_GPUAV_ENABLE=true` (`~135 s` full shader instrumentation), and `--gdb` (`/usr/bin/gdb -batch` crash backtraces).
+7. **GCC 15 `gcov` Coverage Aggregator (`.agents/scripts/coverage_report.py`):**
+   - Pure-stdlib aggregator driving GCC 15.2.1 `gcov -b -j -t` (`--json-format --stdout`) across `.gcno`/`.gcda` build artifacts (excluding `third_party/` and system headers), outputting a per-module Markdown table, optional `--json-out`, and optional `--min-line-pct` gate.
+8. **Scratch-Worktree C++ Mutation Harness (`.agents/scripts/mutate_cpp.py`):**
+   - Evaluates operator/boundary/boolean mutations inside an ephemeral detached `git worktree` (private `0700` temp directory with guaranteed `try/finally` `git worktree remove --force` + `prune` cleanup, never touching the live working tree), reusing local `.toolchain/` and `third_party/` read-only, classifying `KILLED` / `SURVIVED` / `BUILD_ERROR` / `TIMEOUT`, and reporting the mutation score.
+9. **Opt-In Test Integrity Gate (`qa.test_integrity_gate: true` in `.agents/harness.json`):**
+   - Activates `predator-harness`'s `test_integrity_gate.py` hook on `usd_vulkan_engine` test edits and commands, blocking tautologies (`REQUIRE(true)`), unapproved `SKIP(`s, removal of `--warn NoAssertions` / `--warn UnmatchedTestSpec`, and CTest bypass flags.
 
 ```bash
 # Pre-compile static diagnostics on modified C/C++ files
 .agents/scripts/check_clangd.sh --changed
+
+# Architecture ground-truth, SPIR-V <-> C++ ABI contracts, and fast Sync-Val
+python3 .agents/scripts/usd_vulkan_ground_truth.py
+python3 .agents/scripts/check_spirv_contracts.py --build-dir build/local-release
+.agents/scripts/run_sync_val.sh                         # fast Sync-Val (~1s, Debug build)
+.agents/scripts/run_sync_val.sh --sync-heuristic        # opt-in static-branch heuristic
+.agents/scripts/run_sync_val.sh --gpu-av                # opt-in SDK 1.4.370.0 native GPU-AV (~135s)
+
+# Coverage report (on a --coverage build) & scratch-worktree C++ mutation check
+python3 .agents/scripts/coverage_report.py --build-dir build/local-coverage
+python3 .agents/scripts/mutate_cpp.py --targets src/core/transform.cpp --max-mutants 5 --dry-run
 
 # Record local golden baselines on primary GPU host, then run regression UAT
 .agents/scripts/preflight_uat.sh --update-baseline
