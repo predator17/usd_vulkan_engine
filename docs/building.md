@@ -73,11 +73,11 @@ python3 scripts/bootstrap.py audit-headers --build-dir build/local-release
 Key guarantees of the hermetic flow:
 - **Zero GitHub bloat:** `.toolchain/`, `third_party/`, `cmake/LocalDeps.cmake`, and `CMakeUserPresets.json` are gitignored.
 - **Zero `.git` cache bloat & SHA-256 verification:** Source packages extract verified release tarballs into `third_party/src/` (no `.git` packs) and wire directly into `CMakeLists.txt` via `USD_VK_LOCAL_SRC_<NAME>` with zero CPM override warnings.
-- **Strict-local isolation (`USD_VK_STRICT_LOCAL_DEPS=ON`):** Auto-enabled by `cmake/LocalDeps.cmake`, sealing `Vulkan-Loader` (`CMAKE_DISABLE_FIND_PACKAGE_VulkanHeaders=ON`), `shaderc_shared`/`glslc`, and `pxr`/`TBB`/`MaterialX` strictly to project-local paths (`NO_DEFAULT_PATH`).
+- **Strict-local isolation (`USD_VK_STRICT_LOCAL_DEPS=ON`):** Auto-enabled by `cmake/LocalDeps.cmake` whenever the project-local Vulkan SDK (`.toolchain/vulkan`) is installed (while remaining user `-D` overridable), sealing `Vulkan-Loader` (`CMAKE_DISABLE_FIND_PACKAGE_VulkanHeaders=ON`), `shaderc_shared`/`glslc`, and `pxr`/`TBB`/`MaterialX` strictly to project-local paths (`NO_DEFAULT_PATH`) and failing closed if any required local source tree is missing.
 - **Relocatable `pxrConfig.cmake`:** `bootstrap.py native-stack` patches `third_party/openusd/install/26.11.1/pxrConfig.cmake` in-place to use `${PXR_CMAKE_DIR}/../../deps/...` relative paths even when reusing an existing install (zero rebuild!).
-- **Sub-second header-leak gate (`audit-headers`):** Queries `ninja -t deps` and fails immediately if any translation unit accidentally includes third-party headers (`GLFW`, `glm`, `tbb`, `vulkan`, `shaderc`, `imgui`, `catch2`, `spdlog`, `pxr`, `MaterialX`, etc.) from `/usr/include` or `/usr/local/include`.
+- **Sub-second header-leak gate (`audit-headers`):** Queries `ninja -t deps` and performs case-insensitive scanning across **all** external headers outside the repository and build directory (excluding allowlisted compiler/OS stdlib roots) to catch both `/usr/include` and external host `$VULKAN_SDK` leaks (`GLFW`, `glm`, `tbb`, `vulkan`, `shaderc`, `imgui`, `Catch2`, `spdlog`, `pxr`, `MaterialX`, etc.). Pass `--allow-external-sdk` for non-hermetic external-SDK builds (e.g., `build/gcc15-release`) to restrict leak scanning to `/usr/include` and `/usr/local/include`.
 - **Compiler policy:** Defaults to `--compiler=system` (`gcc-toolset-15` / `g++-13+` / MSVC `vswhere` / AppleClang — preserving GPU Vulkan driver `libstdc++` ABI safety); Linux hosts lacking a modern compiler can opt into `--compiler=micromamba-gcc15`.
-- **Subcommands:** `toolchain`, `deps` (`--profile core|full|shaderc-source`), `native-stack`, `generate-configs`, `cache-keys` (`--github-output`), `assets` (delegates to [`scripts/download_usd_test_assets.sh`](../scripts/download_usd_test_assets.sh)), `doctor`, `audit-headers`, `clean`, plus `--dry-run`, `--offline`, `--no-proxy`, `--prune-sources` (deletes `.toolchain/downloads/` archives & temporary build dirs after extraction so CI caches stay minimal), `--jobs N`.
+- **Subcommands:** `toolchain`, `deps` (`--profile core|full|shaderc-source`), `native-stack`, `generate-configs`, `cache-keys` (`--github-output`), `assets` (delegates to [`scripts/download_usd_test_assets.sh`](../scripts/download_usd_test_assets.sh)), `doctor`, `audit-headers` (`--allow-external-sdk`), `clean`, plus `--dry-run`, `--offline`, `--no-proxy`, `--prune-sources` (deletes `.toolchain/downloads/` archives & temporary build dirs after extraction so CI caches stay minimal), `--jobs N` (`>= 1`).
 
 ---
 
@@ -186,7 +186,7 @@ All engine targets link the `usd_vk_compiler_options` `INTERFACE` library, enfor
 | `USD_VK_REQUIRE_USD` | `ON` | Require local OpenUSD + MaterialX stack. Set `OFF` for core/camera/animation builds (`usd_vk_core_tests`) without OpenUSD. |
 | `USD_VK_BUILD_SHADERC_FROM_SOURCE` | `OFF` | Build `shaderc v2026.5` + `glslang 16.7.0` + `SPIRV-Headers` + `SPIRV-Tools` from source via CPM instead of linking local `$VULKAN_SDK` `shaderc_shared`. |
 | `USD_VK_PREFETCH_DEPS_ONLY` | `OFF` | Populate `.cpm-cache/` and return early (legacy CPM-only prefetch mode). |
-| `USD_VK_STRICT_LOCAL_DEPS` | `OFF` *(auto `ON` via `cmake/LocalDeps.cmake`)* | Restrict third-party discovery (`shaderc_shared`, `glslc`, `MoltenVK`, `pxr`, `TBB`, `MaterialX`) strictly to project-local paths (`NO_DEFAULT_PATH`), blocking ambient `/usr` or external SDK leaks. |
+| `USD_VK_STRICT_LOCAL_DEPS` | `OFF` *(auto `ON` via `cmake/LocalDeps.cmake` when `.toolchain/vulkan` is present)* | Restrict third-party discovery (`shaderc_shared`, `glslc`, `MoltenVK`, `pxr`, `TBB`, `MaterialX`) strictly to project-local paths (`NO_DEFAULT_PATH`) and fail closed on missing local CPM source directories, blocking ambient `/usr`, external SDK, or silent GitHub fallback leaks. |
 
 ### Environment Overrides
 
@@ -239,14 +239,14 @@ This offline asset-prep toolchain is **strictly optional** and is not required t
 
 ## 7. Proxy Configuration & Bypass
 
-All three repository shell scripts (`scripts/setup_usd.sh`, `scripts/download_dependencies.sh`, `scripts/download_usd_test_assets.sh`) share identical direct-first proxy handling:
-
-1. **Explicit disable (`--no-proxy`):** Unsets proxy variables and forces direct connections (`curl --noproxy '*'`).
-2. **Explicit empty environment (`HTTP_PROXY="" HTTPS_PROXY=""`):** Uses `${HTTP_PROXY+x}` parameter-set detection so an explicitly empty string forces a **direct connection**.
-3. **Inherited proxy (`HTTP_PROXY=http://...`):** Honors the caller's configured proxy verbatim.
-4. **Unset environment:** Tests direct `https://github.com` connectivity first via `curl --noproxy '*'`; only if direct access fails does it probe localhost fallback ports (`127.0.0.1:8118` on native Linux / `127.0.0.1:10808` on WSL2).
+- **Unified Python bootstrapper (`scripts/bootstrap.py`, plus the `scripts/setup_usd.sh` and `scripts/download_dependencies.sh` compatibility shims):** Uses Python's standard-library `urllib.request`:
+  1. **Explicit disable (`--no-proxy`):** Installs an empty `urllib.request.ProxyHandler({})` to bypass all proxy environment variables and connect directly.
+  2. **Environment variables (`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`):** Honored automatically when set; unset or empty variables connect directly (zero implicit localhost port probing).
+  3. **Offline mode (`--offline`):** Disables all network requests and uses pre-populated `.toolchain/downloads/` archives only.
+- **Tier-2 dataset downloader (`scripts/download_usd_test_assets.sh`, also invoked by `scripts/bootstrap.py assets`):** Retains direct-first `curl` proxy handling — `--no-proxy` forces `curl --noproxy '*'`, explicit empty `HTTP_PROXY=""` / `HTTPS_PROXY=""` forces a direct connection, inherited proxy variables are honored verbatim, and when unset it verifies direct `https://github.com` reachability first before probing optional localhost fallbacks (`127.0.0.1:8118` on native Linux / `127.0.0.1:10808` on WSL2).
 
 ```bash
+python3 scripts/bootstrap.py all --no-proxy
 ./scripts/setup_usd.sh --no-proxy
 ./scripts/download_dependencies.sh --no-proxy
 ./scripts/download_usd_test_assets.sh --tier minimal --no-proxy
@@ -263,7 +263,7 @@ Runs on every `push` and `pull_request` to **`main`** (plus `workflow_dispatch`)
 1. **`linux-build-and-test` (`ubuntu-24.04`):** Installs Linux OS boundaries (`build-essential`, X11/XCB, Mesa `llvmpipe`, `xvfb`), computes section-specific `bootstrap.py cache-keys`, restores/bootstraps 3 independent caches — **Tier 1** `.toolchain/{cmake,ninja,vulkan}` (`--ci --prune-sources`), **Tier 2** `third_party/src` (`--profile full`), and **Tier 3** `third_party/openusd/` — generates `cmake/LocalDeps.cmake`, runs `usdchecker --strict` on all 10 Tier-1 `.usda` scenes, configures & builds `linux-gcc-release` with `USD_VK_STRICT_LOCAL_DEPS=ON`, runs `bootstrap.py audit-headers`, validates all 20 compiled SPIR-V shaders via `.toolchain/.../spirv-val --target-env vulkan1.3`, runs CPU CTests (`core`, `usd`, `command`), and runs `xvfb-run` Mesa `llvmpipe` GPU/GUI tests and headless `--no-rt` smoke renders on Scenes 01 & 06.
 2. **`windows-msvc-build` (`windows-latest`):** Activates MSVC 2022 x64 + Ninja + LunarG Vulkan SDK `1.4.370.0`, restores/bootstraps Tier-2 `third_party/src` (`--profile core` via `bootstrap.py`), builds `msvc-release` (`-DUSD_VK_REQUIRE_USD=OFF -DUSD_VK_STRICT_LOCAL_DEPS=OFF`), and runs `usd_vk_core_tests`.
 3. **`macos-appleclang-build` (`macos-15`):** Installs Ninja + LunarG Vulkan SDK `1.4.370.0` (MoltenVK), restores/bootstraps Tier-2 `third_party/src` (`--profile core` via `bootstrap.py`), builds `macos-release` (`-DUSD_VK_REQUIRE_USD=OFF -DUSD_VK_STRICT_LOCAL_DEPS=OFF`), and runs `usd_vk_core_tests`.
-4. **`docs-and-assets-lint` (`ubuntu-24.04`):** Validates all 9 `CMakePresets.json` user presets across configure/build/test, checks 100% of relative Markdown links across root docs, `AGENTS.md`, `data/external/README.md`, and `docs/**/*.md`, validates `bash -n scripts/*.sh`, `py_compile scripts/bootstrap.py`, `bootstrap.py cache-keys`, `deps.manifest.json` SHA-256s, 100% 40-char SHA action pins, advisory `clang-format --dry-run --Werror`, and verifies all 10 Tier-1 `.usda` files + `data/materials/procedural_showcase.mtlx` stay under the `500 KiB` budget (`461.58 KiB`).
+4. **`docs-and-assets-lint` (`ubuntu-24.04`):** Validates all 9 `CMakePresets.json` user presets across configure/build/test, checks 100% of relative Markdown links across root docs, `AGENTS.md`, `data/external/README.md`, and `docs/**/*.md`, validates `bash -n` on `scripts/*.sh`, `.github/actions/install-vulkan-sdk/vulkan_prebuilt_helpers.sh`, and `.agents/scripts/*.sh`, compiles `scripts/bootstrap.py` and `.agents/scripts/visual_diff.py` via `py_compile`, runs `bootstrap.py cache-keys`, checks `deps.manifest.json` SHA-256s, enforces 100% 40-char SHA action pins, runs advisory `clang-format --dry-run --Werror`, and verifies all 10 Tier-1 `.usda` files + `data/materials/procedural_showcase.mtlx` stay under the `500 KiB` budget (`461.58 KiB`).
 
 ### Windows 11 (MSVC 2022+ / Ninja)
 

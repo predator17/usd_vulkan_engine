@@ -13,11 +13,11 @@
 #   ./scripts/setup_usd.sh [OPTIONS]
 #
 # Options:
-#   --no-proxy        Disable proxy usage (direct connection)
-#   --clean           Force clean rebuild of native stack (--force all)
-#   --jobs N, -j N    Parallel build jobs
-#   --dry-run         Preview planned operations without building
-#   --help, -h        Show this help message
+#   --no-proxy                      Disable proxy usage (direct connection)
+#   --clean                         Force clean rebuild of native stack (--force all)
+#   --jobs N, --jobs=N, -j N, -jN   Parallel build jobs (>= 1)
+#   --dry-run                       Preview planned operations without building
+#   --help, -h                      Show this help message
 #
 # Environment Overrides (honored by scripts/bootstrap.py):
 #   CMAKE_BIN, NINJA_BIN, CC, CXX, HTTP_PROXY, HTTPS_PROXY
@@ -44,13 +44,26 @@ while [[ $# -gt 0 ]]; do
             BOOTSTRAP_ARGS+=(--force all)
             shift
             ;;
+        --jobs=*)
+            JOBS_VAL="${1#--jobs=}"
+            if [[ -z "${JOBS_VAL}" ]]; then
+                echo "[setup_usd.sh] ERROR: --jobs= requires a numeric argument" >&2
+                exit 1
+            fi
+            BOOTSTRAP_ARGS+=("--jobs=${JOBS_VAL}")
+            shift
+            ;;
         --jobs|-j)
-            if [[ $# -lt 2 ]]; then
+            if [[ $# -lt 2 || -z "$2" ]]; then
                 echo "[setup_usd.sh] ERROR: $1 requires a numeric argument" >&2
                 exit 1
             fi
-            BOOTSTRAP_ARGS+=(--jobs "$2")
+            BOOTSTRAP_ARGS+=("--jobs=$2")
             shift 2
+            ;;
+        -j?*)
+            BOOTSTRAP_ARGS+=("--jobs=${1#-j}")
+            shift
             ;;
         --dry-run)
             BOOTSTRAP_ARGS+=(--dry-run)

@@ -4,21 +4,19 @@
 # Project:   @PROJECT_NAME@
 
 # 1. Strict project-local dependency isolation flags
-if(NOT DEFINED @CMAKE_PREFIX@_STRICT_LOCAL_DEPS)
-  set(@CMAKE_PREFIX@_STRICT_LOCAL_DEPS ON CACHE BOOL "Enforce project-local dependencies only")
-endif()
+@STRICT_LOCAL_DEPS_BLOCK@
 set(CPM_USE_LOCAL_PACKAGES OFF CACHE BOOL "Prevent CPM from resolving system packages" FORCE)
 set(CPM_LOCAL_PACKAGES_ONLY OFF CACHE BOOL "Resolve dependencies from pinned local source dirs" FORCE)
 set(CMAKE_FIND_USE_PACKAGE_REGISTRY OFF CACHE BOOL "Disable user CMake package registry" FORCE)
 set(CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY OFF CACHE BOOL "Disable system CMake package registry" FORCE)
 
-# 2. Project-local toolchain & SDK roots (guarded by if(EXISTS ...), consumed via NO_DEFAULT_PATH)
+# 2. Project-local toolchain & SDK roots (guarded by if(EXISTS ...), user -D overridable)
 @LOCAL_VULKAN_SDK_BLOCK@
 
-# 3. Pinned SHA-256 verified source package overrides (guarded by if(EXISTS ...))
+# 3. Pinned SHA-256 verified source package overrides (guarded by if(EXISTS ...), user -D overridable)
 @CPM_SOURCE_OVERRIDES@
 
-# 4. Relocatable native stack roots (guarded by if(EXISTS ...))
+# 4. Relocatable native stack roots (guarded by if(EXISTS ...), user -D overridable)
 @NATIVE_STACK_VARS@
 
 # 5. Prepend existing project-local install prefixes ahead of any ambient environment paths
