@@ -141,7 +141,7 @@ def discover_mutants(repo_root: pathlib.Path, target_files: Sequence[pathlib.Pat
     mutants: List[MutantCandidate] = []
     # Ordered patterns: (operator_name, regex, replacement)
     rules: List[Tuple[str, re.Pattern[str], str]] = [
-        ("rel_le_to_lt", re.compile(r"(?<![<>=!])<=(?!=)"), "<"),
+        ("rel_le_to_lt", re.compile(r"(?<![<>=!])<=(?![=>])"), "<"),
         ("rel_ge_to_gt", re.compile(r"(?<![<>=!-])>=(?!=)"), ">"),
         ("rel_eq_to_ne", re.compile(r"(?<![<>=!])==(?!=)"), "!="),
         ("rel_ne_to_eq", re.compile(r"(?<![<>=!])!=(?!=)"), "=="),
@@ -264,9 +264,15 @@ def run_suite_tests(
     env = dict(os.environ)
     env["DISPLAY"] = display
     for tgt in targets:
-        exe = scratch_build / "tests" / tgt
-        if not exe.is_file():
-            return "FAIL", f"Missing built test binary: {exe}"
+        exe_candidates = [
+            scratch_build / "tests" / tgt,
+            scratch_build / tgt,
+            scratch_build / "tests" / f"{tgt}.exe",
+            scratch_build / f"{tgt}.exe",
+        ]
+        exe = next((c for c in exe_candidates if c.is_file()), None)
+        if exe is None:
+            return "FAIL", f"Missing built test binary for '{tgt}' under {scratch_build}"
         cmd = [str(exe), "--warn", "NoAssertions", "--warn", "UnmatchedTestSpec"]
         if test_filter:
             cmd.append(test_filter)
@@ -381,6 +387,15 @@ def execute_mutations(
 
         sync_dirty_tracked_changes(repo_root, wt_dir)
         symlink_readonly_deps(repo_root, wt_dir)
+
+        # Fail fast if any requested target file is untracked / absent from the scratch worktree
+        for rel_target in sorted({c.file_rel for c in sampled}):
+            wt_target = wt_dir / rel_target
+            if not wt_target.is_file():
+                raise RuntimeError(
+                    f"Target file '{rel_target}' is not tracked in git HEAD (absent from scratch worktree); "
+                    "commit or stage/track it before mutating."
+                )
 
         # Configure scratch build once (core-only fast path when only usd_vk_core_tests is requested)
         core_only = set(suite_targets).issubset(CORE_ONLY_SUITES)
@@ -670,7 +685,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         report["candidates_total"] = len(all_candidates)
         score = report["summary"]["mutation_score_pct"]
         verdict = "PASS"
-        if args.min_score is not None and (score is None or score < args.min_score):
+        if report["summary"]["total"] > 0 and score is None:
+            verdict = "FAIL"
+        elif args.min_score is not None and (score is None or score < args.min_score):
             verdict = "FAIL"
         report["verdict"] = verdict
         report["min_score"] = args.min_score

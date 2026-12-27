@@ -503,6 +503,13 @@ def run_spirv_contracts(
                     "cpp_push_constant_size",
                     f"SPIR-V push constant size ({reflected_pc_size}B) != C++ pipeline size ({cpp_pc_size}B at {cpp_loc})",
                 )
+        elif reflected_pc_size > 0:
+            add_violation(
+                shader_rel,
+                "missing_cpp_push_contract",
+                f"SPIR-V shader declares {reflected_pc_size}B push constants, "
+                "but no matching C++ PushConstantRange contract was parsed in src/render/",
+            )
 
         # Struct size parity vs live-parsed C++ static_assert(sizeof(...))
         checked_structs: Dict[str, Dict[str, Any]] = {}

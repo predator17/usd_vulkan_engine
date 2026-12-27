@@ -150,12 +150,42 @@ def parse_glsl_extensions_from_cmake(cmake_path: pathlib.Path) -> List[str]:
     return exts
 
 
+CPP_SOURCE_SUFFIXES = frozenset({".hpp", ".cpp", ".h", ".c", ".cc", ".cxx", ".hh", ".hxx"})
+
+
+def strip_cmake_comments(text: str) -> str:
+    """Strip CMake `#` line comments (outside double-quoted strings) preserving line structure."""
+    out_lines: List[str] = []
+    for line in text.splitlines():
+        in_quote = False
+        escaped = False
+        buf: List[str] = []
+        for ch in line:
+            if escaped:
+                buf.append(ch)
+                escaped = False
+                continue
+            if ch == "\\" and in_quote:
+                buf.append(ch)
+                escaped = True
+                continue
+            if ch == '"':
+                in_quote = not in_quote
+                buf.append(ch)
+                continue
+            if ch == "#" and not in_quote:
+                break
+            buf.append(ch)
+        out_lines.append("".join(buf))
+    return "\n".join(out_lines)
+
+
 def iter_cpp_files(root: pathlib.Path) -> List[pathlib.Path]:
     if not root.is_dir():
         return []
     files: List[pathlib.Path] = []
     for p in sorted(root.rglob("*")):
-        if p.is_file() and p.suffix in (".hpp", ".cpp", ".h", ".c"):
+        if p.is_file() and p.suffix in CPP_SOURCE_SUFFIXES:
             files.append(p)
     return files
 
@@ -200,7 +230,15 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                 continue
             inc = m.group(2).strip()
             if inc.startswith("pxr/"):
-                if not (rel.startswith("src/usd/") or rel == "src/scene/scene.cpp"):
+                if rel == "src/usd/stage.hpp":
+                    pxr_v += 1
+                    add_violation(
+                        "pxr_isolation",
+                        rel,
+                        lineno,
+                        f"Forbidden <pxr/...> include '{inc}' in public header src/usd/stage.hpp (stage_internal.hpp shields stage.hpp)",
+                    )
+                elif not (rel.startswith("src/usd/") or rel == "src/scene/scene.cpp"):
                     pxr_v += 1
                     add_violation(
                         "pxr_isolation",
@@ -406,9 +444,12 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
     else:
         try:
             pdata = json.loads(presets_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
+            if not isinstance(pdata, dict):
+                raise ValueError("CMakePresets.json root must be a JSON object")
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
             presets_v += 1
-            add_violation("cmake_presets_contract", "CMakePresets.json", exc.lineno, f"Invalid JSON: {exc}")
+            lineno = getattr(exc, "lineno", None)
+            add_violation("cmake_presets_contract", "CMakePresets.json", lineno, f"Invalid JSON: {exc}")
             pdata = {}
         cfg_visible = {p["name"] for p in pdata.get("configurePresets", []) if not p.get("hidden", False)}
         bld_visible = [p for p in pdata.get("buildPresets", []) if not p.get("hidden", False)]
@@ -469,7 +510,7 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
     manifest_path = repo_root / "deps.manifest.json"
     observed_versions: Dict[str, Any] = {}
     if cmakelists.is_file():
-        cm_txt = cmakelists.read_text(encoding="utf-8")
+        cm_txt = strip_cmake_comments(cmakelists.read_text(encoding="utf-8"))
         m_cxx = re.search(r"set\s*\(\s*CMAKE_CXX_STANDARD\s+(\d+)\s*\)", cm_txt)
         observed_versions["cxx_standard"] = m_cxx.group(1) if m_cxx else None
         if observed_versions["cxx_standard"] != EXPECTED_VFX_CY2026["cxx_standard"]:
@@ -485,28 +526,37 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
         add_violation("vfx_cy2026_versions", "CMakeLists.txt", None, "Missing CMakeLists.txt")
 
     if manifest_path.is_file():
-        mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
-        tools = {t["name"]: t.get("version") for t in mdata.get("toolchain", {}).get("tools", [])}
-        observed_versions["vulkan_sdk"] = tools.get("vulkan_sdk")
-        if observed_versions["vulkan_sdk"] != EXPECTED_VFX_CY2026["vulkan_sdk"]:
+        try:
+            mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(mdata, dict):
+                raise ValueError("deps.manifest.json root must be a JSON object")
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
             vfx_v += 1
-            add_violation(
-                "vfx_cy2026_versions",
-                "deps.manifest.json",
-                None,
-                f"Expected vulkan_sdk {EXPECTED_VFX_CY2026['vulkan_sdk']}, got {observed_versions['vulkan_sdk']!r}",
-            )
-        native = {p["name"]: p.get("version") for p in mdata.get("native_stack", [])}
-        observed_versions["native_stack"] = native
-        for pkg_name, exp_ver in EXPECTED_VFX_CY2026["native_stack"].items():
-            if native.get(pkg_name) != exp_ver:
+            lineno = getattr(exc, "lineno", None)
+            add_violation("vfx_cy2026_versions", "deps.manifest.json", lineno, f"Invalid JSON: {exc}")
+            mdata = {}
+        if mdata:
+            tools = {t["name"]: t.get("version") for t in mdata.get("toolchain", {}).get("tools", []) if isinstance(t, dict) and "name" in t}
+            observed_versions["vulkan_sdk"] = tools.get("vulkan_sdk")
+            if observed_versions["vulkan_sdk"] != EXPECTED_VFX_CY2026["vulkan_sdk"]:
                 vfx_v += 1
                 add_violation(
                     "vfx_cy2026_versions",
                     "deps.manifest.json",
                     None,
-                    f"Expected native_stack '{pkg_name}' == {exp_ver}, got {native.get(pkg_name)!r}",
+                    f"Expected vulkan_sdk {EXPECTED_VFX_CY2026['vulkan_sdk']}, got {observed_versions['vulkan_sdk']!r}",
                 )
+            native = {p["name"]: p.get("version") for p in mdata.get("native_stack", []) if isinstance(p, dict) and "name" in p}
+            observed_versions["native_stack"] = native
+            for pkg_name, exp_ver in EXPECTED_VFX_CY2026["native_stack"].items():
+                if native.get(pkg_name) != exp_ver:
+                    vfx_v += 1
+                    add_violation(
+                        "vfx_cy2026_versions",
+                        "deps.manifest.json",
+                        None,
+                        f"Expected native_stack '{pkg_name}' == {exp_ver}, got {native.get(pkg_name)!r}",
+                    )
     else:
         vfx_v += 1
         add_violation("vfx_cy2026_versions", "deps.manifest.json", None, "Missing deps.manifest.json")

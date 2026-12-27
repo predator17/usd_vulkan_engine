@@ -16,10 +16,17 @@ import json
 import math
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+GCOV_FATAL_STDERR_RE = re.compile(
+    r"(?:not a gcov (?:data|notes) file|stamp mismatch|cannot merge|"
+    r"cannot open notes file|corrupted|version mismatch)",
+    re.IGNORECASE,
+)
 
 
 def resolve_gcov_bin(explicit: Optional[str]) -> Optional[pathlib.Path]:
@@ -135,11 +142,20 @@ def collect_coverage(
             text=True,
             check=False,
         )
-        if proc.returncode != 0 and not proc.stdout.strip():
-            gcov_errors.append(f"{obj_file.relative_to(build_dir)}: {proc.stderr.strip()}")
+        stderr_txt = proc.stderr.strip()
+        fatal_stderr = bool(GCOV_FATAL_STDERR_RE.search(stderr_txt))
+        if proc.returncode != 0 or fatal_stderr:
+            detail = stderr_txt or f"gcov exited with rc={proc.returncode}"
+            gcov_errors.append(f"{obj_file.relative_to(build_dir)} (rc={proc.returncode}): {detail}")
             continue
 
-        for doc in parse_json_stream(proc.stdout):
+        try:
+            docs = parse_json_stream(proc.stdout)
+        except json.JSONDecodeError as exc:
+            gcov_errors.append(f"{obj_file.relative_to(build_dir)}: malformed gcov JSON ({exc})")
+            continue
+
+        for doc in docs:
             gcov_cwd = str(doc.get("current_working_directory") or obj_file.parent)
             for fentry in doc.get("files", []):
                 rel = normalize_repo_rel_path(
@@ -273,6 +289,13 @@ def format_markdown(report: Dict[str, Any]) -> str:
             f"| `{m['module']}` | {m['files']} | {m['lines_covered']}/{m['lines_total']} | "
             f"{m['line_pct']:.2f}% | {m['branches_covered']}/{m['branches_total']} | {mb_pct} |"
         )
+    if report.get("gcov_errors"):
+        lines.append("")
+        lines.append(f"### gcov Errors ({len(report['gcov_errors'])})")
+        for err in report["gcov_errors"][:25]:
+            lines.append(f"- `{err}`")
+        if len(report["gcov_errors"]) > 25:
+            lines.append(f"- ... and {len(report['gcov_errors']) - 25} more")
     return "\n".join(lines)
 
 
@@ -347,7 +370,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     verdict = "PASS"
-    if report["summary"]["lines_total"] == 0:
+    if report["gcov_errors"]:
+        verdict = "FAIL"
+    elif report["summary"]["lines_total"] == 0:
         verdict = "FAIL"
     elif args.min_line_pct is not None and report["summary"]["line_pct"] < args.min_line_pct:
         verdict = "FAIL"
@@ -371,7 +396,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(report, indent=2))
     else:
         print(format_markdown(report))
-        if report["summary"]["lines_total"] == 0:
+        if report["gcov_errors"]:
+            print(
+                f"[coverage_report] FAIL: {len(report['gcov_errors'])} gcov error(s) encountered; refusing incomplete coverage report.",
+                file=sys.stderr,
+            )
+        elif report["summary"]["lines_total"] == 0:
             print(
                 f"[coverage_report] FAIL: 0 instrumented source lines matched under '{args.src_prefix}'.",
                 file=sys.stderr,
