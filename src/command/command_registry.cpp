@@ -76,7 +76,7 @@ CommandResult CommandRegistry::invoke(std::string_view id, const CommandArgs& ar
     if (it == m_entries.end()) {
         return CommandResult::failure("Unknown command: " + std::string(id));
     }
-    const CommandResult validation = validateAgainstDescriptor(it->second.descriptor, args);
+    CommandResult validation = validateAgainstDescriptor(it->second.descriptor, args);
     if (!validation.ok) {
         return validation;
     }

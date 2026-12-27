@@ -288,7 +288,7 @@ jobs:
             -DUSD_VULKAN_ENGINE_BUILD_TESTS=OFF \
             -DUSD_VULKAN_ENGINE_VALIDATION=OFF
 
-      - name: Run clang-tidy on clean <pxr>-free engine modules (fail on bugprone/analyzer/perf errors)
+      - name: Run clang-tidy on all 40 <pxr>-free engine modules (fail on bugprone/analyzer/perf errors)
         run: |
           python3 - <<'PY'
           import concurrent.futures
@@ -297,25 +297,23 @@ jobs:
           import subprocess
           import sys
 
-          # All 38 clean first-party <pxr>/<MaterialX>-free engine TUs.
+          # All 40 first-party <pxr>/<MaterialX>-free engine TUs (100% coverage).
           # Excluded (tracked separately):
           #   - 6 <pxr>/<MaterialX*> TUs (scene.cpp, usd/{stage,*_extractor}.cpp, materialx_compiler.cpp)
           #   - 2 pure third-party single-header wrappers (render/vma_impl.cpp, material/image_io_impl.cpp)
           #   - 1 test-only hook (ui/imgui_test_hooks.cpp; not compiled with BUILD_TESTS=OFF)
-          #   - 2 TUs with existing bugprone/perf/analyzer findings queued for C++ follow-up:
-          #       src/command/command_registry.cpp (performance-no-automatic-move)
-          #       src/render/renderer.cpp (bugprone-branch-clone, clang-analyzer-deadcode.DeadStores)
           targets = sorted(
               glob.glob("src/core/*.cpp")
               + glob.glob("src/camera/*.cpp")
               + glob.glob("src/animation/*.cpp")
-              + ["src/command/command_history.cpp"]
+              + glob.glob("src/command/*.cpp")
               + ["src/scene/selection.cpp"]
               + ["src/usd/mesh.cpp"]
               + ["src/material/material.cpp"]
               + glob.glob("src/render/gi/*.cpp")
               + [
                   "src/render/material_pipeline_cache.cpp",
+                  "src/render/renderer.cpp",
                   "src/render/shader.cpp",
                   "src/render/shader_compiler.cpp",
                   "src/render/shader_loader.cpp",
@@ -333,7 +331,7 @@ jobs:
               ]
               + glob.glob("src/app/*.cpp")
           )
-          assert len(targets) == 38, f"Expected 38 clang-tidy targets, found {len(targets)}"
+          assert len(targets) == 40, f"Expected 40 clang-tidy targets, found {len(targets)}"
           for path in targets:
               assert os.path.isfile(path), f"Missing clang-tidy target: {path}"
 

@@ -683,10 +683,15 @@ GpuPickResult Renderer::pickMarqueeCPU(vk::Extent2D displayExtent, float normU0,
             continue;
         }
 
+        const bool aabbInsideMarquee = (minU >= uMin && maxU <= uMax && minV >= vMin && maxV <= vMax);
+        const bool hasPrototype = (inst.prototypeId >= 0 && static_cast<size_t>(inst.prototypeId) < prototypes.size());
+
         bool matched = false;
-        if (minU >= uMin && maxU <= uMax && minV >= vMin && maxV <= vMax) {
+        if (aabbInsideMarquee || !hasPrototype) {
+            // Fast-path accept when the projected AABB is fully inside the marquee, or
+            // conservative AABB-overlap fallback when no prototype vertices are available.
             matched = true;
-        } else if (inst.prototypeId >= 0 && static_cast<size_t>(inst.prototypeId) < prototypes.size()) {
+        } else {
             const auto& verts = prototypes[static_cast<size_t>(inst.prototypeId)].getVertices();
             const size_t stride = std::max<size_t>(1u, verts.size() / 256u);
             const glm::mat4 mvp = vp * inst.transform;
@@ -709,8 +714,6 @@ GpuPickResult Renderer::pickMarqueeCPU(vk::Extent2D displayExtent, float normU0,
                     matched = true;
                 }
             }
-        } else {
-            matched = true;
         }
 
         if (matched) {
@@ -2013,7 +2016,7 @@ void Renderer::render(VulkanContext& context, float time) {
 
     // Record at most ONE async GPU pick or marquee pass into this frame-in-flight slot (0 waitIdle!)
     bool recordedGpuPick = false;
-    while (!recordedGpuPick && !m_pendingPointPicks.empty()) {
+    while (!m_pendingPointPicks.empty()) {
         GpuPickRequest req = std::move(m_pendingPointPicks.front());
         m_pendingPointPicks.pop_front();
 
@@ -2075,44 +2078,46 @@ void Renderer::render(VulkanContext& context, float time) {
         }
     }
 
-    while (!recordedGpuPick && !m_pendingMarqueePicks.empty()) {
-        GpuMarqueeRequest req = std::move(m_pendingMarqueePicks.front());
-        m_pendingMarqueePicks.pop_front();
+    if (!recordedGpuPick) {
+        while (!m_pendingMarqueePicks.empty()) {
+            GpuMarqueeRequest req = std::move(m_pendingMarqueePicks.front());
+            m_pendingMarqueePicks.pop_front();
 
-        if (useGIPipeline && m_sceneBridge->getInstanceCount() > 0u) {
-            uint32_t wordCount = 0u;
-            if (m_giPipeline->recordMarqueePick(cmd, m_currentFrame, req.normU0, req.normV0, req.normU1, req.normV1,
-                                                m_sceneBridge->getInstanceCount(), wordCount, m_gpuProfiler.get())) {
-                InFlightPickSlot& slotInfo = m_inFlightPicks[m_currentFrame];
-                slotInfo.kind = InFlightPickKind::Marquee;
-                slotInfo.op = req.op;
-                slotInfo.userTag = req.userTag;
-                slotInfo.mappingRevision = m_sceneBridge->getInstanceMappingRevision();
-                slotInfo.instanceCount = m_sceneBridge->getInstanceCount();
-                slotInfo.wordCount = wordCount;
-                recordedGpuPick = true;
-                break;
+            if (useGIPipeline && m_sceneBridge->getInstanceCount() > 0u) {
+                uint32_t wordCount = 0u;
+                if (m_giPipeline->recordMarqueePick(cmd, m_currentFrame, req.normU0, req.normV0, req.normU1, req.normV1,
+                                                    m_sceneBridge->getInstanceCount(), wordCount,
+                                                    m_gpuProfiler.get())) {
+                    InFlightPickSlot& slotInfo = m_inFlightPicks[m_currentFrame];
+                    slotInfo.kind = InFlightPickKind::Marquee;
+                    slotInfo.op = req.op;
+                    slotInfo.userTag = req.userTag;
+                    slotInfo.mappingRevision = m_sceneBridge->getInstanceMappingRevision();
+                    slotInfo.instanceCount = m_sceneBridge->getInstanceCount();
+                    slotInfo.wordCount = wordCount;
+                    break;
+                }
+                GpuPickResult emptyRes{};
+                emptyRes.isMarquee = true;
+                emptyRes.op = req.op;
+                emptyRes.userTag = req.userTag;
+                if (m_pickResultCallback) {
+                    m_pickResultCallback(emptyRes);
+                }
+                if (m_selectionMaskDirty) {
+                    syncSelectionMask(context);
+                }
+                continue;
             }
-            GpuPickResult emptyRes{};
-            emptyRes.isMarquee = true;
-            emptyRes.op = req.op;
-            emptyRes.userTag = req.userTag;
+
+            const GpuPickResult cpuRes =
+                pickMarqueeCPU(extent, req.normU0, req.normV0, req.normU1, req.normV1, req.op, req.userTag);
             if (m_pickResultCallback) {
-                m_pickResultCallback(emptyRes);
+                m_pickResultCallback(cpuRes);
             }
             if (m_selectionMaskDirty) {
                 syncSelectionMask(context);
             }
-            continue;
-        }
-
-        const GpuPickResult cpuRes =
-            pickMarqueeCPU(extent, req.normU0, req.normV0, req.normU1, req.normV1, req.op, req.userTag);
-        if (m_pickResultCallback) {
-            m_pickResultCallback(cpuRes);
-        }
-        if (m_selectionMaskDirty) {
-            syncSelectionMask(context);
         }
     }
 
