@@ -1,10 +1,17 @@
 name: PR Labeler
 
-# Safe pull_request_target usage: NEVER checks out or executes untrusted PR code.
-# actions/labeler reads .github/labeler.yml from the base branch via GitHub API only.
+# Uses standard pull_request with a same-repo guard (avoiding pull_request_target,
+# which GitHub blocks by default on public repositories since Dec 2, 2026).
+# Same-repo PRs auto-label cleanly; external fork PRs skip without token errors.
 on:
-  pull_request_target:
+  pull_request:
+    branches:
+      - main
     types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -12,6 +19,7 @@ permissions:
 jobs:
   label:
     name: Auto-Label PR
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

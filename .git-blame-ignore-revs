@@ -1,0 +1,8 @@
+# Commits to ignore in `git blame` (pure mechanical formatting sweeps).
+#
+# GitHub honors this file automatically in the web Blame view.
+# To enable locally:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style(cpp): format codebase with clang-format 22.1.8 and enforce in CI (#29)
+3fd0f60a54f52bae77c844a358d81e2b9443e038
