@@ -222,7 +222,8 @@ fi
 TMP_LOG="$(mktemp "${TMPDIR:-/tmp}/usd_vk_clangd_XXXXXX.log")"
 trap 'rm -f "${TMP_LOG}"' EXIT
 
-echo "[check_clangd] Using $(clangd --version | head -n 1) with CDB=${BUILD_DIR}/compile_commands.json (${#TARGETS[@]} file(s))"
+CLANGD_VER="$(clangd --version | awk 'NR==1 { print }')"
+echo "[check_clangd] Using ${CLANGD_VER} with CDB=${BUILD_DIR}/compile_commands.json (${#TARGETS[@]} file(s))"
 
 PASSED=0
 FAILED=0
@@ -252,7 +253,7 @@ for target in "${TARGETS[@]}"; do
     else
         FAILED=$((FAILED + 1))
         printf "  [FAIL] %s (rc=%d, %d.%03ds)\n" "${target}" "${RC}" $((ELAPSED_MS / 1000)) $((ELAPSED_MS % 1000)) >&2
-        grep -E '^E\[|error:|warning:' "${TMP_LOG}" | head -n 40 >&2 || tail -n 20 "${TMP_LOG}" >&2
+        grep -m 40 -E '^E\[|error:|warning:' "${TMP_LOG}" >&2 || tail -n 20 "${TMP_LOG}" >&2 || true
     fi
 done
 

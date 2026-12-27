@@ -8,14 +8,30 @@ This guide covers prerequisites, the 100% `$ORIGIN`-relocatable native OpenUSD s
 
 | Component | Verified Primary Environment |
 | --- | --- |
-| **OS / Platform** | Native **Rocky Linux 9.9 (`x86_64`)** (CI also verifies **Ubuntu 24.04**, **Windows 11**, and **macOS 15**) |
+| **OS / Platform** | Native **Rocky Linux 9.9** (`x86_64`) (CI also verifies **Ubuntu 24.04**, **Windows 11**, and **macOS 15**) |
 | **Compiler** | `gcc-toolset-15` — GCC `15.2.1` (`/opt/rh/gcc-toolset-15/root/usr/bin/g++`), **C++23** (`-std=c++23`) |
 | **CMake** | `/usr/bin/cmake` **`3.31.8`** (minimum required: `3.27`) |
 | **Build Generator** | Ninja `1.10.2` (`/usr/bin/ninja`) |
 | **Vulkan SDK** | LunarG **Vulkan SDK `1.4.370.0`** (`$VULKAN_SDK`: `shaderc_shared`, `glslc`, `VK_LAYER_KHRONOS_validation`) |
 | **Native USD Stack** | `oneTBB v2023.2.0` → `MaterialX v1.39.6` → `OpenUSD v26.11.1` (installed in `third_party/openusd/` via `./scripts/setup_usd.sh`) |
 
-> **Important `PATH` Note:** On hosts where an older user-local CMake (e.g., `~/.local/bin/cmake`) shadows `/usr/bin/cmake`, invoke `/usr/bin/cmake` explicitly or set `CMAKE_BIN=/usr/bin/cmake`.
+> **Important `PATH` Note:** On hosts where an older user-local CMake (e.g., `~/.local/bin/cmake`) shadows `/usr/bin/cmake`, invoke `/usr/bin/cmake` explicitly, set `CMAKE_BIN=/usr/bin/cmake`, or use the hermetic project-local `.toolchain/cmake/3.31.8/bin/cmake`.
+
+### VFX Reference Platform CY2026 Compatibility Matrix
+
+`usd_vulkan_engine` tracks **VFX Reference Platform CY2026** (while adopting `C++23` for engine code and `oneTBB 2023.2.0` / EL9 `glibc 2.34` ahead of CY2027). Core version pins are verified automatically on every CI run by `.agents/scripts/usd_vulkan_ground_truth.py` (`vfx_cy2026_versions`):
+
+| Component | VFX Platform CY2025 | VFX Platform CY2026 | VFX Platform CY2027 | `usd_vulkan_engine` Pin & ABI Policy |
+| --- | --- | --- | --- | --- |
+| **C++ Language Standard** | `C++20` | `C++20` | `C++20` | **`C++23`** (`-std=c++23` on engine targets; native USD/MaterialX/oneTBB stack compiled with `-DCMAKE_CXX_STANDARD=17` for ABI interoperability) |
+| **Linux Compiler & `glibc`** | GCC `11.2.1` (`glibc 2.28`) | GCC `14.2` (`glibc 2.28`) | GCC `14.2` (`glibc 2.34`, EL9) | **Rocky Linux 9.9** (`glibc 2.34`) + **GCC `15.2.1`** (`gcc-toolset-15`, min GCC `13.0` / Clang `18.0`; Ubuntu 24.04 CI; `--compiler=system` preserves host GPU ICD `libstdc++` ABI) |
+| **Windows / macOS Toolsets** | VS 2022 / Xcode | VS 2022 (`v17.6+`) / AppleClang | VS Build Tools `v14.44+` / AppleClang | **MSVC 2022+** (`>= 14.38`, x64 Ninja) & **macOS 15 AppleClang** (`>= 15.0`, MoltenVK) |
+| **oneTBB / TBB** | `2021.x` / `2022.x` | `oneTBB 2022.x` | `oneTBB 2023.x` | **`oneTBB 2023.2.0`** (local `$ORIGIN`-relocatable install in `third_party/openusd/deps/onetbb/2023.2.0`, CY2027-aligned for OpenUSD `26.11.1`) |
+| **OpenUSD** *(AOUSD-aligned)* | `24.xx`–`25.xx` | `25.xx`–`26.xx` | `26.xx`–`27.xx` | **`OpenUSD 26.11.1`** (`PXR_ENABLE_MATERIALX_SUPPORT=ON`, `PXR_ENABLE_PYTHON_SUPPORT=OFF`, `PXR_BUILD_IMAGING=OFF`; strict `<pxr/...>` isolation) |
+| **MaterialX & OpenPBR** *(ASWF-aligned)* | `1.38.x`–`1.39.x` | `1.39.x` (OpenPBR `1.x`) | `1.39.x+` | **`MaterialX 1.39.6`** + **OpenPBR Surface `1.1.2`** (single shared build consumed by both `usdMtlx` and `usd_vk_material`) |
+| **Vulkan SDK & Loader** *(Engine-specific)* | *(Not mandated)* | *(Not mandated)* | *(Not mandated)* | **Vulkan `1.3–1.4`** via **LunarG Vulkan SDK `1.4.370.0`** + lockstep `Vulkan-Headers`/`Hpp`/`Loader v1.4.370` + `VMA v3.5.0` |
+| **EXR & Volumetric I/O** | OpenEXR `3.3.x`, OpenVDB `12.x` | OpenEXR `3.4.x`, OpenVDB `13.x` | OpenEXR `3.5.x`, OpenVDB `14.x` | `tinyexr v1.0.13` (current); `[TO-DO]` optional `ASWF/OpenEXR v3.x` ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)) & opt-in OpenVDB/NanoVDB ([`#14`](https://github.com/predator17/usd_vulkan_engine/issues/14)) |
+| **Python / UI Runtime** | Python `3.12`, Qt `6.5` | Python `3.13`, Qt `6.8` | Python `3.13.x`, Qt `6.8.x` | **Not embedded** (`PXR_ENABLE_PYTHON_SUPPORT=OFF`, Dear ImGui `v1.93.1` viewport; bootstrap/verification scripts require stdlib-only Python `3.9+`) |
 
 ---
 
@@ -42,9 +58,9 @@ sudo apt-get update && sudo apt-get install -y \
 
 ### Key Platform Notes
 
-1. **Optional Native Wayland WSI (`USD_VK_ENABLE_WAYLAND`):** Default `OFF` (X11/XCB only, zero Wayland headers required). Pass `-DUSD_VK_ENABLE_WAYLAND=ON` with `wayland-devel` / `libwayland-dev` installed to opt in on Linux (ignored on Windows and macOS).
+1. **Optional Native Wayland WSI** (`USD_VK_ENABLE_WAYLAND`): Default `OFF` (X11/XCB only, zero Wayland headers required). Pass `-DUSD_VK_ENABLE_WAYLAND=ON` with `wayland-devel` / `libwayland-dev` installed to opt in on Linux (ignored on Windows and macOS).
 2. **Do not rely on legacy system `tbb-devel` (2020.3):** OpenUSD `v26.11.1` requires modern **oneTBB** (`v2023.2.0`), built locally into `third_party/openusd/deps/onetbb/2023.2.0`. If legacy `/usr/include/tbb/tbb_stddef.h` is installed on the host, `scripts/setup_usd.sh` patches OpenUSD's `workTBB/tbb_version.h` to prefer `<tbb/version.h>` cleanly.
-3. **Portable Vulkan SDK / `shaderc` Discovery:** `CMakeLists.txt` locates `shaderc_shared` and `glslc` from `$ENV{VULKAN_SDK}` and standard OS/multiarch prefixes (`/usr`, `/usr/local`, `/opt/vulkan`, Debian/Ubuntu multiarch, Windows `$ENV{ProgramFiles}/VulkanSDK`, macOS `/opt/homebrew` & `~/VulkanSDK`). If no local Vulkan SDK is installed, pass `-DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON` to build `shaderc v2026.5` + `glslang 16.7.0` + `SPIRV-Tools` + `SPIRV-Headers` from source via CPM.
+3. **Portable Vulkan SDK / shaderc Discovery:** `CMakeLists.txt` locates `shaderc_shared` and `glslc` from `$ENV{VULKAN_SDK}` and standard OS/multiarch prefixes (`/usr`, `/usr/local`, `/opt/vulkan`, Debian/Ubuntu multiarch, Windows `$ENV{ProgramFiles}/VulkanSDK`, macOS `/opt/homebrew` & `~/VulkanSDK`). If no local Vulkan SDK is installed, pass `-DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON` to build `shaderc v2026.5` + `glslang 16.7.0` + `SPIRV-Tools` + `SPIRV-Headers` from source via CPM.
 
 ---
 
@@ -261,10 +277,10 @@ python3 scripts/bootstrap.py all --no-proxy
 
 Runs on every `push` and `pull_request` to **`main`** (plus `workflow_dispatch`) across 4 jobs:
 
-1. **`linux-build-and-test` (`ubuntu-24.04`):** Installs Linux OS boundaries (`build-essential`, X11/XCB, Mesa `llvmpipe`, `xvfb`), computes section-specific `bootstrap.py cache-keys`, restores/bootstraps 3 independent caches — **Tier 1** `.toolchain/{cmake,ninja,vulkan}` (`--ci --prune-sources`), **Tier 2** `third_party/src` (`--profile full`), and **Tier 3** `third_party/openusd/` — generates `cmake/LocalDeps.cmake`, runs `usdchecker --strict` on all 10 Tier-1 `.usda` scenes, configures & builds `linux-gcc-release` with `USD_VK_STRICT_LOCAL_DEPS=ON` and `USD_VK_WARNINGS_AS_ERRORS=ON` (all 10 engine targets + all 7 test targets linked with `usd_vk_compiler_options`), runs `bootstrap.py audit-headers`, validates all 20 compiled SPIR-V shaders via `.toolchain/.../spirv-val --target-env vulkan1.3`, runs `.agents/scripts/usd_vulkan_ground_truth.py` and `.agents/scripts/check_spirv_contracts.py`, runs CPU CTests (`core`, `usd`, `command`), and runs `xvfb-run` Mesa `llvmpipe` GPU/GUI tests and headless `--no-rt` smoke renders on Scenes 01 & 06.
+1. **`linux-build-and-test` (`ubuntu-24.04`):** Installs Linux OS boundaries (`build-essential`, X11/XCB, Mesa `llvmpipe`, `xvfb`), computes section-specific `bootstrap.py cache-keys`, restores/bootstraps 3 independent caches — **Tier 1** `.toolchain/{cmake,ninja,vulkan}` (`--ci --prune-sources`), **Tier 2** `third_party/src` (`--profile full`), and **Tier 3** `third_party/openusd/` — generates `cmake/LocalDeps.cmake`, runs `usdchecker --strict` on all 10 Tier-1 `.usda` scenes, configures & builds `linux-gcc-release` with `USD_VK_STRICT_LOCAL_DEPS=ON` and `USD_VK_WARNINGS_AS_ERRORS=ON` (all 11 engine targets — 10 libraries + `usd_vulkan_engine` executable — plus all 7 test targets linked with `usd_vk_compiler_options`), runs `bootstrap.py audit-headers`, validates all 20 compiled SPIR-V shaders via `.toolchain/.../spirv-val --target-env vulkan1.3`, runs `.agents/scripts/usd_vulkan_ground_truth.py` and `.agents/scripts/check_spirv_contracts.py`, runs CPU CTests (`core`, `usd`, `command`), and runs `xvfb-run` Mesa `llvmpipe` GPU/GUI tests and headless `--no-rt` smoke renders on Scenes 01 & 06.
 2. **`windows-msvc-build` (`windows-latest`):** Activates MSVC 2022 x64 + Ninja + LunarG Vulkan SDK `1.4.370.0`, restores/bootstraps Tier-2 `third_party/src` (`--profile core` via `bootstrap.py`), builds `msvc-release` (`-DUSD_VK_REQUIRE_USD=OFF -DUSD_VK_STRICT_LOCAL_DEPS=OFF -DUSD_VK_WARNINGS_AS_ERRORS=ON`), and runs `usd_vk_core_tests`.
 3. **`macos-appleclang-build` (`macos-15`):** Installs Ninja + LunarG Vulkan SDK `1.4.370.0` (MoltenVK), restores/bootstraps Tier-2 `third_party/src` (`--profile core` via `bootstrap.py`), builds `macos-release` (`-DUSD_VK_REQUIRE_USD=OFF -DUSD_VK_STRICT_LOCAL_DEPS=OFF -DUSD_VK_WARNINGS_AS_ERRORS=ON`), and runs `usd_vk_core_tests`.
-4. **`docs-and-assets-lint` (`ubuntu-24.04`):** Validates all 9 `CMakePresets.json` user presets across configure/build/test, checks 100% of relative Markdown links across root docs (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `GOVERNANCE.md`, `MAINTAINERS.md`, etc.), `data/external/README.md`, and `docs/**/*.md`, validates `bash -n` on `scripts/*.sh`, `.github/actions/install-vulkan-sdk/vulkan_prebuilt_helpers.sh`, and `.agents/scripts/*.sh`, compiles `scripts/bootstrap.py` and all `.agents/scripts/*.py` via `py_compile`, runs `.agents/scripts/usd_vulkan_ground_truth.py`, runs `bootstrap.py cache-keys`, checks `deps.manifest.json` SHA-256s, enforces 100% 40-char SHA action pins across all `.github/workflows/*.yml`, enforces exact **`clang-format 22.1.8`** (`--dry-run --Werror` across all tracked C/C++ files under `src/`, `tests/`, and `tools/`), and verifies all 10 Tier-1 `.usda` files + `data/materials/procedural_showcase.mtlx` stay under the `500 KiB` budget (`461.58 KiB`).
+4. **`docs-and-assets-lint` (`ubuntu-24.04`):** Validates all 9 `CMakePresets.json` user presets across configure/build/test, checks 100% of relative Markdown links across root docs (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `GOVERNANCE.md`, `MAINTAINERS.md`, etc.), `data/external/README.md`, and all Markdown guides under `docs/`, validates `bash -n` on `scripts/*.sh`, `.github/actions/install-vulkan-sdk/vulkan_prebuilt_helpers.sh`, and `.agents/scripts/*.sh`, compiles `scripts/bootstrap.py` and all `.agents/scripts/*.py` via `py_compile`, runs `.agents/scripts/usd_vulkan_ground_truth.py`, runs `bootstrap.py cache-keys`, checks `deps.manifest.json` SHA-256s, enforces 100% 40-char SHA action pins across all `.github/workflows/*.yml`, enforces exact `clang-format 22.1.8` (`--dry-run --Werror` across all tracked C/C++ files under `src/`, `tests/`, and `tools/`), and verifies all 10 Tier-1 `.usda` files + `data/materials/procedural_showcase.mtlx` stay under the `500 KiB` budget (`461.58 KiB`).
 
 ### Companion Governance, Security, Sanitizer & Documentation Workflows
 

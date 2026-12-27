@@ -153,37 +153,74 @@ TEST_CASE("GUI Dialogs 1: File Loader Menu/Ctrl+O, InputText, RecentFiles, Load/
     REQUIRE_FALSE(IGFD::FileDialog::Instance()->IsOpened("ChooseUSDFile"));
     REQUIRE(app.getUI()->isFileLoaderVisible());
 
-    // 7b. Open IGFD again, type scene04 filename into IGFD ##FileName input & click OK!
+    // 7b. Switch to Scene 04, clear ##FilePath, open IGFD, navigate/search/select 01_cornell_box_gi.usda,
+    //     confirm OK, verify IGFD populated ##FilePath, and Load back into Scene 01!
+    driver.clickSelectable(kLoaderWin, scene04, 0, /*allowRootWindowMatch=*/true);
+    driver.clickWidget(kLoaderWin, "Load");
+    driver.step(4);
+    REQUIRE_FALSE(app.getUI()->isFileLoaderVisible());
+    REQUIRE(app.getUI()->getCurrentFile() == scene04);
+    REQUIRE(app.getScene()->getInstanceCount() >= 110u);
+
+    driver.pressKey(GLFW_KEY_O, GLFW_MOD_CONTROL);
+    REQUIRE(app.getUI()->isFileLoaderVisible());
+    driver.typeIntoInputText(kLoaderWin, "##FilePath", "", /*pressEnter=*/false);
+    // Confirm ##FilePath is genuinely empty before opening IGFD (Load must refuse and keep dialog open).
+    driver.clickWidget(kLoaderWin, "Load");
+    driver.step(1);
+    REQUIRE(app.getUI()->isFileLoaderVisible());
+
     driver.clickWidget(kLoaderWin, "Browse...");
     driver.step(2);
     REQUIRE(IGFD::FileDialog::Instance()->IsOpened("ChooseUSDFile"));
 
-    // Navigate IGFD to data/scenes via path edit "E" button or directly populate ##FileName
+    // Navigate IGFD to data/scenes via path edit "E" button, search, and select 01_cornell_box_gi.usda.
     const auto scenesDir = std::filesystem::path(TEST_DATA_DIR) / "scenes";
-    if (driver.findWidget(kIgfdWin, "E", 0, true).has_value()) {
-        driver.clickWidget(kIgfdWin, "E", 0, true);
-        driver.step(1);
-        if (driver.findWidget(kIgfdWin, "##pathedition", 0, true).has_value()) {
-            driver.typeIntoInputText(kIgfdWin, "##pathedition", scenesDir.string(), /*pressEnter=*/true, true);
-            driver.step(2);
-        }
-    }
-    if (driver.findWidget(kIgfdWin, "##InputImGuiFileDialogSearchField", 0, true).has_value()) {
-        driver.typeIntoInputText(kIgfdWin, "##InputImGuiFileDialogSearchField", "01_cornell", false, true);
-        driver.step(2);
-    }
-    if (driver.findWidget(kIgfdWin, "01_cornell_box_gi.usda", 0, true).has_value()) {
+    REQUIRE(driver.findWidget(kIgfdWin, "E", 0, true).has_value());
+    driver.clickWidget(kIgfdWin, "E", 0, true);
+    driver.step(1);
+    REQUIRE(driver.findWidget(kIgfdWin, "##pathedition", 0, true).has_value());
+    driver.typeIntoInputText(kIgfdWin, "##pathedition", scenesDir.string(), /*pressEnter=*/true, true);
+    driver.step(2);
+
+    REQUIRE(driver.findWidget(kIgfdWin, "##InputImGuiFileDialogSearchField", 0, true).has_value());
+    driver.typeIntoInputText(kIgfdWin, "##InputImGuiFileDialogSearchField", "01_cornell", false, true);
+    driver.step(2);
+
+    const bool hasFileRow = driver.findWidget(kIgfdWin, "01_cornell_box_gi.usda", 0, true).has_value();
+    const bool hasFileNameInput = driver.findWidget(kIgfdWin, "##FileName", 0, true).has_value();
+    REQUIRE((hasFileRow || hasFileNameInput));
+    if (hasFileRow) {
         driver.clickWidget(kIgfdWin, "01_cornell_box_gi.usda", 0, true);
         driver.step(1);
-    } else if (driver.findWidget(kIgfdWin, "##FileName", 0, true).has_value()) {
+    } else {
         driver.typeIntoInputText(kIgfdWin, "##FileName", "01_cornell_box_gi.usda", false, true);
         driver.step(1);
     }
     driver.clickWidget(kIgfdWin, "OK", 0, true);
     driver.step(2);
     REQUIRE_FALSE(IGFD::FileDialog::Instance()->IsOpened("ChooseUSDFile"));
+    REQUIRE(IGFD::FileDialog::Instance()->IsOk());
+
+    const std::filesystem::path igfdSelectedPath = IGFD::FileDialog::Instance()->GetFilePathName();
+    REQUIRE(igfdSelectedPath.filename() == "01_cornell_box_gi.usda");
+    REQUIRE(std::filesystem::exists(igfdSelectedPath));
+    REQUIRE(std::filesystem::equivalent(igfdSelectedPath, scene01));
+
+    // Confirm IGFD populated Open USD / MaterialX File's ##FilePath without auto-closing,
+    // and that clicking Load now resolves and loads 01_cornell_box_gi.usda cleanly.
+    REQUIRE(app.getUI()->isFileLoaderVisible());
+    driver.clickWidget(kLoaderWin, "Load");
+    driver.step(4);
+    REQUIRE_FALSE(app.getUI()->isFileLoaderVisible());
+    const std::filesystem::path loadedViaIgfd = app.getUI()->getCurrentFile();
+    REQUIRE(loadedViaIgfd.filename() == "01_cornell_box_gi.usda");
+    REQUIRE(std::filesystem::equivalent(loadedViaIgfd, scene01));
+    REQUIRE(app.getScene()->getInstanceCount() < 100u);
 
     // 7c. Open IGFD a third time, then close the PARENT File Loader window -> MUST also close IGFD!
+    driver.pressKey(GLFW_KEY_O, GLFW_MOD_CONTROL);
+    REQUIRE(app.getUI()->isFileLoaderVisible());
     driver.clickWidget(kLoaderWin, "Browse...");
     driver.step(2);
     REQUIRE(IGFD::FileDialog::Instance()->IsOpened("ChooseUSDFile"));

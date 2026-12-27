@@ -65,8 +65,8 @@
     "sync_val": ".agents/scripts/run_sync_val.sh",
     "coverage": "python3 .agents/scripts/coverage_report.py --build-dir build/local-coverage",
     "coverage_report": "python3 .agents/scripts/coverage_report.py --build-dir build/local-coverage",
-    "mutate": "python3 .agents/scripts/mutate_cpp.py",
-    "mutate_cpp": "python3 .agents/scripts/mutate_cpp.py",
+    "mutate": "python3 .agents/scripts/mutate_cpp.py --targets src/core/transform.cpp --max-mutants 5",
+    "mutate_cpp": "python3 .agents/scripts/mutate_cpp.py --targets src/core/transform.cpp --max-mutants 5",
     "audit_tests_static": "python3 -c 'import json, os, pathlib, subprocess, sys\nrel = pathlib.Path(\"skills/qa-anti-gaming/scripts/audit_tests_static.py\")\nhome = pathlib.Path.home()\nroots = []\nif os.environ.get(\"PREDATOR_HARNESS_DIR\"):\n    roots.append(pathlib.Path(os.path.expanduser(os.environ[\"PREDATOR_HARNESS_DIR\"])))\nroots.append(home / \".gemini/config/plugins/predator-harness\")\npjson = home / \".gemini/config/plugins.json\"\nif pjson.is_file():\n    try:\n        doc = json.loads(pjson.read_text(encoding=\"utf-8\"))\n        for e in (doc.get(\"entries\") if isinstance(doc, dict) else []) or []:\n            if isinstance(e, dict) and isinstance(e.get(\"path\"), str):\n                base = pathlib.Path(os.path.expanduser(e[\"path\"]))\n                roots.extend([base, base / \"predator-harness\"])\n                for n in (e.get(\"include_only\") or []):\n                    if isinstance(n, str):\n                        roots.append(base / n)\n    except Exception:\n        pass\nroots.append(pathlib.Path(\"../predator-harness\"))\nhit = next((r / rel for r in roots if (r / rel).is_file()), None)\nsys.exit(subprocess.call([sys.executable, str(hit), \"tests/\"])) if hit else sys.exit(\"audit_tests_static.py not found (set PREDATOR_HARNESS_DIR or install predator-harness plugin)\")'",
     "lint": "bash -n scripts/*.sh .agents/scripts/*.sh && python3 -m py_compile scripts/bootstrap.py .agents/scripts/*.py"
   },

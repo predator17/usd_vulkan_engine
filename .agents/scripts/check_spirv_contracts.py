@@ -106,13 +106,30 @@ def parse_glsl_extensions_from_cmake(cmake_path: pathlib.Path) -> List[str]:
     return sorted(set(re.findall(r"\*\.[a-z0-9]+", m.group(1))))
 
 
+def _vulkan_sdk_version_key(sdk_dir: pathlib.Path, vulkan_root: pathlib.Path) -> Tuple[Tuple[int, Any], ...]:
+    try:
+        ver = sdk_dir.relative_to(vulkan_root).parts[0]
+    except (ValueError, IndexError):
+        ver = sdk_dir.name
+    return tuple((1, int(tok)) if tok.isdigit() else (0, tok) for tok in ver.split("."))
+
+
 def find_vulkan_tool(tool_name: str, repo_root: pathlib.Path, explicit_bin_dir: Optional[pathlib.Path]) -> Optional[pathlib.Path]:
     candidates: List[pathlib.Path] = []
     if explicit_bin_dir is not None:
         candidates.append(explicit_bin_dir / tool_name)
-    for sdk_bin in sorted((repo_root / ".toolchain/vulkan").glob("*/x86_64/bin"), reverse=True):
+    vulkan_root = repo_root / ".toolchain/vulkan"
+    for sdk_bin in sorted(
+        vulkan_root.glob("*/x86_64/bin"),
+        key=lambda p: _vulkan_sdk_version_key(p, vulkan_root),
+        reverse=True,
+    ):
         candidates.append(sdk_bin / tool_name)
-    for sdk_bin in sorted((repo_root / ".toolchain/vulkan").glob("*/bin"), reverse=True):
+    for sdk_bin in sorted(
+        vulkan_root.glob("*/bin"),
+        key=lambda p: _vulkan_sdk_version_key(p, vulkan_root),
+        reverse=True,
+    ):
         candidates.append(sdk_bin / tool_name)
     env_sdk = (os.environ.get("VULKAN_SDK") or "").strip()
     if env_sdk:

@@ -876,6 +876,16 @@ class Bootstrapper:
         self.manifest: Dict[str, Any] = json.loads(
             self.manifest_path.read_text(encoding="utf-8")
         )
+        if not isinstance(self.manifest, dict):
+            raise BootstrapError(
+                f"Manifest must be a JSON object: {self.manifest_path}"
+            )
+        schema_version = self.manifest.get("schema_version")
+        if type(schema_version) is not int or schema_version != 1:
+            raise BootstrapError(
+                f"Unsupported manifest schema_version={schema_version!r} in "
+                f"{self.manifest_path}; expected integer 1."
+            )
         self.os_name, self.arch_name, self.platform_key = normalize_os_arch()
         paths = self.manifest.get("paths") or {}
         self.toolchain_dir = repo_root / paths.get("toolchain_dir", ".toolchain")
@@ -1314,21 +1324,47 @@ class Bootstrapper:
         mm_dir = self.toolchain_dir / "compiler" / "micromamba-bin"
         extract_archive(mm_archive, mm_dir, dry_run=self.args.dry_run)
 
+        mamba_root = self.toolchain_dir / "compiler" / "mamba-root"
         mm_bin = mm_dir / "bin" / "micromamba"
         cmd = [
             str(mm_bin),
             "create",
             "-y",
+            "--root-prefix",
+            str(mamba_root),
             "-p",
             str(env_dir),
             "-c",
             "conda-forge",
-            *pkgs,
         ]
+        if self.args.offline:
+            cmd.append("--offline")
+        cmd.extend(pkgs)
         if self.args.dry_run:
             log(f"[dry-run] Would run: {' '.join(cmd)}")
             return
-        subprocess.run(cmd, check=True)
+        if self._is_forced("compiler") and env_dir.exists():
+            shutil.rmtree(env_dir)
+        mamba_root.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["MAMBA_ROOT_PREFIX"] = str(mamba_root)
+        if self.args.no_proxy:
+            for proxy_var in (
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "FTP_PROXY",
+                "NO_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+                "ftp_proxy",
+                "no_proxy",
+            ):
+                env.pop(proxy_var, None)
+        subprocess.run(cmd, env=env, check=True)
+        if self.args.prune_sources and mm_archive.exists():
+            mm_archive.unlink()
 
     # ------------------------------------------------------------------
     # Subcommand: deps (source_packages)
@@ -1632,15 +1668,23 @@ class Bootstrapper:
         if not datasets:
             asset_script = self.repo_root / "scripts" / "download_usd_test_assets.sh"
             if asset_script.is_file():
+                list_assets = getattr(self.args, "list_assets", False)
+                verify_assets = getattr(self.args, "verify_assets", False)
+                if self.args.offline and not (list_assets or verify_assets):
+                    raise BootstrapError(
+                        f"Offline mode is not supported when downloading Tier-2 datasets via "
+                        f"{asset_script.relative_to(self.repo_root)}; use --list-assets or "
+                        "--verify-assets for offline inspection."
+                    )
                 bash_bin = shutil.which("bash")
                 if not bash_bin:
                     raise BootstrapError(
                         f"Tier-2 dataset script requires bash, which was not found on PATH: {asset_script}"
                     )
                 cmd: List[str] = [bash_bin, str(asset_script)]
-                if getattr(self.args, "list_assets", False):
+                if list_assets:
                     cmd.append("--list")
-                elif getattr(self.args, "verify_assets", False):
+                elif verify_assets:
                     cmd.append("--verify")
                 else:
                     tier = getattr(self.args, "asset_tier", None)
@@ -1650,6 +1694,8 @@ class Bootstrapper:
                     cmd.append("--no-proxy")
                 if self.args.dry_run:
                     cmd.append("--dry-run")
+                if self.args.prune_sources:
+                    cmd.append("--clean-archives")
                 if self.args.accept_licenses:
                     cmd.extend(
                         [
@@ -2091,7 +2137,18 @@ class Bootstrapper:
         if not declared_host_sdk_exists_exprs or declared_host_sdk_all_exist:
             cache_vars[f"{cmake_prefix}_STRICT_LOCAL_DEPS"] = "ON"
         if ninja_bin:
-            cache_vars["CMAKE_MAKE_PROGRAM"] = ninja_bin
+            ninja_make_program = ninja_bin
+            if os.path.isabs(ninja_bin):
+                try:
+                    ninja_rel = Path(ninja_bin).relative_to(self.repo_root)
+                    ninja_make_program = f"${{sourceDir}}/{ninja_rel.as_posix()}"
+                except ValueError:
+                    try:
+                        ninja_rel = Path(ninja_bin).resolve().relative_to(self.repo_root.resolve())
+                        ninja_make_program = f"${{sourceDir}}/{ninja_rel.as_posix()}"
+                    except (OSError, ValueError):
+                        pass
+            cache_vars["CMAKE_MAKE_PROGRAM"] = ninja_make_program
         if compiler.get("cc") and compiler["cc"] != "cl.exe":
             cache_vars["CMAKE_C_COMPILER"] = compiler["cc"]
         if compiler.get("cxx") and compiler["cxx"] != "cl.exe":

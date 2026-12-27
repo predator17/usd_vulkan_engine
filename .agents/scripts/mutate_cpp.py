@@ -162,6 +162,111 @@ def mask_cpp_non_code(text: str) -> str:
 
 
 TEMPLATE_LINE_RE = re.compile(r"\btemplate\s*<")
+_STRING_CALL_RE = re.compile(r"(?:\bstd::(?:to_string|string|string_view)|\.(?:str|string|c_str|what))\s*$")
+_STRING_START_RE = re.compile(
+    r'^(?:(?:u8|u|U|L)?R?"|\bstd::(?:to_string|string|string_view)\s*\(|\b[A-Za-z_]\w*\.(?:str|string|c_str|what)\s*\()'
+)
+
+
+def _find_matching_open_paren(text: str, close_idx: int) -> int:
+    depth = 0
+    for i in range(close_idx, -1, -1):
+        if text[i] == ")":
+            depth += 1
+        elif text[i] == "(":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _find_matching_close_paren(text: str, open_idx: int) -> int:
+    depth = 0
+    for i in range(open_idx, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _is_likely_string_concat_add(rline: str, mline: str, match_start: int, match_end: int) -> bool:
+    """Return True iff ` + ` at [match_start:match_end] is an obvious string concatenation site."""
+    l_raw = rline[:match_start].rstrip()
+    r_raw = rline[match_end:].lstrip()
+    l_mask = mline[:match_start].rstrip()
+
+    if l_raw.endswith('"') or _STRING_START_RE.search(r_raw):
+        return True
+
+    if l_mask.endswith(")"):
+        open_i = _find_matching_open_paren(l_mask, len(l_mask) - 1)
+        if open_i != -1:
+            if _STRING_CALL_RE.search(l_mask[:open_i]):
+                return True
+            inner_mask = l_mask[open_i:]
+            inner_raw = rline[open_i : len(l_mask)]
+            if "?" in inner_mask and ":" in inner_mask and '"' in inner_raw:
+                return True
+
+    r_offset = match_end
+    while r_offset < len(mline) and mline[r_offset].isspace():
+        r_offset += 1
+    if r_offset < len(mline) and mline[r_offset] == "(":
+        close_i = _find_matching_close_paren(mline, r_offset)
+        if close_i != -1:
+            inner_mask = mline[r_offset : close_i + 1]
+            inner_raw = rline[r_offset : close_i + 1]
+            if "?" in inner_mask and ":" in inner_mask and '"' in inner_raw:
+                return True
+
+    # Also detect chained string concatenation at paren-depth 0 (e.g. `a + b + "lit"` or `std::string("a") + b + c`)
+    depth = 0
+    i = match_start - 1
+    while i >= 0:
+        ch = mline[i]
+        if ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0:
+            if ch in ";,=?:<&|^!" or (ch == ">" and not (i > 0 and mline[i - 1] == "-")):
+                break
+            if ch == "+" and i > 0 and mline[i - 1] != "+" and (i + 1 >= len(mline) or mline[i + 1] != "+"):
+                seg_left = rline[:i].rstrip()
+                seg_lmask = mline[:i].rstrip()
+                if seg_left.endswith('"'):
+                    return True
+                if seg_lmask.endswith(")"):
+                    open_i = _find_matching_open_paren(seg_lmask, len(seg_lmask) - 1)
+                    if open_i != -1 and _STRING_CALL_RE.search(seg_lmask[:open_i]):
+                        return True
+        i -= 1
+
+    depth = 0
+    i = match_end
+    n = len(mline)
+    while i < n:
+        ch = mline[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0:
+            if ch in ";,=?:<&|^!" or (ch == ">" and not (i > 0 and mline[i - 1] == "-")):
+                break
+            if ch == "+" and (i == 0 or mline[i - 1] != "+") and (i + 1 >= n or mline[i + 1] != "+"):
+                if _STRING_START_RE.search(rline[i + 1 :].lstrip()):
+                    return True
+        i += 1
+
+    return False
 
 
 def discover_mutants(repo_root: pathlib.Path, target_files: Sequence[pathlib.Path]) -> List[MutantCandidate]:
@@ -206,9 +311,9 @@ def discover_mutants(repo_root: pathlib.Path, target_files: Sequence[pathlib.Pat
 
             for op_name, rx, repl in rules:
                 for m in rx.finditer(mline):
-                    # Avoid mutating `<` / `>` inside obvious template brackets or return-type arrows
-                    if op_name in ("rel_le_to_lt", "rel_ge_to_gt"):
-                        pass
+                    # Avoid mutating obvious std::string(...) + / string-literal concat expressions
+                    if op_name == "arith_add_to_sub" and _is_likely_string_concat_add(rline, mline, m.start(), m.end()):
+                        continue
                     g_start = offset + m.start()
                     g_end = offset + m.end()
                     orig = raw[g_start:g_end]
@@ -354,6 +459,38 @@ def sync_dirty_tracked_changes(repo_root: pathlib.Path, worktree_dir: pathlib.Pa
         )
 
 
+def _max_matching_obj_mtime_ns(scratch_build: pathlib.Path, file_rel: str) -> int:
+    """Return max st_mtime_ns among compiled object files matching file_rel under scratch_build."""
+    basename = pathlib.Path(file_rel).name
+    max_ns = 0
+    for obj in scratch_build.rglob(f"{basename}.o*"):
+        if obj.is_file():
+            try:
+                max_ns = max(max_ns, obj.stat().st_mtime_ns)
+            except OSError:
+                pass
+    return max_ns
+
+
+def _write_text_with_fresh_mtime(
+    path: pathlib.Path,
+    content: str,
+    floor_mtime_ns: int,
+) -> int:
+    """Write text to path and nudge mtime past floor_mtime_ns if it collides (coarse/1s FS safe)."""
+    path.write_text(content, encoding="utf-8")
+    st = path.stat()
+    cur_ns = st.st_mtime_ns
+    if cur_ns <= floor_mtime_ns:
+        for delta_ns in (1_000_000, 10_000_000, 1_000_000_000):
+            target_ns = floor_mtime_ns + delta_ns
+            os.utime(path, ns=(st.st_atime_ns, target_ns))
+            cur_ns = path.stat().st_mtime_ns
+            if cur_ns > floor_mtime_ns:
+                break
+    return cur_ns
+
+
 def execute_mutations(
     repo_root: pathlib.Path,
     sampled: Sequence[MutantCandidate],
@@ -493,8 +630,10 @@ def execute_mutations(
             mt0 = time.monotonic()
             status = "BUILD_ERROR"
             detail = ""
+            pre_floor_ns = max(wt_file.stat().st_mtime_ns, _max_matching_obj_mtime_ns(scratch_build, cand.file_rel))
+            mutated_mtime_ns = pre_floor_ns
             try:
-                wt_file.write_text(mutated_content, encoding="utf-8")
+                mutated_mtime_ns = _write_text_with_fresh_mtime(wt_file, mutated_content, pre_floor_ns)
                 m_bld = subprocess.run(bld_cmd, cwd=str(wt_dir), capture_output=True, text=True, check=False)
                 if m_bld.returncode != 0:
                     status = "BUILD_ERROR"
@@ -513,7 +652,8 @@ def execute_mutations(
                         status = "KILLED"
                         detail = test_detail
             finally:
-                wt_file.write_text(original_content, encoding="utf-8")
+                restore_floor_ns = max(mutated_mtime_ns, _max_matching_obj_mtime_ns(scratch_build, cand.file_rel))
+                _write_text_with_fresh_mtime(wt_file, original_content, restore_floor_ns)
 
             results.append(
                 {

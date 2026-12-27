@@ -8,12 +8,12 @@ Thank you for helping improve `usd_vulkan_engine`! All development targets the c
 
 ## 1. Development Environment & CI Matrix
 
-- **Primary Live-GPU Target:** Native **Rocky Linux 9.9 (`x86_64`)**, `gcc-toolset-15` (GCC `15.2.1`, `-std=c++23`), `/usr/bin/cmake` (`3.31.8`, min `3.27`), Ninja, LunarG **Vulkan SDK `1.4.370.0`**, and relocatable native OpenUSD stack in `third_party/openusd/`.
+- **Primary Live-GPU Target:** Native **Rocky Linux 9.9 (`x86_64`)**, `gcc-toolset-15` (GCC `15.2.1`, `-std=c++23`), and project-local hermetic dependencies provisioned via [`deps.manifest.json`](deps.manifest.json) + [`scripts/bootstrap.py`](scripts/bootstrap.py) into gitignored `.toolchain/` (CMake `3.31.8`, Ninja `1.12.1`, slim LunarG **Vulkan SDK `1.4.370.0`**), `third_party/src/`, `third_party/openusd/`, `cmake/LocalDeps.cmake`, and `CMakeUserPresets.json` (`local-{release,debug,asan,coverage}`). System `/usr/bin/cmake` (`3.31.8`, min `3.27`) + Ninja + `CMakePresets.json` (`gcc15-*`) remains supported alongside the hermetic flow.
 - **GitHub Actions CI Matrix ([`.github/workflows/ci.yml`](.github/workflows/ci.yml) + Security/QA Workflows):**
   - **Linux (`ubuntu-24.04`, `linux-gcc-release`, `-DUSD_VK_WARNINGS_AS_ERRORS=ON`):** Full OpenUSD/MaterialX stack, `usdchecker --strict` Tier-1 scene validation, SPIR-V compilation + `spirv-val` verification, `usd_vulkan_ground_truth.py` + `check_spirv_contracts.py`, `usd_vk_core_tests`, `usd_vk_usd_tests` & `usd_vk_command_tests`, plus `xvfb-run` Mesa `llvmpipe` runs of `usd_vk_render_tests`, `usd_vk_material_tests`, `usd_vk_gui_tests`, and headless `--no-rt` smoke tests.
   - **Windows 11 (`windows-latest`, `msvc-release`, `-DUSD_VK_WARNINGS_AS_ERRORS=ON`):** MSVC 2022+ x64 + Ninja + C++23 + Vulkan SDK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
   - **macOS 15 (`macos-15`, `macos-release`, `-DUSD_VK_WARNINGS_AS_ERRORS=ON`):** AppleClang + Ninja + C++23 + LunarG Vulkan SDK / MoltenVK + `usd_vk_core_tests` (`-DUSD_VK_REQUIRE_USD=OFF`).
-  - **Docs, Presets, Scripts & Tier-1 Assets Lint:** Validates all 9 `CMakePresets.json` user presets (including `linux-gcc-asan`), checks 100% of relative Markdown links across root docs (`README.md`, `GOVERNANCE.md`, `MAINTAINERS.md`, `CONTRIBUTING.md`, etc.) and `docs/**/*.md`, validates `bash -n`, `py_compile`, 40-char SHA-pinned Actions, enforced **`clang-format 22.1.8`** (`--dry-run --Werror`), and Tier-1 asset budgets (`<= 500 KiB`).
+  - **Docs, Presets, Scripts & Tier-1 Assets Lint:** Validates all 9 `CMakePresets.json` user presets (including `linux-gcc-asan`), checks 100% of relative Markdown links across root docs (`README.md`, `GOVERNANCE.md`, `MAINTAINERS.md`, `CONTRIBUTING.md`, etc.) and all Markdown guides under `docs/`, validates `bash -n`, `py_compile`, 40-char SHA-pinned Actions, enforced `clang-format 22.1.8` (`--dry-run --Werror`), and Tier-1 asset budgets (`<= 500 KiB`).
   - **Dedicated Governance, Security & Docs Workflows:** [DCO Sign-Off](.github/workflows/dco.yml), [PR Auto-Labeler](.github/workflows/labeler.yml), [ASan/UBSan & `clang-tidy`](.github/workflows/asan-and-tidy.yml), [CodeQL](.github/workflows/codeql.yml), [OpenSSF Scorecard](.github/workflows/scorecard.yml), [Doxygen API Docs & Pages](.github/workflows/docs.yml), and [Tagged Release + SBOM/SLSA Attestation](.github/workflows/release.yml).
 - **Secondary Target:** WSL2 Linux on Windows 11 (best-effort; preserve X11/WSLg and `--no-rt` fallback paths).
 - Review [`docs/roadmap.md`](docs/roadmap.md) and open GitHub Issues — Phase 0 stability & polish ([`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2)–[`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6)) and the **`[TO-DO]`** 3D Authoring Agent RFCs ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)–[`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16); Phase 1A [`#9`](https://github.com/predator17/usd_vulkan_engine/issues/9) is implemented) — or open a new GitHub Issue before starting major architectural changes (e.g., new render passes, vendor upscaler SDK integrations, new USD schema extractors, or roadmap phase milestones).
@@ -24,25 +24,35 @@ See [`docs/building.md`](docs/building.md) for full cross-platform build setup.
 
 ## 2. Build & Verification Checklist
 
-Every pull request targeting **`main`** MUST pass the clean build and verification checklist before merge:
+Every pull request targeting **`main`** MUST pass the clean build and verification checklist before merge (hermetic project-local flow preferred; classic `gcc15-release` / `linux-gcc-release` presets also work):
 
 ```bash
+# 0. One-time hermetic bootstrap (.toolchain/, third_party/src/, third_party/openusd/, CMakeUserPresets.json)
+python3 scripts/bootstrap.py all
+
 # 1. Configure & build with zero compiler errors and zero warnings (opt-in -DUSD_VK_WARNINGS_AS_ERRORS=ON)
-/usr/bin/cmake --preset gcc15-release
-/usr/bin/cmake --build --preset gcc15-release
+.toolchain/cmake/3.31.8/bin/cmake --preset local-release
+.toolchain/cmake/3.31.8/bin/cmake --build --preset local-release --parallel
 
-# 2. Run all 7 Catch2 / CTest suites (core, usd, command, material, render, lumen_gi, gui — 7/7 PASS)
-#    Use a Debug preset (or -DUSD_VULKAN_ENGINE_VALIDATION=ON) to verify 0 Vulkan validation errors
-/usr/bin/ctest --preset gcc15-release --output-on-failure
+# 2. Pre-compile clangd diagnostics & header-leak audit (0 forbidden external headers)
+.agents/scripts/check_clangd.sh --changed
+python3 scripts/bootstrap.py audit-headers --build-dir build/local-release
 
-# 3. Validate any added or modified .usda files with Pixar usdchecker --strict (0 errors, 0 warnings)
+# 3. Run all 7 Catch2 / CTest suites (core, usd, command, material, render, lumen_gi, gui — 7/7 PASS)
+#    Use local-debug / gcc15-debug (or -DUSD_VULKAN_ENGINE_VALIDATION=ON) to verify 0 Vulkan validation errors
+.toolchain/cmake/3.31.8/bin/ctest --preset local-release --output-on-failure
+
+# 4. Run architecture ground-truth, SPIR-V ABI contracts, Sync-Val (Debug build), and usdchecker --strict
+python3 .agents/scripts/usd_vulkan_ground_truth.py
+python3 .agents/scripts/check_spirv_contracts.py --build-dir build/local-release
+.agents/scripts/run_sync_val.sh
 ./third_party/openusd/install/26.11.1/bin/usdchecker --strict data/scenes/<modified_scene>.usda
 
-# 4. Run a headless smoke test from the repository root (0 validation errors, 0 stray files)
-./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 3 data/scenes/01_cornell_box_gi.usda
+# 5. Run a headless smoke test from the repository root (0 validation errors, 0 stray files)
+./build/local-release/src/app/usd_vulkan_engine --headless --frames 3 data/scenes/01_cornell_box_gi.usda
 ```
 
-When changing memory management, concurrency, or parser code, also consider running the **`linux-gcc-asan`** preset (Debug + ASan/UBSan). Include your host OS, compiler version, GPU model, and Vulkan driver version in the pull request description whenever a change touches rendering, shaders, UI, or application lifecycle.
+When changing memory management, concurrency, or parser code, also consider running the **`local-asan`** or **`linux-gcc-asan`** preset (Debug + ASan/UBSan). Include your host OS, compiler version, GPU model, and Vulkan driver version in the pull request description whenever a change touches rendering, shaders, UI, or application lifecycle.
 
 ---
 
@@ -66,7 +76,7 @@ When changing memory management, concurrency, or parser code, also consider runn
   - Never mask failures behind silent early returns or tautological assertions; use explicit Catch2 `SKIP` for optional external datasets and keep zero hardcoded developer paths (`USD_VK_ALAB_DIR` + `TEST_DATA_DIR/external/alab`).
   - Add Catch2 v3 assertions in the appropriate suite (`core`, `usd`, `command`, `material`, `render`, `lumen_gi`, or the 5-file 100%-widget `usd_vk_gui_tests` harness using `WidgetRectTracker` + `GuiHumanDriver`).
 - **Repository Hygiene:**
-  - Never commit build outputs (`build/`), compiled SPIR-V (`*.spv`), CPM caches (`.cpm-cache/`), local native OpenUSD installs (`third_party/openusd/`), `imgui.ini` (interactive runs write to OS user-config dirs), compressed archives, or Tier-2 external datasets (`data/external/*`, `data/external/alab`, `data/downloads/`).
+  - Never commit build outputs (`build/`), compiled SPIR-V (`*.spv`), hermetic toolchain/source/native installs (`.toolchain/`, `third_party/src/`, `third_party/openusd/`), generated local CMake files (`cmake/LocalDeps.cmake`, `CMakeUserPresets.json`), local visual baselines (`.agents/baselines/`), legacy CPM caches (`.cpm-cache/`), `imgui.ini` (interactive runs write to OS user-config dirs), compressed archives, or Tier-2 external datasets (`data/external/*`, `data/external/alab`, `data/downloads/`).
   - Keep Tier-1 committed synthetic assets under `data/scenes/` and `data/materials/` pure ASCII, MIT-compatible, `usdchecker --strict` clean, and `<= 500 KiB` total.
 
 ---

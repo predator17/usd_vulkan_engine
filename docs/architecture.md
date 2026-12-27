@@ -8,12 +8,26 @@ This document describes the concrete software and GPU rendering architecture of 
 
 ```text
 usd_vulkan_engine/
-├── CMakeLists.txt                Root C++23 build, platform flags, SYSTEM CPM deps & IMGUI_ENABLE_TEST_ENGINE (tests)
+├── CMakeLists.txt                Root C++23 build, platform flags, SYSTEM local/CPM deps & IMGUI_ENABLE_TEST_ENGINE
 ├── CMakePresets.json             9 cross-platform Ninja/C++23 user presets (+2 hidden bases, incl. linux-gcc-asan)
-├── .github/workflows/ci.yml      GitHub Actions CI (Linux + llvmpipe, Windows MSVC, macOS MoltenVK, Docs/Assets/Format Lint)
+├── deps.manifest.json            SHA-256 pinned hermetic toolchain, third_party/src, native stack & local-* presets
+├── Doxyfile                      Doxygen C++23 + Markdown API docs config (USE_MATHJAX=YES, live GitHub Pages)
+├── .clang-format / .clang-tidy   Formatting (pinned clang-format 22.1.8 in CI), static analysis & .git-blame-ignore-revs
+├── AGENTS.md                     Repository agent adapter (< 6 KB) paired with .agents/harness.json
+├── GOVERNANCE.md / MAINTAINERS.md Studio OSS governance, SECURITY.md, CODE_OF_CONDUCT.md, CONTRIBUTING.md, CHANGELOG.md
+├── .github/
+│   ├── CODEOWNERS / labeler.yml  Subsystem review routing, PR auto-label rules & ISSUE_TEMPLATE/{bug_report,feature_request,rfc}.yml
+│   ├── actions/install-vulkan-sdk/ Vendored SHA-pinned Windows/macOS Vulkan SDK helper
+│   └── workflows/                8 SHA-pinned CI/governance workflows: ci.yml, asan-and-tidy.yml, codeql.yml,
+│                                 dco.yml, docs.yml, labeler.yml, release.yml, scorecard.yml
+├── .agents/
+│   ├── harness.json / lsan.supp  Repo harness adapter (qa.test_integrity_gate: true) & LSan suppressions
+│   └── scripts/                  check_clangd.sh, preflight_uat.sh, visual_diff.py, usd_vulkan_ground_truth.py,
+│                                 check_spirv_contracts.py, run_sync_val.sh, coverage_report.py, mutate_cpp.py
 ├── cmake/
-│   ├── CPM.cmake                 CPM.cmake v0.43.2
+│   ├── CPM.cmake                 CPM.cmake v0.43.2 (legacy fallback when USD_VK_STRICT_LOCAL_DEPS=OFF)
 │   ├── CompilerWarnings.cmake    Centralized usd_vk_compiler_options interface (USD_VK_WARNINGS_AS_ERRORS)
+│   ├── LocalDeps.cmake.tmpl      Template for generated gitignored cmake/LocalDeps.cmake strict-local bindings
 │   └── UsdConfig.cmake           Relocatable third_party/openusd/ discovery (OpenUSD v26.11.1 + MaterialX + oneTBB)
 ├── src/
 │   ├── core/                     Logger, Color (HDR), Bounds, Transform, Timer, Assert, path_utils
@@ -68,12 +82,13 @@ usd_vulkan_engine/
 ├── data/                         Tier-1 git-committed synthetic USD/MaterialX suite (data/scenes/, data/materials/)
 ├── docs/                         Authoritative documentation (roadmap, architecture, building, cli,
 │   └── images/                   usd_and_materials, testing, usd_test_datasets) + 1920×1080 ALab screenshots
-├── scripts/                      Pure repo/bootstrap shell scripts (setup_usd.sh, download_dependencies.sh,
-│                                 download_usd_test_assets.sh)
+├── scripts/                      Unified hermetic bootstrap.py, thin shims (setup_usd.sh, download_dependencies.sh),
+│                                 and Tier-2 dataset downloader (download_usd_test_assets.sh)
 ├── tools/alab_tailor/            Optional offline ASWF ALab tailoring toolchain (tailor_alab.py, bc_encode.cpp)
-├── third_party/openusd/          Gitignored, 100% $ORIGIN-relocatable native stack (OpenUSD + MaterialX + oneTBB)
+├── .toolchain/                   Gitignored project-local tools (CMake 3.31.8, Ninja 1.12.1, slim Vulkan SDK 1.4.370.0)
+├── third_party/                  Gitignored SHA-256 verified C/C++ sources (src/) & $ORIGIN-relocatable native stack (openusd/)
 └── tests/                        7 Catch2 v3.16.1 suites (core, usd, command, material, render, lumen_gi, and 5-file
-                                  100%-widget human-operation gui suite)
+                                  100%-widget human-operation gui suite w/ opt-in GuiCoverageLedger)
 ```
 
 ---

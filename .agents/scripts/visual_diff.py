@@ -113,16 +113,25 @@ def load_image_float(path: Path) -> Tuple[np.ndarray, Optional[np.ndarray], Dict
         "sha256": sha256_file(path),
         "width": int(width),
         "height": int(height),
-        "mean_rgb": round(float(np.mean(rgb)), 6),
-        "std_rgb": round(float(np.std(rgb)), 6),
-        "mean_luma": round(float(np.mean(luma)), 6),
-        "min_val": round(float(np.min(rgb)), 6),
-        "max_val": round(float(np.max(rgb)), 6),
+        "mean_rgb": float(np.mean(rgb)),
+        "std_rgb": float(np.std(rgb)),
+        "mean_luma": float(np.mean(luma)),
+        "min_val": float(np.min(rgb)),
+        "max_val": float(np.max(rgb)),
     }
     if alpha is not None:
-        info["alpha_min"] = round(float(np.min(alpha)), 6)
-        info["alpha_max"] = round(float(np.max(alpha)), 6)
+        info["alpha_min"] = float(np.min(alpha))
+        info["alpha_max"] = float(np.max(alpha))
     return rgb, alpha, info
+
+
+def _serialize_image_info(info: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of image metadata with floating-point summary stats rounded for report output."""
+    out = dict(info)
+    for key in ("mean_rgb", "std_rgb", "mean_luma", "min_val", "max_val", "alpha_min", "alpha_max"):
+        if key in out and isinstance(out[key], float):
+            out[key] = round(out[key], 6)
+    return out
 
 
 def box_filter_2d(channel: np.ndarray, kernel_size: int) -> np.ndarray:
@@ -203,11 +212,15 @@ def save_diff_heatmap(
 
 
 def _fmt_metric_against_threshold(value: float, threshold: float) -> str:
-    """Format value to 6 decimals, widening to 9 decimals if rounding masks a boundary miss."""
+    """Format value to 6 decimals, widening precision if rounding masks a boundary miss."""
     s6 = f"{value:.6f}"
     t6 = f"{threshold:.6f}"
     if s6 == t6 and value != threshold:
-        return f"{value:.9f}"
+        s9 = f"{value:.9f}"
+        t9 = f"{threshold:.9f}"
+        if s9 == t9:
+            return f"{value:.12g}"
+        return s9
     return s6
 
 
@@ -218,15 +231,17 @@ def check_sanity(
     label: str,
 ) -> List[str]:
     reasons: List[str] = []
-    if info["mean_rgb"] < min_mean:
+    mean_rgb = float(info["mean_rgb"])
+    std_rgb = float(info["std_rgb"])
+    if mean_rgb < min_mean:
         reasons.append(
             f"{label} appears black/underexposed "
-            f"(mean_rgb={_fmt_metric_against_threshold(info['mean_rgb'], min_mean)} < {min_mean:.6f})"
+            f"(mean_rgb={_fmt_metric_against_threshold(mean_rgb, min_mean)} < {min_mean:.6f})"
         )
-    if info["std_rgb"] < min_std:
+    if std_rgb < min_std:
         reasons.append(
             f"{label} appears flat/constant "
-            f"(std_rgb={_fmt_metric_against_threshold(info['std_rgb'], min_std)} < {min_std:.6f})"
+            f"(std_rgb={_fmt_metric_against_threshold(std_rgb, min_std)} < {min_std:.6f})"
         )
     return reasons
 
@@ -305,16 +320,17 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     reasons: List[str] = []
 
+    cand_info: Optional[Dict[str, Any]] = None
     try:
         cand_rgb, cand_alpha, cand_info = load_image_float(args.candidate)
-        report["candidate"] = cand_info
+        report["candidate"] = _serialize_image_info(cand_info)
     except Exception as exc:
         reasons.append(f"Candidate load error: {exc}")
         cand_rgb = None
         cand_alpha = None
 
-    if cand_rgb is not None:
-        reasons.extend(check_sanity(report["candidate"], args.min_mean, args.min_std, "Candidate"))
+    if cand_rgb is not None and cand_info is not None:
+        reasons.extend(check_sanity(cand_info, args.min_mean, args.min_std, "Candidate"))
 
     status = "PASS"
     exit_code = 0
@@ -323,9 +339,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         status = "FAIL"
         exit_code = 1
     elif args.baseline is not None:
+        base_info: Optional[Dict[str, Any]] = None
         try:
             base_rgb, base_alpha, base_info = load_image_float(args.baseline)
-            report["baseline"] = base_info
+            report["baseline"] = _serialize_image_info(base_info)
         except Exception as exc:
             reasons.append(f"Baseline load error: {exc}")
             base_rgb = None
@@ -333,8 +350,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             status = "FAIL"
             exit_code = 1
 
-        if base_rgb is not None:
-            base_sanity = check_sanity(report["baseline"], args.min_mean, args.min_std, "Baseline")
+        if base_rgb is not None and base_info is not None:
+            base_sanity = check_sanity(base_info, args.min_mean, args.min_std, "Baseline")
             if base_sanity:
                 reasons.extend(base_sanity)
                 status = "FAIL"

@@ -106,7 +106,11 @@ def normalize_repo_rel_path(
 
 
 def _is_excluded_coverage_artifact(path: pathlib.Path) -> bool:
-    return any(part in ("_deps", "CMakeTmp", "CMakeScratch") for part in path.parts)
+    return any(
+        part in ("_deps", "CMakeTmp", "CMakeScratch", "CompilerIdC", "CompilerIdCXX")
+        or part.startswith("CompilerId")
+        for part in path.parts
+    )
 
 
 def collect_coverage(

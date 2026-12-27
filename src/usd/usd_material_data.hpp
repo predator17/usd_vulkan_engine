@@ -186,7 +186,7 @@ struct UsdMaterialData {
     UsdTextureInfo occlusionTextureInfo;
 
     /**
-     * @brief Returns true if any bound texture on this material uses a <UDIM> tile pattern.
+     * @brief Returns true if any bound texture on this material uses a `<UDIM>` tile pattern.
      */
     bool hasAnyUdimTexture() const {
         return baseColorTextureInfo.isUdim || metallicTextureInfo.isUdim || roughnessTextureInfo.isUdim ||

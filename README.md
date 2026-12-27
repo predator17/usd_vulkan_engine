@@ -50,10 +50,28 @@ A **C++23 / Vulkan 1.3–1.4** real-time rendering engine pairing native **Pixar
 
 ## Quick Start
 
-Install platform prerequisites (see [`docs/building.md`](docs/building.md) for Rocky Linux, Ubuntu, Windows, and macOS), build the 100% `$ORIGIN`-relocatable native OpenUSD stack into `third_party/openusd/`, then configure, build, and run all 7 CTest suites:
+### Recommended: Hermetic Project-Local Bootstrap (`scripts/bootstrap.py`)
+
+[`deps.manifest.json`](deps.manifest.json) + [`scripts/bootstrap.py`](scripts/bootstrap.py) (stdlib-only Python 3.9+) provision every build tool, SHA-256 verified C/C++ source package, and `$ORIGIN`-relocatable OpenUSD stack strictly inside gitignored project-local directories (`.toolchain/`, `third_party/src/`, `third_party/openusd/`) and generate gitignored `cmake/LocalDeps.cmake` + `CMakeUserPresets.json`:
 
 ```bash
-# 1. Build the local relocatable OpenUSD + MaterialX + oneTBB stack (one-time)
+# 1. Provision .toolchain/ (CMake 3.31.8, Ninja 1.12.1, slim Vulkan SDK 1.4.370.0),
+#    third_party/src/, relocatable third_party/openusd/, and CMakeUserPresets.json
+python3 scripts/bootstrap.py all
+
+# 2. Configure, build, test, and audit zero external third-party header leaks
+.toolchain/cmake/3.31.8/bin/cmake --preset local-release
+.toolchain/cmake/3.31.8/bin/cmake --build --preset local-release --parallel
+.toolchain/cmake/3.31.8/bin/ctest --preset local-release --output-on-failure
+python3 scripts/bootstrap.py audit-headers --build-dir build/local-release
+```
+
+### Legacy / System-CMake Presets (`CMakePresets.json`)
+
+Install platform prerequisites (see [`docs/building.md`](docs/building.md) for Rocky Linux, Ubuntu, Windows, macOS, and the VFX Reference Platform CY2026 matrix), invoke the compatibility shim `./scripts/setup_usd.sh` (forwards to `bootstrap.py native-stack`), then configure, build, and test via [`CMakePresets.json`](CMakePresets.json):
+
+```bash
+# 1. Build the local relocatable OpenUSD + MaterialX + oneTBB stack (compatibility shim)
 ./scripts/setup_usd.sh
 
 # 2. Configure, build, and test via CMakePresets.json
@@ -66,29 +84,29 @@ Install platform prerequisites (see [`docs/building.md`](docs/building.md) for R
 
 ### Launch Recipes
 
-`CMAKE_BUILD_RPATH` and `$ORIGIN` RPATHs resolve all native libraries cleanly from the repository root without setting `LD_LIBRARY_PATH`:
+`CMAKE_BUILD_RPATH` and `$ORIGIN` RPATHs resolve all native libraries cleanly from the repository root without setting `LD_LIBRARY_PATH` (substitute `build/gcc15-release` if using the Rocky system preset):
 
 ```bash
 # Interactive viewer (defaults to data/scenes/01_cornell_box_gi.usda)
-./build/gcc15-release/src/app/usd_vulkan_engine
+./build/local-release/src/app/usd_vulkan_engine
 
 # Live MaterialX G-Buffer specialization on Tier-1 procedural nodegraphs
-./build/gcc15-release/src/app/usd_vulkan_engine \
+./build/local-release/src/app/usd_vulkan_engine \
   --mtlx-live-shaders data/scenes/03_materialx_nodegraph_showcase.usda
 
 # Headless BuiltinTAAU 0.67x + AgX capture (pre-UI PNG/EXR + composite UI PNG)
-./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 24 \
+./build/local-release/src/app/usd_vulkan_engine --headless --frames 24 \
   --upscaler taau --upscale-scale 0.67 --tonemap agx \
   --ui-panels stats,gi --screenshot /tmp/cornell.png \
   --screenshot-ui /tmp/cornell_ui.png --exr-out /tmp/cornell.exr \
   data/scenes/01_cornell_box_gi.usda
 
 # Non-RT screen-space + analytical OpenPBR fallback mode
-./build/gcc15-release/src/app/usd_vulkan_engine --headless --frames 8 --no-rt \
+./build/local-release/src/app/usd_vulkan_engine --headless --frames 8 --no-rt \
   data/scenes/01_cornell_box_gi.usda
 
 # Tailored external ASWF ALab Stage-B (1080p TAAU 0.67x, ACES e0.85, frame 1004 paused)
-./build/gcc15-release/src/app/usd_vulkan_engine \
+./build/local-release/src/app/usd_vulkan_engine \
   --scene data/external/alab/alab_tailored/ALab/entry_tailored_realtime.usda \
   --camera renderCam --frame 1004 --pause --max-tex-dim 2048 \
   --tonemap aces --exposure 0.85 --upscaler taau --upscale-scale 0.67 --no-validation
@@ -178,7 +196,7 @@ Three shared architectural rails underpin all authoring milestones without break
 | --- | --- |
 | [`docs/roadmap.md`](docs/roadmap.md) | **`[TO-DO]`** 3D Authoring Agent blueprint, 3 shared architectural rails, Phase 0–5 DAG, RFC tracker (`#2`–`#16`) & open design questions |
 | [`docs/architecture.md`](docs/architecture.md) | Hydra-clean module graph, Vulkan 1.3–1.4 extensions, RAII & composite capture, Hybrid Hardware-RT Lumen GI pipeline & `[TO-DO]` evolution |
-| [`docs/building.md`](docs/building.md) | Prerequisites, relocatable `third_party/openusd/`, all 9 `CMakePresets.json` presets, compiler warnings, proxy handling, CI |
+| [`docs/building.md`](docs/building.md) | Hermetic `scripts/bootstrap.py` + `deps.manifest.json`, VFX Reference Platform CY2026 matrix, relocatable `third_party/openusd/`, all 9 `CMakePresets.json` presets, compiler warnings, proxy handling, CI |
 | [`docs/cli.md`](docs/cli.md) | Exhaustive CLI flag reference (`--screenshot-ui`, `--ui-panels`, `--select-prim`, GI/USD budgets), Maya controls & panels |
 | [`docs/usd_and_materials.md`](docs/usd_and_materials.md) | OpenUSD extraction, procedural `VolumeExtractor` scope, MaterialX ShaderGen, 8-lobe OpenPBR BSDF, bindless `TextureManager` |
 | [`docs/testing.md`](docs/testing.md) | All 7 CTest suites (incl. `usd_vk_command_tests` and 5-file 100%-widget `usd_vk_gui_tests`), `usdchecker --strict`, radiometric & ALab verification |

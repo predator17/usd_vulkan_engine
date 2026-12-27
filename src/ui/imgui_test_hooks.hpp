@@ -6,7 +6,7 @@
 namespace usd_vk {
 
 /**
- * @brief Optional widget-rect recorder attached to ::ImGuiContext::TestEngine during GUI tests.
+ * @brief Optional widget-rect recorder attached to global `ImGuiContext::TestEngine` during GUI tests.
  *
  * When IMGUI_ENABLE_TEST_ENGINE is defined (test builds), Dear ImGui invokes the four
  * ImGuiTestEngineHook_* / ImGuiTestEngine_* extern entrypoints only when

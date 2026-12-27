@@ -134,8 +134,8 @@ import pathlib, sys
 root = pathlib.Path(sys.argv[1]) / ".toolchain/vulkan"
 dirs = [p for p in root.glob("*/x86_64/share/vulkan/explicit_layer.d") if p.is_dir()]
 def ver_key(p: pathlib.Path):
-    ver = p.parts[-5]
-    return tuple((0, int(tok)) if tok.isdigit() else (1, tok) for tok in ver.split("."))
+    ver = p.relative_to(root).parts[0]
+    return tuple((1, int(tok)) if tok.isdigit() else (0, tok) for tok in ver.split("."))
 dirs.sort(key=ver_key, reverse=True)
 print(dirs[0] if dirs else "")
 PY
@@ -251,7 +251,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "  engine_bin:     ${ENGINE_BIN}"
     echo "  mode:           ${MODE_TAG}"
     echo "  out_dir:        ${OUT_DIR}"
-    echo "  env:            ${VAL_ENV[*]}"
+    echo "  env:            -u LD_LIBRARY_PATH ${VAL_ENV[*]}"
     echo "  cmd:            ${RUN_CMD[*]}"
     exit 0
 fi
@@ -274,7 +274,7 @@ fi
 echo "[run_sync_val] Running mode=${MODE_TAG} (${FRAMES} frames, DISPLAY=${RUN_DISPLAY}, scene=${SCENE})..."
 START_TS="$(python3 -c 'import time; print(f"{time.monotonic():.6f}")')"
 set +e
-env "${VAL_ENV[@]}" "${RUN_CMD[@]}" >"${LOG_FILE}" 2>&1
+env -u LD_LIBRARY_PATH "${VAL_ENV[@]}" "${RUN_CMD[@]}" >"${LOG_FILE}" 2>&1
 RUN_RC=$?
 set -e
 ELAPSED="$(python3 - "${START_TS}" <<'PY'
@@ -308,9 +308,35 @@ if ! grep -q "validationErrors=0" "${LOG_FILE}"; then
     grep -iE "Vulkan Validation|hazard detected|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|Diagnostics|\[error\]" "${LOG_FILE}" | tail -n 40 >&2 || tail -n 40 "${LOG_FILE}" >&2
     exit 1
 fi
-if grep -viE '\[warning\].*\[Vulkan Validation\]|Validation Warning:|\[ WARNING-' "${LOG_FILE}" \
-    | grep -qiE 'validationErrors=[1-9]|\[error\].*\[Vulkan Validation\]|\[Vulkan Validation\].*(Validation Error|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|ERROR|hazard detected)'; then
-    echo "[run_sync_val] FAIL: Vulkan Sync-Val/GPU-AV error(s) detected (${ELAPSED}, log: ${LOG_FILE})!" >&2
+set +e
+python3 - "${LOG_FILE}" <<'PY'
+import re, sys
+
+count_err_re = re.compile(r"validationErrors=[1-9]", re.IGNORECASE)
+warn_re = re.compile(r"\[warning\].*\[Vulkan Validation\]|Validation Warning:|\[ WARNING-", re.IGNORECASE)
+err_re = re.compile(
+    r"\[error\].*\[Vulkan Validation\]|"
+    r"\[Vulkan Validation\].*(Validation Error|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|ERROR|hazard detected)",
+    re.IGNORECASE,
+)
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        if count_err_re.search(line):
+            sys.exit(10)
+        if warn_re.search(line):
+            continue
+        if err_re.search(line):
+            sys.exit(10)
+sys.exit(0)
+PY
+SCAN_RC=$?
+set -e
+if [[ "${SCAN_RC}" -ne 0 ]]; then
+    if [[ "${SCAN_RC}" -eq 10 ]]; then
+        echo "[run_sync_val] FAIL: Vulkan Sync-Val/GPU-AV error(s) detected (${ELAPSED}, log: ${LOG_FILE})!" >&2
+    else
+        echo "[run_sync_val] FAIL: Validation log scanner failed unexpectedly (rc=${SCAN_RC}, log: ${LOG_FILE})!" >&2
+    fi
     grep -iE "Vulkan Validation|hazard detected|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|Diagnostics|\[error\]" "${LOG_FILE}" | tail -n 40 >&2 || tail -n 40 "${LOG_FILE}" >&2
     exit 1
 fi

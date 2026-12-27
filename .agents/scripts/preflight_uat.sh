@@ -193,14 +193,22 @@ else
     fi
 fi
 
-# Ensure local hermetic Vulkan validation layers are discoverable when VK_ADD_LAYER_PATH is unset
+# Ensure local hermetic Vulkan validation layers are discoverable (highest SDK version first) when VK_ADD_LAYER_PATH is unset
 if [[ -z "${VK_ADD_LAYER_PATH:-}" ]]; then
-    for layer_dir in "${REPO_ROOT}"/.toolchain/vulkan/*/x86_64/share/vulkan/explicit_layer.d; do
-        if [[ -d "${layer_dir}" ]]; then
-            export VK_ADD_LAYER_PATH="${layer_dir}"
-            break
-        fi
-    done
+    layer_dir="$(python3 - "${REPO_ROOT}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1]) / ".toolchain/vulkan"
+dirs = [p for p in root.glob("*/x86_64/share/vulkan/explicit_layer.d") if p.is_dir()]
+def ver_key(p: pathlib.Path):
+    ver = p.relative_to(root).parts[0]
+    return tuple((1, int(tok)) if tok.isdigit() else (0, tok) for tok in ver.split("."))
+dirs.sort(key=ver_key, reverse=True)
+print(dirs[0] if dirs else "")
+PY
+)"
+    if [[ -n "${layer_dir}" && -d "${layer_dir}" ]]; then
+        export VK_ADD_LAYER_PATH="${layer_dir}"
+    fi
 fi
 
 # Derive collision-free baseline SLUG incorporating relative scene path, RT mode,
@@ -330,13 +338,13 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "  slug:               ${SLUG}"
     echo "  out_dir:            ${OUT_DIR}"
     echo "  baseline_dir:       ${SCENE_BASELINE_DIR}"
-    echo "  capture_cmd:        DISPLAY=${UAT_DISPLAY} ${CAPTURE_CMD[*]}"
+    echo "  capture_cmd:        env -u LD_LIBRARY_PATH DISPLAY=${UAT_DISPLAY} ${CAPTURE_CMD[*]}"
     echo "  visual_diff:        python3 ${VISUAL_DIFF} ${CLEAN_PNG} [--baseline ${SCENE_BASELINE_DIR}/clean.png] ${DIFF_EXTRA_ARGS[*]:-}"
     if [[ "${UPDATE_BASELINE}" -eq 1 ]]; then
         echo "  update_base:        copy ${CLEAN_PNG} & ${UI_PNG} -> ${SCENE_BASELINE_DIR}/"
     fi
     if [[ "${LAUNCH_UI}" -eq 1 ]]; then
-        echo "  launch_ui:          DISPLAY=${UAT_DISPLAY} setsid -f ${LIVE_CMD[*]} (pid -> ${PID_FILE}, log -> ${LIVE_LOG})"
+        echo "  launch_ui:          env -u LD_LIBRARY_PATH DISPLAY=${UAT_DISPLAY} setsid -f ${LIVE_CMD[*]} (pid -> ${PID_FILE}, log -> ${LIVE_LOG})"
     fi
     exit 0
 fi
@@ -358,7 +366,7 @@ rm -f "${CLEAN_PNG}" "${UI_PNG}" "${HDR_EXR}" "${CAPTURE_LOG}" \
 
 echo "[preflight_uat] Running headless ${FRAMES}-frame capture on DISPLAY=${UAT_DISPLAY} (${SCENE})..."
 set +e
-DISPLAY="${UAT_DISPLAY}" "${CAPTURE_CMD[@]}" >"${CAPTURE_LOG}" 2>&1
+env -u LD_LIBRARY_PATH DISPLAY="${UAT_DISPLAY}" "${CAPTURE_CMD[@]}" >"${CAPTURE_LOG}" 2>&1
 CAP_RC=$?
 set -e
 
@@ -389,9 +397,36 @@ if ! grep -q "validationErrors=0" "${CAPTURE_LOG}"; then
     grep -iE "validation|Diagnostics|VUID-|\[error\]" "${CAPTURE_LOG}" | tail -n 30 >&2 || tail -n 30 "${CAPTURE_LOG}" >&2
     exit 1
 fi
-if grep -qiE 'validationErrors=[1-9]|\[error\].*\[Vulkan Validation\]|\[Vulkan Validation\].*(Validation Error|VUID-|ERROR)' "${CAPTURE_LOG}"; then
-    echo "[preflight_uat] FAIL: Vulkan validation error(s) detected in capture log!" >&2
-    grep -iE "validation|Diagnostics|VUID-|\[error\]" "${CAPTURE_LOG}" | tail -n 30 >&2
+set +e
+python3 - "${CAPTURE_LOG}" <<'PY'
+import re, sys
+
+count_err_re = re.compile(r"validationErrors=[1-9]", re.IGNORECASE)
+warn_re = re.compile(r"\[warning\].*\[Vulkan Validation\]|Validation Warning:|\[ WARNING-", re.IGNORECASE)
+err_re = re.compile(
+    r"\[error\].*\[Vulkan Validation\]|"
+    r"\[Vulkan Validation\].*(Validation Error|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|ERROR|hazard detected)",
+    re.IGNORECASE,
+)
+with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+    for line in fh:
+        if count_err_re.search(line):
+            sys.exit(10)
+        if warn_re.search(line):
+            continue
+        if err_re.search(line):
+            sys.exit(10)
+sys.exit(0)
+PY
+SCAN_RC=$?
+set -e
+if [[ "${SCAN_RC}" -ne 0 ]]; then
+    if [[ "${SCAN_RC}" -eq 10 ]]; then
+        echo "[preflight_uat] FAIL: Vulkan validation error(s) detected in capture log!" >&2
+    else
+        echo "[preflight_uat] FAIL: Validation log scanner failed unexpectedly (rc=${SCAN_RC})!" >&2
+    fi
+    grep -iE "validation|Diagnostics|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|hazard detected|\[error\]" "${CAPTURE_LOG}" | tail -n 30 >&2 || tail -n 30 "${CAPTURE_LOG}" >&2
     exit 1
 fi
 
@@ -532,7 +567,7 @@ if [[ "${LAUNCH_UI}" -eq 1 ]]; then
     rm -f "${PID_FILE}" "${LIVE_LOG}"
     (umask 077; : > "${LIVE_LOG}")
 
-    DISPLAY="${UAT_DISPLAY}" setsid -f bash -c \
+    env -u LD_LIBRARY_PATH DISPLAY="${UAT_DISPLAY}" setsid -f bash -c \
         'umask 077; echo "$$" > "$1"; shift; exec "$@"' _ "${PID_FILE}" "${LIVE_CMD[@]}" \
         </dev/null >"${LIVE_LOG}" 2>&1
 

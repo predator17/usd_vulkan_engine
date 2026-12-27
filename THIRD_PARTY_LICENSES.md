@@ -6,9 +6,9 @@ This document records the verified versions, pinning mechanisms (exact commit SH
 
 ---
 
-## 1. Native Dependency Stack (`./scripts/setup_usd.sh`)
+## 1. Native Dependency Stack (`deps.manifest.json` / `scripts/bootstrap.py native-stack`)
 
-Built locally from source into `third_party/openusd/` (gitignored, 100% `$ORIGIN`-relocatable) via release-tag source tarballs (`refs/tags/<tag>.tar.gz`).
+Declared with SHA-256 checksums in [`deps.manifest.json`](deps.manifest.json) and built locally from source into `third_party/openusd/` (gitignored, 100% `$ORIGIN`-relocatable) via `python3 scripts/bootstrap.py native-stack` (or the thin compatibility shim `./scripts/setup_usd.sh`) from release-tag source tarballs cached in `.toolchain/downloads/`.
 
 | Dependency | Release Tag | Pin Type | Upstream Repository | License | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -18,9 +18,9 @@ Built locally from source into `third_party/openusd/` (gitignored, 100% `$ORIGIN
 
 ---
 
-## 2. CPM-Managed C/C++ Dependencies (`CMakeLists.txt`)
+## 2. Source-Packaged & CPM-Managed C/C++ Dependencies (`deps.manifest.json` & `CMakeLists.txt`)
 
-Fetched automatically via `CPM.cmake` into `.cpm-cache/` (gitignored) and exposed as `SYSTEM` includes.
+Declared with SHA-256 checksums in [`deps.manifest.json`](deps.manifest.json), extracted by `python3 scripts/bootstrap.py deps` into gitignored `third_party/src/` (no `.git` bloat), and wired into `CMakeLists.txt` via generated gitignored `cmake/LocalDeps.cmake` (`USD_VK_LOCAL_SRC_*`) as `SYSTEM` includes. When `USD_VK_STRICT_LOCAL_DEPS=OFF`, `CPM.cmake` (`v0.43.2`) into legacy gitignored `.cpm-cache/` remains available as a fallback.
 
 | Dependency | Version / Ref | Pin Type | Upstream Repository | License | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -40,11 +40,13 @@ Fetched automatically via `CPM.cmake` into `.cpm-cache/` (gitignored) and expose
 
 ---
 
-## 3. Shader Compilation Stack (`shaderc`)
+## 3. Hermetic Build Tools (`.toolchain/`) & Shader Compilation Stack (`shaderc`)
+
+`python3 scripts/bootstrap.py toolchain` provisions SHA-256 verified project-local build tools from [`deps.manifest.json`](deps.manifest.json) into gitignored `.toolchain/`: **CMake `3.31.8`** (BSD 3-Clause), **Ninja `1.12.1`** (Apache License 2.0), and a slim **LunarG Vulkan SDK `1.4.370.0`** (`glslc`, `spirv-val`, `spirv-cross`, `spirv-reflect`, `shaderc_shared`, `VK_LAYER_KHRONOS_validation`).
 
 | Mode | Dependency | Version / Ref | Pin Type | Upstream Repository | License |
 | --- | --- | --- | --- | --- | --- |
-| **Primary (Default)** | **shaderc** (`shaderc_shared`) & **`glslc`** | Local `$VULKAN_SDK` (tested with LunarG Vulkan SDK `1.4.370.0`) | Host SDK | [google/shaderc](https://github.com/google/shaderc) | **Apache License 2.0** |
+| **Primary (Default)** | **shaderc** (`shaderc_shared`) & **`glslc`** | Project-local `.toolchain/vulkan/1.4.370.0` (or host `$VULKAN_SDK` `1.4.370.0`) | Manifest SHA-256 / Host SDK | [google/shaderc](https://github.com/google/shaderc) | **Apache License 2.0** |
 | **Optional Source Fallback** (`-DUSD_VK_BUILD_SHADERC_FROM_SOURCE=ON`) | **shaderc** | `v2026.5` | Release tag | [google/shaderc](https://github.com/google/shaderc) | **Apache License 2.0** |
 | **Optional Source Fallback** | **glslang** | `16.7.0` | Release tag | [KhronosGroup/glslang](https://github.com/KhronosGroup/glslang) | **BSD 3-Clause / Apache-2.0 / MIT** (see upstream `LICENSE.txt`) |
 | **Optional Source Fallback** | **SPIRV-Headers** | `vulkan-sdk-1.4.370.0` | Release tag | [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) | **MIT / Khronos Permissive** |

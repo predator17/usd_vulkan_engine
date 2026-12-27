@@ -10,8 +10,8 @@ namespace usd_vk {
 /**
  * @brief In-process GLSL-to-SPIR-V shader compiler powered by libshaderc
  *
- * Targets Vulkan 1.3 / SPIR-V 1.6 (supporting GLSL #version 450/460, ray_query,
- * descriptor indexing, and MaterialXGenGlsl Vulkan output) with full #include
+ * Targets Vulkan 1.3 / SPIR-V 1.6 (supporting GLSL `#version 450/460`, ray_query,
+ * descriptor indexing, and MaterialXGenGlsl Vulkan output) with full `#include`
  * callback resolution and zero shell invocation.
  */
 class ShaderCompiler {
