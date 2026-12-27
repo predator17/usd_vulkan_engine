@@ -1,0 +1,5 @@
+name: "usd_vulkan_engine CodeQL Configuration"
+
+paths-ignore:
+  - "third_party/**"
+  - ".toolchain/**"

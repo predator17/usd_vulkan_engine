@@ -159,9 +159,9 @@ jobs:
             --output-on-failure
 
   clang-tidy:
-    name: clang-tidy Static Analysis (Core C++23 Targets)
+    name: clang-tidy Static Analysis (Engine C++23 Targets)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -169,55 +169,209 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install build tools & clang-tidy
+      - name: Install Linux OS boundaries, Clang & clang-tidy
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
-            cmake \
-            ninja-build \
+            pkg-config \
+            curl \
+            tar \
+            unzip \
             clang \
             clang-tidy \
-            python3
+            python3 \
+            libx11-dev \
+            libxext-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxi-dev \
+            libxrender-dev \
+            libxkbcommon-dev \
+            libxcb1-dev
           clang++ --version
           clang-tidy --version
 
-      - name: Compute deterministic cache keys
+      - name: Compute deterministic 3-tier cache keys
         id: cache-keys
         run: python3 scripts/bootstrap.py cache-keys --github-output
 
-      - name: Restore Tier-2 source packages cache (core)
-        id: cache-src-core
+      - name: Restore Tier-1 project-local toolchain cache
+        id: cache-toolchain
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .toolchain/cmake
+            .toolchain/ninja
+            .toolchain/vulkan
+          key: toolchain-linux-${{ steps.cache-keys.outputs.toolchain_hash }}
+
+      - name: Bootstrap Tier-1 project-local toolchain (cache miss)
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: python3 scripts/bootstrap.py toolchain --ci --prune-sources --no-proxy --no-generate-configs
+
+      - name: Save Tier-1 project-local toolchain cache
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .toolchain/cmake
+            .toolchain/ninja
+            .toolchain/vulkan
+          key: ${{ steps.cache-toolchain.outputs.cache-primary-key }}
+
+      - name: Activate project-local toolchain on PATH
+        run: |
+          echo "${PWD}/.toolchain/cmake/3.31.8/bin" >> "${GITHUB_PATH}"
+          echo "${PWD}/.toolchain/ninja/1.12.1" >> "${GITHUB_PATH}"
+          echo "${PWD}/.toolchain/vulkan/1.4.370.0/x86_64/bin" >> "${GITHUB_PATH}"
+
+      - name: Restore Tier-2 source packages cache (full)
+        id: cache-src
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: third_party/src
-          key: src-linux-core-${{ steps.cache-keys.outputs.deps_core_hash }}
+          key: src-linux-full-${{ steps.cache-keys.outputs.deps_full_hash }}
 
-      - name: Bootstrap Tier-2 source packages (core) & LocalDeps.cmake
-        run: python3 scripts/bootstrap.py deps --profile core --ci --prune-sources --no-proxy
+      - name: Bootstrap Tier-2 source packages (full, cache miss)
+        if: steps.cache-src.outputs.cache-hit != 'true'
+        run: python3 scripts/bootstrap.py deps --profile full --ci --prune-sources --no-proxy --no-generate-configs
 
-      - name: Save Tier-2 source packages cache (core)
-        if: steps.cache-src-core.outputs.cache-hit != 'true'
+      - name: Save Tier-2 source packages cache (full)
+        if: steps.cache-src.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: third_party/src
-          key: ${{ steps.cache-src-core.outputs.cache-primary-key }}
+          key: ${{ steps.cache-src.outputs.cache-primary-key }}
 
-      - name: Configure core compile_commands.json (Clang + Ninja)
+      - name: Restore Tier-3 OpenUSD + MaterialX + oneTBB native stack cache
+        id: cache-openusd
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: openusd-ubuntu2404-gcc-${{ steps.cache-keys.outputs.native_stack_hash }}
+
+      - name: Ensure Tier-3 OpenUSD + MaterialX + oneTBB native stack (cache miss)
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
         run: |
-          cmake -S . -B build/tidy -G Ninja \
+          CC="$(command -v gcc)" \
+          CXX="$(command -v g++)" \
+          python3 scripts/bootstrap.py native-stack --ci --prune-sources --no-proxy --no-generate-configs
+
+      - name: Save Tier-3 OpenUSD + MaterialX + oneTBB native stack cache
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: ${{ steps.cache-openusd.outputs.cache-primary-key }}
+
+      - name: Generate project-local CMake bindings
+        run: python3 scripts/bootstrap.py generate-configs
+
+      - name: Configure full engine compile_commands.json (Clang + Ninja)
+        run: |
+          .toolchain/cmake/3.31.8/bin/cmake -S . -B build/tidy -G Ninja \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DUSD_VK_REQUIRE_USD=OFF \
-            -DUSD_VK_STRICT_LOCAL_DEPS=OFF \
+            -DUSD_VK_REQUIRE_USD=ON \
+            -DUSD_VK_STRICT_LOCAL_DEPS=ON \
+            -DUSD_VK_ENABLE_WAYLAND=OFF \
             -DUSD_VULKAN_ENGINE_BUILD_TESTS=OFF \
             -DUSD_VULKAN_ENGINE_VALIDATION=OFF
 
-      - name: Run clang-tidy on core, camera & animation C++23 modules
+      - name: Run clang-tidy on clean <pxr>-free engine modules (fail on bugprone/analyzer/perf errors)
         run: |
-          clang-tidy -p build/tidy \
-            src/core/*.cpp \
-            src/camera/*.cpp \
-            src/animation/*.cpp
+          python3 - <<'PY'
+          import concurrent.futures
+          import glob
+          import os
+          import subprocess
+          import sys
+
+          # All 38 clean first-party <pxr>/<MaterialX>-free engine TUs.
+          # Excluded (tracked separately):
+          #   - 6 <pxr>/<MaterialX*> TUs (scene.cpp, usd/{stage,*_extractor}.cpp, materialx_compiler.cpp)
+          #   - 2 pure third-party single-header wrappers (render/vma_impl.cpp, material/image_io_impl.cpp)
+          #   - 1 test-only hook (ui/imgui_test_hooks.cpp; not compiled with BUILD_TESTS=OFF)
+          #   - 2 TUs with existing bugprone/perf/analyzer findings queued for C++ follow-up:
+          #       src/command/command_registry.cpp (performance-no-automatic-move)
+          #       src/render/renderer.cpp (bugprone-branch-clone, clang-analyzer-deadcode.DeadStores)
+          targets = sorted(
+              glob.glob("src/core/*.cpp")
+              + glob.glob("src/camera/*.cpp")
+              + glob.glob("src/animation/*.cpp")
+              + ["src/command/command_history.cpp"]
+              + ["src/scene/selection.cpp"]
+              + ["src/usd/mesh.cpp"]
+              + ["src/material/material.cpp"]
+              + glob.glob("src/render/gi/*.cpp")
+              + [
+                  "src/render/material_pipeline_cache.cpp",
+                  "src/render/shader.cpp",
+                  "src/render/shader_compiler.cpp",
+                  "src/render/shader_loader.cpp",
+                  "src/render/texture_manager.cpp",
+                  "src/render/vulkan_buffer.cpp",
+                  "src/render/vulkan_context.cpp",
+                  "src/render/vulkan_descriptor.cpp",
+                  "src/render/vulkan_pipeline.cpp",
+                  "src/render/vulkan_swapchain.cpp",
+              ]
+              + [
+                  "src/ui/imgui_context.cpp",
+                  "src/ui/imgui_renderer.cpp",
+                  "src/ui/imgui_ui.cpp",
+              ]
+              + glob.glob("src/app/*.cpp")
+          )
+          assert len(targets) == 38, f"Expected 38 clang-tidy targets, found {len(targets)}"
+          for path in targets:
+              assert os.path.isfile(path), f"Missing clang-tidy target: {path}"
+
+          def run_tidy(path: str):
+              proc = subprocess.run(
+                  [
+                      "clang-tidy",
+                      "-p",
+                      "build/tidy",
+                      "--warnings-as-errors=bugprone-*,clang-analyzer-*,performance-*",
+                      path,
+                  ],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              return path, proc.returncode, proc.stdout, proc.stderr
+
+          workers = max(1, min(os.cpu_count() or 2, 8))
+          failed = []
+          with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+              for path, rc, out, err in pool.map(run_tidy, targets):
+                  if rc != 0:
+                      failed.append((path, rc, out, err))
+                      print(f"FAIL: {path} (rc={rc})", file=sys.stderr)
+                      if out.strip():
+                          print(out.strip(), file=sys.stderr)
+                      if err.strip():
+                          print(err.strip(), file=sys.stderr)
+                  else:
+                      print(f"PASS: {path}")
+
+          if failed:
+              print(
+                  f"\nclang-tidy FAILED on {len(failed)}/{len(targets)} file(s).",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(f"\nclang-tidy PASSED cleanly on all {len(targets)} engine C++23 files (0 errors).")
+          PY

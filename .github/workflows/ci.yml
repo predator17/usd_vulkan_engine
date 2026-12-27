@@ -123,9 +123,6 @@ jobs:
             third_party/openusd/deps/onetbb/2023.2.0
             third_party/openusd/deps/materialx/1.39.6
           key: openusd-ubuntu2404-gcc-${{ steps.cache-keys.outputs.native_stack_hash }}
-          # One-time migration fallback from PR #21's warm OpenUSD cache; gated on the exact PR #21
-          # native_stack_hash so any future native_stack change leaves restore-keys empty and rebuilds cleanly.
-          restore-keys: ${{ steps.cache-keys.outputs.native_stack_hash == 'd6e06587d0673ded' && 'openusd-reloc-26.11.1-mtlx-1.39.6-tbb-2023.2.0-ubuntu2404-gcc-' || '' }}
 
       - name: Ensure Tier-3 OpenUSD + MaterialX + oneTBB native stack (cache miss)
         if: steps.cache-openusd.outputs.cache-hit != 'true'
@@ -309,6 +306,10 @@ jobs:
         shell: pwsh
         run: cmake --build --preset msvc-release --parallel
 
+      - name: Audit compiled headers for forbidden system third-party leaks
+        shell: pwsh
+        run: python scripts/bootstrap.py audit-headers --build-dir build/msvc-release --allow-external-sdk
+
       - name: Run usd_vk_core_tests (CTest)
         shell: pwsh
         run: ctest --preset msvc-release -R "^usd_vk_core_tests$" --output-on-failure
@@ -372,6 +373,9 @@ jobs:
 
       - name: Build (macos-release)
         run: cmake --build --preset macos-release --parallel
+
+      - name: Audit compiled headers for forbidden system third-party leaks
+        run: python3 scripts/bootstrap.py audit-headers --build-dir build/macos-release --allow-external-sdk
 
       - name: Run usd_vk_core_tests (CTest)
         run: ctest --preset macos-release -R "^usd_vk_core_tests$" --output-on-failure

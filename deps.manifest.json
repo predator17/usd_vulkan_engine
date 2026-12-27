@@ -155,26 +155,25 @@
               "1.4.370.0/x86_64/bin/llvm-tblgen",
               "1.4.370.0/x86_64/bin/gfx.slang",
               "1.4.370.0/x86_64/bin/slang.slang",
+              "1.4.370.0/x86_64/bin/vkconfig*",
+              "1.4.370.0/x86_64/bin/vulkanCapsViewer",
               "1.4.370.0/x86_64/lib/libclang*",
               "1.4.370.0/x86_64/lib/libLLVM*",
               "1.4.370.0/x86_64/lib/libdx*",
               "1.4.370.0/x86_64/lib/libslang*",
               "1.4.370.0/x86_64/lib/libgfx*",
-              "1.4.370.0/x86_64/lib/libshaderc_combined.a",
+              "1.4.370.0/x86_64/lib/slang-standard-module-*/**",
+              "1.4.370.0/x86_64/lib/*.a",
               "1.4.370.0/x86_64/lib/libVkLayer_gfxreconstruct*",
               "1.4.370.0/x86_64/lib/libVkLayer_api_dump*",
               "1.4.370.0/x86_64/share/vulkan/explicit_layer.d/VkLayer_gfxreconstruct.json",
               "1.4.370.0/x86_64/share/vulkan/explicit_layer.d/VkLayer_api_dump.json",
+              "1.4.370.0/x86_64/share/vulkan/registry/**",
               "1.4.370.0/x86_64/lib/VulkanLoader/**"
             ],
             "ci_dont_extract": [
               "1.4.370.0/x86_64/lib/libVkLayer_khronos_validation*",
-              "1.4.370.0/x86_64/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json",
-              "1.4.370.0/x86_64/bin/vkconfig*",
-              "1.4.370.0/x86_64/bin/vulkanCapsViewer",
-              "1.4.370.0/x86_64/lib/slang-standard-module-*/**",
-              "1.4.370.0/x86_64/share/vulkan/registry/**",
-              "1.4.370.0/x86_64/lib/*.a"
+              "1.4.370.0/x86_64/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json"
             ],
             "bin_relpath": "x86_64/bin/glslc",
             "sentinel_files": [
@@ -745,6 +744,7 @@
         "name": "local-asan",
         "displayName": "Local Hermetic Debug + ASan/UBSan (Ninja, C++23)",
         "buildType": "Debug",
+        "platforms": ["linux"],
         "cacheVariables": {
           "USD_VULKAN_ENGINE_VALIDATION": "ON",
           "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
@@ -757,6 +757,7 @@
         "name": "local-coverage",
         "displayName": "Local Hermetic Coverage (Ninja, C++23, gcov)",
         "buildType": "Debug",
+        "platforms": ["linux"],
         "cacheVariables": {
           "USD_VULKAN_ENGINE_VALIDATION": "OFF",
           "CMAKE_C_FLAGS": "--coverage -O0 -g",
@@ -836,10 +837,15 @@
   "forbidden_system_headers": {
     "system_roots": [
       "/usr/include",
-      "/usr/local/include"
+      "/usr/local/include",
+      "/opt/homebrew/include"
+    ],
+    "forbidden_in_repo_roots": [
+      ".cpm-cache"
     ],
     "forbidden_patterns": [
-      "/(GLFW|glm|tbb|oneapi/tbb|vulkan|vk_video|vk_mem_alloc|vma|shaderc|spirv|spirv-tools|glslang|imgui|imconfig|ImGuiFileDialog|catch2|spdlog|fmt|pxr|MaterialX[A-Za-z0-9_]*|stb(_image[A-Za-z0-9_]*)?|tinyexr|miniz)(/|\\.|\\Z)"
+      "/(GLFW|glm|tbb|oneapi/tbb|vulkan|vk_video|vk_mem_alloc|vma|shaderc|spirv|spirv-tools|glslang|imgui|imconfig|imstb_[A-Za-z0-9_]*|ImGuiFileDialog|catch2|spdlog|fmt|pxr|MaterialX[A-Za-z0-9_]*|MoltenVK|mvk_vulkan|stb(_image[A-Za-z0-9_]*)?|tinyexr|miniz)(/|\\.|\\Z)",
+      "/lib(glfw|tbb|vulkan|shaderc|glslang|spirv|fmt|spdlog|usd_|MaterialX|MoltenVK)[A-Za-z0-9_.-]*\\.(so(\\.[0-9]+)*|a|dylib|lib)\\Z"
     ],
     "allowlist_patterns": []
   }

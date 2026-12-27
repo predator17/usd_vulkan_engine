@@ -13,11 +13,14 @@ jobs:
   build-and-attest:
     name: Build Release Bundle, SBOM & SLSA Provenance
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     permissions:
       contents: read
       id-token: write
       attestations: write
+    outputs:
+      artifact_name: ${{ steps.pkg.outputs.artifact_name }}
+      safe_tag: ${{ steps.pkg.outputs.safe_tag }}
 
     steps:
       - name: Checkout repository
@@ -25,94 +28,568 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install build tools
+      - name: Install Linux OS boundaries & patchelf
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
-            cmake \
-            ninja-build \
-            python3
+            pkg-config \
+            curl \
+            tar \
+            unzip \
+            python3 \
+            patchelf \
+            libx11-dev \
+            libxext-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxi-dev \
+            libxrender-dev \
+            libxkbcommon-dev \
+            libxcb1-dev
 
-      - name: Compute deterministic cache keys
+      - name: Compute deterministic 3-tier cache keys
         id: cache-keys
         run: python3 scripts/bootstrap.py cache-keys --github-output
 
-      - name: Restore Tier-2 source packages cache (core)
-        id: cache-src-core
+      - name: Restore Tier-1 project-local toolchain cache
+        id: cache-toolchain
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .toolchain/cmake
+            .toolchain/ninja
+            .toolchain/vulkan
+          key: toolchain-linux-${{ steps.cache-keys.outputs.toolchain_hash }}
+
+      - name: Bootstrap Tier-1 project-local toolchain (cache miss)
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: python3 scripts/bootstrap.py toolchain --ci --prune-sources --no-proxy --no-generate-configs
+
+      - name: Save Tier-1 project-local toolchain cache
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .toolchain/cmake
+            .toolchain/ninja
+            .toolchain/vulkan
+          key: ${{ steps.cache-toolchain.outputs.cache-primary-key }}
+
+      - name: Activate project-local toolchain on PATH
+        run: |
+          echo "${PWD}/.toolchain/cmake/3.31.8/bin" >> "${GITHUB_PATH}"
+          echo "${PWD}/.toolchain/ninja/1.12.1" >> "${GITHUB_PATH}"
+          echo "${PWD}/.toolchain/vulkan/1.4.370.0/x86_64/bin" >> "${GITHUB_PATH}"
+
+      - name: Restore Tier-2 source packages cache (full)
+        id: cache-src
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: third_party/src
-          key: src-linux-core-${{ steps.cache-keys.outputs.deps_core_hash }}
+          key: src-linux-full-${{ steps.cache-keys.outputs.deps_full_hash }}
 
-      - name: Bootstrap Tier-2 source packages (core) & LocalDeps.cmake
-        run: python3 scripts/bootstrap.py deps --profile core --ci --prune-sources --no-proxy
+      - name: Bootstrap Tier-2 source packages (full, cache miss)
+        if: steps.cache-src.outputs.cache-hit != 'true'
+        run: python3 scripts/bootstrap.py deps --profile full --ci --prune-sources --no-proxy --no-generate-configs
 
-      - name: Save Tier-2 source packages cache (core)
-        if: steps.cache-src-core.outputs.cache-hit != 'true'
+      - name: Save Tier-2 source packages cache (full)
+        if: steps.cache-src.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: third_party/src
-          key: ${{ steps.cache-src-core.outputs.cache-primary-key }}
+          key: ${{ steps.cache-src.outputs.cache-primary-key }}
 
-      - name: Build & test core C++23 release libraries (-Werror)
+      - name: Restore Tier-3 OpenUSD + MaterialX + oneTBB native stack cache
+        id: cache-openusd
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: openusd-ubuntu2404-gcc-${{ steps.cache-keys.outputs.native_stack_hash }}
+
+      - name: Ensure Tier-3 OpenUSD + MaterialX + oneTBB native stack (cache miss)
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
         run: |
-          cmake -S . -B build/release-core -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DUSD_VK_REQUIRE_USD=OFF \
-            -DUSD_VK_STRICT_LOCAL_DEPS=OFF \
-            -DUSD_VULKAN_ENGINE_BUILD_TESTS=ON \
-            -DUSD_VULKAN_ENGINE_VALIDATION=OFF \
-            -DUSD_VK_WARNINGS_AS_ERRORS=ON
-          cmake --build build/release-core --parallel
-          ctest --test-dir build/release-core --output-on-failure
+          CC="$(command -v gcc)" \
+          CXX="$(command -v g++)" \
+          python3 scripts/bootstrap.py native-stack --ci --prune-sources --no-proxy --no-generate-configs
 
-      - name: Package core release bundle & SHA-256 checksums
+      - name: Save Tier-3 OpenUSD + MaterialX + oneTBB native stack cache
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: ${{ steps.cache-openusd.outputs.cache-primary-key }}
+
+      - name: Generate project-local CMake bindings
+        run: python3 scripts/bootstrap.py generate-configs
+
+      - name: Build & test full Linux C++23 release engine (-Werror)
+        run: |
+          .toolchain/cmake/3.31.8/bin/cmake --preset linux-gcc-release -DUSD_VK_WARNINGS_AS_ERRORS=ON
+          .toolchain/cmake/3.31.8/bin/cmake --build --preset linux-gcc-release --parallel
+          python3 scripts/bootstrap.py audit-headers --build-dir build/linux-gcc-release
+          .toolchain/cmake/3.31.8/bin/ctest --preset linux-gcc-release \
+            -R "^(usd_vk_core_tests|usd_vk_usd_tests|usd_vk_command_tests)$" \
+            --output-on-failure
+
+      - name: Package full Linux release bundle (binary, runtime libs, headers & assets)
         id: pkg
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF_NAME:-dev}"
           SAFE_TAG="${TAG//\//-}"
           DIST_DIR="dist"
-          STAGE_DIR="${DIST_DIR}/usd_vulkan_engine-${SAFE_TAG}-linux-x86_64-core"
-          mkdir -p "${STAGE_DIR}/lib"
-          cp -v build/release-core/src/core/libusd_vk_core.a "${STAGE_DIR}/lib/"
-          cp -v build/release-core/src/camera/libusd_vk_camera.a "${STAGE_DIR}/lib/"
-          cp -v build/release-core/src/animation/libusd_vk_animation.a "${STAGE_DIR}/lib/"
-          cp -v LICENSE THIRD_PARTY_LICENSES.md README.md deps.manifest.json "${STAGE_DIR}/"
-          ARCHIVE="${DIST_DIR}/usd_vulkan_engine-${SAFE_TAG}-linux-x86_64-core.tar.gz"
-          tar -C "${DIST_DIR}" -czf "${ARCHIVE}" "usd_vulkan_engine-${SAFE_TAG}-linux-x86_64-core"
-          (cd "${DIST_DIR}" && sha256sum "$(basename "${ARCHIVE}")" > SHA256SUMS.txt)
-          echo "archive=${ARCHIVE}" >> "${GITHUB_OUTPUT}"
-          echo "sbom=${DIST_DIR}/usd_vulkan_engine-${SAFE_TAG}.spdx.json" >> "${GITHUB_OUTPUT}"
-          echo "safe_tag=${SAFE_TAG}" >> "${GITHUB_OUTPUT}"
-          cat "${DIST_DIR}/SHA256SUMS.txt"
+          BUNDLE_NAME="usd_vulkan_engine-${SAFE_TAG}-linux-x86_64"
+          STAGE_DIR="${DIST_DIR}/${BUNDLE_NAME}"
+          rm -rf "${DIST_DIR}"
+          mkdir -p \
+            "${STAGE_DIR}/bin" \
+            "${STAGE_DIR}/lib" \
+            "${STAGE_DIR}/include" \
+            "${STAGE_DIR}/shaders" \
+            "${STAGE_DIR}/share/materialx" \
+            "${STAGE_DIR}/data" \
+            "${STAGE_DIR}/docs"
 
-      - name: Generate SPDX 2.3 JSON SBOM
+          # Engine executable with relocatable $ORIGIN/../lib RUNPATH
+          cp -v build/linux-gcc-release/src/app/usd_vulkan_engine "${STAGE_DIR}/bin/"
+          patchelf --set-rpath '$ORIGIN/../lib' "${STAGE_DIR}/bin/usd_vulkan_engine"
+
+          # All 10 engine static libraries
+          find build/linux-gcc-release/src -maxdepth 3 -name 'libusd_vk_*.a' -print0 \
+            | sort -z \
+            | xargs -0 -I{} cp -v "{}" "${STAGE_DIR}/lib/"
+
+          # Relocatable runtime shared libraries & OpenUSD/MaterialX runtime data
+          cp -a build/linux-gcc-release/_deps/vulkan-loader-build/loader/libvulkan.so* "${STAGE_DIR}/lib/"
+          cp -a .toolchain/vulkan/1.4.370.0/x86_64/lib/libshaderc_shared.so* "${STAGE_DIR}/lib/"
+          cp -a third_party/openusd/deps/onetbb/2023.2.0/lib/libtbb.so* "${STAGE_DIR}/lib/"
+          cp -a third_party/openusd/deps/materialx/1.39.6/lib/libMaterialX*.so* "${STAGE_DIR}/lib/"
+          cp -a third_party/openusd/install/26.11.1/lib/libusd_*.so* "${STAGE_DIR}/lib/"
+          cp -a third_party/openusd/install/26.11.1/lib/usd "${STAGE_DIR}/lib/"
+          cp -a third_party/openusd/deps/materialx/1.39.6/libraries "${STAGE_DIR}/share/materialx/"
+
+          # Public C++23 engine headers (preserving module layout; excluding internal <pxr> bridge)
+          while IFS= read -r -d '' hdr; do
+            rel="${hdr#src/}"
+            if [[ "${rel}" == "usd/stage_internal.hpp" ]]; then
+              continue
+            fi
+            mkdir -p "${STAGE_DIR}/include/$(dirname "${rel}")"
+            cp "${hdr}" "${STAGE_DIR}/include/${rel}"
+          done < <(find src -type f \( -name '*.hpp' -o -name '*.h' \) -print0 | sort -z)
+
+          # Compiled SPIR-V shaders & Tier-1 synthetic verification scenes
+          cp -a build/linux-gcc-release/shaders/. "${STAGE_DIR}/shaders/"
+          cp -a data/scenes data/materials "${STAGE_DIR}/data/"
+
+          # Documentation, license & dependency manifest
+          cp -v LICENSE THIRD_PARTY_LICENSES.md README.md CHANGELOG.md deps.manifest.json "${STAGE_DIR}/"
+          cp -v docs/cli.md "${STAGE_DIR}/docs/"
+
+          # Relocatability smoke test: verify binary launches cleanly with empty LD_LIBRARY_PATH
+          LD_LIBRARY_PATH="" "${STAGE_DIR}/bin/usd_vulkan_engine" --help >/dev/null
+          if LD_LIBRARY_PATH="" ldd "${STAGE_DIR}/bin/usd_vulkan_engine" \
+            | grep -E "not found|${GITHUB_WORKSPACE}/(build|third_party|\.toolchain)"; then
+            echo "ERROR: Staged binary has unresolved or non-relocatable shared library paths!" >&2
+            exit 1
+          fi
+
+          ARCHIVE="${DIST_DIR}/${BUNDLE_NAME}.tar.gz"
+          tar -C "${DIST_DIR}" -czf "${ARCHIVE}" "${BUNDLE_NAME}"
+
+          {
+            echo "archive=${ARCHIVE}"
+            echo "stage_dir=${STAGE_DIR}"
+            echo "syft_sbom=${DIST_DIR}/usd_vulkan_engine-${SAFE_TAG}.spdx.json"
+            echo "manifest_sbom=${DIST_DIR}/usd_vulkan_engine-manifest-deps.spdx.json"
+            echo "safe_tag=${SAFE_TAG}"
+            echo "artifact_name=release-bundle-${SAFE_TAG}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Generate Syft SPDX 2.3 JSON SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          path: .
+          path: ${{ steps.pkg.outputs.stage_dir }}
           format: spdx-json
-          output-file: ${{ steps.pkg.outputs.sbom }}
+          output-file: ${{ steps.pkg.outputs.syft_sbom }}
           upload-artifact: false
           upload-release-assets: false
+
+      - name: Generate deterministic deps.manifest.json SPDX 2.3 JSON SBOM
+        env:
+          SAFE_TAG: ${{ steps.pkg.outputs.safe_tag }}
+          MANIFEST_SBOM: ${{ steps.pkg.outputs.manifest_sbom }}
+          REPO_SLUG: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import re
+          import subprocess
+
+          safe_tag = os.environ["SAFE_TAG"]
+          out_path = os.environ["MANIFEST_SBOM"]
+          repo_slug = os.environ.get("REPO_SLUG", "predator17/usd_vulkan_engine")
+          commit_sha = os.environ.get("COMMIT_SHA", "unknown")
+
+          with open("deps.manifest.json", encoding="utf-8") as fh:
+              manifest = json.load(fh)
+
+          raw_ts = subprocess.check_output(
+              ["git", "show", "-s", "--format=%cI", "HEAD"], text=True
+          ).strip()
+          created_utc = (
+              datetime.datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+              .astimezone(datetime.timezone.utc)
+              .strftime("%Y-%m-%dT%H:%M:%SZ")
+          )
+
+          license_map = {
+              "Catch2": "BSL-1.0",
+              "glm": "MIT",
+              "spdlog": "MIT",
+              "Vulkan-Headers": "Apache-2.0 OR MIT",
+              "Vulkan-Hpp": "Apache-2.0",
+              "Vulkan-Loader": "Apache-2.0",
+              "VulkanMemoryAllocator": "MIT",
+              "glfw": "Zlib",
+              "imgui": "MIT",
+              "ImGuiFileDialog": "MIT",
+              "stb": "MIT OR Unlicense",
+              "tinyexr": "BSD-3-Clause",
+              "SPIRV-Headers": "MIT",
+              "SPIRV-Tools": "Apache-2.0",
+              "glslang": "BSD-3-Clause AND Apache-2.0 AND MIT",
+              "shaderc": "Apache-2.0",
+              "oneTBB": "Apache-2.0",
+              "MaterialX": "Apache-2.0",
+              "OpenUSD": "LicenseRef-TOST-1.0",
+              "cmake": "BSD-3-Clause",
+              "ninja": "Apache-2.0",
+              "vulkan_sdk": "LicenseRef-LunarG-Vulkan-SDK",
+          }
+
+          gh_re = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/")
+
+          def spdx_id(prefix: str, name: str) -> str:
+              clean = re.sub(r"[^A-Za-z0-9.-]+", "-", name).strip("-")
+              return f"SPDXRef-{prefix}-{clean}"
+
+          def github_purl(url: str, version: str):
+              m = gh_re.match(url or "")
+              if not m:
+                  return []
+              owner, repo = m.group(1), m.group(2)
+              return [
+                  {
+                      "referenceCategory": "PACKAGE-MANAGER",
+                      "referenceType": "purl",
+                      "referenceLocator": f"pkg:github/{owner}/{repo}@{version}",
+                  }
+              ]
+
+          root_id = "SPDXRef-Package-usd-vulkan-engine"
+          packages = [
+              {
+                  "SPDXID": root_id,
+                  "name": manifest["project"]["name"],
+                  "versionInfo": safe_tag,
+                  "downloadLocation": f"https://github.com/{repo_slug}",
+                  "filesAnalyzed": False,
+                  "licenseConcluded": "MIT",
+                  "licenseDeclared": "MIT",
+                  "copyrightText": "NOASSERTION",
+                  "externalRefs": [
+                      {
+                          "referenceCategory": "PACKAGE-MANAGER",
+                          "referenceType": "purl",
+                          "referenceLocator": f"pkg:github/{repo_slug}@{safe_tag}",
+                      }
+                  ],
+              }
+          ]
+          relationships = [
+              {
+                  "spdxElementId": "SPDXRef-DOCUMENT",
+                  "relationshipType": "DESCRIBES",
+                  "relatedSpdxElement": root_id,
+              }
+          ]
+
+          # 1. Native stack (OpenUSD, MaterialX, oneTBB)
+          for pkg in sorted(manifest.get("native_stack", []), key=lambda x: x["name"].lower()):
+              pid = spdx_id("Native", pkg["name"])
+              lic = license_map.get(pkg["name"], "NOASSERTION")
+              entry = {
+                  "SPDXID": pid,
+                  "name": pkg["name"],
+                  "versionInfo": str(pkg["version"]),
+                  "downloadLocation": pkg["url"],
+                  "filesAnalyzed": False,
+                  "checksums": [{"algorithm": "SHA256", "checksumValue": pkg["sha256"]}],
+                  "licenseConcluded": lic,
+                  "licenseDeclared": lic,
+                  "copyrightText": "NOASSERTION",
+              }
+              ext = github_purl(pkg["url"], str(pkg["version"]))
+              if ext:
+                  entry["externalRefs"] = ext
+              packages.append(entry)
+              relationships.append(
+                  {
+                      "spdxElementId": root_id,
+                      "relationshipType": "DEPENDS_ON",
+                      "relatedSpdxElement": pid,
+                  }
+              )
+
+          # 2. Source packages (core, full, and optional shaderc-source fallback)
+          for pkg in sorted(manifest.get("source_packages", []), key=lambda x: x["name"].lower()):
+              pid = spdx_id("Source", pkg["name"])
+              lic = license_map.get(pkg["name"], "NOASSERTION")
+              entry = {
+                  "SPDXID": pid,
+                  "name": pkg["name"],
+                  "versionInfo": str(pkg["version"]),
+                  "downloadLocation": pkg["url"],
+                  "filesAnalyzed": False,
+                  "checksums": [{"algorithm": "SHA256", "checksumValue": pkg["sha256"]}],
+                  "licenseConcluded": lic,
+                  "licenseDeclared": lic,
+                  "copyrightText": "NOASSERTION",
+              }
+              ext = github_purl(pkg["url"], str(pkg["version"]))
+              if ext:
+                  entry["externalRefs"] = ext
+              packages.append(entry)
+              profiles = set(pkg.get("profiles") or [])
+              if profiles == {"shaderc-source"}:
+                  relationships.append(
+                      {
+                          "spdxElementId": pid,
+                          "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+                          "relatedSpdxElement": root_id,
+                      }
+                  )
+              else:
+                  relationships.append(
+                      {
+                          "spdxElementId": root_id,
+                          "relationshipType": "DEPENDS_ON",
+                          "relatedSpdxElement": pid,
+                      }
+                  )
+
+          # 3. Linux build toolchain artifacts from deps.manifest.json
+          for tool in sorted(manifest.get("toolchain", {}).get("tools", []), key=lambda x: x["name"].lower()):
+              plat = (tool.get("platforms") or {}).get("linux-x86_64")
+              if not plat:
+                  continue
+              pid = spdx_id("Tool", tool["name"])
+              lic = license_map.get(tool["name"], "NOASSERTION")
+              entry = {
+                  "SPDXID": pid,
+                  "name": tool["name"],
+                  "versionInfo": str(tool["version"]),
+                  "downloadLocation": plat["url"],
+                  "filesAnalyzed": False,
+                  "checksums": [{"algorithm": "SHA256", "checksumValue": plat["sha256"]}],
+                  "licenseConcluded": lic,
+                  "licenseDeclared": lic,
+                  "copyrightText": "NOASSERTION",
+              }
+              ext = github_purl(plat["url"], str(tool["version"]))
+              if ext:
+                  entry["externalRefs"] = ext
+              packages.append(entry)
+              relationships.append(
+                  {
+                      "spdxElementId": pid,
+                      "relationshipType": "BUILD_TOOL_OF",
+                      "relatedSpdxElement": root_id,
+                  }
+              )
+
+          # 4. Vendored build/CI components committed in-repo
+          vendored = [
+              (
+                  "CPM.cmake",
+                  "0.43.2",
+                  "https://github.com/cpm-cmake/CPM.cmake/releases/tag/v0.43.2",
+                  "MIT",
+                  "pkg:github/cpm-cmake/CPM.cmake@0.43.2",
+              ),
+              (
+                  "install-vulkan-sdk",
+                  "e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8",
+                  "https://github.com/humbletim/install-vulkan-sdk/tree/e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8",
+                  "MIT",
+                  "pkg:github/humbletim/install-vulkan-sdk@e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8",
+              ),
+          ]
+          for v_name, v_ver, v_url, v_lic, v_purl in vendored:
+              pid = spdx_id("Vendored", v_name)
+              packages.append(
+                  {
+                      "SPDXID": pid,
+                      "name": v_name,
+                      "versionInfo": v_ver,
+                      "downloadLocation": v_url,
+                      "filesAnalyzed": False,
+                      "licenseConcluded": v_lic,
+                      "licenseDeclared": v_lic,
+                      "copyrightText": "NOASSERTION",
+                      "externalRefs": [
+                          {
+                              "referenceCategory": "PACKAGE-MANAGER",
+                              "referenceType": "purl",
+                              "referenceLocator": v_purl,
+                          }
+                      ],
+                  }
+              )
+              relationships.append(
+                  {
+                      "spdxElementId": pid,
+                      "relationshipType": "BUILD_TOOL_OF",
+                      "relatedSpdxElement": root_id,
+                  }
+              )
+
+          doc = {
+              "spdxVersion": "SPDX-2.3",
+              "dataLicense": "CC0-1.0",
+              "SPDXID": "SPDXRef-DOCUMENT",
+              "name": f"usd_vulkan_engine-{safe_tag}-manifest-deps",
+              "documentNamespace": f"https://github.com/{repo_slug}/spdx/manifest-deps-{safe_tag}-{commit_sha[:12]}",
+              "creationInfo": {
+                  "created": created_utc,
+                  "creators": [
+                      "Tool: usd_vulkan_engine-release-workflow",
+                      "Organization: usd_vulkan_engine",
+                  ],
+              },
+              "documentDescribes": [root_id],
+              "hasExtractedLicensingInfos": [
+                  {
+                      "licenseId": "LicenseRef-TOST-1.0",
+                      "name": "Tomorrow Open Source Technology License 1.0",
+                      "extractedText": "Modified Apache License 2.0 used by PixarAnimationStudios/OpenUSD (see THIRD_PARTY_LICENSES.md).",
+                  },
+                  {
+                      "licenseId": "LicenseRef-LunarG-Vulkan-SDK",
+                      "name": "LunarG Vulkan SDK License",
+                      "extractedText": "LunarG Vulkan SDK redistribution components (Apache-2.0 / MIT / Khronos permissive licenses; see THIRD_PARTY_LICENSES.md).",
+                  },
+              ],
+              "packages": packages,
+              "relationships": relationships,
+          }
+
+          with open(out_path, "w", encoding="utf-8") as fh:
+              json.dump(doc, fh, indent=2)
+              fh.write("\n")
+
+          print(f"Generated deterministic manifest SPDX 2.3 SBOM: {out_path} ({len(packages)} packages)")
+          PY
+
+      - name: Generate SHA-256 checksums for release archive & SBOMs
+        env:
+          ARCHIVE_PATH: ${{ steps.pkg.outputs.archive }}
+          SYFT_SBOM: ${{ steps.pkg.outputs.syft_sbom }}
+          MANIFEST_SBOM: ${{ steps.pkg.outputs.manifest_sbom }}
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum \
+              "$(basename "${ARCHIVE_PATH}")" \
+              "$(basename "${SYFT_SBOM}")" \
+              "$(basename "${MANIFEST_SBOM}")" \
+              > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
 
       - name: Attest SLSA build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.pkg.outputs.archive }}
 
-      - name: Attest SPDX SBOM
+      - name: Attest Syft SPDX SBOM
         uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-path: ${{ steps.pkg.outputs.archive }}
-          sbom-path: ${{ steps.pkg.outputs.sbom }}
+          sbom-path: ${{ steps.pkg.outputs.syft_sbom }}
 
-      - name: Upload release bundle, SBOM & SHA256SUMS
+      - name: Attest manifest dependencies SPDX SBOM
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-path: ${{ steps.pkg.outputs.archive }}
+          sbom-path: ${{ steps.pkg.outputs.manifest_sbom }}
+
+      - name: Upload release bundle, SBOMs & SHA256SUMS
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-bundle-${{ steps.pkg.outputs.safe_tag }}
+          name: ${{ steps.pkg.outputs.artifact_name }}
           path: |
             ${{ steps.pkg.outputs.archive }}
-            ${{ steps.pkg.outputs.sbom }}
+            ${{ steps.pkg.outputs.syft_sbom }}
+            ${{ steps.pkg.outputs.manifest_sbom }}
             dist/SHA256SUMS.txt
           retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-and-attest
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release bundle, SBOMs & SHA256SUMS
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-and-attest.outputs.artifact_name }}
+          path: dist
+
+      - name: Verify SHA-256 checksums prior to release publish
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Create or update GitHub Release with assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(
+            dist/usd_vulkan_engine-*.tar.gz
+            dist/usd_vulkan_engine-*.spdx.json
+            dist/SHA256SUMS.txt
+          )
+          test "${#assets[@]}" -eq 4
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" --clobber "${assets[@]}"
+          else
+            gh release create "${RELEASE_TAG}" \
+              --verify-tag \
+              --title "usd_vulkan_engine ${RELEASE_TAG}" \
+              --generate-notes \
+              "${assets[@]}"
+          fi

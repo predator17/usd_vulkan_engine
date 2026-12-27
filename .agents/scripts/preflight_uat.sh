@@ -339,6 +339,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "  out_dir:            ${OUT_DIR}"
     echo "  baseline_dir:       ${SCENE_BASELINE_DIR}"
     echo "  capture_cmd:        env -u LD_LIBRARY_PATH DISPLAY=${UAT_DISPLAY} ${CAPTURE_CMD[*]}"
+    echo "  exr_validate:       pure-Python OpenEXR magic/header/dimensions/ZIP-scanline NaN/Inf & luminance check on ${HDR_EXR}"
     echo "  visual_diff:        python3 ${VISUAL_DIFF} ${CLEAN_PNG} [--baseline ${SCENE_BASELINE_DIR}/clean.png] ${DIFF_EXTRA_ARGS[*]:-}"
     if [[ "${UPDATE_BASELINE}" -eq 1 ]]; then
         echo "  update_base:        copy ${CLEAN_PNG} & ${UI_PNG} -> ${SCENE_BASELINE_DIR}/"
@@ -390,6 +391,270 @@ for art in "${CLEAN_PNG}" "${UI_PNG}" "${HDR_EXR}"; do
         exit 1
     fi
 done
+
+# Validate OpenEXR HDR artifact (magic bytes, header/version/flags, dataWindow vs clean.png,
+# RGB/RGBA HALF/FLOAT channels, full scanline decompression for NONE/ZIPS/ZIP, 0 NaN/Inf, non-black HDR)
+set +e
+EXR_CHECK_OUT="$(python3 - "${HDR_EXR}" "${CLEAN_PNG}" <<'PY' 2>&1
+import math
+import pathlib
+import struct
+import sys
+import zlib
+
+import numpy as np
+from PIL import Image
+
+EXR_MAGIC = b"\x76\x2f\x31\x01"
+COMP_NAMES = {
+    0: "NONE",
+    1: "RLE",
+    2: "ZIPS",
+    3: "ZIP",
+    4: "PIZ",
+    5: "PXR24",
+    6: "B44",
+    7: "B44A",
+    8: "DWAA",
+    9: "DWAB",
+}
+PTYPE_NAMES = {0: "UINT", 1: "HALF", 2: "FLOAT"}
+PTYPE_DTYPES = {0: np.dtype("<u4"), 1: np.dtype("<f2"), 2: np.dtype("<f4")}
+
+
+def fail(msg: str) -> None:
+    print(f"[preflight_uat] FAIL: OpenEXR validation failed ({msg})", file=sys.stderr)
+    sys.exit(1)
+
+
+exr_path = pathlib.Path(sys.argv[1])
+png_path = pathlib.Path(sys.argv[2])
+
+try:
+    with Image.open(png_path) as im:
+        exp_w, exp_h = im.size
+except Exception as exc:
+    fail(f"cannot read clean PNG dimensions from {png_path}: {exc}")
+
+try:
+    data = exr_path.read_bytes()
+except OSError as exc:
+    fail(f"cannot read EXR file {exr_path}: {exc}")
+
+if len(data) < 8:
+    fail(f"file too small ({len(data)} bytes)")
+if data[:4] != EXR_MAGIC:
+    fail(f"invalid OpenEXR magic {data[:4].hex()} (expected 762f3101)")
+
+ver_flags = struct.unpack_from("<I", data, 4)[0]
+version = ver_flags & 0xFF
+flags = ver_flags & ~0xFF
+if version != 2:
+    fail(f"unsupported OpenEXR version {version} (expected 2)")
+if flags & ~0x400:
+    fail(f"unsupported OpenEXR flags 0x{flags:06x} (expected single-part scanline image)")
+
+# Parse OpenEXR header attributes
+off = 8
+attrs = {}
+header_done = False
+while off < len(data):
+    end_n = data.find(b"\x00", off)
+    if end_n == -1:
+        fail("unterminated attribute name in EXR header")
+    name = data[off:end_n].decode("ascii", errors="replace")
+    off = end_n + 1
+    if not name:
+        header_done = True
+        break
+    end_t = data.find(b"\x00", off)
+    if end_t == -1:
+        fail(f"unterminated attribute type for '{name}'")
+    atype = data[off:end_t].decode("ascii", errors="replace")
+    off = end_t + 1
+    if off + 4 > len(data):
+        fail(f"truncated attribute size for '{name}'")
+    asize = struct.unpack_from("<I", data, off)[0]
+    off += 4
+    if off + asize > len(data):
+        fail(f"truncated attribute payload for '{name}' (need {asize}B)")
+    attrs[name] = (atype, data[off : off + asize])
+    off += asize
+
+if not header_done:
+    fail("missing EXR header null terminator")
+
+# Validate dataWindow dimensions
+dw = attrs.get("dataWindow")
+if not dw or dw[0] != "box2i" or len(dw[1]) != 16:
+    fail("missing or malformed 'dataWindow' attribute")
+x0, y0, x1, y1 = struct.unpack("<iiii", dw[1])
+width = x1 - x0 + 1
+height = y1 - y0 + 1
+if width <= 0 or height <= 0:
+    fail(f"non-positive dataWindow dimensions {width}x{height}")
+if width != exp_w or height != exp_h:
+    fail(f"dataWindow {width}x{height} does not match clean.png {exp_w}x{exp_h}")
+
+# Validate channels (require R, G, B in HALF or FLOAT; optional A)
+ch_attr = attrs.get("channels")
+if not ch_attr or ch_attr[0] != "chlist":
+    fail("missing or malformed 'channels' attribute")
+ch_raw = ch_attr[1]
+channels = []
+p = 0
+while p < len(ch_raw):
+    end_c = ch_raw.find(b"\x00", p)
+    if end_c == -1:
+        fail("unterminated channel name in 'channels' chlist")
+    cname = ch_raw[p:end_c].decode("ascii", errors="replace")
+    p = end_c + 1
+    if not cname:
+        break
+    if p + 16 > len(ch_raw):
+        fail(f"truncated channel descriptor for '{cname}'")
+    ptype, plin, _r0, _r1, _r2, xs, ys = struct.unpack_from("<iBBBBii", ch_raw, p)
+    p += 16
+    if ptype not in PTYPE_DTYPES:
+        fail(f"unknown pixel type {ptype} on channel '{cname}'")
+    if xs != 1 or ys != 1:
+        fail(f"unsupported subsampling ({xs},{ys}) on channel '{cname}'")
+    channels.append((cname, ptype))
+
+ch_map = {c[0]: c[1] for c in channels}
+for req_ch in ("R", "G", "B"):
+    if req_ch not in ch_map:
+        fail(f"missing required RGB channel '{req_ch}' (found {sorted(ch_map.keys())})")
+    if ch_map[req_ch] not in (1, 2):
+        fail(f"channel '{req_ch}' has non-floating pixel type {PTYPE_NAMES.get(ch_map[req_ch], ch_map[req_ch])}")
+if "A" in ch_map and ch_map["A"] not in (1, 2):
+    fail(f"channel 'A' has non-floating pixel type {PTYPE_NAMES.get(ch_map['A'], ch_map['A'])}")
+
+# Validate compression
+comp_attr = attrs.get("compression")
+if not comp_attr or comp_attr[0] != "compression" or len(comp_attr[1]) != 1:
+    fail("missing or malformed 'compression' attribute")
+comp = comp_attr[1][0]
+if comp not in (0, 2, 3):
+    fail(f"unsupported OpenEXR compression {COMP_NAMES.get(comp, comp)} for scanline pixel verification")
+
+lines_per_block = 16 if comp == 3 else 1
+num_chunks = (height + lines_per_block - 1) // lines_per_block
+offset_table_bytes = num_chunks * 8
+if off + offset_table_bytes > len(data):
+    fail(f"truncated scanline offset table (need {offset_table_bytes}B)")
+offsets = struct.unpack_from(f"<{num_chunks}Q", data, off)
+
+bytes_per_pixel = sum(PTYPE_DTYPES[pt].itemsize for _, pt in channels)
+seen_rows = np.zeros(height, dtype=bool)
+
+non_finite_count = 0
+luma_sum = 0.0
+luma_sq_sum = 0.0
+min_rgb = math.inf
+max_rgb = -math.inf
+
+for chunk_idx, chunk_off in enumerate(offsets):
+    if chunk_off + 8 > len(data):
+        fail(f"chunk {chunk_idx} offset {chunk_off} out of bounds")
+    cy, packed_size = struct.unpack_from("<ii", data, chunk_off)
+    if packed_size < 0 or chunk_off + 8 + packed_size > len(data):
+        fail(f"chunk {chunk_idx} packed_size={packed_size} out of bounds")
+    if cy < y0 or cy > y1:
+        fail(f"chunk {chunk_idx} scanline y={cy} outside dataWindow [{y0}, {y1}]")
+
+    lines_in_block = min(lines_per_block, (y1 + 1) - cy)
+    expected_raw = lines_in_block * width * bytes_per_pixel
+    payload = data[chunk_off + 8 : chunk_off + 8 + packed_size]
+
+    if comp == 0:
+        if packed_size != expected_raw:
+            fail(f"chunk {chunk_idx} uncompressed size {packed_size} != expected {expected_raw}")
+        raw = payload
+    else:
+        if packed_size > expected_raw:
+            fail(f"chunk {chunk_idx} compressed size {packed_size} > raw size {expected_raw}")
+        if packed_size < expected_raw:
+            try:
+                dec = zlib.decompress(payload)
+            except zlib.error as exc:
+                fail(f"chunk {chunk_idx} zlib decompress error: {exc}")
+            if len(dec) != expected_raw:
+                fail(f"chunk {chunk_idx} decompressed size {len(dec)} != expected {expected_raw}")
+            # Inverse OpenEXR ZIP predictor + byte-deinterleave
+            arr = np.frombuffer(dec, dtype=np.uint8).astype(np.int32)
+            deltas = np.empty_like(arr)
+            deltas[0] = arr[0]
+            deltas[1:] = arr[1:] - 128
+            pred = (np.cumsum(deltas) & 0xFF).astype(np.uint8)
+            half = (len(pred) + 1) // 2
+            reordered = np.empty_like(pred)
+            reordered[0::2] = pred[:half]
+            reordered[1::2] = pred[half:]
+            raw = reordered.tobytes()
+        else:
+            raw = payload
+
+    pos = 0
+    for row_i in range(lines_in_block):
+        row_idx = (cy - y0) + row_i
+        if seen_rows[row_idx]:
+            fail(f"duplicate scanline y={cy + row_i}")
+        seen_rows[row_idx] = True
+
+        row_ch = {}
+        for cname, ptype in channels:
+            dt = PTYPE_DTYPES[ptype]
+            nbytes = width * dt.itemsize
+            vals = np.frombuffer(raw, dtype=dt, count=width, offset=pos)
+            pos += nbytes
+            if ptype in (1, 2):
+                fvals = vals.astype(np.float64, copy=False)
+                non_finite_count += int(np.count_nonzero(~np.isfinite(fvals)))
+                if cname in ("R", "G", "B"):
+                    row_ch[cname] = fvals
+
+        r_row, g_row, b_row = row_ch["R"], row_ch["G"], row_ch["B"]
+        if non_finite_count == 0:
+            luma_row = 0.2126 * r_row + 0.7152 * g_row + 0.0722 * b_row
+            luma_sum += float(np.sum(luma_row))
+            luma_sq_sum += float(np.sum(luma_row * luma_row))
+            min_rgb = min(min_rgb, float(np.min(r_row)), float(np.min(g_row)), float(np.min(b_row)))
+            max_rgb = max(max_rgb, float(np.max(r_row)), float(np.max(g_row)), float(np.max(b_row)))
+
+if not bool(np.all(seen_rows)):
+    missing = int(np.count_nonzero(~seen_rows))
+    fail(f"missing {missing} scanline(s) out of {height}")
+
+if non_finite_count > 0:
+    fail(f"detected {non_finite_count} non-finite (NaN/Inf) pixel value(s) in linear HDR EXR")
+
+px_count = float(width * height)
+mean_luma = luma_sum / px_count
+var_luma = max(0.0, (luma_sq_sum / px_count) - (mean_luma * mean_luma))
+std_luma = math.sqrt(var_luma)
+
+if mean_luma <= 1e-4:
+    fail(f"HDR EXR appears black/zeroed (mean_luma={mean_luma:.6f} <= 0.0001)")
+if std_luma <= 1e-5:
+    fail(f"HDR EXR appears flat/constant (std_luma={std_luma:.6f} <= 0.00001)")
+
+ch_label = "".join(c[0] for c in channels)
+rgb_types = sorted({PTYPE_NAMES[ch_map[c]] for c in ("R", "G", "B")})
+print(
+    f"[preflight_uat] HDR EXR OK: {width}x{height} channels={ch_label} "
+    f"type={'/'.join(rgb_types)} comp={COMP_NAMES[comp]} nonFinite=0 "
+    f"meanLum={mean_luma:.6f} stdLum={std_luma:.6f} range=[{min_rgb:.4f}, {max_rgb:.4f}]"
+)
+PY
+)"
+EXR_RC=$?
+set -e
+if [[ "${EXR_RC}" -ne 0 ]]; then
+    echo "${EXR_CHECK_OUT}" >&2
+    exit 1
+fi
+echo "${EXR_CHECK_OUT}"
 
 # Fail closed if Vulkan validation errors occurred (including Khronos teardown VUIDs after [Diagnostics])
 if ! grep -q "validationErrors=0" "${CAPTURE_LOG}"; then

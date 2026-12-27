@@ -628,6 +628,40 @@ def _probe_compiler_version(exe: str, *, is_clang: bool) -> Optional[Tuple[int, 
     return parse_version_tuple(first_line)
 
 
+def _is_msvc_compiler(exe: Optional[str]) -> bool:
+    """Return True when compiler path or executable name refers to MSVC cl / cl.exe."""
+    if not exe:
+        return False
+    name = str(exe).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in ("cl", "cl.exe")
+
+
+def _probe_msvc_toolset_version(cl_exe: str) -> Optional[Tuple[int, ...]]:
+    """Infer MSVC VC toolset version (e.g. 14.42.34433) from env, path, or cl.exe banner."""
+    env_ver = (os.environ.get("VCToolsVersion") or "").strip()
+    if env_ver:
+        parsed = parse_version_tuple(env_ver)
+        if parsed != (0,):
+            return parsed
+    norm_cl = cl_exe.replace("\\", "/")
+    path_match = re.search(r"/VC/Tools/MSVC/(\d+(?:\.\d+)+)/", norm_cl, re.IGNORECASE)
+    if path_match:
+        return parse_version_tuple(path_match.group(1))
+    try:
+        proc = subprocess.run([cl_exe], capture_output=True, text=True, check=False)
+        banner = f"{proc.stdout}\n{proc.stderr}"
+        m = re.search(r"Version\s+(\d+(?:\.\d+)+)", banner, re.IGNORECASE)
+        if m:
+            ver = parse_version_tuple(m.group(1))
+            # cl.exe prints compiler version 19.xx which maps to VC toolset 14.xx
+            if len(ver) >= 2 and ver[0] == 19:
+                return (14,) + ver[1:]
+            return ver
+    except OSError:
+        pass
+    return None
+
+
 def detect_system_compiler(
     os_name: str, compiler_policy: Dict[str, Any]
 ) -> Dict[str, Optional[str]]:
@@ -793,11 +827,28 @@ def detect_system_compiler(
                     result["vs_path"] = vs_path
                     result["version_line"] = f"Visual Studio MSVC ({toolset_str}) at {vs_path}"
                     return result
-        elif shutil.which("cl.exe"):
-            result["cxx"] = shutil.which("cl.exe")
-            result["cc"] = result["cxx"]
-            result["version_line"] = "cl.exe on PATH"
-            return result
+        cl_exe = shutil.which("cl.exe") or shutil.which("cl")
+        if cl_exe:
+            toolset_ok = True
+            toolset_str = "unknown"
+            ver = _probe_msvc_toolset_version(cl_exe)
+            if ver is not None:
+                toolset_str = ".".join(map(str, ver))
+                if not version_at_least(ver, min_msvc):
+                    toolset_ok = False
+                    rejected_reasons.append(
+                        f"MSVC toolset {toolset_str} ({cl_exe}) < required {'.'.join(map(str, min_msvc))}"
+                    )
+            if toolset_ok:
+                result["cxx"] = cl_exe
+                result["cc"] = cl_exe
+                result["vs_path"] = os.environ.get("VSINSTALLDIR") or None
+                result["version_line"] = (
+                    f"cl.exe on PATH ({toolset_str})"
+                    if toolset_str != "unknown"
+                    else "cl.exe on PATH"
+                )
+                return result
 
     if rejected_reasons:
         result["error"] = "Compiler version check failed: " + "; ".join(rejected_reasons)
@@ -805,12 +856,18 @@ def detect_system_compiler(
 
 
 def capture_msvc_vcvars_env(vs_path: Optional[str]) -> Optional[Dict[str, str]]:
-    """Capture vcvars64.bat environment on Windows when MSVC is not already active."""
-    if os.environ.get("VSINSTALLDIR") and os.environ.get("INCLUDE"):
+    """Capture vcvars64.bat environment on Windows when x64 MSVC is not already active."""
+    tgt_arch = (os.environ.get("VSCMD_ARG_TGT_ARCH") or "").strip().lower()
+    if (
+        os.environ.get("VSINSTALLDIR")
+        and os.environ.get("INCLUDE")
+        and tgt_arch == "x64"
+    ):
         return dict(os.environ)
-    if not vs_path:
+    effective_vs_path = vs_path or os.environ.get("VSINSTALLDIR")
+    if not effective_vs_path:
         return None
-    vcvars = Path(vs_path) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+    vcvars = Path(effective_vs_path) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
     if not vcvars.is_file():
         return None
     proc = subprocess.run(
@@ -1522,7 +1579,7 @@ class Bootstrapper:
                 vars_map[f"DEP_{dep_name}_INSTALL_DIR"] = dep_posix
             return vars_map
 
-        use_msvc = self.os_name == "windows" and compiler.get("cxx") == "cl.exe"
+        use_msvc = self.os_name == "windows" and _is_msvc_compiler(compiler.get("cxx"))
         build_env: Optional[Dict[str, str]] = None
         msvc_checked = False
 
@@ -1612,10 +1669,14 @@ class Bootstrapper:
             ]
             if ninja_bin:
                 configure_cmd.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja_bin}"])
-            if compiler.get("cc") and not use_msvc:
-                configure_cmd.append(f"-DCMAKE_C_COMPILER={compiler['cc']}")
-            if compiler.get("cxx") and not use_msvc:
-                configure_cmd.append(f"-DCMAKE_CXX_COMPILER={compiler['cxx']}")
+            if use_msvc:
+                configure_cmd.append("-DCMAKE_C_COMPILER=cl")
+                configure_cmd.append("-DCMAKE_CXX_COMPILER=cl")
+            else:
+                if compiler.get("cc"):
+                    configure_cmd.append(f"-DCMAKE_C_COMPILER={compiler['cc']}")
+                if compiler.get("cxx"):
+                    configure_cmd.append(f"-DCMAKE_CXX_COMPILER={compiler['cxx']}")
 
             raw_cmake_args = list(pkg.get("cmake_args") or [])
             os_cmake_args = (pkg.get("cmake_args_by_os") or {}).get(self.os_name) or []
@@ -1773,11 +1834,35 @@ class Bootstrapper:
         if not ninja_bin:
             raise BootstrapError("Ninja binary not found (checked .toolchain and PATH).")
 
+        def _norm_audit_path(raw: str) -> str:
+            p = os.path.normpath(raw.replace("\\", "/")).replace("\\", "/")
+            if p.startswith("//"):
+                p = "/" + p.lstrip("/")
+            return p
+
+        def _path_under_root(path: str, root_with_slash: str) -> bool:
+            root_no_slash = root_with_slash.rstrip("/")
+            if WINDOWS_DRIVE_RE.match(path) or WINDOWS_DRIVE_RE.match(root_with_slash):
+                pl = path.lower()
+                rl = root_with_slash.lower()
+                return pl.startswith(rl) or pl == root_no_slash.lower()
+            return path.startswith(root_with_slash) or path == root_no_slash
+
         hdr_cfg = self.manifest.get("forbidden_system_headers") or {}
         system_roots = [
-            os.path.normpath(r.replace("\\", "/")).replace("\\", "/").rstrip("/") + "/"
+            _norm_audit_path(r).rstrip("/") + "/"
             for r in hdr_cfg.get("system_roots", ["/usr/include", "/usr/local/include"])
         ]
+        forbidden_in_repo_roots: List[Tuple[str, str]] = []
+        for raw_forb in hdr_cfg.get("forbidden_in_repo_roots") or []:
+            rel_forb = _validate_rel_subdir(
+                str(raw_forb), label="forbidden_in_repo_roots"
+            )
+            for base_root in (self.repo_root, self.repo_root.resolve()):
+                norm_fr = _norm_audit_path(str(base_root / rel_forb)).rstrip("/") + "/"
+                pair = (norm_fr, str(raw_forb))
+                if pair not in forbidden_in_repo_roots:
+                    forbidden_in_repo_roots.append(pair)
         forbidden_res = [
             re.compile(pat, re.IGNORECASE)
             for pat in hdr_cfg.get("forbidden_patterns", [])
@@ -1792,7 +1877,7 @@ class Bootstrapper:
         ]
         allow_external_sdk = bool(getattr(self.args, "allow_external_sdk", False))
 
-        # Project-local roots (in-repo & build_dir paths are always allowed)
+        # Project-local roots (in-repo & build_dir paths are allowed unless in forbidden_in_repo_roots)
         local_roots: List[str] = []
         for root_cand in (
             self.repo_root,
@@ -1800,12 +1885,7 @@ class Bootstrapper:
             build_dir,
             build_dir.resolve(),
         ):
-            norm_root = (
-                os.path.normpath(str(root_cand).replace("\\", "/"))
-                .replace("\\", "/")
-                .rstrip("/")
-                + "/"
-            )
+            norm_root = _norm_audit_path(str(root_cand)).rstrip("/") + "/"
             if norm_root not in local_roots:
                 local_roots.append(norm_root)
 
@@ -1822,6 +1902,7 @@ class Bootstrapper:
         violations: List[Tuple[str, str, str]] = []
         current_target = "<unknown>"
         scanned_headers = 0
+        realpath_cache: Dict[str, Optional[str]] = {}
 
         build_dir_abs = Path(os.path.abspath(str(build_dir)))
         build_dir_resolved = build_dir.resolve()
@@ -1835,8 +1916,8 @@ class Bootstrapper:
                 continue
 
             raw_header = line.strip()
-            # Normalize `..` segments and Windows backslashes before matching!
-            header_path = os.path.normpath(raw_header.replace("\\", "/")).replace("\\", "/")
+            # Normalize `..` segments, Windows backslashes, and POSIX leading `//` before matching!
+            header_path = _norm_audit_path(raw_header)
             scanned_headers += 1
 
             is_abs = header_path.startswith("/") or bool(WINDOWS_DRIVE_RE.match(header_path))
@@ -1849,38 +1930,90 @@ class Bootstrapper:
                         not cand_logical.exists() and build_dir.is_symlink()
                     ):
                         base_for_rel = build_dir_resolved
-                header_path = os.path.normpath(
+                header_path = _norm_audit_path(
                     f"{base_for_rel.as_posix().rstrip('/')}/{header_path}"
-                ).replace("\\", "/")
-            if any(
-                header_path.lower().startswith(lr.lower())
-                if WINDOWS_DRIVE_RE.match(header_path)
-                else header_path.startswith(lr)
-                for lr in local_roots
-            ):
-                continue
+                )
 
-            if allow_external_sdk:
-                # Non-hermetic mode: still audit system_roots (/usr/include, /usr/local/include)
-                if not any(
-                    header_path.lower().startswith(root.lower())
-                    if WINDOWS_DRIVE_RE.match(header_path)
-                    else header_path.startswith(root)
-                    for root in system_roots
-                ):
-                    continue
-            else:
-                # Strict hermetic mode: audit ANY absolute dep outside repo_root/build_dir,
-                # skipping compiler-internal & OS SDK stdlib roots.
-                if any(rx.search(header_path) for rx in compiler_stdlib_res):
-                    continue
+            # Resolve native-OS paths via os.path.realpath (cached) so in-repo symlinks
+            # pointing outside local_roots or into forbidden_in_repo_roots cannot bypass!
+            if header_path not in realpath_cache:
+                is_native_abs = (
+                    os.name == "nt" and bool(WINDOWS_DRIVE_RE.match(header_path))
+                ) or (
+                    os.name != "nt"
+                    and header_path.startswith("/")
+                    and not WINDOWS_DRIVE_RE.match(header_path)
+                )
+                if is_native_abs:
+                    try:
+                        realpath_cache[header_path] = _norm_audit_path(
+                            os.path.realpath(header_path)
+                        )
+                    except OSError:
+                        realpath_cache[header_path] = None
+                else:
+                    realpath_cache[header_path] = None
+            resolved_path = realpath_cache[header_path]
 
-            if any(rx.search(header_path) for rx in allowlist_res):
-                continue
-            for rx in forbidden_res:
-                if rx.search(header_path):
-                    violations.append((current_target, header_path, rx.pattern))
+            # 1. Fail on forbidden_in_repo_roots (e.g. legacy .cpm-cache) on logical or resolved path
+            in_repo_violation: Optional[Tuple[str, str]] = None
+            for cand_path in (header_path, resolved_path):
+                if not cand_path:
+                    continue
+                for forb_root, forb_label in forbidden_in_repo_roots:
+                    if _path_under_root(cand_path, forb_root):
+                        in_repo_violation = (
+                            cand_path,
+                            f"forbidden_in_repo_root:{forb_label}",
+                        )
+                        break
+                if in_repo_violation:
                     break
+            if in_repo_violation:
+                violations.append(
+                    (current_target, in_repo_violation[0], in_repo_violation[1])
+                )
+                continue
+
+            # 2. Collect external paths to audit (logical outside local_roots, plus
+            #    realpath escaping local_roots via symlinks)
+            audit_candidates: List[str] = []
+            if not any(_path_under_root(header_path, lr) for lr in local_roots):
+                audit_candidates.append(header_path)
+            if resolved_path and resolved_path != header_path:
+                if not any(_path_under_root(resolved_path, lr) for lr in local_roots):
+                    audit_candidates.append(resolved_path)
+
+            if not audit_candidates:
+                continue
+
+            matched_violation: Optional[Tuple[str, str]] = None
+            for cand_path in audit_candidates:
+                if allow_external_sdk:
+                    # Non-hermetic mode: still audit system_roots (/usr/include, /usr/local/include, ...)
+                    if not any(
+                        _path_under_root(cand_path, root) for root in system_roots
+                    ):
+                        continue
+                else:
+                    # Strict hermetic mode: audit ANY absolute dep outside repo_root/build_dir,
+                    # skipping compiler-internal & OS SDK stdlib roots.
+                    if any(rx.search(cand_path) for rx in compiler_stdlib_res):
+                        continue
+
+                if any(rx.search(cand_path) for rx in allowlist_res):
+                    continue
+                for rx in forbidden_res:
+                    if rx.search(cand_path):
+                        matched_violation = (cand_path, rx.pattern)
+                        break
+                if matched_violation:
+                    break
+
+            if matched_violation:
+                violations.append(
+                    (current_target, matched_violation[0], matched_violation[1])
+                )
 
         elapsed = time.monotonic() - t0
         if scanned_headers == 0:
@@ -2036,6 +2169,14 @@ class Bootstrapper:
                             "${sourceDir}/" + cand.relative_to(self.repo_root).as_posix()
                         )
                         break
+                if not vulkan_layer_path:
+                    for bin_cand in (effective_dir / "Bin", sdk_dir / "Bin"):
+                        if (bin_cand / "VkLayer_khronos_validation.json").is_file():
+                            vulkan_layer_path = (
+                                "${sourceDir}/"
+                                + bin_cand.relative_to(self.repo_root).as_posix()
+                            )
+                            break
 
         # Default STRICT_LOCAL_DEPS=ON ONLY when declared local SDKs exist (or none declared)
         if declared_host_sdk_exists_exprs:
@@ -2149,16 +2290,20 @@ class Bootstrapper:
                     except (OSError, ValueError):
                         pass
             cache_vars["CMAKE_MAKE_PROGRAM"] = ninja_make_program
-        if compiler.get("cc") and compiler["cc"] != "cl.exe":
+        if _is_msvc_compiler(compiler.get("cc")):
+            cache_vars["CMAKE_C_COMPILER"] = "cl"
+        elif compiler.get("cc"):
             cache_vars["CMAKE_C_COMPILER"] = compiler["cc"]
-        if compiler.get("cxx") and compiler["cxx"] != "cl.exe":
+        if _is_msvc_compiler(compiler.get("cxx")):
+            cache_vars["CMAKE_CXX_COMPILER"] = "cl"
+        elif compiler.get("cxx"):
             cache_vars["CMAKE_CXX_COMPILER"] = compiler["cxx"]
         for k, v in (user_presets_cfg.get("base_cache_variables") or {}).items():
             cache_vars[k] = v
 
         env_map: Dict[str, Any] = {}
         if self.os_name == "linux":
-            env_map["LD_LIBRARY_PATH"] = None
+            env_map["LD_LIBRARY_PATH"] = ""
         if vulkan_layer_path:
             env_map["VK_ADD_LAYER_PATH"] = vulkan_layer_path
 
@@ -2202,6 +2347,14 @@ class Bootstrapper:
             if raw_spec.get("enabled") is False:
                 preset_specs.pop(key, None)
                 continue
+            raw_platforms = raw_spec.get("platforms")
+            if raw_platforms is not None:
+                allowed_platforms = {
+                    str(p).strip().lower() for p in raw_platforms if str(p).strip()
+                }
+                if self.os_name.lower() not in allowed_platforms:
+                    preset_specs.pop(key, None)
+                    continue
             base_spec = preset_specs.get(key, {})
             merged_cv = dict(base_spec.get("cacheVariables") or {})
             merged_cv.update(raw_spec.get("cacheVariables") or {})

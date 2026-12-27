@@ -22,7 +22,7 @@ jobs:
   analyze:
     name: CodeQL Analysis (C/C++)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       actions: read
       contents: read
@@ -34,52 +34,128 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install build tools
+      - name: Install Linux OS boundaries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
-            cmake \
-            ninja-build \
-            python3
+            pkg-config \
+            curl \
+            tar \
+            unzip \
+            python3 \
+            libx11-dev \
+            libxext-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxinerama-dev \
+            libxi-dev \
+            libxrender-dev \
+            libxkbcommon-dev \
+            libxcb1-dev
 
-      - name: Compute deterministic cache keys
+      - name: Compute deterministic 3-tier cache keys
         id: cache-keys
         run: python3 scripts/bootstrap.py cache-keys --github-output
 
-      - name: Restore Tier-2 source packages cache (core)
-        id: cache-src-core
+      - name: Restore Tier-1 project-local toolchain cache
+        id: cache-toolchain
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .toolchain/cmake
+            .toolchain/ninja
+            .toolchain/vulkan
+          key: toolchain-linux-${{ steps.cache-keys.outputs.toolchain_hash }}
+
+      - name: Bootstrap Tier-1 project-local toolchain (cache miss)
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: python3 scripts/bootstrap.py toolchain --ci --prune-sources --no-proxy --no-generate-configs
+
+      - name: Save Tier-1 project-local toolchain cache
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            .toolchain/cmake
+            .toolchain/ninja
+            .toolchain/vulkan
+          key: ${{ steps.cache-toolchain.outputs.cache-primary-key }}
+
+      - name: Activate project-local toolchain on PATH
+        run: |
+          echo "${PWD}/.toolchain/cmake/3.31.8/bin" >> "${GITHUB_PATH}"
+          echo "${PWD}/.toolchain/ninja/1.12.1" >> "${GITHUB_PATH}"
+          echo "${PWD}/.toolchain/vulkan/1.4.370.0/x86_64/bin" >> "${GITHUB_PATH}"
+
+      - name: Restore Tier-2 source packages cache (full)
+        id: cache-src
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: third_party/src
-          key: src-linux-core-${{ steps.cache-keys.outputs.deps_core_hash }}
+          key: src-linux-full-${{ steps.cache-keys.outputs.deps_full_hash }}
 
-      - name: Bootstrap Tier-2 source packages (core) & LocalDeps.cmake
-        run: python3 scripts/bootstrap.py deps --profile core --ci --prune-sources --no-proxy
+      - name: Bootstrap Tier-2 source packages (full, cache miss)
+        if: steps.cache-src.outputs.cache-hit != 'true'
+        run: python3 scripts/bootstrap.py deps --profile full --ci --prune-sources --no-proxy --no-generate-configs
 
-      - name: Save Tier-2 source packages cache (core)
-        if: steps.cache-src-core.outputs.cache-hit != 'true'
+      - name: Save Tier-2 source packages cache (full)
+        if: steps.cache-src.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: third_party/src
-          key: ${{ steps.cache-src-core.outputs.cache-primary-key }}
+          key: ${{ steps.cache-src.outputs.cache-primary-key }}
+
+      - name: Restore Tier-3 OpenUSD + MaterialX + oneTBB native stack cache
+        id: cache-openusd
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: openusd-ubuntu2404-gcc-${{ steps.cache-keys.outputs.native_stack_hash }}
+
+      - name: Ensure Tier-3 OpenUSD + MaterialX + oneTBB native stack (cache miss)
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        run: |
+          CC="$(command -v gcc)" \
+          CXX="$(command -v g++)" \
+          python3 scripts/bootstrap.py native-stack --ci --prune-sources --no-proxy --no-generate-configs
+
+      - name: Save Tier-3 OpenUSD + MaterialX + oneTBB native stack cache
+        if: steps.cache-openusd.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            third_party/openusd/install/26.11.1
+            third_party/openusd/deps/onetbb/2023.2.0
+            third_party/openusd/deps/materialx/1.39.6
+          key: ${{ steps.cache-openusd.outputs.cache-primary-key }}
+
+      - name: Generate project-local CMake bindings
+        run: python3 scripts/bootstrap.py generate-configs
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: c-cpp
           build-mode: manual
+          config-file: ./.github/codeql/codeql-config.yml
           queries: security-extended
 
-      - name: Build core C++23 targets for CodeQL extraction
+      - name: Build full C++23 engine targets for CodeQL extraction
         run: |
-          cmake -S . -B build/codeql -G Ninja \
+          .toolchain/cmake/3.31.8/bin/cmake -S . -B build/codeql -G Ninja \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
             -DCMAKE_BUILD_TYPE=Release \
-            -DUSD_VK_REQUIRE_USD=OFF \
-            -DUSD_VK_STRICT_LOCAL_DEPS=OFF \
+            -DUSD_VK_REQUIRE_USD=ON \
+            -DUSD_VK_STRICT_LOCAL_DEPS=ON \
+            -DUSD_VK_ENABLE_WAYLAND=OFF \
             -DUSD_VULKAN_ENGINE_BUILD_TESTS=OFF \
             -DUSD_VULKAN_ENGINE_VALIDATION=OFF
-          cmake --build build/codeql --parallel
+          .toolchain/cmake/3.31.8/bin/cmake --build build/codeql --parallel
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4

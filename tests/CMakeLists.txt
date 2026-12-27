@@ -10,6 +10,61 @@ if(NOT TARGET Catch2::Catch2WithMain)
 endif()
 
 #==============================================================================
+# Hermetic CTest Runtime Environment (LD_LIBRARY_PATH Isolation & Local Layers)
+#==============================================================================
+
+set(_USD_VK_TEST_LAYER_PATH "")
+if(DEFINED USD_VK_LOCAL_LAYER_PATH AND NOT "${USD_VK_LOCAL_LAYER_PATH}" STREQUAL "" AND IS_DIRECTORY "${USD_VK_LOCAL_LAYER_PATH}")
+    set(_USD_VK_TEST_LAYER_PATH "${USD_VK_LOCAL_LAYER_PATH}")
+elseif(DEFINED USD_VK_LOCAL_VULKAN_SDK AND NOT "${USD_VK_LOCAL_VULKAN_SDK}" STREQUAL "")
+    if(EXISTS "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json")
+        set(_USD_VK_TEST_LAYER_PATH "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d")
+    elseif(IS_DIRECTORY "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d")
+        file(GLOB _usd_vk_layer_jsons "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d/*.json")
+        if(_usd_vk_layer_jsons)
+            set(_USD_VK_TEST_LAYER_PATH "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d")
+        endif()
+    elseif(WIN32 AND EXISTS "${USD_VK_LOCAL_VULKAN_SDK}/Bin/VkLayer_khronos_validation.json")
+        set(_USD_VK_TEST_LAYER_PATH "${USD_VK_LOCAL_VULKAN_SDK}/Bin")
+    endif()
+endif()
+if("${_USD_VK_TEST_LAYER_PATH}" STREQUAL "")
+    file(GLOB _usd_vk_layer_candidates LIST_DIRECTORIES true
+        "${PROJECT_SOURCE_DIR}/.toolchain/vulkan/*/x86_64/share/vulkan/explicit_layer.d"
+        "${PROJECT_SOURCE_DIR}/.toolchain/vulkan/*/macOS/share/vulkan/explicit_layer.d"
+        "${PROJECT_SOURCE_DIR}/.toolchain/vulkan/*/share/vulkan/explicit_layer.d"
+    )
+    if(WIN32)
+        file(GLOB _usd_vk_win_layer_candidates LIST_DIRECTORIES true
+            "${PROJECT_SOURCE_DIR}/.toolchain/vulkan/*/Bin"
+        )
+        list(APPEND _usd_vk_layer_candidates ${_usd_vk_win_layer_candidates})
+    endif()
+    if(_usd_vk_layer_candidates)
+        list(SORT _usd_vk_layer_candidates COMPARE NATURAL ORDER DESCENDING)
+        foreach(_cand IN LISTS _usd_vk_layer_candidates)
+            if(EXISTS "${_cand}/VkLayer_khronos_validation.json")
+                set(_USD_VK_TEST_LAYER_PATH "${_cand}")
+                break()
+            endif()
+        endforeach()
+    endif()
+endif()
+
+function(_usd_vk_configure_test_runtime_env test_name)
+    if(UNIX AND NOT APPLE)
+        set_property(TEST ${test_name} APPEND PROPERTY
+            ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=unset:"
+        )
+    endif()
+    if(NOT "${_USD_VK_TEST_LAYER_PATH}" STREQUAL "")
+        set_property(TEST ${test_name} APPEND PROPERTY
+            ENVIRONMENT_MODIFICATION "VK_ADD_LAYER_PATH=path_list_prepend:${_USD_VK_TEST_LAYER_PATH}"
+        )
+    endif()
+endfunction()
+
+#==============================================================================
 # Test Executable Helper Functions
 #==============================================================================
 
@@ -43,6 +98,7 @@ function(add_usd_vk_core_test test_name)
         TIMEOUT 60
         LABELS "core;unit;cpu"
     )
+    _usd_vk_configure_test_runtime_env(${test_name})
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -73,6 +129,7 @@ function(add_usd_vk_usd_test test_name)
         TIMEOUT 180
         LABELS "usd;unit;cpu"
     )
+    _usd_vk_configure_test_runtime_env(${test_name})
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -106,6 +163,7 @@ function(add_usd_vk_command_test test_name)
         TIMEOUT 180
         LABELS "command;unit;cpu"
     )
+    _usd_vk_configure_test_runtime_env(${test_name})
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -143,6 +201,7 @@ function(add_usd_vk_material_test test_name)
         TIMEOUT 240
         LABELS "material;gpu;vulkan"
     )
+    _usd_vk_configure_test_runtime_env(${test_name})
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -180,6 +239,7 @@ function(add_usd_vk_render_test test_name)
         TIMEOUT 240
         LABELS "render;gpu;vulkan"
     )
+    _usd_vk_configure_test_runtime_env(${test_name})
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -224,6 +284,7 @@ function(add_usd_vk_lumen_gi_test test_name)
         TIMEOUT 600
         LABELS "lumen_gi;integration;gpu;vulkan"
     )
+    _usd_vk_configure_test_runtime_env(${test_name})
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
@@ -271,6 +332,7 @@ function(add_usd_vk_gui_test test_name)
         TIMEOUT 2400
         LABELS "gui;integration;gpu;vulkan"
     )
+    _usd_vk_configure_test_runtime_env(${test_name})
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 

@@ -272,6 +272,142 @@ ImageStats analyzeRect(const std::vector<float>& rgba, uint32_t width, uint32_t 
     return s;
 }
 
+struct HdrParityStats {
+    double rgbMae = 0.0;
+    double relRgbMae = 0.0;
+    double lumMae = 0.0;
+    double meanLumDelta = 0.0;
+    double worstTileMeanLumDelta = 0.0;
+    double worstTileMeanRgbDelta = 0.0;
+    double worstTileRgbMae = 0.0;
+    double worstTileRelRgbMae = 0.0;
+    uint32_t worstTileX = 0u;
+    uint32_t worstTileY = 0u;
+    uint32_t tileCount = 0u;
+    uint32_t validPixelCount = 0u;
+    uint32_t nonFiniteCount = 0u;
+};
+
+HdrParityStats compareHdrSpatialParity(const std::vector<float>& rgbaA, const std::vector<float>& rgbaB, uint32_t width,
+                                       uint32_t height, uint32_t tileCols = 16u, uint32_t tileRows = 9u) {
+    HdrParityStats p{};
+    const size_t expectedSize = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+    REQUIRE(width > 0u);
+    REQUIRE(height > 0u);
+    REQUIRE(rgbaA.size() == expectedSize);
+    REQUIRE(rgbaB.size() == expectedSize);
+
+    const uint32_t cols = std::max(1u, std::min(tileCols, width));
+    const uint32_t rows = std::max(1u, std::min(tileRows, height));
+
+    double totalRgbAbsSum = 0.0;
+    double totalRelRgbSum = 0.0;
+    double totalLumAbsSum = 0.0;
+    double totalLumASum = 0.0;
+    double totalLumBSum = 0.0;
+
+    for (uint32_t ty = 0u; ty < rows; ++ty) {
+        const uint32_t y0 = (ty * height) / rows;
+        const uint32_t y1 = ((ty + 1u) * height) / rows;
+        for (uint32_t tx = 0u; tx < cols; ++tx) {
+            const uint32_t x0 = (tx * width) / cols;
+            const uint32_t x1 = ((tx + 1u) * width) / cols;
+            if (x1 <= x0 || y1 <= y0) {
+                continue;
+            }
+            ++p.tileCount;
+
+            glm::dvec3 tileRgbASum(0.0);
+            glm::dvec3 tileRgbBSum(0.0);
+            double tileLumASum = 0.0;
+            double tileLumBSum = 0.0;
+            double tileRgbAbsSum = 0.0;
+            double tileRelRgbSum = 0.0;
+            uint32_t tileValid = 0u;
+
+            for (uint32_t y = y0; y < y1; ++y) {
+                for (uint32_t x = x0; x < x1; ++x) {
+                    const size_t idx = (static_cast<size_t>(y) * width + x) * 4u;
+                    const float rA = rgbaA[idx + 0u];
+                    const float gA = rgbaA[idx + 1u];
+                    const float bA = rgbaA[idx + 2u];
+                    const float rB = rgbaB[idx + 0u];
+                    const float gB = rgbaB[idx + 1u];
+                    const float bB = rgbaB[idx + 2u];
+
+                    if (!std::isfinite(rA) || !std::isfinite(gA) || !std::isfinite(bA) || !std::isfinite(rB) ||
+                        !std::isfinite(gB) || !std::isfinite(bB)) {
+                        ++p.nonFiniteCount;
+                        continue;
+                    }
+
+                    const double dr = std::abs(static_cast<double>(rA) - static_cast<double>(rB));
+                    const double dg = std::abs(static_cast<double>(gA) - static_cast<double>(gB));
+                    const double db = std::abs(static_cast<double>(bA) - static_cast<double>(bB));
+                    const double pxRgbAbs = (dr + dg + db) / 3.0;
+
+                    const double relR =
+                        dr / (0.05 + std::max(std::abs(static_cast<double>(rA)), std::abs(static_cast<double>(rB))));
+                    const double relG =
+                        dg / (0.05 + std::max(std::abs(static_cast<double>(gA)), std::abs(static_cast<double>(gB))));
+                    const double relB =
+                        db / (0.05 + std::max(std::abs(static_cast<double>(bA)), std::abs(static_cast<double>(bB))));
+                    const double pxRelRgb = (relR + relG + relB) / 3.0;
+
+                    const double lumA = static_cast<double>(luminance(glm::vec3(rA, gA, bA)));
+                    const double lumB = static_cast<double>(luminance(glm::vec3(rB, gB, bB)));
+                    const double pxLumAbs = std::abs(lumA - lumB);
+
+                    tileRgbASum += glm::dvec3(rA, gA, bA);
+                    tileRgbBSum += glm::dvec3(rB, gB, bB);
+                    tileLumASum += lumA;
+                    tileLumBSum += lumB;
+                    tileRgbAbsSum += pxRgbAbs;
+                    tileRelRgbSum += pxRelRgb;
+                    ++tileValid;
+
+                    totalRgbAbsSum += pxRgbAbs;
+                    totalRelRgbSum += pxRelRgb;
+                    totalLumAbsSum += pxLumAbs;
+                    totalLumASum += lumA;
+                    totalLumBSum += lumB;
+                    ++p.validPixelCount;
+                }
+            }
+
+            if (tileValid > 0u) {
+                const double invTile = 1.0 / static_cast<double>(tileValid);
+                const glm::dvec3 meanRgbA = tileRgbASum * invTile;
+                const glm::dvec3 meanRgbB = tileRgbBSum * invTile;
+                const double tileMeanRgbDelta = (std::abs(meanRgbA.x - meanRgbB.x) + std::abs(meanRgbA.y - meanRgbB.y) +
+                                                 std::abs(meanRgbA.z - meanRgbB.z)) /
+                                                3.0;
+                const double tileMeanLumDelta = std::abs(tileLumASum - tileLumBSum) * invTile;
+                const double tileRgbMae = tileRgbAbsSum * invTile;
+                const double tileRelRgbMae = tileRelRgbSum * invTile;
+
+                if (tileMeanRgbDelta > p.worstTileMeanRgbDelta) {
+                    p.worstTileMeanRgbDelta = tileMeanRgbDelta;
+                    p.worstTileX = tx;
+                    p.worstTileY = ty;
+                }
+                p.worstTileMeanLumDelta = std::max(p.worstTileMeanLumDelta, tileMeanLumDelta);
+                p.worstTileRgbMae = std::max(p.worstTileRgbMae, tileRgbMae);
+                p.worstTileRelRgbMae = std::max(p.worstTileRelRgbMae, tileRelRgbMae);
+            }
+        }
+    }
+
+    if (p.validPixelCount > 0u) {
+        const double invN = 1.0 / static_cast<double>(p.validPixelCount);
+        p.rgbMae = totalRgbAbsSum * invN;
+        p.relRgbMae = totalRelRgbSum * invN;
+        p.lumMae = totalLumAbsSum * invN;
+        p.meanLumDelta = std::abs(totalLumASum - totalLumBSum) * invN;
+    }
+    return p;
+}
+
 bool projectWorldToPixel(const glm::mat4& viewProj, const glm::vec3& worldPos, uint32_t width, uint32_t height,
                          int& outX, int& outY) {
     const glm::vec4 clip = viewProj * glm::vec4(worldPos, 1.0f);
@@ -1469,15 +1605,35 @@ TEST_CASE("Lumen GI Scene 04: 113 instanced meshes with GPU Frustum Culling ON v
     h.renderer.resetTemporalHistory();
     h.renderFrames(12, 0.0f);
 
+    uint32_t wOff = 0u, hOff = 0u;
     std::vector<float> hdrCullOff;
-    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrCullOff));
-    const ImageStats statsOff = analyzeRect(hdrCullOff, w, hgt, 0, 0, w, hgt);
+    REQUIRE(h.renderer.captureLinearHDR(h.context, wOff, hOff, hdrCullOff));
+    REQUIRE(wOff == w);
+    REQUIRE(hOff == hgt);
+    const ImageStats statsOff = analyzeRect(hdrCullOff, wOff, hOff, 0, 0, wOff, hOff);
     REQUIRE(statsOff.nonFiniteCount == 0u);
     REQUIRE(statsOff.meanLuminance > 0.02f);
 
-    // Verify radiometric parity between GPU-culled and unculled renders
-    SPDLOG_INFO("Scene04 GPU Culling OFF: meanLum={:.4f} (ON={:.4f})", statsOff.meanLuminance, statsOn.meanLuminance);
-    CHECK(std::abs(statsOn.meanLuminance - statsOff.meanLuminance) < 0.05f);
+    // Verify full-frame spatial per-pixel & 16x9 tile-grid radiometric parity (catches mis-culling/spatial shifts)
+    const HdrParityStats cullParity = compareHdrSpatialParity(hdrCullOn, hdrCullOff, w, hgt, 16u, 9u);
+    SPDLOG_INFO("Scene04 GPU Culling ON vs OFF parity: meanLum=({:.4f} vs {:.4f}, d={:.5f}), "
+                "rgbMAE={:.5f}, relRgbMAE={:.5f}, lumMAE={:.5f}, worstTile({},{})=(dLum={:.5f}, dRgb={:.5f}, "
+                "tileRgbMAE={:.5f}, tileRelRgbMAE={:.5f})",
+                statsOn.meanLuminance, statsOff.meanLuminance, cullParity.meanLumDelta, cullParity.rgbMae,
+                cullParity.relRgbMae, cullParity.lumMae, cullParity.worstTileX, cullParity.worstTileY,
+                cullParity.worstTileMeanLumDelta, cullParity.worstTileMeanRgbDelta, cullParity.worstTileRgbMae,
+                cullParity.worstTileRelRgbMae);
+    REQUIRE(cullParity.nonFiniteCount == 0u);
+    REQUIRE(cullParity.validPixelCount == w * hgt);
+    REQUIRE(cullParity.tileCount == 144u);
+    CHECK(cullParity.meanLumDelta < 0.01);
+    CHECK(cullParity.rgbMae < 0.01);
+    CHECK(cullParity.relRgbMae < 0.03);
+    CHECK(cullParity.lumMae < 0.01);
+    CHECK(cullParity.worstTileMeanLumDelta < 0.02);
+    CHECK(cullParity.worstTileMeanRgbDelta < 0.02);
+    CHECK(cullParity.worstTileRgbMae < 0.025);
+    CHECK(cullParity.worstTileRelRgbMae < 0.08);
 
     REQUIRE(h.context.getValidationErrorCount() == 0u);
 }
@@ -1974,11 +2130,34 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
         h.renderer.resetTemporalHistory();
         h.renderFrames(10, 0.0f);
 
+        uint32_t wSync = 0u, hSync = 0u;
         std::vector<float> hdrSyncST;
-        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrSyncST));
-        const ImageStats statsSyncST = analyzeRect(hdrSyncST, w, hgt, 0, 0, w, hgt);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, wSync, hSync, hdrSyncST));
+        REQUIRE(wSync == w);
+        REQUIRE(hSync == hgt);
+        const ImageStats statsSyncST = analyzeRect(hdrSyncST, wSync, hSync, 0, 0, wSync, hSync);
         REQUIRE(statsSyncST.nonFiniteCount == 0u);
-        CHECK(std::abs(statsAsyncMT.meanLuminance - statsSyncST.meanLuminance) < 0.05f);
+
+        // Verify full-frame spatial per-pixel & 16x9 tile-grid parity between AsyncCompute+MT and Sync+ST
+        const HdrParityStats asyncParity = compareHdrSpatialParity(hdrAsyncMT, hdrSyncST, w, hgt, 16u, 9u);
+        SPDLOG_INFO("FeatureMatrix AsyncMT vs SyncST parity: meanLum=({:.4f} vs {:.4f}, d={:.5f}), "
+                    "rgbMAE={:.5f}, relRgbMAE={:.5f}, lumMAE={:.5f}, worstTile({},{})=(dLum={:.5f}, dRgb={:.5f}, "
+                    "tileRgbMAE={:.5f}, tileRelRgbMAE={:.5f})",
+                    statsAsyncMT.meanLuminance, statsSyncST.meanLuminance, asyncParity.meanLumDelta, asyncParity.rgbMae,
+                    asyncParity.relRgbMae, asyncParity.lumMae, asyncParity.worstTileX, asyncParity.worstTileY,
+                    asyncParity.worstTileMeanLumDelta, asyncParity.worstTileMeanRgbDelta, asyncParity.worstTileRgbMae,
+                    asyncParity.worstTileRelRgbMae);
+        REQUIRE(asyncParity.nonFiniteCount == 0u);
+        REQUIRE(asyncParity.validPixelCount == w * hgt);
+        REQUIRE(asyncParity.tileCount == 144u);
+        CHECK(asyncParity.meanLumDelta < 0.01);
+        CHECK(asyncParity.rgbMae < 0.01);
+        CHECK(asyncParity.relRgbMae < 0.03);
+        CHECK(asyncParity.lumMae < 0.01);
+        CHECK(asyncParity.worstTileMeanLumDelta < 0.02);
+        CHECK(asyncParity.worstTileMeanRgbDelta < 0.02);
+        CHECK(asyncParity.worstTileRgbMae < 0.025);
+        CHECK(asyncParity.worstTileRelRgbMae < 0.08);
     }
 
     // --- Part C: GPU Compute Skinning + In-Place BLAS Refit on walk_cycle.usda ---
@@ -2032,7 +2211,7 @@ TEST_CASE("Lumen GI Feature Matrix: TAAU 0.67x, GPU tonemap.frag, GPU Skinning+B
                 ++changedPixels;
             }
         }
-        const double meanDiff = absSum / static_cast<double>(hdrT6.size() / 4 * 3);
+        const double meanDiff = absSum / static_cast<double>(static_cast<size_t>(w) * static_cast<size_t>(hgt) * 3u);
         SPDLOG_INFO("FeatureMatrix GPU Skinning + BLAS Refit walk_cycle t=6 vs t=18 meanDiff={:.5f}, changedPx={}",
                     meanDiff, changedPixels);
         CHECK(meanDiff > 0.001);

@@ -2,7 +2,7 @@
 # Curated clang-tidy configuration for usd_vulkan_engine (C++23 / Vulkan / OpenUSD)
 #
 # Usage:
-#   clang-tidy -p build/gcc15-release src/core/*.cpp
+#   clang-tidy -p build/local-release src/core/*.cpp
 #
 # Note on libstdc++15 + Clang 22 with OpenUSD headers:
 #   TUs including <pxr/usd/usd/stage.h> require a Clang/libstdc++<=14 toolchain
@@ -20,13 +20,17 @@ Checks: >-
   -bugprone-narrowing-conversions,
   -bugprone-suspicious-stringview-data-usage,
   -clang-analyzer-optin.cplusplus.VirtualCall,
+  -clang-analyzer-optin.performance.Padding,
   -modernize-avoid-c-arrays,
+  -modernize-return-braced-init-list,
+  -modernize-use-auto,
   -modernize-use-default-member-init,
   -modernize-use-nodiscard,
   -modernize-use-ranges,
   -modernize-use-std-print,
   -modernize-use-trailing-return-type,
-  -performance-avoid-endl
+  -performance-avoid-endl,
+  -performance-enum-size
 
 # Documented suppressions:
 #   - bugprone-easily-swappable-parameters:
@@ -37,8 +41,15 @@ Checks: >-
 #       Staged incrementally alongside -Wconversion cleanup.
 #   - bugprone-suspicious-stringview-data-usage:
 #       False positive on std::from_chars(sv.data(), sv.data() + sv.size(), ...).
+#   - clang-analyzer-optin.performance.Padding:
+#       Singleton Vulkan engine classes (Application, Renderer) order members for deterministic
+#       RAII GPU destruction lifetime rather than byte-packing.
 #   - modernize-avoid-c-arrays:
 #       Vulkan C structs and fixed descriptor/vertex binding arrays use C arrays idiomatically.
+#   - modernize-return-braced-init-list:
+#       Explicit constructor calls on return improve readability for math/color/result types.
+#   - modernize-use-auto:
+#       Explicit local types remain preferred where iterator/cast clarity aids code review.
 #   - modernize-use-default-member-init:
 #       Constructor initializer lists remain preferred where fields depend on argument ordering.
 #   - modernize-use-nodiscard:
@@ -49,8 +60,10 @@ Checks: >-
 #       Engine logging routes through spdlog/std::fprintf rather than C++23 <print> (AppleClang gap).
 #   - modernize-use-trailing-return-type:
 #       Codebase consistently uses standard leading return types.
+#   - performance-enum-size:
+#       Engine/GPU-interfacing enums intentionally use uint32_t/int to match std430/push-constant layouts.
 
-WarningsAsErrors: ''
+WarningsAsErrors: 'bugprone-*,clang-analyzer-*,performance-*'
 HeaderFilterRegex: '(^|[/\\])src[/\\](core|camera|animation|usd|scene|material|command|render|ui|app)[/\\].*'
 FormatStyle: file
 

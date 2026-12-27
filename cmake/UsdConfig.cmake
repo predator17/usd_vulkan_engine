@@ -107,6 +107,12 @@ set(USD_FOUND TRUE)
 if(NOT TARGET MaterialXGenGlsl)
     if(DEFINED MATERIALX_ROOT AND EXISTS "${MATERIALX_ROOT}")
         find_package(MaterialX CONFIG REQUIRED PATHS "${MATERIALX_ROOT}" NO_DEFAULT_PATH)
+    elseif(USD_VK_STRICT_LOCAL_DEPS)
+        message(FATAL_ERROR
+            "USD_VK_STRICT_LOCAL_DEPS=ON requires a project-local MaterialX ${MATERIALX_VERSION} installation "
+            "(expected at ${PROJECT_SOURCE_DIR}/third_party/openusd/deps/materialx/${MATERIALX_VERSION} or via MATERIALX_ROOT), "
+            "refusing unrestricted system find_package(MaterialX). "
+            "Run `python3 scripts/bootstrap.py native-stack` or pass -DUSD_VK_STRICT_LOCAL_DEPS=OFF.")
     else()
         find_package(MaterialX CONFIG REQUIRED)
     endif()

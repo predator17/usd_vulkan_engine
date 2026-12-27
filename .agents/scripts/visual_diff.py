@@ -153,8 +153,8 @@ def box_filter_2d(channel: np.ndarray, kernel_size: int) -> np.ndarray:
     return horiz / float(kernel_size * kernel_size)
 
 
-def compute_ssim(a: np.ndarray, b: np.ndarray, window: int = 11) -> float:
-    """Mean multi-channel structural similarity using an 11x11 pure-NumPy box window."""
+def compute_ssim_map(a: np.ndarray, b: np.ndarray, window: int = 11) -> Tuple[float, np.ndarray]:
+    """Compute mean multi-channel SSIM and per-pixel (H, W) SSIM map using an 11x11 pure-NumPy box window."""
     h, w, channels = a.shape
     k = min(window, h, w)
     if k % 2 == 0:
@@ -163,11 +163,13 @@ def compute_ssim(a: np.ndarray, b: np.ndarray, window: int = 11) -> float:
     c1 = 0.01 ** 2
     c2 = 0.03 ** 2
 
+    channel_maps: List[np.ndarray] = []
     channel_scores: List[float] = []
     for ch in range(channels):
         x = a[:, :, ch]
         y = b[:, :, ch]
         if np.array_equal(x, y):
+            channel_maps.append(np.ones((h, w), dtype=np.float64))
             channel_scores.append(1.0)
             continue
         mu_x = box_filter_2d(x, k)
@@ -183,9 +185,51 @@ def compute_ssim(a: np.ndarray, b: np.ndarray, window: int = 11) -> float:
         num = (2.0 * mu_xy + c1) * (2.0 * sig_xy + c2)
         den = (mu_x2 + mu_y2 + c1) * (sig_x2 + sig_y2 + c2)
         ssim_map = num / den
+        channel_maps.append(ssim_map)
         channel_scores.append(float(np.clip(np.mean(ssim_map), -1.0, 1.0)))
 
-    return float(sum(channel_scores) / float(channels))
+    mean_map = np.mean(np.stack(channel_maps, axis=2), axis=2) if channels > 1 else channel_maps[0]
+    return float(sum(channel_scores) / float(channels)), mean_map
+
+
+def compute_ssim(a: np.ndarray, b: np.ndarray, window: int = 11) -> float:
+    """Mean multi-channel structural similarity using an 11x11 pure-NumPy box window."""
+    score, _ = compute_ssim_map(a, b, window=window)
+    return score
+
+
+def compute_worst_tile_metrics(
+    ssim_map: np.ndarray,
+    abs_diff: np.ndarray,
+    tile_size: int = 32,
+) -> Dict[str, Any]:
+    """Find translation-invariant worst tile_size x tile_size SSIM and MAE via pure-NumPy 2D integral images."""
+    h, w = ssim_map.shape
+    th = max(1, min(tile_size, h))
+    tw = max(1, min(tile_size, w))
+    area = float(th * tw)
+
+    def _window_means(grid_2d: np.ndarray) -> np.ndarray:
+        cs = np.zeros((h + 1, w + 1), dtype=np.float64)
+        cs[1:, 1:] = np.cumsum(np.cumsum(grid_2d, axis=0, dtype=np.float64), axis=1, dtype=np.float64)
+        return (cs[th:, tw:] - cs[:-th, tw:] - cs[th:, :-tw] + cs[:-th, :-tw]) / area
+
+    tile_ssim_grid = _window_means(ssim_map)
+    mae_2d = np.mean(abs_diff, axis=2) if abs_diff.ndim == 3 else abs_diff
+    tile_mae_grid = _window_means(mae_2d)
+
+    min_s_idx = np.unravel_index(int(np.argmin(tile_ssim_grid)), tile_ssim_grid.shape)
+    max_m_idx = np.unravel_index(int(np.argmax(tile_mae_grid)), tile_mae_grid.shape)
+
+    return {
+        "tile_size": int(min(th, tw)),
+        "tile_height": int(th),
+        "tile_width": int(tw),
+        "worst_tile_ssim": float(np.clip(tile_ssim_grid[min_s_idx], -1.0, 1.0)),
+        "worst_tile_ssim_xy": [int(min_s_idx[1]), int(min_s_idx[0])],
+        "worst_tile_mae": float(max(0.0, tile_mae_grid[max_m_idx])),
+        "worst_tile_mae_xy": [int(max_m_idx[1]), int(max_m_idx[0])],
+    }
 
 
 def save_diff_heatmap(
@@ -266,6 +310,19 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--min-ssim", type=float, default=0.985, help="PASS threshold for SSIM (default: 0.985).")
     parser.add_argument("--fail-ssim", type=float, default=0.95, help="FAIL threshold for SSIM (default: 0.95).")
     parser.add_argument("--max-mae", type=float, default=0.015, help="PASS threshold for MAE in [0,1] (default: 0.015).")
+    parser.add_argument("--tile-size", type=int, default=32, help="Localized artifact tile size in pixels (default: 32).")
+    parser.add_argument(
+        "--min-tile-ssim",
+        type=float,
+        default=0.50,
+        help="PASS threshold for worst tile_size x tile_size RGB SSIM (default: 0.50).",
+    )
+    parser.add_argument(
+        "--max-tile-mae",
+        type=float,
+        default=0.10,
+        help="PASS threshold for worst tile_size x tile_size RGB MAE in [0,1] (default: 0.10).",
+    )
     parser.add_argument("--min-mean", type=float, default=0.01, help="Sanity minimum mean RGB in [0,1] (default: 0.01).")
     parser.add_argument("--min-std", type=float, default=0.005, help="Sanity minimum RGB std-dev in [0,1] (default: 0.005).")
     parser.add_argument("--heatmap-gain", type=float, default=5.0, help="Diff amplification gain for heatmap (default: 5.0).")
@@ -276,6 +333,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         ("--min-ssim", args.min_ssim),
         ("--fail-ssim", args.fail_ssim),
         ("--max-mae", args.max_mae),
+        ("--min-tile-ssim", args.min_tile_ssim),
+        ("--max-tile-mae", args.max_tile_mae),
         ("--min-mean", args.min_mean),
         ("--min-std", args.min_std),
         ("--heatmap-gain", args.heatmap_gain),
@@ -285,7 +344,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
     if not (0.0 <= args.fail_ssim <= args.min_ssim <= 1.0):
         parser.error("Require 0.0 <= --fail-ssim <= --min-ssim <= 1.0")
-    if args.max_mae < 0.0 or args.min_mean < 0.0 or args.min_std < 0.0 or args.heatmap_gain <= 0.0:
+    if not (0.0 <= args.min_tile_ssim <= 1.0):
+        parser.error("Require 0.0 <= --min-tile-ssim <= 1.0")
+    if args.tile_size < 1:
+        parser.error("--tile-size must be >= 1")
+    if args.max_mae < 0.0 or args.max_tile_mae < 0.0 or args.min_mean < 0.0 or args.min_std < 0.0 or args.heatmap_gain <= 0.0:
         parser.error("Thresholds must be non-negative and --heatmap-gain must be > 0")
     return args
 
@@ -305,6 +368,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "min_ssim": args.min_ssim,
             "fail_ssim": args.fail_ssim,
             "max_mae": args.max_mae,
+            "tile_size": args.tile_size,
+            "min_tile_ssim": args.min_tile_ssim,
+            "max_tile_mae": args.max_tile_mae,
             "min_mean": args.min_mean,
             "min_std": args.min_std,
             "strict_warn": bool(args.strict_warn),
@@ -373,7 +439,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 rgb_psnr_db: Optional[float] = (
                     None if rgb_mse == 0.0 else round(10.0 * math.log10(1.0 / rgb_mse), 4)
                 )
-                rgb_ssim = compute_ssim(cand_rgb, base_rgb, window=11)
+                rgb_ssim, rgb_ssim_map = compute_ssim_map(cand_rgb, base_rgb, window=11)
+                tile_stats = compute_worst_tile_metrics(rgb_ssim_map, rgb_diff, tile_size=args.tile_size)
+                worst_tile_ssim = float(tile_stats["worst_tile_ssim"])
+                worst_tile_mae = float(tile_stats["worst_tile_mae"])
 
                 compare_alpha = (cand_alpha is not None) or (base_alpha is not None)
                 alpha_ssim: Optional[float] = None
@@ -410,6 +479,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "ssim": round(rgb_ssim, 6),
                     "effective_ssim": round(effective_ssim, 6),
                     "effective_mae": round(effective_mae, 6),
+                    "tile_size": int(tile_stats["tile_size"]),
+                    "worst_tile_ssim": round(worst_tile_ssim, 6),
+                    "worst_tile_ssim_xy": tile_stats["worst_tile_ssim_xy"],
+                    "worst_tile_mae": round(worst_tile_mae, 6),
+                    "worst_tile_mae_xy": tile_stats["worst_tile_mae_xy"],
                 }
                 if compare_alpha and alpha_ssim is not None and alpha_mae is not None and alpha_max_abs is not None:
                     metrics_dict["alpha_ssim"] = round(alpha_ssim, 6)
@@ -429,6 +503,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         exit_code = 1
 
                 if exit_code == 0:
+                    tile_pass = (worst_tile_ssim >= args.min_tile_ssim) and (worst_tile_mae <= args.max_tile_mae)
                     if effective_ssim < args.fail_ssim:
                         status = "FAIL"
                         exit_code = 1
@@ -442,7 +517,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                 f"Alpha SSIM {_fmt_metric_against_threshold(alpha_ssim, args.fail_ssim)} "
                                 f"< fail threshold {args.fail_ssim:.4f}"
                             )
-                    elif effective_ssim >= args.min_ssim and effective_mae <= args.max_mae:
+                    elif effective_ssim >= args.min_ssim and effective_mae <= args.max_mae and tile_pass:
                         status = "PASS"
                         exit_code = 0
                     else:
@@ -467,6 +542,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                             reasons.append(
                                 f"Alpha MAE {_fmt_metric_against_threshold(alpha_mae, args.max_mae)} "
                                 f"> pass threshold {args.max_mae:.4f}"
+                            )
+                        if worst_tile_ssim < args.min_tile_ssim:
+                            sx, sy = tile_stats["worst_tile_ssim_xy"]
+                            reasons.append(
+                                f"Localized {tile_stats['tile_width']}x{tile_stats['tile_height']} tile SSIM "
+                                f"{_fmt_metric_against_threshold(worst_tile_ssim, args.min_tile_ssim)} "
+                                f"< threshold {args.min_tile_ssim:.4f} at ({sx},{sy})"
+                            )
+                        if worst_tile_mae > args.max_tile_mae:
+                            mx, my = tile_stats["worst_tile_mae_xy"]
+                            reasons.append(
+                                f"Localized {tile_stats['tile_width']}x{tile_stats['tile_height']} tile MAE "
+                                f"{_fmt_metric_against_threshold(worst_tile_mae, args.max_tile_mae)} "
+                                f"> threshold {args.max_tile_mae:.4f} at ({mx},{my})"
                             )
                         report["vlm_rubric"]["required"] = True
 
@@ -505,7 +594,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 alpha_str = f" alphaSSIM={m['alpha_ssim']:.6f} alphaMAE={m['alpha_mae']:.6f}"
             summary = (
                 f"[visual_diff] {status} (rc={exit_code}) {args.candidate} vs {args.baseline} | "
-                f"SSIM={m['ssim']:.6f} MAE={m['mae']:.6f} MSE={m['mse']:.8f} PSNR={psnr_str}{alpha_str} "
+                f"SSIM={m['ssim']:.6f} MAE={m['mae']:.6f} MSE={m['mse']:.8f} PSNR={psnr_str} "
+                f"tileSSIM={m['worst_tile_ssim']:.6f} tileMAE={m['worst_tile_mae']:.6f}{alpha_str} "
                 f"({report['elapsed_sec']:.3f}s)"
             )
         elif report["candidate"] is not None:

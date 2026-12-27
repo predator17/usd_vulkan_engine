@@ -47,10 +47,34 @@ EXPECTED_VFX_CY2026 = {
     },
 }
 
+PXR_BEARING_USD_HEADERS = frozenset(
+    {
+        "src/usd/stage_internal.hpp",
+        "src/usd/mesh_extractor.hpp",
+        "src/usd/material_extractor.hpp",
+        "src/usd/volume_extractor.hpp",
+    }
+)
+
+PXR_BEARING_USD_INCLUDES = frozenset(
+    p[len("src/") :] for p in PXR_BEARING_USD_HEADERS
+)
+
+CPP_IMPL_SUFFIXES = frozenset({".cpp", ".cc", ".cxx", ".c"})
+
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
 JTHREAD_RE = re.compile(r"\bstd\s*::\s*jthread\b")
-VK_ALLOC_RE = re.compile(r"\bvkAllocateMemory\b")
-NS_USD_VK_RE = re.compile(r"\bnamespace\s+usd_vk\b")
+VK_ALLOC_RE = re.compile(r"\bvkAllocateMemory\b|\ballocateMemory(?:Unique)?\s*\(")
+NS_USD_VK_OPEN_RE = re.compile(r"namespace\s+usd_vk(?:\s*::\s*[A-Za-z_]\w*)*\s*\{")
+EXTERN_C_BLOCK_RE = re.compile(r'extern\s+"C"\s*\{')
+EXTERN_C_DECL_RE = re.compile(r'^extern\s+"C"\b')
+ALLOWED_OUTSIDE_FWD_DECL_RE = re.compile(
+    r"^(?:struct|class|enum(?:\s+class)?|union)\s+[A-Za-z_]\w*\s*;$"
+)
+ALLOWED_OUTSIDE_NS_ALIAS_RE = re.compile(
+    r"^namespace\s+[A-Za-z_]\w*\s*=\s*[A-Za-z_][\w:]*\s*;$"
+)
+SCENE_VOLUME_DEF_RE = re.compile(r"\b(?:struct|class)\s+SceneVolume\s*(?::[^{;]+)?\{")
 TMP_LITERAL_RE = re.compile(r'(?:"|R"[^\s()\\]{0,16}\()/tmp(?:/|"|\)[^\s()\\]{0,16}")')
 RAW_STRING_RE = re.compile(r'(?:u8|u|U|L)?R"([^\s()\\]{0,16})\((.*?)\)\1"', re.S)
 TEMP_DIR_FALLBACK_RE = re.compile(r"\bec\s*\?\s*(?:std::filesystem::path\s*\()?\s*\"/tmp")
@@ -202,6 +226,178 @@ def strip_cmake_comments(text: str) -> str:
     return "\n".join(out_lines)
 
 
+def _blank_preprocessor_lines(text: str) -> str:
+    """Replace C/C++ preprocessor directive lines (including `\\` continuations) with blanks preserving line count."""
+    out_lines: List[str] = []
+    in_pp = False
+    for line in text.splitlines():
+        if in_pp:
+            out_lines.append("")
+            in_pp = line.rstrip().endswith("\\")
+            continue
+        if re.match(r"^\s*#", line):
+            out_lines.append("")
+            in_pp = line.rstrip().endswith("\\")
+            continue
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
+def _audit_namespace_usd_vk(comment_stripped_text: str, full_stripped_text: str) -> List[Tuple[int, str]]:
+    """Verify file opens `namespace usd_vk { ... }` and has no disallowed top-level defs outside it.
+
+    Rejects `using namespace usd_vk;` and any top-level declaration/definition outside `namespace usd_vk`
+    except opaque third-party forward declarations (`struct Foo;`), namespace aliases (`namespace mx = ...;`),
+    and explicit `extern "C"` linkage blocks/declarations.
+    """
+    issues: List[Tuple[int, str]] = []
+    code = _blank_preprocessor_lines(full_stripped_text)
+    raw_code = _blank_preprocessor_lines(comment_stripped_text)
+    # Build character-to-line lookup on demand via newline counts
+    n = len(code)
+    raw_n = len(raw_code)
+    i = 0
+    depth = 0
+    ns_usd_vk_depths: List[int] = []
+    extern_c_depths: List[int] = []
+    ns_opened = False
+
+    buf_chars: List[str] = []
+    buf_raw_chars: List[str] = []
+    buf_start_idx: Optional[int] = None
+
+    def _line_of(idx: int) -> int:
+        return code[:idx].count("\n") + 1
+
+    def _flush_outside_stmt() -> None:
+        nonlocal buf_chars, buf_raw_chars, buf_start_idx
+        stmt = "".join(buf_chars).strip()
+        raw_stmt = "".join(buf_raw_chars).strip()
+        start_idx = buf_start_idx
+        buf_chars = []
+        buf_raw_chars = []
+        buf_start_idx = None
+        if not stmt or not stmt.strip(";"):
+            return
+        norm = " ".join(stmt.split())
+        raw_norm = " ".join(raw_stmt.split())
+        if ALLOWED_OUTSIDE_FWD_DECL_RE.fullmatch(norm):
+            return
+        if ALLOWED_OUTSIDE_NS_ALIAS_RE.fullmatch(norm):
+            return
+        if EXTERN_C_DECL_RE.match(raw_norm):
+            return
+        ln = _line_of(start_idx if start_idx is not None else 0)
+        snippet = norm[:100] + ("..." if len(norm) > 100 else "")
+        if re.search(r"\busing\s+namespace\s+usd_vk\b", norm):
+            issues.append(
+                (
+                    ln,
+                    f"'using namespace usd_vk;' at top level does not enclose declarations inside namespace usd_vk: {snippet!r}",
+                )
+            )
+        else:
+            issues.append(
+                (
+                    ln,
+                    f"Top-level declaration/definition outside 'namespace usd_vk {{ ... }}': {snippet!r}",
+                )
+            )
+
+    def _is_word_boundary_before(idx: int) -> bool:
+        return idx == 0 or not (code[idx - 1].isalnum() or code[idx - 1] == "_")
+
+    def _preceded_by_using(idx: int) -> bool:
+        prefix = code[max(0, idx - 32) : idx].rstrip()
+        return bool(re.search(r"\busing$", prefix))
+
+    while i < n:
+        in_allowed_scope = bool(ns_usd_vk_depths or extern_c_depths)
+
+        if depth == 0 and not in_allowed_scope and _is_word_boundary_before(i):
+            if code.startswith("namespace", i) and not _preceded_by_using(i):
+                m_ns = NS_USD_VK_OPEN_RE.match(code, i)
+                if m_ns:
+                    _flush_outside_stmt()
+                    ns_opened = True
+                    depth += 1
+                    ns_usd_vk_depths.append(depth)
+                    i = m_ns.end()
+                    continue
+            if i < raw_n and raw_code.startswith("extern", i):
+                m_ec = EXTERN_C_BLOCK_RE.match(raw_code, i)
+                if m_ec:
+                    _flush_outside_stmt()
+                    depth += 1
+                    extern_c_depths.append(depth)
+                    i = m_ec.end()
+                    continue
+
+        ch = code[i]
+        raw_ch = raw_code[i] if i < raw_n else ch
+
+        if ch == "{":
+            depth += 1
+            if not in_allowed_scope:
+                if buf_start_idx is None:
+                    buf_start_idx = i
+                buf_chars.append(ch)
+                buf_raw_chars.append(raw_ch)
+            i += 1
+            continue
+
+        if ch == "}":
+            if ns_usd_vk_depths and depth == ns_usd_vk_depths[-1]:
+                ns_usd_vk_depths.pop()
+                depth -= 1
+            elif extern_c_depths and depth == extern_c_depths[-1]:
+                extern_c_depths.pop()
+                depth -= 1
+            else:
+                depth = max(0, depth - 1)
+                if not in_allowed_scope:
+                    if buf_start_idx is None:
+                        buf_start_idx = i
+                    buf_chars.append(ch)
+                    buf_raw_chars.append(raw_ch)
+                    if depth == 0:
+                        # Consume trailing semicolon if part of struct/class/enum definition
+                        j = i + 1
+                        while j < n and code[j].isspace():
+                            j += 1
+                        if j < n and code[j] == ";":
+                            buf_chars.append(";")
+                            buf_raw_chars.append(";")
+                            i = j + 1
+                            _flush_outside_stmt()
+                            continue
+                        _flush_outside_stmt()
+            i += 1
+            continue
+
+        if not in_allowed_scope:
+            if not ch.isspace() and buf_start_idx is None:
+                buf_start_idx = i
+            if buf_start_idx is not None:
+                buf_chars.append(ch)
+                buf_raw_chars.append(raw_ch)
+                if ch == ";" and depth == 0:
+                    _flush_outside_stmt()
+        i += 1
+
+    _flush_outside_stmt()
+
+    if not ns_opened:
+        issues.insert(
+            0,
+            (
+                1,
+                "Engine source/header file missing a 'namespace usd_vk { ... }' definition block",
+            ),
+        )
+    return issues
+
+
 def iter_cpp_files(root: pathlib.Path) -> List[pathlib.Path]:
     if not root.is_dir():
         return []
@@ -257,6 +453,17 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
     mtlx_v = 0
     render_ui_v = 0
     cmd_v = 0
+
+    def _is_pxr_allowed_file(rel_path: str) -> bool:
+        if rel_path == "src/scene/scene.cpp":
+            return True
+        if rel_path.startswith("src/usd/"):
+            suffix = pathlib.Path(rel_path).suffix
+            if suffix in CPP_IMPL_SUFFIXES:
+                return True
+            return rel_path in PXR_BEARING_USD_HEADERS
+        return False
+
     for rel, lines in comment_stripped_src.items():
         for lineno, line in enumerate(lines, 1):
             m = INCLUDE_RE.match(line)
@@ -268,30 +475,35 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
             basenames = {posixpath.basename(c) for c in cands}
 
             if any(c.startswith("pxr/") or "/pxr/" in c for c in cands):
-                if rel == "src/usd/stage.hpp":
+                if not _is_pxr_allowed_file(rel):
+                    pxr_v += 1
+                    if rel.startswith("src/usd/"):
+                        add_violation(
+                            "pxr_isolation",
+                            rel,
+                            lineno,
+                            f"Forbidden <pxr/...> include '{inc}' in public USD header '{rel}' "
+                            f"(only {sorted(PXR_BEARING_USD_HEADERS)} may include <pxr/...>)",
+                        )
+                    else:
+                        add_violation(
+                            "pxr_isolation",
+                            rel,
+                            lineno,
+                            f"Forbidden <pxr/...> include '{inc}' outside src/usd/ and src/scene/scene.cpp",
+                        )
+            if any(
+                c in PXR_BEARING_USD_INCLUDES or any(c.endswith("/" + h) for h in PXR_BEARING_USD_INCLUDES)
+                for c in cands
+            ):
+                if not _is_pxr_allowed_file(rel):
                     pxr_v += 1
                     add_violation(
                         "pxr_isolation",
                         rel,
                         lineno,
-                        f"Forbidden <pxr/...> include '{inc}' in public header src/usd/stage.hpp (stage_internal.hpp shields stage.hpp)",
-                    )
-                elif not (rel.startswith("src/usd/") or rel == "src/scene/scene.cpp"):
-                    pxr_v += 1
-                    add_violation(
-                        "pxr_isolation",
-                        rel,
-                        lineno,
-                        f"Forbidden <pxr/...> include '{inc}' outside src/usd/ and src/scene/scene.cpp",
-                    )
-            if any(c == "usd/stage_internal.hpp" or c.endswith("/usd/stage_internal.hpp") for c in cands):
-                if rel == "src/usd/stage.hpp" or not (rel.startswith("src/usd/") or rel == "src/scene/scene.cpp"):
-                    pxr_v += 1
-                    add_violation(
-                        "pxr_isolation",
-                        rel,
-                        lineno,
-                        f"Forbidden transitive <pxr/...> header '{inc}' outside src/usd/ (excluding stage.hpp) and src/scene/scene.cpp",
+                        f"Forbidden transitive <pxr/...>-bearing header '{inc}' in '{rel}' "
+                        "(only src/usd/*.cpp, internal extractor headers, and src/scene/scene.cpp may include it)",
                     )
             if any(c.startswith("MaterialX") or "/MaterialX" in c for c in cands):
                 if rel != "src/material/materialx_compiler.cpp":
@@ -315,16 +527,26 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                 )
             if rel.startswith("src/command/") and (
                 any(
-                    c.startswith(("ui/", "render/", "pxr/", "MaterialX", "imgui/"))
+                    c.startswith(("ui/", "render/", "usd/", "app/", "pxr/", "MaterialX", "imgui/", "GLFW/", "glfw/"))
                     or "/ui/" in c
                     or "/render/" in c
+                    or "/usd/" in c
+                    or "/app/" in c
                     or "/pxr/" in c
                     or "/MaterialX" in c
-                    or c == "usd/stage_internal.hpp"
-                    or c.endswith("/usd/stage_internal.hpp")
+                    or "/imgui/" in c
+                    or "/GLFW/" in c
+                    or "/glfw/" in c
                     for c in cands
                 )
-                or any(b == "imgui.h" or b.startswith("imgui_") for b in basenames)
+                or any(
+                    b == "imgui.h"
+                    or b.startswith("imgui_")
+                    or b == "ImGuiFileDialog.h"
+                    or b.startswith("ImGuiFileDialog")
+                    or b in ("glfw3.h", "glfw3native.h")
+                    for b in basenames
+                )
             ):
                 cmd_v += 1
                 add_violation(
@@ -333,6 +555,21 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                     lineno,
                     f"src/command/ must not depend on '{inc}'",
                 )
+
+    # Check src/render/CMakeLists.txt does not link/reference UI targets or ImGui
+    render_cmake_path = repo_root / "src/render/CMakeLists.txt"
+    if render_cmake_path.is_file():
+        stripped_render_cmake = strip_cmake_comments(render_cmake_path.read_text(encoding="utf-8"))
+        for lineno, code in enumerate(stripped_render_cmake.splitlines(), 1):
+            for forbidden_tok in ("usd_vk_ui", "imgui", "ImGuiFileDialog"):
+                if re.search(rf"\b{re.escape(forbidden_tok)}\b", code, re.IGNORECASE):
+                    render_ui_v += 1
+                    add_violation(
+                        "render_ui_decoupling",
+                        "src/render/CMakeLists.txt",
+                        lineno,
+                        f"src/render/CMakeLists.txt references forbidden UI target/library '{forbidden_tok}'",
+                    )
 
     # Check src/command/CMakeLists.txt link dependencies too
     # Per docs/architecture.md (command -> core/scene/animation/material/camera), usd_vk_material is allowed
@@ -345,6 +582,7 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                 "usd_vk_ui",
                 "usd_vk_render",
                 "usd_vk_usd",
+                "usd_vk_app",
                 "pxr",
                 "MaterialX",
                 "MaterialXCore",
@@ -352,6 +590,7 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                 "MaterialXGenShader",
                 "MaterialXGenGlsl",
                 "imgui",
+                "ImGuiFileDialog",
                 "glfw",
             ):
                 if re.search(rf"\b{re.escape(forbidden_tok)}\b", code):
@@ -363,10 +602,53 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                         f"src/command/CMakeLists.txt references forbidden target '{forbidden_tok}'",
                     )
 
-    checks["pxr_isolation"] = {"status": "PASS" if pxr_v == 0 else "FAIL", "violations": pxr_v}
+    checks["pxr_isolation"] = {
+        "status": "PASS" if pxr_v == 0 else "FAIL",
+        "violations": pxr_v,
+        "pxr_bearing_usd_headers": sorted(PXR_BEARING_USD_HEADERS),
+    }
     checks["materialx_isolation"] = {"status": "PASS" if mtlx_v == 0 else "FAIL", "violations": mtlx_v}
     checks["render_ui_decoupling"] = {"status": "PASS" if render_ui_v == 0 else "FAIL", "violations": render_ui_v}
     checks["command_layer_isolation"] = {"status": "PASS" if cmd_v == 0 else "FAIL", "violations": cmd_v}
+
+    # 4b: SceneVolume ownership invariant (AGENTS.md: src/usd/volume_data.hpp owns SceneVolume)
+    sv_v = 0
+    vol_data_rel = "src/usd/volume_data.hpp"
+    vol_data_code = full_stripped_src.get(vol_data_rel)
+    if vol_data_code is None:
+        sv_v += 1
+        add_violation(
+            "scene_volume_ownership",
+            vol_data_rel,
+            None,
+            "Missing src/usd/volume_data.hpp (canonical owner of struct SceneVolume)",
+        )
+    elif not SCENE_VOLUME_DEF_RE.search(vol_data_code):
+        sv_v += 1
+        add_violation(
+            "scene_volume_ownership",
+            vol_data_rel,
+            1,
+            "src/usd/volume_data.hpp must declare 'struct SceneVolume { ... }'",
+        )
+    for rel, stripped in full_stripped_src.items():
+        if rel == vol_data_rel:
+            continue
+        m_dup = SCENE_VOLUME_DEF_RE.search(stripped)
+        if m_dup:
+            ln = stripped[: m_dup.start()].count("\n") + 1
+            sv_v += 1
+            add_violation(
+                "scene_volume_ownership",
+                rel,
+                ln,
+                f"Duplicate SceneVolume definition outside {vol_data_rel}",
+            )
+    checks["scene_volume_ownership"] = {
+        "status": "PASS" if sv_v == 0 else "FAIL",
+        "violations": sv_v,
+        "owner": vol_data_rel,
+    }
 
     # 5: No std::jthread in macOS core targets (src/{core,camera,animation}, tests/core)
     jthread_v = 0
@@ -393,19 +675,20 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                     )
     checks["macos_core_no_jthread"] = {"status": "PASS" if jthread_v == 0 else "FAIL", "violations": jthread_v}
 
-    # 6: VMA-only GPU allocation (zero raw vkAllocateMemory outside vma_impl.cpp)
+    # 6: VMA-only GPU allocation (zero raw vkAllocateMemory or vulkan.hpp allocateMemory[Unique] outside vma_impl.cpp)
     vk_alloc_v = 0
     for rel, stripped in full_stripped_src.items():
         if rel in RAW_VK_ALLOC_ALLOWLIST:
             continue
         for lineno, line in enumerate(stripped.splitlines(), 1):
-            if VK_ALLOC_RE.search(line):
+            m_alloc = VK_ALLOC_RE.search(line)
+            if m_alloc:
                 vk_alloc_v += 1
                 add_violation(
                     "vma_only_no_raw_vk_alloc",
                     rel,
                     lineno,
-                    "Raw vkAllocateMemory call found; allocate GPU memory via VMA",
+                    f"Raw Vulkan memory allocation ({m_alloc.group(0).strip()}) found; allocate GPU memory via VMA",
                 )
     checks["vma_only_no_raw_vk_alloc"] = {"status": "PASS" if vk_alloc_v == 0 else "FAIL", "violations": vk_alloc_v}
 
@@ -414,14 +697,10 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
     for rel, stripped in full_stripped_src.items():
         if rel in NAMESPACE_USD_VK_ALLOWLIST:
             continue
-        if not NS_USD_VK_RE.search(stripped):
+        comment_only = "\n".join(comment_stripped_src[rel])
+        for lineno, msg in _audit_namespace_usd_vk(comment_only, stripped):
             ns_v += 1
-            add_violation(
-                "namespace_usd_vk",
-                rel,
-                1,
-                "Engine source/header file missing 'namespace usd_vk'",
-            )
+            add_violation("namespace_usd_vk", rel, lineno, msg)
     checks["namespace_usd_vk"] = {
         "status": "PASS" if ns_v == 0 else "FAIL",
         "violations": ns_v,

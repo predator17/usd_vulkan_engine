@@ -1928,8 +1928,10 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
 
     for (uint32_t m = 0; m < m_hizMipLevels; ++m) {
         vk::DescriptorImageInfo d0 = imgInfo(m_gDepth.view, m_nearestSampler, vk::ImageLayout::eShaderReadOnlyOptimal);
-        vk::DescriptorImageInfo d1 =
-            imgInfo(m_hizMipViews[m > 0 ? (m - 1u) : 0u], vk::Sampler(), vk::ImageLayout::eGeneral);
+        // On mip 0, hiz_build.comp reads srcDepthTex and returns early without sampling srcMipImg.
+        // Bind a disjoint mip view (mip 1 when available) to binding 1 so bindings 1 and 2 never alias mip 0.
+        const uint32_t srcMipIdx = (m > 0u) ? (m - 1u) : (m_hizMipLevels > 1u ? 1u : 0u);
+        vk::DescriptorImageInfo d1 = imgInfo(m_hizMipViews[srcMipIdx], vk::Sampler(), vk::ImageLayout::eGeneral);
         vk::DescriptorImageInfo d2 = imgInfo(m_hizMipViews[m], vk::Sampler(), vk::ImageLayout::eGeneral);
         std::array<vk::WriteDescriptorSet, 3> w = {
             vk::WriteDescriptorSet{m_hizSets[m], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler, &d0},
@@ -2647,7 +2649,8 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
 
         cmdImageBarrier(cmd, m_hizPyramid.image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                         vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
-                        vk::AccessFlagBits::eShaderRead, vk::AccessFlagBits::eShaderWrite,
+                        vk::AccessFlagBits::eShaderRead,
+                        vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite,
                         vk::ImageAspectFlagBits::eColor, 0, m_hizMipLevels);
 
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_hizPipeline);
@@ -2671,7 +2674,9 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
             cmd.pushConstants(m_hizPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), pc.data());
             cmd.dispatch(divUp(dstW, 8u), divUp(dstH, 8u), 1u);
 
-            cmdComputeMemoryBarrier(cmd);
+            if (mip + 1u < m_hizMipLevels) {
+                cmdComputeMemoryBarrier(cmd);
+            }
             prevW = dstW;
             prevH = dstH;
         }
@@ -2796,22 +2801,42 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_atrousPipeline);
         const std::array<int32_t, 4> stepSizes = {1, 2, 4, 8};
 
+        auto makeColorBarrier = [](vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout,
+                                   vk::AccessFlags srcAccess, vk::AccessFlags dstAccess) {
+            vk::ImageMemoryBarrier b{};
+            b.setOldLayout(oldLayout);
+            b.setNewLayout(newLayout);
+            b.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+            b.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+            b.setImage(image);
+            b.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
+            b.setSrcAccessMask(srcAccess);
+            b.setDstAccessMask(dstAccess);
+            return b;
+        };
+
         for (uint32_t pass = 0; pass < 4; ++pass) {
             const uint32_t dstIdx = pass & 1u;
             const bool isFinalPass = (pass == 3u);
 
-            cmdImageBarrier(cmd, m_atrousDirect[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
-                            vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
-                            vk::AccessFlagBits::eShaderWrite);
-            cmdImageBarrier(cmd, m_atrousDiff[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
-                            vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
-                            vk::AccessFlagBits::eShaderWrite);
-            cmdImageBarrier(cmd, m_atrousSpec[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
-                            vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
-                            vk::AccessFlagBits::eShaderWrite);
+            // Batch ping-pong image transitions; passes 1..3 also include an in-layout eGeneral -> eGeneral
+            // write-after-write barrier on m_hdrDisplay[parity] (statically bound to Set 1 binding 10 on all
+            // 4 passes, dynamically written only when isFinalPass == 1) in the same vkCmdPipelineBarrier.
+            const std::array<vk::ImageMemoryBarrier, 4> preBarriers = {
+                makeColorBarrier(m_atrousDirect[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                 vk::ImageLayout::eGeneral, vk::AccessFlagBits::eShaderRead,
+                                 vk::AccessFlagBits::eShaderWrite),
+                makeColorBarrier(m_atrousDiff[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                 vk::ImageLayout::eGeneral, vk::AccessFlagBits::eShaderRead,
+                                 vk::AccessFlagBits::eShaderWrite),
+                makeColorBarrier(m_atrousSpec[dstIdx].image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                 vk::ImageLayout::eGeneral, vk::AccessFlagBits::eShaderRead,
+                                 vk::AccessFlagBits::eShaderWrite),
+                makeColorBarrier(m_hdrDisplay[parity].image, vk::ImageLayout::eGeneral, vk::ImageLayout::eGeneral,
+                                 vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderWrite),
+            };
+            cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
+                                {}, 0, nullptr, 0, nullptr, (pass > 0u) ? 4u : 3u, preBarriers.data());
 
             std::array<vk::DescriptorSet, 2> sets = {m_sceneSets[slot], m_atrousSets[parity][pass]};
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_atrousPipelineLayout, 0, 2, sets.data(), 0,
@@ -2820,18 +2845,20 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
             cmd.pushConstants(m_atrousPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), pc.data());
             cmd.dispatch(divUp(m_renderExtent.width, 8u), divUp(m_renderExtent.height, 8u), 1u);
 
-            cmdImageBarrier(cmd, m_atrousDirect[dstIdx].image, vk::ImageLayout::eGeneral,
-                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite,
-                            vk::AccessFlagBits::eShaderRead);
-            cmdImageBarrier(cmd, m_atrousDiff[dstIdx].image, vk::ImageLayout::eGeneral,
-                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite,
-                            vk::AccessFlagBits::eShaderRead);
-            cmdImageBarrier(cmd, m_atrousSpec[dstIdx].image, vk::ImageLayout::eGeneral,
-                            vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eComputeShader,
-                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite,
-                            vk::AccessFlagBits::eShaderRead);
+            const std::array<vk::ImageMemoryBarrier, 3> postBarriers = {
+                makeColorBarrier(m_atrousDirect[dstIdx].image, vk::ImageLayout::eGeneral,
+                                 vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits::eShaderWrite,
+                                 vk::AccessFlagBits::eShaderRead),
+                makeColorBarrier(m_atrousDiff[dstIdx].image, vk::ImageLayout::eGeneral,
+                                 vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits::eShaderWrite,
+                                 vk::AccessFlagBits::eShaderRead),
+                makeColorBarrier(m_atrousSpec[dstIdx].image, vk::ImageLayout::eGeneral,
+                                 vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits::eShaderWrite,
+                                 vk::AccessFlagBits::eShaderRead),
+            };
+            cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
+                                {}, 0, nullptr, 0, nullptr, static_cast<uint32_t>(postBarriers.size()),
+                                postBarriers.data());
         }
 
         endScope("Denoise");

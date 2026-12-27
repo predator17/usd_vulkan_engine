@@ -832,6 +832,53 @@ else()
                 TIMEOUT 60
                 LABELS "core;unit;cpu"
             )
+            if(UNIX AND NOT APPLE)
+                set_property(TEST usd_vk_core_tests APPEND PROPERTY
+                    ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=unset:"
+                )
+            endif()
+            set(_USD_VK_CORE_TEST_LAYER_PATH "")
+            if(DEFINED USD_VK_LOCAL_LAYER_PATH AND NOT "${USD_VK_LOCAL_LAYER_PATH}" STREQUAL "" AND IS_DIRECTORY "${USD_VK_LOCAL_LAYER_PATH}")
+                set(_USD_VK_CORE_TEST_LAYER_PATH "${USD_VK_LOCAL_LAYER_PATH}")
+            elseif(DEFINED USD_VK_LOCAL_VULKAN_SDK AND NOT "${USD_VK_LOCAL_VULKAN_SDK}" STREQUAL "")
+                if(EXISTS "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json")
+                    set(_USD_VK_CORE_TEST_LAYER_PATH "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d")
+                elseif(IS_DIRECTORY "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d")
+                    file(GLOB _usd_vk_core_layer_jsons "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d/*.json")
+                    if(_usd_vk_core_layer_jsons)
+                        set(_USD_VK_CORE_TEST_LAYER_PATH "${USD_VK_LOCAL_VULKAN_SDK}/share/vulkan/explicit_layer.d")
+                    endif()
+                elseif(WIN32 AND EXISTS "${USD_VK_LOCAL_VULKAN_SDK}/Bin/VkLayer_khronos_validation.json")
+                    set(_USD_VK_CORE_TEST_LAYER_PATH "${USD_VK_LOCAL_VULKAN_SDK}/Bin")
+                endif()
+            endif()
+            if("${_USD_VK_CORE_TEST_LAYER_PATH}" STREQUAL "")
+                file(GLOB _usd_vk_core_layer_candidates LIST_DIRECTORIES true
+                    "${PROJECT_SOURCE_DIR}/.toolchain/vulkan/*/x86_64/share/vulkan/explicit_layer.d"
+                    "${PROJECT_SOURCE_DIR}/.toolchain/vulkan/*/macOS/share/vulkan/explicit_layer.d"
+                    "${PROJECT_SOURCE_DIR}/.toolchain/vulkan/*/share/vulkan/explicit_layer.d"
+                )
+                if(WIN32)
+                    file(GLOB _usd_vk_core_win_layer_candidates LIST_DIRECTORIES true
+                        "${PROJECT_SOURCE_DIR}/.toolchain/vulkan/*/Bin"
+                    )
+                    list(APPEND _usd_vk_core_layer_candidates ${_usd_vk_core_win_layer_candidates})
+                endif()
+                if(_usd_vk_core_layer_candidates)
+                    list(SORT _usd_vk_core_layer_candidates COMPARE NATURAL ORDER DESCENDING)
+                    foreach(_cand IN LISTS _usd_vk_core_layer_candidates)
+                        if(EXISTS "${_cand}/VkLayer_khronos_validation.json")
+                            set(_USD_VK_CORE_TEST_LAYER_PATH "${_cand}")
+                            break()
+                        endif()
+                    endforeach()
+                endif()
+            endif()
+            if(NOT "${_USD_VK_CORE_TEST_LAYER_PATH}" STREQUAL "")
+                set_property(TEST usd_vk_core_tests APPEND PROPERTY
+                    ENVIRONMENT_MODIFICATION "VK_ADD_LAYER_PATH=path_list_prepend:${_USD_VK_CORE_TEST_LAYER_PATH}"
+                )
+            endif()
             set_target_properties(usd_vk_core_tests PROPERTIES FOLDER "Tests")
             message(STATUS "Registered core-only test suite: usd_vk_core_tests")
         endif()
