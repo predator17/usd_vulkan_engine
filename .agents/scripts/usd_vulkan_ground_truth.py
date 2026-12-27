@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import pathlib
+import posixpath
 import re
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -50,8 +51,25 @@ INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
 JTHREAD_RE = re.compile(r"\bstd\s*::\s*jthread\b")
 VK_ALLOC_RE = re.compile(r"\bvkAllocateMemory\b")
 NS_USD_VK_RE = re.compile(r"\bnamespace\s+usd_vk\b")
-TMP_LITERAL_RE = re.compile(r'"/tmp(?:/|")')
+TMP_LITERAL_RE = re.compile(r'(?:"|R"[^\s()\\]{0,16}\()/tmp(?:/|"|\)[^\s()\\]{0,16}")')
+RAW_STRING_RE = re.compile(r'(?:u8|u|U|L)?R"([^\s()\\]{0,16})\((.*?)\)\1"', re.S)
 TEMP_DIR_FALLBACK_RE = re.compile(r"\bec\s*\?\s*(?:std::filesystem::path\s*\()?\s*\"/tmp")
+
+
+def _is_cpp14_digit_separator(text: str, quote_idx: int) -> bool:
+    """Return True iff `'` at quote_idx is a C++14 numeric digit separator (e.g. 10'000, 0xFF'AA)."""
+    n = len(text)
+    if quote_idx <= 0 or quote_idx + 1 >= n:
+        return False
+    if text[quote_idx - 1] not in "0123456789abcdefABCDEF":
+        return False
+    if text[quote_idx + 1] not in "0123456789abcdefABCDEF":
+        return False
+    j = quote_idx - 1
+    while j > 0 and (text[j - 1].isalnum() or text[j - 1] in ("_", "'")):
+        j -= 1
+    # Numeric literals start with an ASCII digit (excludes char literal prefixes like u8'a')
+    return text[j].isdigit()
 
 
 def strip_cpp_lexical(text: str, *, strip_strings: bool = True) -> str:
@@ -112,7 +130,11 @@ def strip_cpp_lexical(text: str, *, strip_strings: bool = True) -> str:
                     i = end_idx
                     continue
 
-        # Standard string or char literal
+        # Standard string or char literal (ignoring C++14 numeric digit separators like 10'000)
+        if ch == "'" and _is_cpp14_digit_separator(text, i):
+            out.append(ch)
+            i += 1
+            continue
         if ch in ('"', "'"):
             quote = ch
             start = i
@@ -219,6 +241,18 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
         full_stripped_src[rel] = strip_cpp_lexical(raw, strip_strings=True)
 
     # 1-4: Module include boundaries (pxr, MaterialX, render->ui, command isolation)
+    def resolve_include_candidates(rel_file: str, delim: str, raw_inc: str) -> List[str]:
+        inc_posix = raw_inc.replace("\\", "/").strip()
+        cands: List[str] = []
+        norm_direct = posixpath.normpath(inc_posix).lstrip("/")
+        cands.append(norm_direct)
+        if rel_file.startswith("src/") and (delim == '"' or inc_posix.startswith(".")):
+            file_dir = posixpath.dirname(rel_file[len("src/") :])
+            norm_rel = posixpath.normpath(posixpath.join(file_dir, inc_posix))
+            if norm_rel not in cands:
+                cands.append(norm_rel)
+        return cands
+
     pxr_v = 0
     mtlx_v = 0
     render_ui_v = 0
@@ -228,8 +262,12 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
             m = INCLUDE_RE.match(line)
             if not m:
                 continue
+            delim = m.group(1)
             inc = m.group(2).strip()
-            if inc.startswith("pxr/"):
+            cands = resolve_include_candidates(rel, delim, inc)
+            basenames = {posixpath.basename(c) for c in cands}
+
+            if any(c.startswith("pxr/") or "/pxr/" in c for c in cands):
                 if rel == "src/usd/stage.hpp":
                     pxr_v += 1
                     add_violation(
@@ -246,7 +284,16 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                         lineno,
                         f"Forbidden <pxr/...> include '{inc}' outside src/usd/ and src/scene/scene.cpp",
                     )
-            if inc.startswith("MaterialX"):
+            if any(c == "usd/stage_internal.hpp" or c.endswith("/usd/stage_internal.hpp") for c in cands):
+                if rel == "src/usd/stage.hpp" or not (rel.startswith("src/usd/") or rel == "src/scene/scene.cpp"):
+                    pxr_v += 1
+                    add_violation(
+                        "pxr_isolation",
+                        rel,
+                        lineno,
+                        f"Forbidden transitive <pxr/...> header '{inc}' outside src/usd/ (excluding stage.hpp) and src/scene/scene.cpp",
+                    )
+            if any(c.startswith("MaterialX") or "/MaterialX" in c for c in cands):
                 if rel != "src/material/materialx_compiler.cpp":
                     mtlx_v += 1
                     add_violation(
@@ -255,7 +302,10 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                         lineno,
                         f"Forbidden <MaterialX*> include '{inc}' outside src/material/materialx_compiler.cpp",
                     )
-            if rel.startswith("src/render/") and (inc.startswith("ui/") or inc == "imgui.h" or inc.startswith("imgui_")):
+            if rel.startswith("src/render/") and (
+                any(c.startswith(("ui/", "imgui/")) or "/ui/" in c or "/imgui/" in c for c in cands)
+                or any(b == "imgui.h" or b.startswith("imgui_") or b == "ImGuiFileDialog.h" for b in basenames)
+            ):
                 render_ui_v += 1
                 add_violation(
                     "render_ui_decoupling",
@@ -264,7 +314,17 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                     f"src/render/ must not include UI header '{inc}' (use OverlayRenderCallback)",
                 )
             if rel.startswith("src/command/") and (
-                inc.startswith(("ui/", "render/", "pxr/", "MaterialX"))
+                any(
+                    c.startswith(("ui/", "render/", "pxr/", "MaterialX", "imgui/"))
+                    or "/ui/" in c
+                    or "/render/" in c
+                    or "/pxr/" in c
+                    or "/MaterialX" in c
+                    or c == "usd/stage_internal.hpp"
+                    or c.endswith("/usd/stage_internal.hpp")
+                    for c in cands
+                )
+                or any(b == "imgui.h" or b.startswith("imgui_") for b in basenames)
             ):
                 cmd_v += 1
                 add_violation(
@@ -275,11 +335,25 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                 )
 
     # Check src/command/CMakeLists.txt link dependencies too
+    # Per docs/architecture.md (command -> core/scene/animation/material/camera), usd_vk_material is allowed
+    # because MaterialX* is PRIVATE inside usd_vk_material; ui/render/usd/pxr/MaterialX*/imgui/glfw are forbidden.
     cmd_cmake = repo_root / "src/command/CMakeLists.txt"
     if cmd_cmake.is_file():
-        for lineno, raw_line in enumerate(cmd_cmake.read_text(encoding="utf-8").splitlines(), 1):
-            code = raw_line.split("#", 1)[0]
-            for forbidden_tok in ("usd_vk_ui", "usd_vk_render", "usd_vk_usd", "pxr", "MaterialX"):
+        stripped_cmd_cmake = strip_cmake_comments(cmd_cmake.read_text(encoding="utf-8"))
+        for lineno, code in enumerate(stripped_cmd_cmake.splitlines(), 1):
+            for forbidden_tok in (
+                "usd_vk_ui",
+                "usd_vk_render",
+                "usd_vk_usd",
+                "pxr",
+                "MaterialX",
+                "MaterialXCore",
+                "MaterialXFormat",
+                "MaterialXGenShader",
+                "MaterialXGenGlsl",
+                "imgui",
+                "glfw",
+            ):
                 if re.search(rf"\b{re.escape(forbidden_tok)}\b", code):
                     cmd_v += 1
                     add_violation(
@@ -354,18 +428,21 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
         "allowlist": sorted(NAMESPACE_USD_VK_ALLOWLIST),
     }
 
-    # 8: No unconditional hardcoded "/tmp/..." paths in C++ src/ or tests/
+    # 8: No unconditional hardcoded "/tmp/..." paths in C++ src/ or tests/ (including raw string literals)
     tmp_v = 0
     for p in src_files + test_files:
         rel = p.relative_to(repo_root).as_posix()
         raw = p.read_text(encoding="utf-8", errors="replace")
-        no_comments_lines = strip_cpp_lexical(raw, strip_strings=False).splitlines()
+        no_comments = strip_cpp_lexical(raw, strip_strings=False)
+        no_comments_lines = no_comments.splitlines()
+        flagged_lines: set[int] = set()
         for lineno, line in enumerate(no_comments_lines, 1):
             if TMP_LITERAL_RE.search(line):
                 # Allow ONLY explicit temp_directory_path(ec) error-code fallback ternaries
                 context_window = "\n".join(no_comments_lines[max(0, lineno - 4) : lineno])
                 if TEMP_DIR_FALLBACK_RE.search(line) and "temp_directory_path" in context_window:
                     continue
+                flagged_lines.add(lineno)
                 tmp_v += 1
                 add_violation(
                     "no_hardcoded_tmp_paths",
@@ -373,6 +450,20 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
                     lineno,
                     f"Hardcoded /tmp path literal in C++ code: {line.strip()[:120]}",
                 )
+        # Also catch multi-line raw string literals containing /tmp paths
+        for rm in RAW_STRING_RE.finditer(no_comments):
+            body = rm.group(2)
+            if re.search(r"(?:^|\s)/tmp(?:/|$|\s)", body):
+                lineno = no_comments[: rm.start()].count("\n") + 1
+                if lineno not in flagged_lines:
+                    flagged_lines.add(lineno)
+                    tmp_v += 1
+                    add_violation(
+                        "no_hardcoded_tmp_paths",
+                        rel,
+                        lineno,
+                        f"Hardcoded /tmp path in C++ raw string literal: {rm.group(0).splitlines()[0][:120]}",
+                    )
     checks["no_hardcoded_tmp_paths"] = {"status": "PASS" if tmp_v == 0 else "FAIL", "violations": tmp_v}
 
     # 9: Exactly 10 Tier-1 .usda files (non-empty + #usda 1.0 header)
@@ -526,16 +617,28 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
         add_violation("vfx_cy2026_versions", "CMakeLists.txt", None, "Missing CMakeLists.txt")
 
     if manifest_path.is_file():
+        mdata: Optional[Dict[str, Any]] = None
         try:
-            mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if not isinstance(mdata, dict):
+            parsed_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(parsed_manifest, dict):
                 raise ValueError("deps.manifest.json root must be a JSON object")
+            mdata = parsed_manifest
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             vfx_v += 1
             lineno = getattr(exc, "lineno", None)
             add_violation("vfx_cy2026_versions", "deps.manifest.json", lineno, f"Invalid JSON: {exc}")
-            mdata = {}
-        if mdata:
+        if mdata is not None:
+            proj = mdata.get("project") if isinstance(mdata.get("project"), dict) else {}
+            manifest_cxx = str(proj.get("cxx_standard")) if proj.get("cxx_standard") is not None else None
+            observed_versions["manifest_cxx_standard"] = manifest_cxx
+            if manifest_cxx != EXPECTED_VFX_CY2026["cxx_standard"]:
+                vfx_v += 1
+                add_violation(
+                    "vfx_cy2026_versions",
+                    "deps.manifest.json",
+                    None,
+                    f"Expected project.cxx_standard {EXPECTED_VFX_CY2026['cxx_standard']}, got {manifest_cxx!r}",
+                )
             tools = {t["name"]: t.get("version") for t in mdata.get("toolchain", {}).get("tools", []) if isinstance(t, dict) and "name" in t}
             observed_versions["vulkan_sdk"] = tools.get("vulkan_sdk")
             if observed_versions["vulkan_sdk"] != EXPECTED_VFX_CY2026["vulkan_sdk"]:

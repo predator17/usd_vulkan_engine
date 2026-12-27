@@ -44,6 +44,7 @@ EXT_TO_STAGE = {
 # Explicit mapping from GLSL block/struct names (where different from C++ struct name)
 # to live-parsed C++ static_assert(sizeof(<CppStruct>) == N) symbols.
 GLSL_STRUCT_TO_CPP_ALIAS: Dict[str, str] = {
+    "FrameUBO": "GpuFrameUniforms",
     "PushConstants": "DrawPushConstants",
     "FrustumCullPush": "FrustumCullPushConstants",
     "SkinningPush": "SkinningPushConstants",
@@ -61,6 +62,25 @@ SHADER_STRUCT_TO_CPP_ALIAS: Dict[Tuple[str, str], str] = {
 # Vulkan spec struct sizes that do not require a custom C++ static_assert in src/
 VULKAN_SPEC_STRUCT_SIZES: Dict[str, int] = {
     "DrawIndexedIndirectCommand": 20,  # VkDrawIndexedIndirectCommand: 5 * uint32_t
+}
+
+# Auditable allowlist for GPU-internal UBO/SSBO structs never shared with CPU code.
+# Currently empty: every UBO/SSBO struct reflected in Descriptor bindings maps 1:1 to a C++ static_assert or Vulkan spec.
+GPU_INTERNAL_STRUCT_ALLOWLIST: Dict[str, str] = {}
+
+VK_HPP_TO_C_DESCRIPTOR_TYPE: Dict[str, str] = {
+    "eUniformBuffer": "VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER",
+    "eStorageBuffer": "VK_DESCRIPTOR_TYPE_STORAGE_BUFFER",
+    "eCombinedImageSampler": "VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER",
+    "eStorageImage": "VK_DESCRIPTOR_TYPE_STORAGE_IMAGE",
+    "eSampledImage": "VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE",
+    "eSampler": "VK_DESCRIPTOR_TYPE_SAMPLER",
+    "eUniformTexelBuffer": "VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER",
+    "eStorageTexelBuffer": "VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER",
+    "eUniformBufferDynamic": "VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC",
+    "eStorageBufferDynamic": "VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC",
+    "eInputAttachment": "VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT",
+    "eAccelerationStructureKHR": "VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR",
 }
 
 # Shaders sharing LumenGIPipeline::m_sceneSetLayout at Descriptor Set 0
@@ -126,8 +146,23 @@ def resolve_build_dir(repo_root: pathlib.Path, caller_cwd: pathlib.Path, arg_bui
     return None
 
 
+def _is_cpp14_digit_separator(text: str, quote_idx: int) -> bool:
+    """Return True iff `'` at quote_idx is a C++14 numeric digit separator (e.g. 10'000, 0xFF'AA)."""
+    n = len(text)
+    if quote_idx <= 0 or quote_idx + 1 >= n:
+        return False
+    if text[quote_idx - 1] not in "0123456789abcdefABCDEF":
+        return False
+    if text[quote_idx + 1] not in "0123456789abcdefABCDEF":
+        return False
+    j = quote_idx - 1
+    while j > 0 and (text[j - 1].isalnum() or text[j - 1] in ("_", "'")):
+        j -= 1
+    return text[j].isdigit()
+
+
 def _strip_cpp_comments(text: str) -> str:
-    """Strip C++ // and /* */ comments while preserving newlines."""
+    """Strip C++ // and /* */ comments while preserving newlines, raw strings, and C++14 digit separators."""
     out: List[str] = []
     n = len(text)
     i = 0
@@ -151,6 +186,27 @@ def _strip_cpp_comments(text: str) -> str:
                     break
                 out.append("\n" if text[i] == "\n" else " ")
                 i += 1
+            continue
+        if ch == "R" and nxt == '"':
+            prev_is_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            valid_raw_prefix = (not prev_is_ident) or (
+                (i >= 1 and text[i - 1] in ("L", "u", "U") and (i == 1 or not (text[i - 2].isalnum() or text[i - 2] == "_")))
+                or (i >= 2 and text[i - 2 : i] == "u8" and (i == 2 or not (text[i - 3].isalnum() or text[i - 3] == "_")))
+            )
+            if valid_raw_prefix:
+                delim_end = text.find("(", i + 2)
+                if delim_end != -1 and delim_end - (i + 2) <= 16:
+                    delim = text[i + 2 : delim_end]
+                    if not any(c in delim for c in " \t\r\n()\\"):
+                        close_seq = f"){delim}\""
+                        close_pos = text.find(close_seq, delim_end + 1)
+                        end_idx = (close_pos + len(close_seq)) if close_pos != -1 else n
+                        out.append(text[i:end_idx])
+                        i = end_idx
+                        continue
+        if ch == "'" and _is_cpp14_digit_separator(text, i):
+            out.append(ch)
+            i += 1
             continue
         if ch in ('"', "'"):
             quote = ch
@@ -245,19 +301,150 @@ def parse_cpp_pipeline_push_sizes(
                         ln = txt[:abs_pos].count("\n") + 1
                         result[shader_rel] = (sz, f"src/render/gi/lumen_gi_pipeline.cpp:{ln}")
 
-    # 2. Standalone passes with static_assert push structs
-    standalone_map = [
-        ("basic.vert", "DrawPushConstants"),
-        ("gi/frustum_cull.comp", "FrustumCullPushConstants"),
-        ("gi/skel_skin.comp", "SkinningPushConstants"),
-        ("gi/temporal_upscale.comp", "UpscalePushConstants"),
-        ("gi/temporal_rcas.comp", "RcasPushConstants"),
+    # 2. Standalone passes: parse ACTUAL vk::PushConstantRange size passed to vkCreatePipelineLayout
+    def extract_push_size_near_shader(
+        cpp_rel: str,
+        shader_rel: str,
+        window_before: int = 1200,
+        window_after: int = 1200,
+    ) -> Optional[Tuple[int, str]]:
+        cpp_path = repo_root / cpp_rel
+        if not cpp_path.is_file():
+            return None
+        txt = _strip_cpp_comments(cpp_path.read_text(encoding="utf-8"))
+        # Locate shader path reference inside pipeline creation code
+        needle = f'"{shader_rel}"'
+        alt_needle = f'"src/shaders/{shader_rel}"'
+        pos = txt.find(alt_needle)
+        if pos == -1:
+            pos = txt.find(needle)
+        if pos == -1:
+            return None
+        seg_start = max(0, pos - window_before)
+        seg_end = min(len(txt), pos + window_after)
+        segment = txt[seg_start:seg_end]
+
+        # Match either aggregate init `vk::PushConstantRange var{stage, 0, <expr>}`
+        # or setter `var.setSize(<expr>)` after `vk::PushConstantRange var`
+        candidates: List[Tuple[int, int]] = []
+        for pm in re.finditer(
+            r"vk::PushConstantRange\s+(\w+)\s*\{[^,]+,\s*0[uUlL]*\s*,\s*([^}]+)\}",
+            segment,
+        ):
+            sz = eval_size_expr(pm.group(2))
+            if sz is not None:
+                candidates.append((seg_start + pm.start(), sz))
+        for pm in re.finditer(r"vk::PushConstantRange\s+(\w+)\s*\{\s*\}\s*;", segment):
+            var_name = pm.group(1)
+            set_m = re.search(rf"\b{re.escape(var_name)}\.setSize\s*\(\s*([^;]+?)\s*\)\s*;", segment[pm.end() : pm.end() + 400])
+            if set_m:
+                sz = eval_size_expr(set_m.group(1))
+                if sz is not None:
+                    candidates.append((seg_start + pm.end() + set_m.start(), sz))
+
+        if not candidates:
+            return None
+        # Pick the PushConstantRange closest to the shader load site
+        best_pos, best_sz = min(candidates, key=lambda item: abs(item[0] - pos))
+        ln = txt[:best_pos].count("\n") + 1
+        return best_sz, f"{cpp_rel}:{ln}"
+
+    standalone_sources = [
+        ("basic.vert", "src/render/renderer.cpp", 200, 1200),
+        ("gi/frustum_cull.comp", "src/render/gi/gpu_culling.cpp", 1000, 200),
+        ("gi/skel_skin.comp", "src/render/gi/gpu_skinning.cpp", 1000, 200),
+        ("gi/temporal_upscale.comp", "src/render/gi/temporal_upscaler.cpp", 700, 100),
+        ("gi/temporal_rcas.comp", "src/render/gi/temporal_upscaler.cpp", 700, 100),
     ]
-    for shader_rel, struct_name in standalone_map:
-        if struct_name in cpp_struct_sizes:
-            result[shader_rel] = cpp_struct_sizes[struct_name]
+    for shader_rel, cpp_rel, win_b, win_a in standalone_sources:
+        parsed = extract_push_size_near_shader(cpp_rel, shader_rel, win_b, win_a)
+        if parsed is not None:
+            result[shader_rel] = parsed
 
     return result
+
+
+def parse_cpp_lumen_descriptor_layouts(
+    repo_root: pathlib.Path,
+) -> Tuple[Dict[str, Dict[int, str]], Dict[str, Tuple[List[str], str]]]:
+    """Parse C++ descriptor set layouts & per-shader Set 0/1 layout lists from lumen_gi_pipeline.cpp.
+
+    Returns:
+      - layouts: layout_member_name -> {binding_index: VK_DESCRIPTOR_TYPE_*}
+      - shader_layouts: shader_rel -> ([set0_layout_name, ...], "file:line")
+    """
+    layouts: Dict[str, Dict[int, str]] = {}
+    shader_layouts: Dict[str, Tuple[List[str], str]] = {}
+    lumen_cpp = repo_root / "src/render/gi/lumen_gi_pipeline.cpp"
+    if not lumen_cpp.is_file():
+        return layouts, shader_layouts
+
+    txt = _strip_cpp_comments(lumen_cpp.read_text(encoding="utf-8"))
+
+    # 1. Extract bindings inside LumenGIPipeline::createDescriptorLayoutsAndPool
+    fn_m = re.search(
+        r"bool\s+LumenGIPipeline::createDescriptorLayoutsAndPool\b(.*?)\nbool\s+LumenGIPipeline::",
+        txt,
+        re.S,
+    )
+    if fn_m:
+        fn_body = fn_m.group(1)
+        vec_re = re.compile(
+            r"std::vector<vk::DescriptorSetLayoutBinding>\s+(\w+)\s*=\s*\{(.*?)\}\s*;",
+            re.S,
+        )
+        entry_re = re.compile(
+            r"\{\s*(\d+)[uU]?\s*,\s*vk::DescriptorType::(e[A-Za-z0-9_]+)\s*,",
+        )
+        vec_matches = list(vec_re.finditer(fn_body))
+        for idx, vm in enumerate(vec_matches):
+            var_name = vm.group(1)
+            vec_body = vm.group(2)
+            tail_end = vec_matches[idx + 1].start() if idx + 1 < len(vec_matches) else len(fn_body)
+            tail = fn_body[vm.end() : tail_end]
+
+            # Find layout target via `makeLayout(<var>, m_xxxSetLayout)` or `createDescriptorSetLayout(..., &m_xxxSetLayout)`
+            target_m = re.search(rf"makeLayout\s*\(\s*{re.escape(var_name)}\s*,\s*(m_\w+SetLayout)\s*\)", tail)
+            if not target_m:
+                target_m = re.search(r"createDescriptorSetLayout\s*\([^,]+,\s*nullptr\s*,\s*&(m_\w+SetLayout)\s*\)", tail)
+            if not target_m:
+                continue
+
+            layout_name = target_m.group(1)
+            bmap: Dict[int, str] = {}
+            for em in entry_re.finditer(vec_body):
+                b_idx = int(em.group(1))
+                vk_enum = em.group(2)
+                bmap[b_idx] = VK_HPP_TO_C_DESCRIPTOR_TYPE.get(vk_enum, f"UNKNOWN_{vk_enum}")
+            layouts[layout_name] = bmap
+
+    # 2. Extract shader -> ordered descriptor set layouts from makeCompute & graphics pipelines
+    make_re = re.compile(
+        r'makeCompute\s*\(\s*\{([^}]*)\}\s*,\s*[^,\n]+\s*,\s*"src/shaders/([^"]+)"',
+        re.S,
+    )
+    for m in make_re.finditer(txt):
+        set_names = [tok.strip() for tok in m.group(1).split(",") if tok.strip()]
+        ln = txt[: m.start()].count("\n") + 1
+        shader_layouts[m.group(2)] = (set_names, f"src/render/gi/lumen_gi_pipeline.cpp:{ln}")
+
+    gfx_layout_patterns = [
+        (["gbuffer.vert", "gbuffer.frag"], r"bool\s+LumenGIPipeline::createPipelines\b(.*?)\n\s*auto\s+makeCompute\b"),
+        (["tonemap.frag"], r"bool\s+LumenGIPipeline::createTonemapPipeline\b(.*?)\nbool\s+LumenGIPipeline::"),
+        (["selection_highlight.frag"], r"bool\s+LumenGIPipeline::createSelectionHighlightPipeline\b(.*?)\nbool\s+LumenGIPipeline::"),
+    ]
+    for shader_rels, fn_pat in gfx_layout_patterns:
+        fm = re.search(fn_pat, txt, re.S)
+        if not fm:
+            continue
+        sl_m = re.search(r"setPSetLayouts\s*\(\s*&(m_\w+SetLayout)\s*\)", fm.group(1))
+        if sl_m:
+            abs_pos = fm.start(1) + sl_m.start()
+            ln = txt[:abs_pos].count("\n") + 1
+            for srel in shader_rels:
+                shader_layouts[srel] = ([sl_m.group(1)], f"src/render/gi/lumen_gi_pipeline.cpp:{ln}")
+
+    return layouts, shader_layouts
 
 
 def parse_spirv_reflect_output(text: str) -> Dict[str, Any]:
@@ -265,21 +452,28 @@ def parse_spirv_reflect_output(text: str) -> Dict[str, Any]:
     push_blocks: List[Dict[str, Any]] = []
     bindings: Dict[Tuple[int, int], Dict[str, Any]] = {}
     structs: Dict[str, int] = {}
+    descriptor_structs: Dict[str, int] = {}
 
-    lines = text.splitlines()
+    def _collect_structs(section_text: str) -> Dict[str, int]:
+        found: Dict[str, int] = {}
+        sec_lines = section_text.splitlines()
+        for idx, line in enumerate(sec_lines):
+            ms = re.match(r"^\s*struct\s+(\w+)\s*\{", line)
+            if ms and idx > 0:
+                sz_m = re.search(r"size\s*=\s*(\d+),\s*padded size\s*=\s*(\d+)", sec_lines[idx - 1])
+                if sz_m:
+                    sname = ms.group(1)
+                    padded = int(sz_m.group(2))
+                    size = int(sz_m.group(1))
+                    if padded > 0 or size > 0:
+                        found[sname] = padded if padded > 0 else size
+        return found
 
-    # Extract every reflected struct size (`// ... size = N, padded size = M` followed by `struct Name {`)
-    for idx, line in enumerate(lines):
-        ms = re.match(r"^\s*struct\s+(\w+)\s*\{", line)
-        if ms and idx > 0:
-            sz_m = re.search(r"size\s*=\s*(\d+),\s*padded size\s*=\s*(\d+)", lines[idx - 1])
-            if sz_m:
-                sname = ms.group(1)
-                padded = int(sz_m.group(2))
-                size = int(sz_m.group(1))
-                # Record non-zero struct sizes (runtime-array SSBO wrappers report 0; inner element struct has exact stride)
-                if padded > 0 or size > 0:
-                    structs[sname] = padded if padded > 0 else size
+    structs = _collect_structs(text)
+
+    desc_sec = re.search(r"Descriptor bindings:\s*\d+(.*)\Z", text, re.S)
+    if desc_sec:
+        descriptor_structs = _collect_structs(desc_sec.group(1))
 
     # Parse Push constant blocks section
     pc_sec = re.search(
@@ -326,6 +520,7 @@ def parse_spirv_reflect_output(text: str) -> Dict[str, Any]:
         "push_blocks": push_blocks,
         "bindings": bindings,
         "structs": structs,
+        "descriptor_structs": descriptor_structs,
     }
 
 
@@ -404,6 +599,13 @@ def run_spirv_contracts(
 
     cpp_struct_sizes = parse_cpp_static_assert_sizes(repo_root)
     cpp_push_sizes = parse_cpp_pipeline_push_sizes(repo_root, cpp_struct_sizes)
+    cpp_lumen_layouts, cpp_shader_layouts = parse_cpp_lumen_descriptor_layouts(repo_root)
+    if not cpp_lumen_layouts or not cpp_shader_layouts:
+        add_violation(
+            "<global>",
+            "cpp_descriptor_layout_parse",
+            "Failed to parse C++ Lumen descriptor set layouts from src/render/gi/lumen_gi_pipeline.cpp",
+        )
 
     # Track global Set 0 bindings across Lumen shaders for cross-shader ABI consistency
     set0_contracts: Dict[int, Tuple[str, str]] = {}
@@ -512,7 +714,9 @@ def run_spirv_contracts(
             )
 
         # Struct size parity vs live-parsed C++ static_assert(sizeof(...))
+        # Fail closed if any reflected UBO/SSBO descriptor struct lacks a C++ sizeof mapping (unless allowlisted).
         checked_structs: Dict[str, Dict[str, Any]] = {}
+        desc_struct_names = set(sr_data["descriptor_structs"].keys())
         for glsl_struct, spv_size in sr_data["structs"].items():
             cpp_name = SHADER_STRUCT_TO_CPP_ALIAS.get((shader_rel, glsl_struct)) or GLSL_STRUCT_TO_CPP_ALIAS.get(glsl_struct) or glsl_struct
             if cpp_name in cpp_struct_sizes:
@@ -542,6 +746,49 @@ def run_spirv_contracts(
                         shader_rel,
                         "vulkan_struct_size",
                         f"SPIR-V struct '{glsl_struct}' ({spv_size}B) != Vulkan spec ({spec_size}B)",
+                    )
+            elif glsl_struct in desc_struct_names:
+                if glsl_struct not in GPU_INTERNAL_STRUCT_ALLOWLIST:
+                    add_violation(
+                        shader_rel,
+                        "unmapped_descriptor_struct",
+                        f"Reflected UBO/SSBO struct '{glsl_struct}' ({spv_size}B) has no C++ static_assert(sizeof(...)) "
+                        "mapping (add a static_assert + alias or document it in GPU_INTERNAL_STRUCT_ALLOWLIST)",
+                    )
+
+        # Cross-check reflected SPIR-V descriptor sets & types against C++ VkDescriptorSetLayout in lumen_gi_pipeline.cpp
+        if shader_rel in cpp_shader_layouts:
+            layout_names, layout_loc = cpp_shader_layouts[shader_rel]
+            for (b_set, b_num), binfo in sorted(sr_bindings.items()):
+                spv_dtype = binfo["descriptor_type"]
+                if b_set >= len(layout_names):
+                    add_violation(
+                        shader_rel,
+                        "cpp_descriptor_set_layout",
+                        f"SPIR-V uses descriptor set {b_set} binding {b_num} ({spv_dtype}), "
+                        f"but C++ pipeline layout at {layout_loc} only binds {len(layout_names)} set(s): {layout_names}",
+                    )
+                    continue
+                lname = layout_names[b_set]
+                cpp_bindings = cpp_lumen_layouts.get(lname)
+                if cpp_bindings is None:
+                    add_violation(
+                        shader_rel,
+                        "cpp_descriptor_set_layout",
+                        f"C++ descriptor set layout '{lname}' (set {b_set}, {layout_loc}) was not parsed in createDescriptorLayoutsAndPool()",
+                    )
+                    continue
+                if b_num not in cpp_bindings:
+                    add_violation(
+                        shader_rel,
+                        "cpp_descriptor_binding_missing",
+                        f"SPIR-V set {b_set} binding {b_num} ({spv_dtype}) is missing from C++ layout '{lname}' ({layout_loc})",
+                    )
+                elif cpp_bindings[b_num] != spv_dtype:
+                    add_violation(
+                        shader_rel,
+                        "cpp_descriptor_type_mismatch",
+                        f"SPIR-V set {b_set} binding {b_num} type {spv_dtype} != C++ layout '{lname}' type {cpp_bindings[b_num]} ({layout_loc})",
                     )
 
         # Cross-shader Lumen GI global Set 0 descriptor type consistency
@@ -581,6 +828,8 @@ def run_spirv_contracts(
         "spv_verified": len(shader_reports),
         "cpp_static_asserts_parsed": len(cpp_struct_sizes),
         "cpp_push_contracts_parsed": len(cpp_push_sizes),
+        "cpp_lumen_layouts_parsed": len(cpp_lumen_layouts),
+        "cpp_shader_layouts_checked": sum(1 for r in shader_reports if r["shader"] in cpp_shader_layouts),
         "lumen_set0_bindings": {str(k): {"type": v[0], "first_seen": v[1]} for k, v in sorted(set0_contracts.items())},
         "violation_count": len(violations),
         "violations": violations,
@@ -647,8 +896,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(
             f"[spirv_contracts] {report['verdict']}: "
             f"{report['spv_verified']}/{report['glsl_entrypoints']} shaders reflected, "
-            f"{report['cpp_static_asserts_parsed']} C++ sizeof assertions & "
-            f"{report['cpp_push_contracts_parsed']} C++ push-constant ranges cross-checked, "
+            f"{report['cpp_static_asserts_parsed']} C++ sizeof assertions, "
+            f"{report['cpp_push_contracts_parsed']} C++ push-constant ranges & "
+            f"{report['cpp_lumen_layouts_parsed']} C++ descriptor layouts ({report['cpp_shader_layouts_checked']} shaders) cross-checked, "
             f"{report['violation_count']} violation(s)."
         )
         for v in report["violations"]:

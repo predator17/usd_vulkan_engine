@@ -1336,7 +1336,8 @@ public:
      */
     void openMenuPath(const std::vector<std::string>& path,
                       bool closeMenuAfter = true,
-                      float dt = 1.0f / 60.0f) {
+                      float dt = 1.0f / 60.0f,
+                      bool recordLeafAsMenuItem = true) {
         REQUIRE(path.size() >= 2u);
         dismissAllPopups(dt);
 
@@ -1380,14 +1381,16 @@ public:
         REQUIRE(leaf.has_value());
         const ImVec2 leafPt = leaf->safeClickCenter();
         clickAt(leafPt.x, leafPt.y, 0, dt);
-        GuiCoverageLedger::instance().recordMenuItem(menuPrefix + " > " + path.back());
+        if (recordLeafAsMenuItem) {
+            GuiCoverageLedger::instance().recordMenuItem(menuPrefix + " > " + path.back());
+        }
         if (closeMenuAfter && m_app.isRunning() && ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
             dismissAllPopups(dt);
         }
     }
 
     void clickViewCheckbox(const std::string& label, float dt = 1.0f / 60.0f) {
-        openMenuPath({"View", label}, /*closeMenuAfter=*/true, dt);
+        openMenuPath({"View", label}, /*closeMenuAfter=*/true, dt, /*recordLeafAsMenuItem=*/false);
         GuiCoverageLedger::instance().recordCheckbox("View", label);
     }
 

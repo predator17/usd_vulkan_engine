@@ -127,14 +127,22 @@ else
     fi
 fi
 
-# Auto-export hermetic Khronos validation layer path when VK_ADD_LAYER_PATH is unset
+# Auto-export hermetic Khronos validation layer path (highest SDK version first) when VK_ADD_LAYER_PATH is unset
 if [[ -z "${VK_ADD_LAYER_PATH:-}" ]]; then
-    for layer_dir in "${REPO_ROOT}"/.toolchain/vulkan/*/x86_64/share/vulkan/explicit_layer.d; do
-        if [[ -d "${layer_dir}" ]]; then
-            export VK_ADD_LAYER_PATH="${layer_dir}"
-            break
-        fi
-    done
+    layer_dir="$(python3 - "${REPO_ROOT}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1]) / ".toolchain/vulkan"
+dirs = [p for p in root.glob("*/x86_64/share/vulkan/explicit_layer.d") if p.is_dir()]
+def ver_key(p: pathlib.Path):
+    ver = p.parts[-5]
+    return tuple((0, int(tok)) if tok.isdigit() else (1, tok) for tok in ver.split("."))
+dirs.sort(key=ver_key, reverse=True)
+print(dirs[0] if dirs else "")
+PY
+)"
+    if [[ -n "${layer_dir}" && -d "${layer_dir}" ]]; then
+        export VK_ADD_LAYER_PATH="${layer_dir}"
+    fi
 fi
 
 MODE_TAG="syncval"
@@ -148,11 +156,18 @@ if [[ "${NO_RT}" -eq 1 ]]; then
     MODE_TAG="${MODE_TAG}_nort"
 fi
 
-SLUG="$(python3 - "${SCENE}" "${MODE_TAG}" <<'PY'
-import os, re, sys
-stem = os.path.splitext(os.path.basename(sys.argv[1]))[0]
+SLUG="$(python3 - "${REPO_ROOT}" "${SCENE}" "${MODE_TAG}" <<'PY'
+import hashlib, os, re, sys
+repo_root, scene, mode_tag = sys.argv[1], sys.argv[2], sys.argv[3]
+abs_scene = os.path.abspath(scene)
+try:
+    rel_scene = os.path.relpath(abs_scene, repo_root).replace("\\", "/")
+except ValueError:
+    rel_scene = abs_scene.replace("\\", "/")
+stem = os.path.splitext(os.path.basename(scene))[0]
 clean = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "scene"
-print(f"{clean}_{sys.argv[2]}")
+h = hashlib.sha256(rel_scene.encode("utf-8")).hexdigest()[:8]
+print(f"{clean}_{mode_tag}_{h}")
 PY
 )"
 
@@ -290,12 +305,12 @@ fi
 # Fail closed if any validation error or Sync-Val / GPU-AV hazard occurred
 if ! grep -q "validationErrors=0" "${LOG_FILE}"; then
     echo "[run_sync_val] FAIL: Log did not report validationErrors=0 (${ELAPSED}, log: ${LOG_FILE})!" >&2
-    grep -iE "Vulkan Validation|hazard detected|VUID-|Diagnostics|\[error\]" "${LOG_FILE}" | tail -n 40 >&2 || tail -n 40 "${LOG_FILE}" >&2
+    grep -iE "Vulkan Validation|hazard detected|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|Diagnostics|\[error\]" "${LOG_FILE}" | tail -n 40 >&2 || tail -n 40 "${LOG_FILE}" >&2
     exit 1
 fi
-if grep -qiE 'validationErrors=[1-9]|\[error\].*\[Vulkan Validation\]|\[Vulkan Validation\].*(Validation Error|VUID-|ERROR|hazard detected)' "${LOG_FILE}"; then
+if grep -qiE 'validationErrors=[1-9]|\[error\].*\[Vulkan Validation\]|\[Vulkan Validation\].*(Validation Error|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|ERROR|hazard detected)' "${LOG_FILE}"; then
     echo "[run_sync_val] FAIL: Vulkan Sync-Val/GPU-AV error(s) detected (${ELAPSED}, log: ${LOG_FILE})!" >&2
-    grep -iE "Vulkan Validation|hazard detected|VUID-|Diagnostics|\[error\]" "${LOG_FILE}" | tail -n 40 >&2 || tail -n 40 "${LOG_FILE}" >&2
+    grep -iE "Vulkan Validation|hazard detected|VUID-|SYNC-HAZARD-|UNASSIGNED-|GPUAV-|Diagnostics|\[error\]" "${LOG_FILE}" | tail -n 40 >&2 || tail -n 40 "${LOG_FILE}" >&2
     exit 1
 fi
 

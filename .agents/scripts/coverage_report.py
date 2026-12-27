@@ -105,6 +105,10 @@ def normalize_repo_rel_path(
     return rel
 
 
+def _is_excluded_coverage_artifact(path: pathlib.Path) -> bool:
+    return any(part in ("_deps", "CMakeTmp", "CMakeScratch") for part in path.parts)
+
+
 def collect_coverage(
     repo_root: pathlib.Path,
     build_dir: pathlib.Path,
@@ -112,7 +116,11 @@ def collect_coverage(
     src_prefix: str = "src/",
     include_throw_branches: bool = False,
 ) -> Dict[str, Any]:
-    gcda_files = sorted(build_dir.rglob("*.gcda"))
+    gcda_files = [
+        p
+        for p in sorted(build_dir.rglob("*.gcda"))
+        if not _is_excluded_coverage_artifact(p)
+    ]
     if not gcda_files:
         raise RuntimeError(
             f"No .gcda coverage data files found under {build_dir}. "
@@ -124,7 +132,7 @@ def collect_coverage(
     gcno_files = [
         p
         for p in sorted(build_dir.rglob("*.gcno"))
-        if not any(part in ("_deps", "CMakeTmp", "CMakeScratch") for part in p.parts)
+        if not _is_excluded_coverage_artifact(p)
     ]
     targets = gcno_files if gcno_files else gcda_files
 

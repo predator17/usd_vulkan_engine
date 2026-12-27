@@ -77,6 +77,21 @@ def _positive_finite_float(val: str) -> float:
     return parsed
 
 
+def _is_cpp14_digit_separator(text: str, quote_idx: int) -> bool:
+    """Return True iff `'` at quote_idx is a C++14 numeric digit separator (e.g. 10'000, 0xFF'AA)."""
+    n = len(text)
+    if quote_idx <= 0 or quote_idx + 1 >= n:
+        return False
+    if text[quote_idx - 1] not in "0123456789abcdefABCDEF":
+        return False
+    if text[quote_idx + 1] not in "0123456789abcdefABCDEF":
+        return False
+    j = quote_idx - 1
+    while j > 0 and (text[j - 1].isalnum() or text[j - 1] in ("_", "'")):
+        j -= 1
+    return text[j].isdigit()
+
+
 def mask_cpp_non_code(text: str) -> str:
     """Return same-length string with comments, strings, chars, and raw strings replaced by spaces."""
     out: List[str] = []
@@ -104,16 +119,26 @@ def mask_cpp_non_code(text: str) -> str:
                 i += 1
             continue
         if ch == "R" and nxt == '"':
-            delim_end = text.find("(", i + 2)
-            if delim_end != -1 and delim_end - (i + 2) <= 16:
-                delim = text[i + 2 : delim_end]
-                if not any(c in delim for c in " \t\r\n()\\"):
-                    close_seq = f"){delim}\""
-                    close_pos = text.find(close_seq, delim_end + 1)
-                    end_idx = (close_pos + len(close_seq)) if close_pos != -1 else n
-                    out.append("".join("\n" if c == "\n" else " " for c in text[i:end_idx]))
-                    i = end_idx
-                    continue
+            prev_is_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            valid_raw_prefix = (not prev_is_ident) or (
+                (i >= 1 and text[i - 1] in ("L", "u", "U") and (i == 1 or not (text[i - 2].isalnum() or text[i - 2] == "_")))
+                or (i >= 2 and text[i - 2 : i] == "u8" and (i == 2 or not (text[i - 3].isalnum() or text[i - 3] == "_")))
+            )
+            if valid_raw_prefix:
+                delim_end = text.find("(", i + 2)
+                if delim_end != -1 and delim_end - (i + 2) <= 16:
+                    delim = text[i + 2 : delim_end]
+                    if not any(c in delim for c in " \t\r\n()\\"):
+                        close_seq = f"){delim}\""
+                        close_pos = text.find(close_seq, delim_end + 1)
+                        end_idx = (close_pos + len(close_seq)) if close_pos != -1 else n
+                        out.append("".join("\n" if c == "\n" else " " for c in text[i:end_idx]))
+                        i = end_idx
+                        continue
+        if ch == "'" and _is_cpp14_digit_separator(text, i):
+            out.append(ch)
+            i += 1
+            continue
         if ch in ('"', "'"):
             quote = ch
             start = i
@@ -136,6 +161,9 @@ def mask_cpp_non_code(text: str) -> str:
     return "".join(out)
 
 
+TEMPLATE_LINE_RE = re.compile(r"\btemplate\s*<")
+
+
 def discover_mutants(repo_root: pathlib.Path, target_files: Sequence[pathlib.Path]) -> List[MutantCandidate]:
     """Scan C++ source files for safe operator/boundary/boolean mutation sites."""
     mutants: List[MutantCandidate] = []
@@ -145,7 +173,7 @@ def discover_mutants(repo_root: pathlib.Path, target_files: Sequence[pathlib.Pat
         ("rel_ge_to_gt", re.compile(r"(?<![<>=!-])>=(?!=)"), ">"),
         ("rel_eq_to_ne", re.compile(r"(?<![<>=!])==(?!=)"), "!="),
         ("rel_ne_to_eq", re.compile(r"(?<![<>=!])!=(?!=)"), "=="),
-        ("logic_and_to_or", re.compile(r"(?<!&)&&(?!=)"), "||"),
+        ("logic_and_to_or", re.compile(r"(?<=\s)&&(?=\s)"), "||"),
         ("logic_or_to_and", re.compile(r"(?<!\|)\|\|(?!=)"), "&&"),
         ("bool_true_to_false", re.compile(r"\btrue\b"), "false"),
         ("bool_false_to_true", re.compile(r"\bfalse\b"), "true"),
@@ -169,7 +197,7 @@ def discover_mutants(repo_root: pathlib.Path, target_files: Sequence[pathlib.Pat
             if (
                 not stripped_m
                 or SKIP_LINE_RE.search(mline)
-                or "template<" in mline
+                or TEMPLATE_LINE_RE.search(mline)
                 or "operator" in mline
                 or "noexcept(" in mline
             ):
@@ -367,12 +395,15 @@ def execute_mutations(
         )
 
     prev_sigterm = signal.getsignal(signal.SIGTERM)
+    prev_sighup = signal.getsignal(signal.SIGHUP) if hasattr(signal, "SIGHUP") else None
 
-    def _handle_sigterm(signum: int, _frame: Any) -> None:
+    def _handle_termination_signal(signum: int, _frame: Any) -> None:
         cleanup_worktree()
         raise SystemExit(128 + signum)
 
-    signal.signal(signal.SIGTERM, _handle_sigterm)
+    signal.signal(signal.SIGTERM, _handle_termination_signal)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _handle_termination_signal)
 
     try:
         add_proc = subprocess.run(
@@ -500,6 +531,8 @@ def execute_mutations(
             )
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
+        if hasattr(signal, "SIGHUP") and prev_sighup is not None:
+            signal.signal(signal.SIGHUP, prev_sighup)
         cleanup_worktree()
 
     killed = sum(1 for r in results if r["status"] == "KILLED")
