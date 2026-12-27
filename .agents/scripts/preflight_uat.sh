@@ -199,7 +199,10 @@ if [[ -e "${REPO_ROOT}/imgui.ini" ]]; then
 fi
 
 mkdir -p "${OUT_DIR}"
-rm -f "${CLEAN_PNG}" "${UI_PNG}" "${HDR_EXR}" "${CAPTURE_LOG}"
+rm -f "${CLEAN_PNG}" "${UI_PNG}" "${HDR_EXR}" "${CAPTURE_LOG}" \
+      "${OUT_DIR}/clean_diff.json" "${OUT_DIR}/ui_diff.json" \
+      "${OUT_DIR}/clean_sanity.json" "${OUT_DIR}/ui_sanity.json" \
+      "${OUT_DIR}/clean_heatmap.png" "${OUT_DIR}/ui_heatmap.png"
 
 echo "[preflight_uat] Running headless ${FRAMES}-frame capture on DISPLAY=${UAT_DISPLAY} (${SCENE})..."
 set +e
@@ -246,23 +249,34 @@ echo "[preflight_uat] Capture OK: ${DIAG_LINE}"
 OVERALL_RC=0
 merge_rc() {
     local rc="$1"
-    if [[ "${rc}" -eq 1 ]]; then
+    local expected_json="${2:-}"
+    if [[ "${rc}" -eq 0 ]]; then
+        if [[ -n "${expected_json}" && ! -s "${expected_json}" ]]; then
+            OVERALL_RC=1
+        fi
+    elif [[ "${rc}" -eq 2 ]]; then
+        if [[ -n "${expected_json}" && ! -s "${expected_json}" ]]; then
+            OVERALL_RC=1
+        elif [[ "${OVERALL_RC}" -eq 0 ]]; then
+            OVERALL_RC=2
+        fi
+    else
+        # Fail closed on rc=1, rc=3 (CLI usage error), rc=127, signals, etc.
         OVERALL_RC=1
-    elif [[ "${rc}" -eq 2 && "${OVERALL_RC}" -eq 0 ]]; then
-        OVERALL_RC=2
     fi
 }
 
 if [[ "${UPDATE_BASELINE}" -eq 1 ]]; then
     for kind in clean ui; do
         cand="${OUT_DIR}/${kind}.png"
+        json_out="${OUT_DIR}/${kind}_sanity.json"
         set +e
         python3 "${VISUAL_DIFF}" "${cand}" \
-            --json-out "${OUT_DIR}/${kind}_sanity.json" \
+            --json-out "${json_out}" \
             ${DIFF_EXTRA_ARGS[@]+"${DIFF_EXTRA_ARGS[@]}"}
         RC=$?
         set -e
-        merge_rc "${RC}"
+        merge_rc "${RC}" "${json_out}"
     done
     if [[ "${OVERALL_RC}" -ne 0 ]]; then
         echo "[preflight_uat] FAIL: Refusing to update baselines because sanity gate failed (rc=${OVERALL_RC})." >&2
@@ -278,30 +292,37 @@ else
         cand="${OUT_DIR}/${kind}.png"
         base="${SCENE_BASELINE_DIR}/${kind}.png"
         if [[ -f "${base}" ]]; then
+            json_out="${OUT_DIR}/${kind}_diff.json"
             set +e
             python3 "${VISUAL_DIFF}" "${cand}" \
                 --baseline "${base}" \
                 --heatmap-out "${OUT_DIR}/${kind}_heatmap.png" \
-                --json-out "${OUT_DIR}/${kind}_diff.json" \
+                --json-out "${json_out}" \
                 ${DIFF_EXTRA_ARGS[@]+"${DIFF_EXTRA_ARGS[@]}"}
             RC=$?
             set -e
-            merge_rc "${RC}"
+            merge_rc "${RC}" "${json_out}"
         else
             MISSING_BASELINES=$((MISSING_BASELINES + 1))
+            json_out="${OUT_DIR}/${kind}_sanity.json"
             set +e
             python3 "${VISUAL_DIFF}" "${cand}" \
-                --json-out "${OUT_DIR}/${kind}_sanity.json" \
+                --json-out "${json_out}" \
                 ${DIFF_EXTRA_ARGS[@]+"${DIFF_EXTRA_ARGS[@]}"}
             RC=$?
             set -e
-            merge_rc "${RC}"
+            merge_rc "${RC}" "${json_out}"
         fi
     done
 
     if [[ "${MISSING_BASELINES}" -gt 0 ]]; then
+        HINT_CMD=".agents/scripts/preflight_uat.sh --scene \"${SCENE}\""
+        [[ "${NO_RT}" -eq 1 ]] && HINT_CMD="${HINT_CMD} --no-rt"
+        [[ -n "${CAMERA}" ]] && HINT_CMD="${HINT_CMD} --camera \"${CAMERA}\""
+        [[ "${BASELINE_DIR}" != ".agents/baselines" ]] && HINT_CMD="${HINT_CMD} --baseline-dir \"${BASELINE_DIR}\""
+        HINT_CMD="${HINT_CMD} --update-baseline"
         echo "[preflight_uat] NOTE: ${MISSING_BASELINES} baseline(s) missing under ${SCENE_BASELINE_DIR}/ (sanity check ran)."
-        echo "[preflight_uat] To record golden baselines: .agents/scripts/preflight_uat.sh --scene \"${SCENE}\" --update-baseline"
+        echo "[preflight_uat] To record golden baselines: ${HINT_CMD}"
     fi
 fi
 
@@ -318,6 +339,10 @@ fi
 echo "[preflight_uat] RESULT: PASS (rc=0)"
 
 if [[ "${LAUNCH_UI}" -eq 1 ]]; then
+    if ! command -v setsid >/dev/null 2>&1; then
+        echo "[preflight_uat] FAIL: --launch-ui requires 'setsid' on PATH." >&2
+        exit 1
+    fi
     if [[ -f "${PID_FILE}" ]]; then
         OLD_PID="$(cat "${PID_FILE}" 2>/dev/null || true)"
         if [[ -n "${OLD_PID}" && "${OLD_PID}" =~ ^[0-9]+$ ]] && kill -0 "${OLD_PID}" 2>/dev/null; then

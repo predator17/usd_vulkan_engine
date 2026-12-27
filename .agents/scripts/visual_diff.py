@@ -10,6 +10,7 @@ Exit codes:
            or WARN when --strict-warn is enabled)
   2  WARN (baseline provided: fail_ssim <= SSIM < min_ssim, or SSIM >= fail_ssim
            with MAE > max_mae; emits amplified diff heatmap for VLM rubric review)
+  3  CLI usage / argument validation error (distinct from WARN rc=2)
 """
 
 from __future__ import annotations
@@ -18,11 +19,10 @@ import argparse
 import hashlib
 import json
 import math
-import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NoReturn, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -180,8 +180,16 @@ def check_sanity(
     return reasons
 
 
+class _UsageErrorArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser whose CLI usage errors exit 3 (distinct from WARN rc=2)."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(3, f"{self.prog}: error: {message}\n")
+
+
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
+    parser = _UsageErrorArgumentParser(
         description="Pure-NumPy/Pillow Visual Oracle (sanity gate + SSIM/MSE/MAE/PSNR + diff heatmap)."
     )
     parser.add_argument("candidate", type=Path, help="Candidate PNG/image path to evaluate.")
