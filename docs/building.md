@@ -64,6 +64,7 @@ python3 scripts/bootstrap.py doctor
 python3 scripts/bootstrap.py all
 
 # 3. Configure, build, test, and audit zero /usr/include third-party header leaks
+#    Generated CMakeUserPresets.json provides: local-release, local-debug, local-asan, local-coverage (GCC/Clang gcov)
 .toolchain/cmake/3.31.8/bin/cmake --preset local-release
 .toolchain/cmake/3.31.8/bin/cmake --build --preset local-release --parallel
 .toolchain/cmake/3.31.8/bin/ctest --preset local-release --output-on-failure

@@ -212,11 +212,14 @@ Local agent and developer verification helpers live under `.agents/scripts/` and
 6. **Vulkan Sync-Val & Opt-In GPU-AV / GDB Runner (`.agents/scripts/run_sync_val.sh`):**
    - Defaults to fast **Synchronization Validation** (`VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true`, `~1 s` on RTX 3080) against Debug builds (`build/local-debug` → `build/gcc15-debug`), failing closed if `validation=OFF` or any hazard/VUID error appears, with zero stray `./imgui.ini`.
    - Supports opt-in `--sync-heuristic` (`VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC=true`), opt-in `--gpu-av` using Vulkan SDK `1.4.370.0`'s native `VK_KHRONOS_VALIDATION_GPUAV_ENABLE=true` (`~135 s` full shader instrumentation), and `--gdb` (`/usr/bin/gdb -batch` crash backtraces).
-7. **GCC 15 `gcov` Coverage Aggregator (`.agents/scripts/coverage_report.py`):**
-   - Pure-stdlib aggregator driving GCC 15.2.1 `gcov -b -j -t` (`--json-format --stdout`) across `.gcno`/`.gcda` build artifacts (excluding `third_party/` and system headers), outputting a per-module Markdown table, optional `--json-out`, and optional `--min-line-pct` gate.
-8. **Scratch-Worktree C++ Mutation Harness (`.agents/scripts/mutate_cpp.py`):**
+7. **GCC 15 `gcov` Coverage Preset & Aggregator (`local-coverage` + `.agents/scripts/coverage_report.py`):**
+   - `deps.manifest.json` generates the hermetic `local-coverage` user preset (`--coverage -O0 -g`, `USD_VULKAN_ENGINE_VALIDATION=OFF`, `build/local-coverage`) into gitignored `CMakeUserPresets.json` without modifying the 9 cross-platform presets in `CMakePresets.json`.
+   - `coverage_report.py` drives GCC 15.2.1 `gcov -b -j -t` (`--json-format --stdout`) across `.gcno`/`.gcda` build artifacts (excluding `third_party/` and system headers), outputting a per-module Markdown table, optional `--json-out`, and optional `--min-line-pct` gate.
+8. **Zero-Production-Overhead GUI Interaction Coverage Ledger (`USD_VK_GUI_COVERAGE_JSON`):**
+   - `GuiCoverageLedger` in `tests/gui/gui_test_harness.hpp` records every unique menu, menu item, window, button, checkbox, slider, combo, selectable, tree node, and text input exercised by `usd_vk_gui_tests`, writing a structured JSON report on exit **only** when `USD_VK_GUI_COVERAGE_JSON=<path>` is explicitly set (zero production overhead and zero workspace/`/tmp` litter on normal runs).
+9. **Scratch-Worktree C++ Mutation Harness (`.agents/scripts/mutate_cpp.py`):**
    - Evaluates operator/boundary/boolean mutations inside an ephemeral detached `git worktree` (private `0700` temp directory with guaranteed `try/finally` `git worktree remove --force` + `prune` cleanup, never touching the live working tree), reusing local `.toolchain/` and `third_party/` read-only, classifying `KILLED` / `SURVIVED` / `BUILD_ERROR` / `TIMEOUT`, and reporting the mutation score.
-9. **Opt-In Test Integrity Gate (`qa.test_integrity_gate: true` in `.agents/harness.json`):**
+10. **Opt-In Test Integrity Gate (`qa.test_integrity_gate: true` in `.agents/harness.json`):**
    - Activates `predator-harness`'s `test_integrity_gate.py` hook on `usd_vulkan_engine` test edits and commands, blocking tautologies (`REQUIRE(true)`), unapproved `SKIP(`s, removal of `--warn NoAssertions` / `--warn UnmatchedTestSpec`, and CTest bypass flags.
 
 ```bash
@@ -230,9 +233,14 @@ python3 .agents/scripts/check_spirv_contracts.py --build-dir build/local-release
 .agents/scripts/run_sync_val.sh --sync-heuristic        # opt-in static-branch heuristic
 .agents/scripts/run_sync_val.sh --gpu-av                # opt-in SDK 1.4.370.0 native GPU-AV (~135s)
 
-# Coverage report (on a --coverage build) & scratch-worktree C++ mutation check
+# Coverage report (via hermetic local-coverage preset) & scratch-worktree C++ mutation check
+.toolchain/cmake/3.31.8/bin/cmake --preset local-coverage && .toolchain/cmake/3.31.8/bin/cmake --build --preset local-coverage --target usd_vk_core_tests --parallel
+.toolchain/cmake/3.31.8/bin/ctest --preset local-coverage -R "^usd_vk_core_tests$" --output-on-failure
 python3 .agents/scripts/coverage_report.py --build-dir build/local-coverage
 python3 .agents/scripts/mutate_cpp.py --targets src/core/transform.cpp --max-mutants 5 --dry-run
+
+# Optional GUI interaction coverage ledger JSON export (zero files written unless env var is set)
+DISPLAY=:1 USD_VK_GUI_COVERAGE_JSON=/tmp/gui_ledger.json .toolchain/cmake/3.31.8/bin/ctest --preset local-release -R "^usd_vk_gui_tests$" --output-on-failure
 
 # Record local golden baselines on primary GPU host, then run regression UAT
 .agents/scripts/preflight_uat.sh --update-baseline

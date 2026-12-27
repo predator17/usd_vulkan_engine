@@ -447,6 +447,35 @@ TEST_CASE("GUI Selection 4: Outliner Multi-Select, Undo/Redo, Wireframe Pick & G
     driver.step(1);
     REQUIRE(app.getSelection().size() == 2u);
 
+    // Edit -> Clear Selection via real Main Menu Bar clears both prims, disabled when empty,
+    // and Ctrl+Z restores full 2-prim selection through CommandHistory!
+    driver.openMenuPath({"Edit", "Clear Selection"});
+    driver.step(1);
+    REQUIRE(app.getSelection().empty());
+    REQUIRE(GuiCoverageLedger::instance().hasMenuItem("Edit > Clear Selection"));
+    {
+        driver.dismissAllPopups();
+        const auto beforeEdit = GuiHumanDriver::collectActivePopups();
+        const auto editMenu = driver.findWidget("##MainMenuBar", "Edit", 0, false);
+        REQUIRE(editMenu.has_value());
+        driver.clickAt(editMenu->safeClickCenter().x, editMenu->safeClickCenter().y);
+        ImGuiWindow* editPopup = GuiHumanDriver::findNewPopup(beforeEdit);
+        for (int wait = 0; wait < 3 && editPopup == nullptr; ++wait) {
+            driver.step(1);
+            editPopup = GuiHumanDriver::findNewPopup(beforeEdit);
+        }
+        REQUIRE(editPopup != nullptr);
+        const auto clearMenuItem = driver.findWidget(editPopup->Name, "Clear Selection", 0, false);
+        REQUIRE(clearMenuItem.has_value());
+        REQUIRE(clearMenuItem->isDisabled());
+        driver.dismissAllPopups();
+    }
+    driver.moveCursorToOpenViewport();
+    driver.pressKey(GLFW_KEY_Z, GLFW_MOD_CONTROL);
+    REQUIRE(app.getSelection().size() == 2u);
+    REQUIRE(app.getSelection().contains("/World/Geometry/TallBox"));
+    REQUIRE(app.getSelection().contains("/World/Geometry/ShortBox"));
+
     // Outliner "Clear" SmallButton clears selection, and Ctrl+Z restores it!
     driver.clickWidget("Scene Outliner", "Clear");
     driver.step(1);

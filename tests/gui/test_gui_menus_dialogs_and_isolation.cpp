@@ -74,15 +74,69 @@ TEST_CASE("GUI Dialogs 1: File Loader Menu/Ctrl+O, InputText, RecentFiles, Load/
         REQUIRE(m.meanLum > 0.01f);
     }
 
-    // 6. Click Scene 01 Selectable inside RecentFiles child window -> Load reloads Scene 01!
+    // 6. Bidirectional Open USD / MaterialX File -> Recent Files selectable switching (scene04 <-> scene01)
     driver.pressKey(GLFW_KEY_O, GLFW_MOD_CONTROL);
     REQUIRE(app.getUI()->isFileLoaderVisible());
-    driver.clickWidget(kLoaderWin, scene01, 0, /*allowRootWindowMatch=*/true);
+    {
+        const auto rec04 = driver.findWidget(kLoaderWin, scene04, 0, /*allowRootWindowMatch=*/true);
+        const auto rec01 = driver.findWidget(kLoaderWin, scene01, 0, /*allowRootWindowMatch=*/true);
+        REQUIRE(rec04.has_value());
+        REQUIRE(rec01.has_value());
+        REQUIRE(rec04->windowName.find("RecentFiles") != std::string::npos);
+        REQUIRE(rec01->windowName.find("RecentFiles") != std::string::npos);
+    }
+    driver.clickSelectable(kLoaderWin, scene01, 0, /*allowRootWindowMatch=*/true);
+    driver.step(1);
+    // Selecting a recent item populates ##FilePath without dismissing dialog until Load is clicked
+    REQUIRE(app.getUI()->isFileLoaderVisible());
+    REQUIRE(GuiCoverageLedger::instance().hasSelectableContaining("RecentFiles::"));
     driver.clickWidget(kLoaderWin, "Load");
     driver.step(4);
     REQUIRE_FALSE(app.getUI()->isFileLoaderVisible());
     REQUIRE(app.getUI()->getCurrentFile() == scene01);
     REQUIRE(app.getScene()->getInstanceCount() < 100u);
+
+    // Switch back to Scene 04 via Recent Files selectable, then reload Scene 01 for IGFD step 7
+    driver.pressKey(GLFW_KEY_O, GLFW_MOD_CONTROL);
+    REQUIRE(app.getUI()->isFileLoaderVisible());
+    driver.clickSelectable(kLoaderWin, scene04, 0, /*allowRootWindowMatch=*/true);
+    driver.clickWidget(kLoaderWin, "Load");
+    driver.step(4);
+    REQUIRE_FALSE(app.getUI()->isFileLoaderVisible());
+    REQUIRE(app.getUI()->getCurrentFile() == scene04);
+    REQUIRE(app.getScene()->getInstanceCount() >= 110u);
+
+    driver.pressKey(GLFW_KEY_O, GLFW_MOD_CONTROL);
+    REQUIRE(app.getUI()->isFileLoaderVisible());
+    driver.clickSelectable(kLoaderWin, scene01, 0, /*allowRootWindowMatch=*/true);
+    driver.clickWidget(kLoaderWin, "Load");
+    driver.step(4);
+    REQUIRE_FALSE(app.getUI()->isFileLoaderVisible());
+    REQUIRE(app.getUI()->getCurrentFile() == scene01);
+    REQUIRE(app.getScene()->getInstanceCount() < 100u);
+
+    // Verify live GuiCoverageLedger JSON emission into a self-cleaning ScopedTempDir
+    {
+        const ScopedTempDir ledgerDir(
+            std::filesystem::temp_directory_path() / "usd_vk_gui_ledger_live_verify");
+        const auto ledgerPath = ledgerDir.path / "gui_ledger.json";
+        const auto counts = GuiCoverageLedger::instance().counts();
+        REQUIRE(counts.menus >= 1u);
+        REQUIRE(counts.menuItems >= 1u);
+        REQUIRE(counts.windows >= 1u);
+        REQUIRE(counts.buttons >= 1u);
+        REQUIRE(counts.selectables >= 1u);
+        REQUIRE(counts.textInputs >= 1u);
+        REQUIRE(GuiCoverageLedger::instance().writeJsonToPath(ledgerPath));
+        REQUIRE(std::filesystem::exists(ledgerPath));
+        std::ifstream ifs(ledgerPath);
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        const std::string jsonText = ss.str();
+        REQUIRE(jsonText.find("\"schema_version\": 1") != std::string::npos);
+        REQUIRE(jsonText.find("File > Open USD / MaterialX...") != std::string::npos);
+        REQUIRE(jsonText.find("RecentFiles::") != std::string::npos);
+    }
 
     // 7. Real ImGuiFileDialog: Browse... -> Cancel -> Browse... -> Search/Select/OK -> Parent Close Cleanup
     driver.pressKey(GLFW_KEY_O, GLFW_MOD_CONTROL);
@@ -296,17 +350,18 @@ TEST_CASE("GUI Dialogs 2: View/Help Menus, Window Drag & Close X, Profiler Telem
         REQUIRE(app.isPlaying() == playBefore);
         REQUIRE(cam->getPosition() == camPosBefore);
 
-        // Esc while InputText is focused MUST NOT quit app (cancels text input instead)!
+        // Esc while InputText is focused MUST NOT quit app (cancels text input only, leaving File Loader open)!
         driver.pressKey(GLFW_KEY_ESCAPE);
         REQUIRE(app.isRunning());
         REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_FALSE);
+        REQUIRE(ui->isFileLoaderVisible());
+        REQUIRE_FALSE(ImGui::GetIO().WantTextInput);
 
-        // Second Esc while File Loader is still open dismisses File Loader without quitting app!
-        if (ui->isFileLoaderVisible()) {
-            driver.pressKey(GLFW_KEY_ESCAPE);
-            REQUIRE(app.isRunning());
-            REQUIRE_FALSE(ui->isFileLoaderVisible());
-        }
+        // Second Esc while File Loader is open dismisses File Loader without quitting app!
+        driver.pressKey(GLFW_KEY_ESCAPE);
+        REQUIRE(app.isRunning());
+        REQUIRE(glfwWindowShouldClose(app.getWindow()) == GLFW_FALSE);
+        REQUIRE_FALSE(ui->isFileLoaderVisible());
 
         // 7b. IsAnyItemActive() while dragging ##FrameSlider blocks Space / F / Esc!
         const auto slider = driver.findWidget("PlaybackControls", "##FrameSlider");
@@ -710,12 +765,49 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
 
         app.shutdown();
 
-        if (!hadCwdIni) {
-            REQUIRE_FALSE(fs::exists(cwdIni));
-        }
-        if (!hadRootIni) {
-            REQUIRE_FALSE(fs::exists(rootIni));
-        }
+        REQUIRE(fs::exists(cwdIni) == hadCwdIni);
+        REQUIRE(fs::exists(rootIni) == hadRootIni);
+    }
+
+    SECTION("GuiCoverageLedger serializes all 10 categories with valid JSON escaping and rejects directories") {
+        const ScopedTempDir tmp(fs::temp_directory_path() / "usd_vk_gui_ledger_unit_test");
+        GuiCoverageLedger ledger(/*autoFlushOnExit=*/false);
+        ledger.recordMenu("Edit");
+        ledger.recordMenuItem("Edit > Clear Selection");
+        ledger.recordWindow("Open USD / MaterialX File");
+        ledger.recordWindow("##Popup_ignored");
+        ledger.recordButton("Open USD / MaterialX File", "Load \"USD\"");
+        ledger.recordCheckbox("View", "Show Stats");
+        ledger.recordSlider("Lumen GI Controls", "Exposure");
+        ledger.recordCombo("Lumen GI Controls", "Upscaler");
+        ledger.recordSelectable("Open USD / MaterialX File", "RecentFiles::C:\\path\\scene\t1.usda");
+        ledger.recordTreeNode("Scene Outliner", "TallBox");
+        ledger.recordTextInput("Open USD / MaterialX File", "##FilePath");
+
+        const auto c = ledger.counts();
+        REQUIRE(c.menus == 1u);
+        REQUIRE(c.menuItems == 1u);
+        REQUIRE(c.windows == 1u);
+        REQUIRE(c.buttons == 1u);
+        REQUIRE(c.checkboxes == 1u);
+        REQUIRE(c.sliders == 1u);
+        REQUIRE(c.combos == 1u);
+        REQUIRE(c.selectables == 1u);
+        REQUIRE(c.treeNodes == 1u);
+        REQUIRE(c.textInputs == 1u);
+        REQUIRE(c.total() == 10u);
+
+        REQUIRE_FALSE(ledger.writeJsonToPath(tmp.path)); // Rejects directory path
+        const fs::path outJson = tmp.path / "nested" / "ledger.json";
+        REQUIRE(ledger.writeJsonToPath(outJson));
+        std::ifstream ifs(outJson);
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        const std::string text = ss.str();
+        REQUIRE(text.find("\"total_unique_interactions\": 10") != std::string::npos);
+        REQUIRE(text.find("Load \\\"USD\\\"") != std::string::npos);
+        REQUIRE(text.find("C:\\\\path\\\\scene\\t1.usda") != std::string::npos);
+        REQUIRE(text.find("##Popup_ignored") == std::string::npos);
     }
 
     SECTION("Interactive ImGuiContext INI persistence resolves inside OS user config dir, never CWD ./imgui.ini") {
@@ -731,16 +823,13 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
         // Non-headless triggers INI persistence inside OS user config directory
         REQUIRE(app.initialize("GUI_Test_IniPath", 640, 480, /*validation=*/true, /*headless=*/false));
         const std::string iniPath = app.getImGuiContext()->getIniFilename();
-        if (!iniPath.empty()) {
-            REQUIRE(iniPath.find("usd_vulkan_engine") != std::string::npos);
-            REQUIRE(fs::path(iniPath).filename() == "imgui.ini");
-            REQUIRE(fs::path(iniPath).parent_path() != fs::current_path());
-        }
+        REQUIRE_FALSE(iniPath.empty());
+        REQUIRE(iniPath.find("usd_vulkan_engine") != std::string::npos);
+        REQUIRE(fs::path(iniPath).filename() == "imgui.ini");
+        REQUIRE(fs::path(iniPath).parent_path() != fs::current_path());
         REQUIRE(app.getVulkanContext()->getValidationErrorCount() == 0u);
         app.shutdown();
 
-        if (!hadCwdIni) {
-            REQUIRE_FALSE(fs::exists(cwdIni));
-        }
+        REQUIRE(fs::exists(cwdIni) == hadCwdIni);
     }
 }

@@ -26,11 +26,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -48,11 +53,311 @@ inline std::filesystem::path scenePath(const char* filename) {
     return std::filesystem::path(TEST_DATA_DIR) / "scenes" / filename;
 }
 
-inline bool hasDisplayEnvironment() {
-    const char* disp = std::getenv("DISPLAY");
-    const char* wayl = std::getenv("WAYLAND_DISPLAY");
-    return (disp != nullptr && disp[0] != '\0') || (wayl != nullptr && wayl[0] != '\0');
+inline std::string readEnvVar(const char* name) {
+    if (!name || name[0] == '\0') {
+        return {};
+    }
+#if defined(_MSC_VER)
+    char* buf = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&buf, &len, name) != 0 || buf == nullptr) {
+        return {};
+    }
+    std::string value(buf);
+    std::free(buf);
+    return value;
+#else
+    const char* val = std::getenv(name);
+    return (val != nullptr) ? std::string(val) : std::string{};
+#endif
 }
+
+inline bool hasDisplayEnvironment() {
+    return !readEnvVar("DISPLAY").empty() || !readEnvVar("WAYLAND_DISPLAY").empty();
+}
+
+inline std::string jsonEscape(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8u);
+    for (unsigned char ch : input) {
+        switch (ch) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b";  break;
+            case '\f': out += "\\f";  break;
+            case '\n': out += "\\n";  break;
+            case '\r': out += "\\r";  break;
+            case '\t': out += "\\t";  break;
+            default:
+                if (ch < 0x20u) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(ch));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(ch));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+/**
+ * @brief Zero-production-overhead GUI interaction coverage ledger.
+ *
+ * Accumulates unique menus, menu items, windows, buttons, checkboxes, sliders, combos,
+ * selectables, tree nodes, and text inputs exercised by GuiHumanDriver across the test run.
+ * Emits a JSON report on process exit ONLY when opt-in env var `USD_VK_GUI_COVERAGE_JSON`
+ * is set to a non-empty path (zero repo or /tmp litter on normal test runs).
+ */
+class GuiCoverageLedger {
+public:
+    struct Counts {
+        size_t menus = 0;
+        size_t menuItems = 0;
+        size_t windows = 0;
+        size_t buttons = 0;
+        size_t checkboxes = 0;
+        size_t sliders = 0;
+        size_t combos = 0;
+        size_t selectables = 0;
+        size_t treeNodes = 0;
+        size_t textInputs = 0;
+
+        [[nodiscard]] size_t total() const noexcept {
+            return menus + menuItems + windows + buttons + checkboxes +
+                   sliders + combos + selectables + treeNodes + textInputs;
+        }
+    };
+
+    explicit GuiCoverageLedger(bool autoFlushOnExit = false) noexcept
+        : m_autoFlushOnExit(autoFlushOnExit) {}
+
+    ~GuiCoverageLedger() {
+        if (!m_autoFlushOnExit) {
+            return;
+        }
+        try {
+            const std::string outPath = readEnvVar("USD_VK_GUI_COVERAGE_JSON");
+            if (!outPath.empty()) {
+                (void)writeJsonToPath(std::filesystem::path(outPath));
+            }
+        } catch (...) {
+            // Never throw during static teardown
+        }
+    }
+
+    GuiCoverageLedger(const GuiCoverageLedger&) = delete;
+    GuiCoverageLedger& operator=(const GuiCoverageLedger&) = delete;
+
+    static GuiCoverageLedger& instance() {
+        static GuiCoverageLedger s_instance(/*autoFlushOnExit=*/true);
+        return s_instance;
+    }
+
+    void recordMenu(std::string_view name) {
+        if (name.empty()) {
+            return;
+        }
+        std::scoped_lock lock(m_mutex);
+        m_menus.emplace(name);
+    }
+
+    void recordMenuItem(std::string_view path) {
+        if (path.empty()) {
+            return;
+        }
+        std::scoped_lock lock(m_mutex);
+        m_menuItems.emplace(path);
+    }
+
+    void recordWindow(std::string_view windowName) {
+        if (windowName.empty() || windowName.starts_with("##")) {
+            return;
+        }
+        std::scoped_lock lock(m_mutex);
+        m_windows.emplace(windowName);
+    }
+
+    void recordButton(std::string_view windowName, std::string_view label) {
+        insertQualified(m_buttons, windowName, label);
+    }
+
+    void recordCheckbox(std::string_view windowName, std::string_view label) {
+        insertQualified(m_checkboxes, windowName, label);
+    }
+
+    void recordSlider(std::string_view windowName, std::string_view label) {
+        insertQualified(m_sliders, windowName, label);
+    }
+
+    void recordCombo(std::string_view windowName, std::string_view label) {
+        insertQualified(m_combos, windowName, label);
+    }
+
+    void recordSelectable(std::string_view windowName, std::string_view label) {
+        insertQualified(m_selectables, windowName, label);
+    }
+
+    void recordTreeNode(std::string_view windowName, std::string_view label) {
+        insertQualified(m_treeNodes, windowName, label);
+    }
+
+    void recordTextInput(std::string_view windowName, std::string_view label) {
+        insertQualified(m_textInputs, windowName, label);
+    }
+
+    [[nodiscard]] Counts counts() const {
+        std::scoped_lock lock(m_mutex);
+        return Counts{
+            .menus = m_menus.size(),
+            .menuItems = m_menuItems.size(),
+            .windows = m_windows.size(),
+            .buttons = m_buttons.size(),
+            .checkboxes = m_checkboxes.size(),
+            .sliders = m_sliders.size(),
+            .combos = m_combos.size(),
+            .selectables = m_selectables.size(),
+            .treeNodes = m_treeNodes.size(),
+            .textInputs = m_textInputs.size(),
+        };
+    }
+
+    [[nodiscard]] bool hasMenuItem(std::string_view path) const {
+        std::scoped_lock lock(m_mutex);
+        return m_menuItems.find(std::string(path)) != m_menuItems.end();
+    }
+
+    [[nodiscard]] bool hasSelectableContaining(std::string_view needle) const {
+        std::scoped_lock lock(m_mutex);
+        for (const auto& entry : m_selectables) {
+            if (entry.find(needle) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [[nodiscard]] std::string toJson() const {
+        std::scoped_lock lock(m_mutex);
+        const Counts c{
+            .menus = m_menus.size(),
+            .menuItems = m_menuItems.size(),
+            .windows = m_windows.size(),
+            .buttons = m_buttons.size(),
+            .checkboxes = m_checkboxes.size(),
+            .sliders = m_sliders.size(),
+            .combos = m_combos.size(),
+            .selectables = m_selectables.size(),
+            .treeNodes = m_treeNodes.size(),
+            .textInputs = m_textInputs.size(),
+        };
+
+        auto emitArray = [](std::ostringstream& os, const char* key,
+                            const std::set<std::string>& items, bool trailingComma) {
+            os << "  \"" << key << "\": [";
+            bool first = true;
+            for (const auto& item : items) {
+                if (!first) {
+                    os << ",";
+                }
+                os << "\n    \"" << jsonEscape(item) << "\"";
+                first = false;
+            }
+            if (!items.empty()) {
+                os << "\n  ";
+            }
+            os << "]" << (trailingComma ? ",\n" : "\n");
+        };
+
+        std::ostringstream os;
+        os << "{\n";
+        os << "  \"schema_version\": 1,\n";
+        os << "  \"counts\": {\n";
+        os << "    \"menus\": " << c.menus << ",\n";
+        os << "    \"menu_items\": " << c.menuItems << ",\n";
+        os << "    \"windows\": " << c.windows << ",\n";
+        os << "    \"buttons\": " << c.buttons << ",\n";
+        os << "    \"checkboxes\": " << c.checkboxes << ",\n";
+        os << "    \"sliders\": " << c.sliders << ",\n";
+        os << "    \"combos\": " << c.combos << ",\n";
+        os << "    \"selectables\": " << c.selectables << ",\n";
+        os << "    \"tree_nodes\": " << c.treeNodes << ",\n";
+        os << "    \"text_inputs\": " << c.textInputs << ",\n";
+        os << "    \"total_unique_interactions\": " << c.total() << "\n";
+        os << "  },\n";
+        emitArray(os, "menus", m_menus, true);
+        emitArray(os, "menu_items", m_menuItems, true);
+        emitArray(os, "windows", m_windows, true);
+        emitArray(os, "buttons", m_buttons, true);
+        emitArray(os, "checkboxes", m_checkboxes, true);
+        emitArray(os, "sliders", m_sliders, true);
+        emitArray(os, "combos", m_combos, true);
+        emitArray(os, "selectables", m_selectables, true);
+        emitArray(os, "tree_nodes", m_treeNodes, true);
+        emitArray(os, "text_inputs", m_textInputs, false);
+        os << "}\n";
+        return os.str();
+    }
+
+    [[nodiscard]] bool writeJsonToPath(const std::filesystem::path& path) const {
+        if (path.empty()) {
+            return false;
+        }
+        std::error_code ec;
+        if (std::filesystem::is_symlink(path, ec) || std::filesystem::is_directory(path, ec)) {
+            return false;
+        }
+        if (path.has_parent_path()) {
+            const auto parent = path.parent_path();
+            if (!parent.empty()) {
+                std::filesystem::create_directories(parent, ec);
+                if (ec && !std::filesystem::is_directory(parent, ec)) {
+                    return false;
+                }
+            }
+        }
+        const std::string payload = toJson();
+        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            return false;
+        }
+        ofs.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        ofs.flush();
+        return ofs.good();
+    }
+
+private:
+    void insertQualified(std::set<std::string>& bucket,
+                         std::string_view windowName,
+                         std::string_view label) {
+        if (label.empty()) {
+            return;
+        }
+        std::string key;
+        if (!windowName.empty() && !windowName.starts_with("##")) {
+            key.reserve(windowName.size() + 2u + label.size());
+            key.append(windowName);
+            key.append("::");
+        }
+        key.append(label);
+        std::scoped_lock lock(m_mutex);
+        bucket.insert(std::move(key));
+    }
+
+    bool m_autoFlushOnExit = false;
+    mutable std::mutex m_mutex;
+    std::set<std::string> m_menus;
+    std::set<std::string> m_menuItems;
+    std::set<std::string> m_windows;
+    std::set<std::string> m_buttons;
+    std::set<std::string> m_checkboxes;
+    std::set<std::string> m_sliders;
+    std::set<std::string> m_combos;
+    std::set<std::string> m_selectables;
+    std::set<std::string> m_treeNodes;
+    std::set<std::string> m_textInputs;
+};
 
 #define INIT_APP_OR_SKIP(app, title, w, h, val, headless)                         \
     do {                                                                          \
@@ -718,6 +1023,7 @@ public:
             ensureWidgetVisible(windowName, labelOrSubstring, occurrence, allowRootWindowMatch, dt);
         const ImVec2 pt = w.safeClickCenter();
         clickAt(pt.x, pt.y, 0, dt);
+        recordWidgetClick(w, windowName, labelOrSubstring);
         return w;
     }
 
@@ -730,6 +1036,27 @@ public:
             ensureWidgetVisible(windowName, labelOrSubstring, occurrence, allowRootWindowMatch, dt);
         const ImVec2 pt = w.safeClickCenter();
         doubleClickAt(pt.x, pt.y, dt);
+        recordWidgetClick(w, windowName, labelOrSubstring);
+        return w;
+    }
+
+    RecordedWidget clickSelectable(const std::string& windowName,
+                                   const std::string& labelOrSubstring,
+                                   int occurrence = 0,
+                                   bool allowRootWindowMatch = true,
+                                   float dt = 1.0f / 60.0f) {
+        const RecordedWidget w =
+            ensureWidgetVisible(windowName, labelOrSubstring, occurrence, allowRootWindowMatch, dt);
+        const ImVec2 pt = w.safeClickCenter();
+        clickAt(pt.x, pt.y, 0, dt);
+        const std::string winName = canonicalWindowName(w, windowName);
+        const std::string lbl = canonicalLabel(w, labelOrSubstring);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        if (w.windowName.find("RecentFiles") != std::string::npos) {
+            GuiCoverageLedger::instance().recordSelectable(winName, "RecentFiles::" + lbl);
+        } else {
+            GuiCoverageLedger::instance().recordSelectable(winName, lbl);
+        }
         return w;
     }
 
@@ -748,6 +1075,9 @@ public:
                                     w.windowInnerClipRect.Min.y + 4.0f,
                                     w.windowInnerClipRect.Max.y - 4.0f);
         clickAt(arrowX, cy, 0, dt);
+        const std::string winName = canonicalWindowName(w, windowName);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        GuiCoverageLedger::instance().recordTreeNode(winName, canonicalLabel(w, labelOrSubstring));
         return w;
     }
 
@@ -777,6 +1107,9 @@ public:
                                     w.windowInnerClipRect.Min.y + 4.0f,
                                     w.windowInnerClipRect.Max.y - 4.0f);
         clickAt(labelX, cy, mods, dt);
+        const std::string winName = canonicalWindowName(w, windowName);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        GuiCoverageLedger::instance().recordTreeNode(winName, canonicalLabel(w, labelOrSubstring));
         return w;
     }
 
@@ -886,6 +1219,9 @@ public:
                                     w.windowInnerClipRect.Min.y + 4.0f,
                                     w.windowInnerClipRect.Max.y - 4.0f);
         doubleClickAt(labelX, cy, dt);
+        const std::string winName = canonicalWindowName(w, windowName);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        GuiCoverageLedger::instance().recordTreeNode(winName, canonicalLabel(w, labelOrSubstring));
         return w;
     }
 
@@ -899,6 +1235,8 @@ public:
         REQUIRE(vis.has_value());
         const ImVec2 pt = vis->safeClickCenter();
         clickAt(pt.x, pt.y, 0, dt);
+        GuiCoverageLedger::instance().recordWindow("Scene Outliner");
+        GuiCoverageLedger::instance().recordCheckbox("Scene Outliner", "##vis");
     }
 
     /**
@@ -917,6 +1255,9 @@ public:
         const float targetX = w.rectNav.Min.x + pad + clampedT * usableW;
         const float y = w.safeClickCenter().y;
         dragMouse(GLFW_MOUSE_BUTTON_LEFT, 0, startX, y, targetX - startX, 0.0f, steps, dt);
+        const std::string winName = canonicalWindowName(w, windowName);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        GuiCoverageLedger::instance().recordSlider(winName, canonicalLabel(w, label));
     }
 
     /**
@@ -936,6 +1277,9 @@ public:
         step(1, dt);
         pressKey(GLFW_KEY_ENTER, 0, dt);
         step(1, dt);
+        const std::string winName = canonicalWindowName(w, windowName);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        GuiCoverageLedger::instance().recordSlider(winName, canonicalLabel(w, label));
     }
 
     /**
@@ -949,6 +1293,9 @@ public:
         const RecordedWidget w = ensureWidgetVisible(windowName, label, 0, false, dt);
         const ImVec2 pt = w.safeClickCenter();
         dragMouse(GLFW_MOUSE_BUTTON_LEFT, 0, pt.x, pt.y, pixelDx, 0.0f, steps, dt);
+        const std::string winName = canonicalWindowName(w, windowName);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        GuiCoverageLedger::instance().recordSlider(winName, canonicalLabel(w, label));
     }
 
     /**
@@ -959,7 +1306,9 @@ public:
                          const std::string& itemLabel,
                          float dt = 1.0f / 60.0f) {
         const auto popupsBefore = collectActivePopups();
-        clickWidget(windowName, comboLabel, 0, false, dt);
+        const RecordedWidget comboWidget = ensureWidgetVisible(windowName, comboLabel, 0, false, dt);
+        const ImVec2 comboPt = comboWidget.safeClickCenter();
+        clickAt(comboPt.x, comboPt.y, 0, dt);
         ImGuiWindow* comboPopup = findNewPopup(popupsBefore);
         // Brand-new AlwaysAutoResize combo popups set Hidden=true on their first sizing frame.
         for (int wait = 0; wait < 3 && comboPopup == nullptr; ++wait) {
@@ -975,6 +1324,11 @@ public:
         clickAt(pt.x, pt.y, 0, dt);
         step(1, dt);
         REQUIRE_FALSE(ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId));
+
+        const std::string winName = canonicalWindowName(comboWidget, windowName);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        GuiCoverageLedger::instance().recordCombo(winName, comboLabel);
+        GuiCoverageLedger::instance().recordSelectable(winName, comboLabel + "::" + itemLabel);
     }
 
     /**
@@ -999,6 +1353,9 @@ public:
         }
         REQUIRE(currentPopup != nullptr);
 
+        std::string menuPrefix = path[0];
+        GuiCoverageLedger::instance().recordMenu(menuPrefix);
+
         // 2. Hover through intermediate submenus
         for (size_t i = 1; i + 1 < path.size(); ++i) {
             const auto beforeSub = collectActivePopups();
@@ -1014,6 +1371,8 @@ public:
             }
             REQUIRE(nextPopup != nullptr);
             currentPopup = nextPopup;
+            menuPrefix += " > " + path[i];
+            GuiCoverageLedger::instance().recordMenu(menuPrefix);
         }
 
         // 3. Click leaf item
@@ -1021,6 +1380,7 @@ public:
         REQUIRE(leaf.has_value());
         const ImVec2 leafPt = leaf->safeClickCenter();
         clickAt(leafPt.x, leafPt.y, 0, dt);
+        GuiCoverageLedger::instance().recordMenuItem(menuPrefix + " > " + path.back());
         if (closeMenuAfter && m_app.isRunning() && ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
             dismissAllPopups(dt);
         }
@@ -1028,6 +1388,7 @@ public:
 
     void clickViewCheckbox(const std::string& label, float dt = 1.0f / 60.0f) {
         openMenuPath({"View", label}, /*closeMenuAfter=*/true, dt);
+        GuiCoverageLedger::instance().recordCheckbox("View", label);
     }
 
     /**
@@ -1039,7 +1400,10 @@ public:
                            bool pressEnter = false,
                            bool allowRootWindowMatch = false,
                            float dt = 1.0f / 60.0f) {
-        clickWidget(windowName, inputLabel, 0, allowRootWindowMatch, dt);
+        const RecordedWidget w =
+            ensureWidgetVisible(windowName, inputLabel, 0, allowRootWindowMatch, dt);
+        const ImVec2 pt = w.safeClickCenter();
+        clickAt(pt.x, pt.y, 0, dt);
         REQUIRE(ImGui::GetIO().WantTextInput);
         pressKey(GLFW_KEY_A, GLFW_MOD_CONTROL, dt);
         pressKey(GLFW_KEY_BACKSPACE, 0, dt);
@@ -1050,6 +1414,9 @@ public:
         if (pressEnter) {
             pressKey(GLFW_KEY_ENTER, 0, dt);
         }
+        const std::string winName = canonicalWindowName(w, windowName);
+        GuiCoverageLedger::instance().recordWindow(winName);
+        GuiCoverageLedger::instance().recordTextInput(winName, canonicalLabel(w, inputLabel));
     }
 
     /**
@@ -1060,6 +1427,8 @@ public:
         const ImVec2 pt = closeBtn.rectNav.GetCenter();
         clickAt(pt.x, pt.y, 0, dt);
         step(1, dt);
+        GuiCoverageLedger::instance().recordWindow(windowName);
+        GuiCoverageLedger::instance().recordButton(windowName, "#CLOSE");
     }
 
     /**
@@ -1076,6 +1445,7 @@ public:
         const float grabX = tb.Min.x + std::min(56.0f, tb.GetWidth() * 0.45f);
         const float grabY = tb.GetCenter().y;
         dragMouse(GLFW_MOUSE_BUTTON_LEFT, 0, grabX, grabY, dx, dy, steps, dt);
+        GuiCoverageLedger::instance().recordWindow(windowName);
     }
 
     /**
@@ -1088,6 +1458,7 @@ public:
             ImGuiWindow* win = ImGui::FindWindowByName(name.c_str());
             REQUIRE(win != nullptr);
             REQUIRE(win->Active);
+            GuiCoverageLedger::instance().recordWindow(name);
             rects.emplace_back(name, win->Rect());
         }
         for (size_t i = 0; i < rects.size(); ++i) {
@@ -1105,6 +1476,38 @@ public:
     }
 
 private:
+    static std::string canonicalWindowName(const RecordedWidget& w, const std::string& fallback) {
+        if (!w.rootWindowName.empty() && !w.rootWindowName.starts_with("##")) {
+            return w.rootWindowName;
+        }
+        if (!w.windowName.empty() && !w.windowName.starts_with("##")) {
+            return w.windowName;
+        }
+        return fallback;
+    }
+
+    static std::string canonicalLabel(const RecordedWidget& w, const std::string& fallback) {
+        return !w.label.empty() ? w.label : fallback;
+    }
+
+    static void recordWidgetClick(const RecordedWidget& w,
+                                  const std::string& windowName,
+                                  const std::string& labelFallback) {
+        const std::string winName = canonicalWindowName(w, windowName);
+        const std::string lbl = canonicalLabel(w, labelFallback);
+        auto& ledger = GuiCoverageLedger::instance();
+        ledger.recordWindow(winName);
+        if ((w.statusFlags & ImGuiItemStatusFlags_Checkable) != 0) {
+            ledger.recordCheckbox(winName, lbl);
+        } else if ((w.statusFlags & ImGuiItemStatusFlags_Inputable) != 0) {
+            ledger.recordTextInput(winName, lbl);
+        } else if (w.windowName.find("RecentFiles") != std::string::npos) {
+            ledger.recordSelectable(winName, "RecentFiles::" + lbl);
+        } else {
+            ledger.recordButton(winName, lbl);
+        }
+    }
+
     Application& m_app;
     WidgetRectTracker m_tracker;
 };

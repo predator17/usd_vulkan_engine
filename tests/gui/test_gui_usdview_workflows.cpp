@@ -97,6 +97,17 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     REQUIRE(cam->getTarget().y == Approx(tallBoxCenter.y).margin(5e-3f));
     REQUIRE(cam->getTarget().z == Approx(tallBoxCenter.z).margin(5e-3f));
 
+    // 4b. Move camera away, invoke Edit -> Frame Selected menu -> frames selected TallBox bounds!
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
+                               760.0, 360.0, +200.0, +90.0, 3, ViewportDragMode::Track);
+    REQUIRE(glm::length(cam->getTarget() - tallBoxCenter) > 0.2f);
+    driver.openMenuPath({"Edit", "Frame Selected"});
+    driver.step(1);
+    REQUIRE(GuiCoverageLedger::instance().hasMenuItem("Edit > Frame Selected"));
+    REQUIRE(cam->getTarget().x == Approx(tallBoxCenter.x).margin(5e-3f));
+    REQUIRE(cam->getTarget().y == Approx(tallBoxCenter.y).margin(5e-3f));
+    REQUIRE(cam->getTarget().z == Approx(tallBoxCenter.z).margin(5e-3f));
+
     // 5. Double-click ShortBox label -> selects ShortBox AND frames ShortBox bounds!
     driver.doubleClickTreeLabel("Scene Outliner", "ShortBox");
     driver.step(1);
@@ -134,13 +145,34 @@ TEST_CASE("GUI usdview 1: Scene Outliner Expand/Collapse, Select, Frame (F), Dou
     ren->resetTemporalHistory();
     driver.step(4);
 
-    // 7. Double-click a prim with invalid geometry bounds (e.g. MainCamera) -> safe camera reset fallback
-    if (driver.findWidget("Scene Outliner", "MainCamera").has_value()) {
-        driver.doubleClickTreeLabel("Scene Outliner", "MainCamera");
-        driver.step(2);
-        REQUIRE(std::isfinite(cam->getPosition().x));
-        REQUIRE(std::isfinite(cam->getTarget().x));
-    }
+    // 7. Double-click a prim with invalid geometry bounds (MainCamera) -> safe camera reset fallback
+    REQUIRE(driver.findWidget("Scene Outliner", "MainCamera").has_value());
+    driver.doubleClickTreeLabel("Scene Outliner", "MainCamera");
+    driver.step(2);
+    REQUIRE(app.getSelectedPrimPath() == "/World/MainCamera");
+    REQUIRE(std::isfinite(cam->getPosition().x));
+    REQUIRE(std::isfinite(cam->getPosition().y));
+    REQUIRE(std::isfinite(cam->getPosition().z));
+    REQUIRE(std::isfinite(cam->getTarget().x));
+    REQUIRE(std::isfinite(cam->getTarget().y));
+    REQUIRE(std::isfinite(cam->getTarget().z));
+
+    // 8. Clear selection and invoke Edit -> Frame Selected -> safe scene-bounds fallback!
+    driver.openMenuPath({"Edit", "Clear Selection"});
+    driver.step(1);
+    REQUIRE(app.getSelection().empty());
+    const glm::vec3 sceneCenter = scene->getBounds().getCenter();
+    driver.performViewportDrag(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_MOD_ALT,
+                               760.0, 360.0, +260.0, +120.0, 3, ViewportDragMode::Track);
+    REQUIRE(glm::length(cam->getTarget() - sceneCenter) > 0.2f);
+    driver.openMenuPath({"Edit", "Frame Selected"});
+    driver.step(1);
+    REQUIRE(std::isfinite(cam->getPosition().x));
+    REQUIRE(std::isfinite(cam->getPosition().y));
+    REQUIRE(std::isfinite(cam->getPosition().z));
+    REQUIRE(cam->getTarget().x == Approx(sceneCenter.x).margin(5e-3f));
+    REQUIRE(cam->getTarget().y == Approx(sceneCenter.y).margin(5e-3f));
+    REQUIRE(cam->getTarget().z == Approx(sceneCenter.z).margin(5e-3f));
 
     REQUIRE(ctx->getValidationErrorCount() == 0u);
     driver.detachTracker();
