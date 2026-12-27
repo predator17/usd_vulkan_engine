@@ -186,7 +186,42 @@ When the external gitignored ASWF ALab dataset is linked at `data/external/alab`
 
 ---
 
-## 7. Tier-1 vs. Tier-2 Test Datasets
+## 7. Pre-Compile `clangd` Check & Dual Visual Oracle UAT (`.agents/scripts/`)
+
+Local agent and developer verification helpers live under `.agents/scripts/` and integrate with `.agents/harness.json`:
+
+1. **Pre-compile `clangd` static diagnostics (`.agents/scripts/check_clangd.sh`):**
+   - Auto-selects `compile_commands.json` (`--build-dir <dir>` → `build/local-release` → `build/gcc15-release` → `build/gcc15-debug`) and runs `clangd --compile-commands-dir=<dir> --check=<file> --check-lines=1 --enable-config=false` on explicit file paths, `--staged`, or `--changed` C/C++ files under `src/`, `tests/`, and `tools/`.
+   - Fails closed (`rc=1`) on any diagnostic error or missing toolchain/CDB.
+2. **Pure-NumPy + Pillow Visual Oracle (`.agents/scripts/visual_diff.py`):**
+   - Strictly Python 3.9+ stdlib + `numpy` + `PIL` (zero `scipy`, `skimage`, or `cv2` imports).
+   - Always enforces a single-image sanity gate (readable image, non-zero dimensions, `mean_rgb >= 0.01`, `std_rgb >= 0.005`, finite pixels).
+   - When `--baseline <png>` is supplied, computes exact dimension check, MSE, MAE, PSNR, 2D 11×11 integral-image RGB SSIM, an optional 5× amplified diff-heatmap PNG (`--heatmap-out`), and a structured JSON report (`--json-out`) including a 5-criterion VLM rubric (`geometry_integrity`, `lighting_gi_plausibility`, `material_response`, `ui_layout_legibility`, `artifact_absence`).
+   - **3-band verdict defaults (CLI-overridable via `--min-ssim`, `--fail-ssim`, `--max-mae`, `--strict-warn`):**
+     - `PASS` (`rc=0`): `SSIM >= 0.985` and `MAE <= 0.015`.
+     - `WARN` (`rc=2`, or `rc=1` with `--strict-warn`): `0.95 <= SSIM < 0.985` (or `SSIM >= 0.95` and `MAE > 0.015`) — emits diff heatmap and flags VLM rubric / founder inspection.
+     - `FAIL` (`rc=1`): `SSIM < 0.95`, dimension mismatch, unreadable file, or black/flat frame.
+3. **End-to-End Headless & Detached Live UAT Driver (`.agents/scripts/preflight_uat.sh`):**
+   - Captures 24-frame headless `clean.png`, `ui.png`, and `hdr.exr` on `DISPLAY=${DISPLAY:-:1}` (default scene `data/scenes/01_cornell_box_gi.usda`, `--ui-panels stats,gi,outliner`, `--select-prim /World/Geometry/TallBox`), asserts `validationErrors=0` and zero stray `./imgui.ini`, and runs `visual_diff.py` on both `clean.png` and `ui.png`.
+   - Golden baselines live in **local gitignored `.agents/baselines/<scene_slug>/{clean,ui}.png`** (blocked from accidental commit by `.gitignore` and `.agents/harness.json` `forbidden_paths`) and are recorded on demand via `--update-baseline`.
+   - Supports `--no-rt`, `--camera <spec>`, `--dry-run`, and explicit opt-in `--launch-ui` (spawns the interactive viewer detached via `setsid -f` ONLY after headless capture and visual diff pass, writing PID to `/tmp/usd_vk_uat.pid` and logs to `/tmp/usd_vk_uat.log`).
+
+```bash
+# Pre-compile static diagnostics on modified C/C++ files
+.agents/scripts/check_clangd.sh --changed
+
+# Record local golden baselines on primary GPU host, then run regression UAT
+.agents/scripts/preflight_uat.sh --update-baseline
+.agents/scripts/preflight_uat.sh
+
+# Dry-run or opt-in detached interactive GUI launch after passing UAT
+.agents/scripts/preflight_uat.sh --dry-run
+.agents/scripts/preflight_uat.sh --launch-ui
+```
+
+---
+
+## 8. Tier-1 vs. Tier-2 Test Datasets
 
 | Tier | Location | Tracked in Git? | How to Obtain / Verify |
 | --- | --- | :---: | --- |
@@ -197,12 +232,12 @@ See [`docs/usd_test_datasets.md`](usd_test_datasets.md) for the complete dataset
 
 ---
 
-## 8. `[TO-DO]` Open Stability Gates & Planned Authoring Verification
+## 9. `[TO-DO]` Open Stability Gates & Planned Authoring Verification
 
 > [!NOTE]
 > **Not yet implemented in code:** The stability gates and verification extensions below track open Phase 0 bugs ([`#2`](https://github.com/predator17/usd_vulkan_engine/issues/2)–[`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6)) and planned 3D Authoring Agent RFCs ([`#10`](https://github.com/predator17/usd_vulkan_engine/issues/10)–[`#16`](https://github.com/predator17/usd_vulkan_engine/issues/16)) detailed in [`docs/roadmap.md`](roadmap.md). Today's repository registers the **7 CTest suites** documented in Sections 1–6 (including `usd_vk_command_tests` and the 5-file `usd_vk_gui_tests`).
 
-### 8.1 `[TO-DO]` Phase 0 Open Stability & Visual-Quality Gates
+### 9.1 `[TO-DO]` Phase 0 Open Stability & Visual-Quality Gates
 
 | Issue | Phase 0 Tracking Focus | Planned Verification Gate |
 | --- | --- | --- |
@@ -212,7 +247,7 @@ See [`docs/usd_test_datasets.md`](usd_test_datasets.md) for the complete dataset
 | [`#5`](https://github.com/predator17/usd_vulkan_engine/issues/5) | Metallic-like white specular sequins & self-shadow blotches on sunlit side of Stoat's matte red sweater | Grazing/sunlit fur-knit sheen & self-shadow radiometric check preventing firefly specular spikes. |
 | [`#6`](https://github.com/predator17/usd_vulkan_engine/issues/6) | Compact-viewport (`798×448`) close-up polish (low-res TAAU fur fringe stippling, strap aliasing, eye catchlights, HUD overlap) | Compact-resolution composite capture & GUI non-overlap verification at `798×448` / low internal render scale. |
 
-### 8.2 `[TO-DO]` Planned Authoring, Agent & Creation Test Suites
+### 9.2 `[TO-DO]` Planned Authoring, Agent & Creation Test Suites
 
 - **`[TO-DO]` `usd_vk_command_tests` USD Layer & Spline Extensions (Phase 0B / Phase 2 — [`#11`](https://github.com/predator17/usd_vulkan_engine/issues/11), [`#13`](https://github.com/predator17/usd_vulkan_engine/issues/13), [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)):** Extend the implemented `usd_vk_command_tests` suite with JSON Schema export checks, byte-identical `SdfLayer` rollback, non-destructive override-layer round-trips across both Y-up meter and Z-up centimeter (`ALab`-style) stages, and hybrid `timeSamples` + scalar-only `TsSpline` (`libusd_ts.so`) animation round-trips.
 - **`[TO-DO]` `usd_vk_agent_tests` — Mocked CI-Safe Replay (Phase 3 — [`#15`](https://github.com/predator17/usd_vulkan_engine/issues/15)):** Offline deterministic tests using a scripted mock `ILLMProvider` and `--agent-replay <session.jsonl>` (zero live API keys or external network access in CI), asserting `Logger` secret redaction, `RiskTier` guardrail enforcement, workspace path-traversal rejection, untrusted USD metadata prompt-injection delimiters, and single-click turn rollback.

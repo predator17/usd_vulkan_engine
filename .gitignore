@@ -110,6 +110,9 @@ vgcore.*
 .claude/
 .cursor/
 .clangd/
+# Local Agent Visual Baselines & UAT Outputs (keep .agents/harness.json & .agents/scripts/ tracked)
+.agents/baselines/
+.agents/uat_out/
 .cache/
 .ccls-cache/
 *.sln

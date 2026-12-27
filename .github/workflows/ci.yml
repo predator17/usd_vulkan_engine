@@ -457,14 +457,14 @@ jobs:
 
       - name: Validate shell scripts syntax (bash -n)
         run: |
-          for script in scripts/*.sh .github/actions/install-vulkan-sdk/vulkan_prebuilt_helpers.sh; do
+          for script in scripts/*.sh .github/actions/install-vulkan-sdk/vulkan_prebuilt_helpers.sh .agents/scripts/*.sh; do
             echo "Checking syntax: ${script}"
             bash -n "${script}"
           done
 
       - name: Validate deps.manifest.json & scripts/bootstrap.py
         run: |
-          python3 -m py_compile scripts/bootstrap.py
+          python3 -m py_compile scripts/bootstrap.py .agents/scripts/visual_diff.py
           python3 scripts/bootstrap.py cache-keys
           python3 - <<'PY'
           import json, re

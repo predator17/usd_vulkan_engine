@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Pure-NumPy + Pillow Visual Oracle for usd_vulkan_engine Dual Visual UAT.
+
+Strictly uses Python 3.9+ stdlib + numpy + PIL (Pillow) ONLY — zero scipy,
+skimage, or cv2 imports.
+
+Exit codes:
+  0  PASS (sanity passed; if baseline provided, SSIM >= min_ssim and MAE <= max_mae)
+  1  FAIL (unreadable/empty/black/flat image, size mismatch, SSIM < fail_ssim,
+           or WARN when --strict-warn is enabled)
+  2  WARN (baseline provided: fail_ssim <= SSIM < min_ssim, or SSIM >= fail_ssim
+           with MAE > max_mae; emits amplified diff heatmap for VLM rubric review)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+from PIL import Image
+
+VLM_RUBRIC_CRITERIA: List[Dict[str, str]] = [
+    {
+        "id": "geometry_integrity",
+        "description": "Meshes, curves, volumes, and selection silhouettes are intact without missing faces, NaN holes, or exploded vertices.",
+    },
+    {
+        "id": "lighting_gi_plausibility",
+        "description": "Direct lighting, shadows, color bleeding, and indirect GI bounce look physically plausible with no firefly blowouts or black voids.",
+    },
+    {
+        "id": "material_response",
+        "description": "OpenPBR / MaterialX albedo, roughness, metalness, glass refraction, and normal details match scene expectations.",
+    },
+    {
+        "id": "ui_layout_legibility",
+        "description": "Floating ImGui panels are legible, non-overlapping, crisp, and accurately reflect selection/stats without obscuring key geometry.",
+    },
+    {
+        "id": "artifact_absence",
+        "description": "No banding, temporal ghosting, corrupted textures, NaN blocks, or outline contamination in pre-UI clean renders.",
+    },
+]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_rgb_float(path: Path) -> Tuple[np.ndarray, Dict[str, Any]]:
+    if not path.is_file():
+        raise FileNotFoundError(f"Image file not found: {path}")
+    file_bytes = path.stat().st_size
+    if file_bytes == 0:
+        raise ValueError(f"Image file is empty (0 bytes): {path}")
+
+    with Image.open(path) as im:
+        rgb = im.convert("RGB")
+        width, height = rgb.size
+        if width <= 0 or height <= 0:
+            raise ValueError(f"Invalid image dimensions {width}x{height}: {path}")
+        arr = np.asarray(rgb, dtype=np.float64) / 255.0
+
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"Non-finite pixel values detected in {path}")
+
+    luma = 0.2126 * arr[:, :, 0] + 0.7152 * arr[:, :, 1] + 0.0722 * arr[:, :, 2]
+    info: Dict[str, Any] = {
+        "path": str(path),
+        "bytes": file_bytes,
+        "sha256": sha256_file(path),
+        "width": int(width),
+        "height": int(height),
+        "mean_rgb": round(float(np.mean(arr)), 6),
+        "std_rgb": round(float(np.std(arr)), 6),
+        "mean_luma": round(float(np.mean(luma)), 6),
+        "min_val": round(float(np.min(arr)), 6),
+        "max_val": round(float(np.max(arr)), 6),
+    }
+    return arr, info
+
+
+def box_filter_2d(channel: np.ndarray, kernel_size: int) -> np.ndarray:
+    """Exact 2D uniform box filter via integral images (pure NumPy)."""
+    if kernel_size <= 1:
+        return channel.astype(np.float64, copy=True)
+
+    pad = kernel_size // 2
+    padded = np.pad(channel, ((pad, pad), (pad, pad)), mode="reflect")
+
+    cs_v = np.cumsum(padded, axis=0, dtype=np.float64)
+    cs_v = np.vstack([np.zeros((1, padded.shape[1]), dtype=np.float64), cs_v])
+    vert = cs_v[kernel_size:, :] - cs_v[:-kernel_size, :]
+
+    cs_h = np.cumsum(vert, axis=1, dtype=np.float64)
+    cs_h = np.hstack([np.zeros((vert.shape[0], 1), dtype=np.float64), cs_h])
+    horiz = cs_h[:, kernel_size:] - cs_h[:, :-kernel_size]
+
+    return horiz / float(kernel_size * kernel_size)
+
+
+def compute_ssim_rgb(a: np.ndarray, b: np.ndarray, window: int = 11) -> float:
+    """Mean RGB structural similarity using an 11x11 pure-NumPy box window."""
+    h, w, _ = a.shape
+    k = min(window, h, w)
+    if k % 2 == 0:
+        k = max(1, k - 1)
+
+    c1 = 0.01 ** 2
+    c2 = 0.03 ** 2
+
+    channel_scores: List[float] = []
+    for ch in range(3):
+        x = a[:, :, ch]
+        y = b[:, :, ch]
+        mu_x = box_filter_2d(x, k)
+        mu_y = box_filter_2d(y, k)
+        mu_x2 = mu_x * mu_x
+        mu_y2 = mu_y * mu_y
+        mu_xy = mu_x * mu_y
+
+        sig_x2 = np.maximum(box_filter_2d(x * x, k) - mu_x2, 0.0)
+        sig_y2 = np.maximum(box_filter_2d(y * y, k) - mu_y2, 0.0)
+        sig_xy = box_filter_2d(x * y, k) - mu_xy
+
+        num = (2.0 * mu_xy + c1) * (2.0 * sig_xy + c2)
+        den = (mu_x2 + mu_y2 + c1) * (sig_x2 + sig_y2 + c2)
+        ssim_map = num / den
+        channel_scores.append(float(np.clip(np.mean(ssim_map), -1.0, 1.0)))
+
+    return float(sum(channel_scores) / 3.0)
+
+
+def save_diff_heatmap(
+    candidate: np.ndarray,
+    baseline: np.ndarray,
+    out_path: Path,
+    gain: float = 5.0,
+) -> None:
+    """Save a gain-amplified difference heatmap overlaid on dimmed candidate."""
+    diff = np.abs(candidate - baseline)
+    mag = np.clip(np.max(diff, axis=2) * gain, 0.0, 1.0)
+    # Hot colormap: black -> red -> yellow -> white
+    r = np.clip(mag * 2.0, 0.0, 1.0)
+    g = np.clip(mag * 2.0 - 0.8, 0.0, 1.0)
+    b = np.clip(mag * 3.0 - 2.0, 0.0, 1.0)
+    heat = np.stack([r, g, b], axis=2)
+    blended = np.clip(candidate * 0.35 + heat * 0.65, 0.0, 1.0)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.rint(blended * 255.0).astype(np.uint8), mode="RGB").save(out_path)
+
+
+def check_sanity(
+    info: Dict[str, Any],
+    min_mean: float,
+    min_std: float,
+    label: str,
+) -> List[str]:
+    reasons: List[str] = []
+    if info["mean_rgb"] < min_mean:
+        reasons.append(
+            f"{label} appears black/underexposed (mean_rgb={info['mean_rgb']:.6f} < {min_mean:.6f})"
+        )
+    if info["std_rgb"] < min_std:
+        reasons.append(
+            f"{label} appears flat/constant (std_rgb={info['std_rgb']:.6f} < {min_std:.6f})"
+        )
+    return reasons
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Pure-NumPy/Pillow Visual Oracle (sanity gate + SSIM/MSE/MAE/PSNR + diff heatmap)."
+    )
+    parser.add_argument("candidate", type=Path, help="Candidate PNG/image path to evaluate.")
+    parser.add_argument("--baseline", type=Path, default=None, help="Optional golden baseline PNG path.")
+    parser.add_argument("--heatmap-out", type=Path, default=None, help="Optional path to write amplified diff heatmap PNG.")
+    parser.add_argument("--json-out", type=Path, default=None, help="Optional path to write structured JSON report.")
+    parser.add_argument("--json-stdout", action="store_true", help="Emit full JSON report on stdout instead of summary text.")
+    parser.add_argument("--min-ssim", type=float, default=0.985, help="PASS threshold for SSIM (default: 0.985).")
+    parser.add_argument("--fail-ssim", type=float, default=0.95, help="FAIL threshold for SSIM (default: 0.95).")
+    parser.add_argument("--max-mae", type=float, default=0.015, help="PASS threshold for MAE in [0,1] (default: 0.015).")
+    parser.add_argument("--min-mean", type=float, default=0.01, help="Sanity minimum mean RGB in [0,1] (default: 0.01).")
+    parser.add_argument("--min-std", type=float, default=0.005, help="Sanity minimum RGB std-dev in [0,1] (default: 0.005).")
+    parser.add_argument("--heatmap-gain", type=float, default=5.0, help="Diff amplification gain for heatmap (default: 5.0).")
+    parser.add_argument("--strict-warn", action="store_true", help="Treat WARN (rc=2) as FAIL (rc=1).")
+    args = parser.parse_args(argv)
+
+    if not (0.0 <= args.fail_ssim <= args.min_ssim <= 1.0):
+        parser.error("Require 0.0 <= --fail-ssim <= --min-ssim <= 1.0")
+    if args.max_mae < 0.0 or args.min_mean < 0.0 or args.min_std < 0.0 or args.heatmap_gain <= 0.0:
+        parser.error("Thresholds must be non-negative and --heatmap-gain must be > 0")
+    return args
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    t0 = time.monotonic()
+    args = parse_args(argv)
+
+    report: Dict[str, Any] = {
+        "schema_version": 1,
+        "status": "FAIL",
+        "exit_code": 1,
+        "candidate": None,
+        "baseline": None,
+        "metrics": None,
+        "thresholds": {
+            "min_ssim": args.min_ssim,
+            "fail_ssim": args.fail_ssim,
+            "max_mae": args.max_mae,
+            "min_mean": args.min_mean,
+            "min_std": args.min_std,
+            "strict_warn": bool(args.strict_warn),
+        },
+        "heatmap_path": None,
+        "reasons": [],
+        "vlm_rubric": {
+            "required": False,
+            "criteria": VLM_RUBRIC_CRITERIA,
+        },
+        "elapsed_sec": 0.0,
+    }
+
+    reasons: List[str] = []
+
+    try:
+        cand_arr, cand_info = load_rgb_float(args.candidate)
+        report["candidate"] = cand_info
+    except Exception as exc:
+        reasons.append(f"Candidate load error: {exc}")
+        cand_arr = None
+
+    if cand_arr is not None:
+        reasons.extend(check_sanity(report["candidate"], args.min_mean, args.min_std, "Candidate"))
+
+    status = "PASS"
+    exit_code = 0
+
+    if reasons:
+        status = "FAIL"
+        exit_code = 1
+    elif args.baseline is not None:
+        try:
+            base_arr, base_info = load_rgb_float(args.baseline)
+            report["baseline"] = base_info
+        except Exception as exc:
+            reasons.append(f"Baseline load error: {exc}")
+            base_arr = None
+            status = "FAIL"
+            exit_code = 1
+
+        if base_arr is not None:
+            if cand_arr.shape != base_arr.shape:
+                reasons.append(
+                    f"Dimension mismatch: candidate={cand_arr.shape[1]}x{cand_arr.shape[0]} "
+                    f"vs baseline={base_arr.shape[1]}x{base_arr.shape[0]}"
+                )
+                status = "FAIL"
+                exit_code = 1
+            else:
+                diff = np.abs(cand_arr - base_arr)
+                mse = float(np.mean((cand_arr - base_arr) ** 2))
+                mae = float(np.mean(diff))
+                max_abs = float(np.max(diff))
+                exact_match = mse == 0.0
+                psnr_db: Optional[float] = None if exact_match else round(10.0 * math.log10(1.0 / mse), 4)
+                ssim = compute_ssim_rgb(cand_arr, base_arr, window=11)
+
+                report["metrics"] = {
+                    "mse": round(mse, 8),
+                    "mae": round(mae, 6),
+                    "max_abs_diff": round(max_abs, 6),
+                    "psnr_db": psnr_db,
+                    "exact_match": exact_match,
+                    "ssim": round(ssim, 6),
+                }
+
+                if args.heatmap_out is not None:
+                    save_diff_heatmap(cand_arr, base_arr, args.heatmap_out, gain=args.heatmap_gain)
+                    report["heatmap_path"] = str(args.heatmap_out)
+
+                if ssim < args.fail_ssim:
+                    status = "FAIL"
+                    exit_code = 1
+                    reasons.append(f"SSIM {ssim:.6f} < fail threshold {args.fail_ssim:.4f}")
+                elif ssim >= args.min_ssim and mae <= args.max_mae:
+                    status = "PASS"
+                    exit_code = 0
+                else:
+                    status = "WARN"
+                    exit_code = 1 if args.strict_warn else 2
+                    if ssim < args.min_ssim:
+                        reasons.append(
+                            f"SSIM {ssim:.6f} in WARN band [{args.fail_ssim:.4f}, {args.min_ssim:.4f})"
+                        )
+                    if mae > args.max_mae:
+                        reasons.append(f"MAE {mae:.6f} > pass threshold {args.max_mae:.4f}")
+                    report["vlm_rubric"]["required"] = True
+
+    if status == "FAIL":
+        report["vlm_rubric"]["required"] = True
+
+    report["status"] = status
+    report["exit_code"] = exit_code
+    report["reasons"] = reasons
+    report["elapsed_sec"] = round(time.monotonic() - t0, 4)
+
+    serialized = json.dumps(report, indent=2, allow_nan=False) + "\n"
+    if args.json_out is not None:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(serialized, encoding="utf-8")
+
+    if args.json_stdout:
+        sys.stdout.write(serialized)
+    else:
+        m = report["metrics"]
+        if m is not None:
+            psnr_str = "inf" if m["psnr_db"] is None else f"{m['psnr_db']:.2f}dB"
+            summary = (
+                f"[visual_diff] {status} (rc={exit_code}) {args.candidate} vs {args.baseline} | "
+                f"SSIM={m['ssim']:.6f} MAE={m['mae']:.6f} MSE={m['mse']:.8f} PSNR={psnr_str} "
+                f"({report['elapsed_sec']:.3f}s)"
+            )
+        elif report["candidate"] is not None:
+            c = report["candidate"]
+            summary = (
+                f"[visual_diff] {status} (rc={exit_code}) {args.candidate} (sanity-only) | "
+                f"{c['width']}x{c['height']} mean={c['mean_rgb']:.4f} std={c['std_rgb']:.4f} "
+                f"({report['elapsed_sec']:.3f}s)"
+            )
+        else:
+            summary = f"[visual_diff] {status} (rc={exit_code}) {args.candidate}"
+        print(summary)
+        for r in reasons:
+            print(f"  - {r}", file=sys.stderr if exit_code != 0 else sys.stdout)
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
