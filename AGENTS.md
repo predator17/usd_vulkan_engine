@@ -45,10 +45,11 @@ python3 scripts/bootstrap.py audit-headers --build-dir build/local-release
 ## 4. Dual Visual Oracle & Interactive UAT (`DISPLAY=:1`)
 
 ```bash
-# Pre-flight Dual Visual UAT (24-frame headless clean/UI/EXR + validationErrors=0 + pure-NumPy/PIL SSIM/MAE/heatmap)
-.agents/scripts/preflight_uat.sh                    # compares vs local gitignored .agents/baselines/
-.agents/scripts/preflight_uat.sh --update-baseline  # records validated golden PNGs locally
-.agents/scripts/preflight_uat.sh --launch-ui        # opt-in detached live GUI (setsid -f -> /tmp/usd_vk_uat.pid)
+# Pre-flight Dual Visual UAT (24-frame headless clean/UI/EXR + pure-NumPy/PIL SSIM/MAE/heatmap; warns on validation=OFF)
+.agents/scripts/preflight_uat.sh                      # compares vs local gitignored .agents/baselines/
+.agents/scripts/preflight_uat.sh --require-validation # prefers Debug preset & fails closed if validation=OFF
+.agents/scripts/preflight_uat.sh --update-baseline    # records validated golden PNGs locally
+.agents/scripts/preflight_uat.sh --launch-ui          # opt-in detached live GUI (setsid -f + liveness check)
 ```
 
 ## 5. Risk Tiers (`S / M / L`) & Founder Confirmation

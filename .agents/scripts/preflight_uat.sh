@@ -1,25 +1,36 @@
 #!/usr/bin/env bash
 # Dual Visual Oracle Pre-Flight UAT runner for usd_vulkan_engine.
 # Captures deterministic headless PNG/UI/EXR frames, verifies validationErrors=0
+# (with visible warning when validation=OFF and strict --require-validation mode)
 # and zero stray ./imgui.ini, evaluates pure-NumPy/PIL pixel metrics against
 # gitignored local .agents/baselines/, and optionally launches the live GUI
 # detached via setsid -f ONLY when --launch-ui is explicitly requested AND UAT passes.
 set -euo pipefail
 
+CALLER_PWD="$(pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 VISUAL_DIFF="${SCRIPT_DIR}/visual_diff.py"
 
-SCENE="data/scenes/01_cornell_box_gi.usda"
-FRAMES="24"
+DEFAULT_SCENE="data/scenes/01_cornell_box_gi.usda"
+DEFAULT_FRAMES="24"
+DEFAULT_UI_PANELS="stats,gi,outliner"
+DEFAULT_SELECT_PRIM="/World/Geometry/TallBox"
+DEFAULT_BASELINE_DIR=".agents/baselines"
+
+SCENE="${DEFAULT_SCENE}"
+SCENE_EXPLICIT=0
+FRAMES="${DEFAULT_FRAMES}"
 UAT_DISPLAY="${DISPLAY:-:1}"
-UI_PANELS="stats,gi,outliner"
-SELECT_PRIM="/World/Geometry/TallBox"
+UI_PANELS="${DEFAULT_UI_PANELS}"
+SELECT_PRIM="${DEFAULT_SELECT_PRIM}"
 BUILD_DIR=""
-BASELINE_DIR=".agents/baselines"
+BASELINE_DIR="${DEFAULT_BASELINE_DIR}"
+BASELINE_DIR_EXPLICIT=0
 OUT_DIR=""
 NO_RT=0
 CAMERA=""
+REQUIRE_VALIDATION=0
 UPDATE_BASELINE=0
 LAUNCH_UI=0
 DRY_RUN=0
@@ -27,8 +38,8 @@ STRICT_WARN=0
 MIN_SSIM=""
 FAIL_SSIM=""
 MAX_MAE=""
-PID_FILE="/tmp/usd_vk_uat.pid"
-LIVE_LOG="/tmp/usd_vk_uat.log"
+PID_FILE=""
+LIVE_LOG=""
 
 usage() {
     cat <<'EOF'
@@ -40,18 +51,22 @@ Options:
   --display <display>     X11 DISPLAY value (default: ${DISPLAY:-:1})
   --ui-panels <csv>       Initial UI panels (default: stats,gi,outliner)
   --select-prim <path>    Initial selected prim (default: /World/Geometry/TallBox)
-  --build-dir <dir>       Build directory (auto: build/local-release -> build/gcc15-release -> build/gcc15-debug)
+  --build-dir <dir>       Build directory (auto: local-release -> gcc15-release -> local-debug -> gcc15-debug;
+                          with --require-validation: local-debug -> gcc15-debug -> local-release -> gcc15-release)
   --baseline-dir <dir>    Local gitignored baseline root (default: .agents/baselines)
-  --out-dir <dir>         Capture output dir (default: /tmp/usd_vk_uat_<slug>)
+  --out-dir <dir>         Capture output dir (default: ${XDG_RUNTIME_DIR:-/tmp/usd_vk_uat_<uid>}/uat_<slug>)
   --camera <spec>         Optional authored camera index/name/path
   --no-rt                 Run headless capture in non-RT fallback mode
+  --require-validation    Prefer Debug builds (local-debug/gcc15-debug) and FAIL CLOSED if capture logs validation=OFF
   --min-ssim <float>      Override visual_diff.py PASS SSIM threshold (default: 0.985)
   --fail-ssim <float>     Override visual_diff.py FAIL SSIM threshold (default: 0.95)
   --max-mae <float>       Override visual_diff.py PASS MAE threshold (default: 0.015)
   --strict-warn           Treat visual_diff.py WARN (rc=2) as FAIL (rc=1)
   --update-baseline       Record validated clean.png & ui.png into local .agents/baselines/
   --launch-ui             Explicit opt-in: launch live interactive app detached via setsid -f
-                          ONLY after headless capture + visual diff PASS (PID -> /tmp/usd_vk_uat.pid)
+                          ONLY after headless capture + visual diff PASS, with post-launch liveness check
+  --pid-file <path>       Override detached GUI PID file (default: <runtime_dir>/uat_<slug>.pid)
+  --live-log <path>       Override detached GUI log file (default: <runtime_dir>/uat_<slug>.log)
   --dry-run               Print planned commands without executing capture or spawning GUI
   -h, --help              Show this help message and exit
 EOF
@@ -59,19 +74,36 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --scene)         [[ $# -ge 2 ]] || { echo "ERROR: --scene requires a value" >&2; exit 2; }; SCENE="$2"; shift 2 ;;
+        --scene)         [[ $# -ge 2 ]] || { echo "ERROR: --scene requires a value" >&2; exit 2; }; SCENE="$2"; SCENE_EXPLICIT=1; shift 2 ;;
+        --scene=*)       SCENE="${1#*=}"; SCENE_EXPLICIT=1; shift ;;
         --frames)        [[ $# -ge 2 ]] || { echo "ERROR: --frames requires a value" >&2; exit 2; }; FRAMES="$2"; shift 2 ;;
+        --frames=*)      FRAMES="${1#*=}"; shift ;;
         --display)       [[ $# -ge 2 ]] || { echo "ERROR: --display requires a value" >&2; exit 2; }; UAT_DISPLAY="$2"; shift 2 ;;
+        --display=*)     UAT_DISPLAY="${1#*=}"; shift ;;
         --ui-panels)     [[ $# -ge 2 ]] || { echo "ERROR: --ui-panels requires a value" >&2; exit 2; }; UI_PANELS="$2"; shift 2 ;;
+        --ui-panels=*)   UI_PANELS="${1#*=}"; shift ;;
         --select-prim)   [[ $# -ge 2 ]] || { echo "ERROR: --select-prim requires a value" >&2; exit 2; }; SELECT_PRIM="$2"; shift 2 ;;
+        --select-prim=*) SELECT_PRIM="${1#*=}"; shift ;;
         --build-dir)     [[ $# -ge 2 ]] || { echo "ERROR: --build-dir requires a value" >&2; exit 2; }; BUILD_DIR="$2"; shift 2 ;;
-        --baseline-dir)  [[ $# -ge 2 ]] || { echo "ERROR: --baseline-dir requires a value" >&2; exit 2; }; BASELINE_DIR="$2"; shift 2 ;;
+        --build-dir=*)   BUILD_DIR="${1#*=}"; shift ;;
+        --baseline-dir)  [[ $# -ge 2 ]] || { echo "ERROR: --baseline-dir requires a value" >&2; exit 2; }; BASELINE_DIR="$2"; BASELINE_DIR_EXPLICIT=1; shift 2 ;;
+        --baseline-dir=*) BASELINE_DIR="${1#*=}"; BASELINE_DIR_EXPLICIT=1; shift ;;
         --out-dir)       [[ $# -ge 2 ]] || { echo "ERROR: --out-dir requires a value" >&2; exit 2; }; OUT_DIR="$2"; shift 2 ;;
+        --out-dir=*)     OUT_DIR="${1#*=}"; shift ;;
         --camera)        [[ $# -ge 2 ]] || { echo "ERROR: --camera requires a value" >&2; exit 2; }; CAMERA="$2"; shift 2 ;;
+        --camera=*)      CAMERA="${1#*=}"; shift ;;
         --min-ssim)      [[ $# -ge 2 ]] || { echo "ERROR: --min-ssim requires a value" >&2; exit 2; }; MIN_SSIM="$2"; shift 2 ;;
+        --min-ssim=*)    MIN_SSIM="${1#*=}"; shift ;;
         --fail-ssim)     [[ $# -ge 2 ]] || { echo "ERROR: --fail-ssim requires a value" >&2; exit 2; }; FAIL_SSIM="$2"; shift 2 ;;
+        --fail-ssim=*)   FAIL_SSIM="${1#*=}"; shift ;;
         --max-mae)       [[ $# -ge 2 ]] || { echo "ERROR: --max-mae requires a value" >&2; exit 2; }; MAX_MAE="$2"; shift 2 ;;
+        --max-mae=*)     MAX_MAE="${1#*=}"; shift ;;
+        --pid-file)      [[ $# -ge 2 ]] || { echo "ERROR: --pid-file requires a value" >&2; exit 2; }; PID_FILE="$2"; shift 2 ;;
+        --pid-file=*)    PID_FILE="${1#*=}"; shift ;;
+        --live-log)      [[ $# -ge 2 ]] || { echo "ERROR: --live-log requires a value" >&2; exit 2; }; LIVE_LOG="$2"; shift 2 ;;
+        --live-log=*)    LIVE_LOG="${1#*=}"; shift ;;
         --no-rt)         NO_RT=1; shift ;;
+        --require-validation) REQUIRE_VALIDATION=1; shift ;;
         --strict-warn)   STRICT_WARN=1; shift ;;
         --update-baseline) UPDATE_BASELINE=1; shift ;;
         --launch-ui)     LAUNCH_UI=1; shift ;;
@@ -86,6 +118,44 @@ if ! [[ "${FRAMES}" =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 
+# Resolve caller-relative paths BEFORE `cd "${REPO_ROOT}"`
+resolve_caller_path() {
+    local p="$1"
+    local prefer_existing="${2:-1}"
+    if [[ -z "${p}" || "${p}" == /* ]]; then
+        printf '%s\n' "${p}"
+        return
+    fi
+    if [[ "${prefer_existing}" -eq 1 ]]; then
+        if [[ -e "${CALLER_PWD}/${p}" ]]; then
+            python3 -c 'import os, sys; print(os.path.abspath(os.path.join(sys.argv[1], sys.argv[2])))' "${CALLER_PWD}" "${p}"
+            return
+        fi
+        printf '%s\n' "${p}"
+    else
+        python3 -c 'import os, sys; print(os.path.abspath(os.path.join(sys.argv[1], sys.argv[2])))' "${CALLER_PWD}" "${p}"
+    fi
+}
+
+if [[ "${SCENE_EXPLICIT}" -eq 1 ]]; then
+    SCENE="$(resolve_caller_path "${SCENE}" 1)"
+fi
+if [[ -n "${BUILD_DIR}" ]]; then
+    BUILD_DIR="$(resolve_caller_path "${BUILD_DIR}" 1)"
+fi
+if [[ "${BASELINE_DIR_EXPLICIT}" -eq 1 ]]; then
+    BASELINE_DIR="$(resolve_caller_path "${BASELINE_DIR}" 0)"
+fi
+if [[ -n "${OUT_DIR}" ]]; then
+    OUT_DIR="$(resolve_caller_path "${OUT_DIR}" 0)"
+fi
+if [[ -n "${PID_FILE}" ]]; then
+    PID_FILE="$(resolve_caller_path "${PID_FILE}" 0)"
+fi
+if [[ -n "${LIVE_LOG}" ]]; then
+    LIVE_LOG="$(resolve_caller_path "${LIVE_LOG}" 0)"
+fi
+
 cd "${REPO_ROOT}"
 
 if [[ ! -f "${SCENE}" ]]; then
@@ -97,7 +167,7 @@ if [[ ! -f "${VISUAL_DIFF}" ]]; then
     exit 1
 fi
 
-# Auto-select engine binary
+# Auto-select engine binary (prefer Debug presets when --require-validation is set)
 if [[ -n "${BUILD_DIR}" ]]; then
     ENGINE_BIN="${BUILD_DIR}/src/app/usd_vulkan_engine"
     if [[ ! -x "${ENGINE_BIN}" ]]; then
@@ -105,7 +175,12 @@ if [[ -n "${BUILD_DIR}" ]]; then
         exit 1
     fi
 else
-    for candidate in build/local-release build/gcc15-release build/gcc15-debug; do
+    if [[ "${REQUIRE_VALIDATION}" -eq 1 ]]; then
+        CANDIDATE_BUILDS=(build/local-debug build/gcc15-debug build/local-release build/gcc15-release)
+    else
+        CANDIDATE_BUILDS=(build/local-release build/gcc15-release build/local-debug build/gcc15-debug)
+    fi
+    for candidate in "${CANDIDATE_BUILDS[@]}"; do
         if [[ -x "${candidate}/src/app/usd_vulkan_engine" ]]; then
             BUILD_DIR="${candidate}"
             ENGINE_BIN="${candidate}/src/app/usd_vulkan_engine"
@@ -113,24 +188,95 @@ else
         fi
     done
     if [[ -z "${BUILD_DIR}" ]]; then
-        echo "[preflight_uat] ERROR: No built usd_vulkan_engine found in build/{local-release,gcc15-release,gcc15-debug}." >&2
+        echo "[preflight_uat] ERROR: No built usd_vulkan_engine found in build/{local-release,gcc15-release,local-debug,gcc15-debug}." >&2
         exit 1
     fi
 fi
 
-# Derive deterministic scene slug (keep RT vs non-RT baselines distinct)
-SCENE_BASE="$(basename "${SCENE}")"
-SLUG="$(printf '%s' "${SCENE_BASE%.*}" | tr -cs 'A-Za-z0-9._-' '_')"
-if [[ "${NO_RT}" -eq 1 ]]; then
-    SLUG="${SLUG}_no_rt"
-fi
-if [[ -n "${CAMERA}" ]]; then
-    CAM_SLUG="$(printf '%s' "${CAMERA}" | tr -cs 'A-Za-z0-9._-' '_')"
-    SLUG="${SLUG}_cam_${CAM_SLUG}"
+# Ensure local hermetic Vulkan validation layers are discoverable when VK_ADD_LAYER_PATH is unset
+if [[ -z "${VK_ADD_LAYER_PATH:-}" ]]; then
+    for layer_dir in "${REPO_ROOT}"/.toolchain/vulkan/*/x86_64/share/vulkan/explicit_layer.d; do
+        if [[ -d "${layer_dir}" ]]; then
+            export VK_ADD_LAYER_PATH="${layer_dir}"
+            break
+        fi
+    done
 fi
 
+# Derive collision-free baseline SLUG incorporating relative scene path, RT mode,
+# camera, UI panels, and selected prim (default Cornell Box config keeps clean '01_cornell_box_gi')
+SLUG="$(python3 - "${REPO_ROOT}" "${SCENE}" "${NO_RT}" "${CAMERA}" "${UI_PANELS}" "${SELECT_PRIM}" \
+    "${DEFAULT_UI_PANELS}" "${DEFAULT_SELECT_PRIM}" <<'PY'
+import hashlib, os, re, sys
+
+repo_root, scene, no_rt, camera, ui_panels, select_prim, def_panels, def_prim = sys.argv[1:9]
+abs_scene = os.path.abspath(scene)
+abs_repo = os.path.abspath(repo_root)
+try:
+    rel = os.path.relpath(abs_scene, abs_repo).replace("\\", "/")
+except ValueError:
+    rel = abs_scene.replace("\\", "/")
+
+is_top_level_scene = rel.startswith("data/scenes/") and ("/" not in rel[len("data/scenes/"):])
+if rel.startswith("data/scenes/"):
+    display_rel = rel[len("data/scenes/"):]
+else:
+    display_rel = rel
+
+stem = os.path.splitext(display_rel)[0]
+clean = lambda s: re.sub(r"[^A-Za-z0-9._-]+", "_", s).strip("_") or "scene"
+parts = [clean(stem.replace("/", "__"))]
+if no_rt == "1":
+    parts.append("no_rt")
+if camera:
+    parts.append("cam_" + clean(camera))
+
+needs_cfg_hash = (
+    not is_top_level_scene
+    or ui_panels != def_panels
+    or select_prim != def_prim
+)
+if ui_panels != def_panels:
+    parts.append("ui_" + clean(ui_panels or "none"))
+if select_prim != def_prim:
+    parts.append("sel_" + (clean(os.path.basename(select_prim)) if select_prim else "none"))
+if needs_cfg_hash:
+    digest = hashlib.sha256(
+        f"{rel}|{no_rt}|{camera}|{ui_panels}|{select_prim}".encode("utf-8")
+    ).hexdigest()[:8]
+    parts.append(digest)
+
+print("_".join(parts))
+PY
+)"
+
+# Private per-user runtime directory (avoids predictable world-writable /tmp collisions/symlinks)
+UAT_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/usd_vk_uat_$(id -u)}"
+ensure_private_runtime_dir() {
+    local d="$1"
+    if [[ -L "${d}" ]]; then
+        echo "[preflight_uat] FAIL: Refusing to use symlink runtime directory: ${d}" >&2
+        exit 1
+    fi
+    if [[ ! -d "${d}" ]]; then
+        mkdir -m 0700 -p "${d}"
+    fi
+    local owner_uid
+    owner_uid="$(stat -c '%u' "${d}" 2>/dev/null || stat -f '%u' "${d}" 2>/dev/null || echo "")"
+    if [[ -n "${owner_uid}" && "${owner_uid}" != "$(id -u)" ]]; then
+        echo "[preflight_uat] FAIL: Runtime directory '${d}' is not owned by current user ($(id -u))." >&2
+        exit 1
+    fi
+}
+
 if [[ -z "${OUT_DIR}" ]]; then
-    OUT_DIR="/tmp/usd_vk_uat_${SLUG}"
+    OUT_DIR="${UAT_RUNTIME_DIR}/uat_${SLUG}"
+fi
+if [[ -z "${PID_FILE}" ]]; then
+    PID_FILE="${UAT_RUNTIME_DIR}/uat_${SLUG}.pid"
+fi
+if [[ -z "${LIVE_LOG}" ]]; then
+    LIVE_LOG="${UAT_RUNTIME_DIR}/uat_${SLUG}.log"
 fi
 
 CLEAN_PNG="${OUT_DIR}/clean.png"
@@ -177,20 +323,26 @@ declare -a DIFF_EXTRA_ARGS=()
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "[preflight_uat] DRY-RUN:"
-    echo "  repo_root:    ${REPO_ROOT}"
-    echo "  engine_bin:   ${ENGINE_BIN}"
-    echo "  display:      ${UAT_DISPLAY}"
-    echo "  out_dir:      ${OUT_DIR}"
-    echo "  baseline_dir: ${SCENE_BASELINE_DIR}"
-    echo "  capture_cmd:  DISPLAY=${UAT_DISPLAY} ${CAPTURE_CMD[*]}"
-    echo "  visual_diff:  python3 ${VISUAL_DIFF} ${CLEAN_PNG} [--baseline ${SCENE_BASELINE_DIR}/clean.png] ${DIFF_EXTRA_ARGS[*]:-}"
+    echo "  repo_root:          ${REPO_ROOT}"
+    echo "  engine_bin:         ${ENGINE_BIN}"
+    echo "  require_validation: ${REQUIRE_VALIDATION}"
+    echo "  display:            ${UAT_DISPLAY}"
+    echo "  slug:               ${SLUG}"
+    echo "  out_dir:            ${OUT_DIR}"
+    echo "  baseline_dir:       ${SCENE_BASELINE_DIR}"
+    echo "  capture_cmd:        DISPLAY=${UAT_DISPLAY} ${CAPTURE_CMD[*]}"
+    echo "  visual_diff:        python3 ${VISUAL_DIFF} ${CLEAN_PNG} [--baseline ${SCENE_BASELINE_DIR}/clean.png] ${DIFF_EXTRA_ARGS[*]:-}"
     if [[ "${UPDATE_BASELINE}" -eq 1 ]]; then
-        echo "  update_base:  copy ${CLEAN_PNG} & ${UI_PNG} -> ${SCENE_BASELINE_DIR}/"
+        echo "  update_base:        copy ${CLEAN_PNG} & ${UI_PNG} -> ${SCENE_BASELINE_DIR}/"
     fi
     if [[ "${LAUNCH_UI}" -eq 1 ]]; then
-        echo "  launch_ui:    DISPLAY=${UAT_DISPLAY} setsid -f ${LIVE_CMD[*]} (pid -> ${PID_FILE}, log -> ${LIVE_LOG})"
+        echo "  launch_ui:          DISPLAY=${UAT_DISPLAY} setsid -f ${LIVE_CMD[*]} (pid -> ${PID_FILE}, log -> ${LIVE_LOG})"
     fi
     exit 0
+fi
+
+if [[ "${OUT_DIR}" == "${UAT_RUNTIME_DIR}"/* || "${PID_FILE}" == "${UAT_RUNTIME_DIR}"/* || "${LIVE_LOG}" == "${UAT_RUNTIME_DIR}"/* ]]; then
+    ensure_private_runtime_dir "${UAT_RUNTIME_DIR}"
 fi
 
 HAD_IMGUI_INI=0
@@ -231,16 +383,32 @@ for art in "${CLEAN_PNG}" "${UI_PNG}" "${HDR_EXR}"; do
     fi
 done
 
-# Fail closed if Vulkan validation errors occurred or [Diagnostics] line is missing
+# Fail closed if Vulkan validation errors occurred (including Khronos teardown VUIDs after [Diagnostics])
 if ! grep -q "validationErrors=0" "${CAPTURE_LOG}"; then
     echo "[preflight_uat] FAIL: Capture log did not report validationErrors=0!" >&2
-    grep -iE "validation|Diagnostics|ERROR" "${CAPTURE_LOG}" | tail -n 30 >&2 || tail -n 30 "${CAPTURE_LOG}" >&2
+    grep -iE "validation|Diagnostics|VUID-|\[error\]" "${CAPTURE_LOG}" | tail -n 30 >&2 || tail -n 30 "${CAPTURE_LOG}" >&2
     exit 1
 fi
-if grep -qE 'validationErrors=[1-9]|\[Vulkan Validation\].*ERROR' "${CAPTURE_LOG}"; then
+if grep -qiE 'validationErrors=[1-9]|\[error\].*\[Vulkan Validation\]|\[Vulkan Validation\].*(Validation Error|VUID-|ERROR)' "${CAPTURE_LOG}"; then
     echo "[preflight_uat] FAIL: Vulkan validation error(s) detected in capture log!" >&2
-    grep -iE "validation|Diagnostics|ERROR" "${CAPTURE_LOG}" | tail -n 30 >&2
+    grep -iE "validation|Diagnostics|VUID-|\[error\]" "${CAPTURE_LOG}" | tail -n 30 >&2
     exit 1
+fi
+
+# Detect whether Vulkan validation layers were actually active (validation=ON vs validation=OFF)
+VALIDATION_ACTIVE=0
+if grep -q "validation=ON" "${CAPTURE_LOG}"; then
+    VALIDATION_ACTIVE=1
+fi
+if [[ "${VALIDATION_ACTIVE}" -eq 0 ]]; then
+    if [[ "${REQUIRE_VALIDATION}" -eq 1 ]]; then
+        echo "[preflight_uat] FAIL: --require-validation set, but capture ran with Vulkan validation inactive (validation=OFF)." >&2
+        echo "[preflight_uat] Build/use a Debug preset (local-debug / gcc15-debug) or pass -DUSD_VULKAN_ENGINE_VALIDATION=ON." >&2
+        exit 1
+    fi
+    echo "[preflight_uat] WARN: Capture ran without active Vulkan validation layers (validation=OFF); pass --require-validation with a Debug build to verify live validation layers." >&2
+else
+    echo "[preflight_uat] Vulkan validation layers: ACTIVE (validation=ON, validationErrors=0)"
 fi
 
 DIAG_LINE="$(grep '\[Diagnostics\]' "${CAPTURE_LOG}" | tail -n 1 || true)"
@@ -317,9 +485,13 @@ else
 
     if [[ "${MISSING_BASELINES}" -gt 0 ]]; then
         HINT_CMD=".agents/scripts/preflight_uat.sh --scene \"${SCENE}\""
+        [[ "${FRAMES}" != "${DEFAULT_FRAMES}" ]] && HINT_CMD="${HINT_CMD} --frames ${FRAMES}"
+        [[ "${UI_PANELS}" != "${DEFAULT_UI_PANELS}" ]] && HINT_CMD="${HINT_CMD} --ui-panels \"${UI_PANELS}\""
+        [[ "${SELECT_PRIM}" != "${DEFAULT_SELECT_PRIM}" ]] && HINT_CMD="${HINT_CMD} --select-prim \"${SELECT_PRIM}\""
         [[ "${NO_RT}" -eq 1 ]] && HINT_CMD="${HINT_CMD} --no-rt"
         [[ -n "${CAMERA}" ]] && HINT_CMD="${HINT_CMD} --camera \"${CAMERA}\""
-        [[ "${BASELINE_DIR}" != ".agents/baselines" ]] && HINT_CMD="${HINT_CMD} --baseline-dir \"${BASELINE_DIR}\""
+        [[ "${REQUIRE_VALIDATION}" -eq 1 ]] && HINT_CMD="${HINT_CMD} --require-validation"
+        [[ "${BASELINE_DIR}" != "${DEFAULT_BASELINE_DIR}" ]] && HINT_CMD="${HINT_CMD} --baseline-dir \"${BASELINE_DIR}\""
         HINT_CMD="${HINT_CMD} --update-baseline"
         echo "[preflight_uat] NOTE: ${MISSING_BASELINES} baseline(s) missing under ${SCENE_BASELINE_DIR}/ (sanity check ran)."
         echo "[preflight_uat] To record golden baselines: ${HINT_CMD}"
@@ -343,30 +515,61 @@ if [[ "${LAUNCH_UI}" -eq 1 ]]; then
         echo "[preflight_uat] FAIL: --launch-ui requires 'setsid' on PATH." >&2
         exit 1
     fi
+    for guarded_path in "${PID_FILE}" "${LIVE_LOG}"; do
+        if [[ -L "${guarded_path}" ]]; then
+            echo "[preflight_uat] FAIL: Refusing to clobber symlink path: ${guarded_path}" >&2
+            exit 1
+        fi
+        mkdir -p "$(dirname "${guarded_path}")"
+    done
+
     if [[ -f "${PID_FILE}" ]]; then
         OLD_PID="$(cat "${PID_FILE}" 2>/dev/null || true)"
         if [[ -n "${OLD_PID}" && "${OLD_PID}" =~ ^[0-9]+$ ]] && kill -0 "${OLD_PID}" 2>/dev/null; then
             echo "[preflight_uat] NOTE: Previous UAT process PID ${OLD_PID} is still running (from ${PID_FILE})."
         fi
     fi
-    rm -f "${PID_FILE}"
+    rm -f "${PID_FILE}" "${LIVE_LOG}"
+    (umask 077; : > "${LIVE_LOG}")
+
     DISPLAY="${UAT_DISPLAY}" setsid -f bash -c \
-        'echo "$$" > "$1"; shift; exec "$@"' _ "${PID_FILE}" "${LIVE_CMD[@]}" \
+        'umask 077; echo "$$" > "$1"; shift; exec "$@"' _ "${PID_FILE}" "${LIVE_CMD[@]}" \
         </dev/null >"${LIVE_LOG}" 2>&1
 
-    # Wait briefly for PID file write
+    # Wait briefly for PID file population
     for _ in 1 2 3 4 5 6 7 8 9 10; do
         if [[ -s "${PID_FILE}" ]]; then
             break
         fi
         sleep 0.05
     done
-    if [[ -s "${PID_FILE}" ]]; then
-        NEW_PID="$(cat "${PID_FILE}")"
-        echo "[preflight_uat] Launched detached live GUI (PID=${NEW_PID}, DISPLAY=${UAT_DISPLAY}, log=${LIVE_LOG}, pidfile=${PID_FILE})."
-    else
-        echo "[preflight_uat] WARN: Detached GUI launched, but ${PID_FILE} not populated yet (check ${LIVE_LOG})." >&2
+    if [[ ! -s "${PID_FILE}" ]]; then
+        echo "[preflight_uat] FAIL: Detached GUI did not write PID file (${PID_FILE})." >&2
+        tail -n 30 "${LIVE_LOG}" >&2 || true
+        exit 1
     fi
+
+    NEW_PID="$(cat "${PID_FILE}")"
+    # Post-launch liveness verification: catch immediate crash/segfault/bad-arg exit
+    sleep 0.35
+    IS_ALIVE=0
+    if [[ "${NEW_PID}" =~ ^[0-9]+$ ]] && kill -0 "${NEW_PID}" 2>/dev/null; then
+        PROC_STATE=""
+        if [[ -r "/proc/${NEW_PID}/stat" ]]; then
+            PROC_STATE="$(awk '{print $3}' "/proc/${NEW_PID}/stat" 2>/dev/null || true)"
+        fi
+        if [[ "${PROC_STATE}" != "Z" ]]; then
+            IS_ALIVE=1
+        fi
+    fi
+    if [[ "${IS_ALIVE}" -ne 1 ]]; then
+        echo "[preflight_uat] FAIL: Detached GUI process PID=${NEW_PID} exited immediately after launch!" >&2
+        tail -n 40 "${LIVE_LOG}" >&2 || true
+        rm -f "${PID_FILE}"
+        exit 1
+    fi
+
+    echo "[preflight_uat] Launched detached live GUI (PID=${NEW_PID}, alive=OK, DISPLAY=${UAT_DISPLAY}, log=${LIVE_LOG}, pidfile=${PID_FILE})."
 fi
 
 exit 0

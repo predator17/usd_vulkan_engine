@@ -3,6 +3,7 @@
 # Fails closed on any C++ error/diagnostic or missing toolchain/CDB.
 set -euo pipefail
 
+CALLER_PWD="$(pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
@@ -18,7 +19,8 @@ Pre-compile C++ static check via clangd --check using compile_commands.json.
 
 Options:
   --build-dir <dir>   Explicit build directory containing compile_commands.json
-                      (default auto-order: build/local-release -> build/gcc15-release -> build/gcc15-debug)
+                      (also accepts --build-dir=<dir>; default auto-order:
+                       build/local-release -> build/gcc15-release -> build/local-debug -> build/gcc15-debug)
   --staged            Check staged C/C++ files under src/, tests/, tools/
   --changed           Check modified, staged, and untracked C/C++ files under src/, tests/, tools/
   -h, --help          Show this help message and exit
@@ -31,6 +33,11 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || { echo "[check_clangd] ERROR: --build-dir requires a value" >&2; exit 2; }
             BUILD_DIR="$2"
             shift 2
+            ;;
+        --build-dir=*)
+            BUILD_DIR="${1#*=}"
+            [[ -n "${BUILD_DIR}" ]] || { echo "[check_clangd] ERROR: --build-dir requires a non-empty value" >&2; exit 2; }
+            shift
             ;;
         --staged)
             MODE="staged"
@@ -68,6 +75,54 @@ if ! command -v clangd >/dev/null 2>&1; then
     exit 1
 fi
 
+# Portable monotonic millisecond clock (avoids GNU-only `date +%s%3N` on macOS/BSD)
+now_ms() {
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import time; print(int(time.monotonic() * 1000))'
+    else
+        printf '%s000\n' "$(date +%s)"
+    fi
+}
+
+# Resolve caller-relative paths BEFORE `cd "${REPO_ROOT}"` so invocations from subdirectories work
+resolve_path_from_caller() {
+    local p="$1"
+    if [[ "${p}" == /* ]]; then
+        printf '%s\n' "${p}"
+        return
+    fi
+    if [[ -e "${CALLER_PWD}/${p}" ]]; then
+        if command -v python3 >/dev/null 2>&1; then
+            python3 -c '
+import os, sys
+abs_p = os.path.abspath(os.path.join(sys.argv[1], sys.argv[2]))
+repo = os.path.abspath(sys.argv[3])
+try:
+    rel = os.path.relpath(abs_p, repo)
+    if not rel.startswith("..") and not os.path.isabs(rel):
+        print(rel)
+    else:
+        print(abs_p)
+except ValueError:
+    print(abs_p)
+' "${CALLER_PWD}" "${p}" "${REPO_ROOT}"
+        else
+            printf '%s/%s\n' "${CALLER_PWD}" "${p}"
+        fi
+        return
+    fi
+    printf '%s\n' "${p}"
+}
+
+if [[ -n "${BUILD_DIR}" ]]; then
+    BUILD_DIR="$(resolve_path_from_caller "${BUILD_DIR}")"
+fi
+
+declare -a RESOLVED_RAW_FILES=()
+for f in ${RAW_FILES[@]+"${RAW_FILES[@]}"}; do
+    RESOLVED_RAW_FILES+=("$(resolve_path_from_caller "${f}")")
+done
+
 cd "${REPO_ROOT}"
 
 # Resolve build directory containing compile_commands.json
@@ -77,14 +132,14 @@ if [[ -n "${BUILD_DIR}" ]]; then
         exit 1
     fi
 else
-    for candidate in build/local-release build/gcc15-release build/gcc15-debug; do
+    for candidate in build/local-release build/gcc15-release build/local-debug build/gcc15-debug; do
         if [[ -f "${candidate}/compile_commands.json" ]]; then
             BUILD_DIR="${candidate}"
             break
         fi
     done
     if [[ -z "${BUILD_DIR}" ]]; then
-        echo "[check_clangd] ERROR: No compile_commands.json found in build/{local-release,gcc15-release,gcc15-debug}." >&2
+        echo "[check_clangd] ERROR: No compile_commands.json found in build/{local-release,gcc15-release,local-debug,gcc15-debug}." >&2
         echo "[check_clangd] Run '.toolchain/cmake/3.31.8/bin/cmake --preset local-release' or '/usr/bin/cmake --preset gcc15-release' first." >&2
         exit 1
     fi
@@ -109,7 +164,6 @@ declare -A SEEN=()
 
 add_target() {
     local f="$1"
-    # Normalize leading ./
     f="${f#./}"
     if [[ -z "${f}" ]]; then
         return
@@ -147,7 +201,7 @@ elif [[ "${MODE}" == "changed" ]]; then
     done < <(git ls-files --others --exclude-standard -z)
 fi
 
-for f in "${RAW_FILES[@]}"; do
+for f in ${RESOLVED_RAW_FILES[@]+"${RESOLVED_RAW_FILES[@]}"}; do
     if [[ ! -f "${f}" ]]; then
         echo "[check_clangd] ERROR: File not found: ${f}" >&2
         exit 1
@@ -165,17 +219,17 @@ if [[ "${#TARGETS[@]}" -eq 0 ]]; then
     exit 0
 fi
 
-TMP_LOG="$(mktemp /tmp/usd_vk_clangd_XXXXXX.log)"
+TMP_LOG="$(mktemp "${TMPDIR:-/tmp}/usd_vk_clangd_XXXXXX.log")"
 trap 'rm -f "${TMP_LOG}"' EXIT
 
 echo "[check_clangd] Using $(clangd --version | head -n 1) with CDB=${BUILD_DIR}/compile_commands.json (${#TARGETS[@]} file(s))"
 
 PASSED=0
 FAILED=0
-TOTAL_START_MS="$(date +%s%3N)"
+TOTAL_START_MS="$(now_ms)"
 
 for target in "${TARGETS[@]}"; do
-    START_MS="$(date +%s%3N)"
+    START_MS="$(now_ms)"
     set +e
     clangd \
         --compile-commands-dir="${BUILD_DIR}" \
@@ -184,7 +238,7 @@ for target in "${TARGETS[@]}"; do
         --enable-config=false >"${TMP_LOG}" 2>&1
     RC=$?
     set -e
-    END_MS="$(date +%s%3N)"
+    END_MS="$(now_ms)"
     ELAPSED_MS=$((END_MS - START_MS))
 
     ZERO_ERRORS=0
@@ -202,7 +256,7 @@ for target in "${TARGETS[@]}"; do
     fi
 done
 
-TOTAL_END_MS="$(date +%s%3N)"
+TOTAL_END_MS="$(now_ms)"
 TOTAL_MS=$((TOTAL_END_MS - TOTAL_START_MS))
 printf "[check_clangd] Summary: %d checked, %d passed, %d failed (%d.%03ds)\n" \
     "${#TARGETS[@]}" "${PASSED}" "${FAILED}" $((TOTAL_MS / 1000)) $((TOTAL_MS % 1000))

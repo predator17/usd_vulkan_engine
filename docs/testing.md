@@ -191,20 +191,20 @@ When the external gitignored ASWF ALab dataset is linked at `data/external/alab`
 Local agent and developer verification helpers live under `.agents/scripts/` and integrate with `.agents/harness.json`:
 
 1. **Pre-compile `clangd` static diagnostics (`.agents/scripts/check_clangd.sh`):**
-   - Auto-selects `compile_commands.json` (`--build-dir <dir>` → `build/local-release` → `build/gcc15-release` → `build/gcc15-debug`) and runs `clangd --compile-commands-dir=<dir> --check=<file> --check-lines=1 --enable-config=false` on explicit file paths, `--staged`, or `--changed` C/C++ files under `src/`, `tests/`, and `tools/`.
+   - Auto-selects `compile_commands.json` (`--build-dir <dir>` / `--build-dir=<dir>` → `build/local-release` → `build/gcc15-release` → `build/local-debug` → `build/gcc15-debug`), resolves caller-relative paths from subdirectories, uses portable monotonic timing, and runs `clangd --compile-commands-dir=<dir> --check=<file> --check-lines=1 --enable-config=false` on explicit file paths, `--staged`, or `--changed` C/C++ files under `src/`, `tests/`, and `tools/`.
    - Fails closed (`rc=1`) on any diagnostic error or missing toolchain/CDB.
 2. **Pure-NumPy + Pillow Visual Oracle (`.agents/scripts/visual_diff.py`):**
-   - Strictly Python 3.9+ stdlib + `numpy` + `PIL` (zero `scipy`, `skimage`, or `cv2` imports).
-   - Always enforces a single-image sanity gate (readable image, non-zero dimensions, `mean_rgb >= 0.01`, `std_rgb >= 0.005`, finite pixels).
-   - When `--baseline <png>` is supplied, computes exact dimension check, MSE, MAE, PSNR, 2D 11×11 integral-image RGB SSIM, an optional 5× amplified diff-heatmap PNG (`--heatmap-out`), and a structured JSON report (`--json-out`) including a 5-criterion VLM rubric (`geometry_integrity`, `lighting_gi_plausibility`, `material_response`, `ui_layout_legibility`, `artifact_absence`).
-   - **3-band verdict defaults (CLI-overridable via `--min-ssim`, `--fail-ssim`, `--max-mae`, `--strict-warn`):**
+   - Strictly Python 3.9+ stdlib + `numpy` + `PIL` (zero `scipy`, `skimage`, or `cv2` imports); properly normalizes 16-bit integer PNGs (`I;16`/`I` via `/ 65535.0`), compares RGBA alpha channels when present, and validates both candidate and baseline sanity (`mean_rgb >= 0.01`, `std_rgb >= 0.005`, non-zero size, finite pixels).
+   - When `--baseline <png>` is supplied, computes exact dimension check, MSE, MAE, PSNR, 2D 11×11 integral-image SSIM (3-channel RGB or 4-channel RGBA), an optional 5× amplified diff-heatmap PNG (`--heatmap-out`), and a structured JSON report (`--json-out`) including a 5-criterion VLM rubric (`geometry_integrity`, `lighting_gi_plausibility`, `material_response`, `ui_layout_legibility`, `artifact_absence`).
+   - **3-band verdict defaults (CLI-overridable via finite `--min-ssim`, `--fail-ssim`, `--max-mae`, `--strict-warn`; invalid/non-finite CLI args exit `3`):**
      - `PASS` (`rc=0`): `SSIM >= 0.985` and `MAE <= 0.015`.
      - `WARN` (`rc=2`, or `rc=1` with `--strict-warn`): `0.95 <= SSIM < 0.985` (or `SSIM >= 0.95` and `MAE > 0.015`) — emits diff heatmap and flags VLM rubric / founder inspection.
-     - `FAIL` (`rc=1`): `SSIM < 0.95`, dimension mismatch, unreadable file, or black/flat frame.
+     - `FAIL` (`rc=1`): `SSIM < 0.95`, dimension mismatch, unreadable/unwritable path, or black/flat candidate or baseline frame.
 3. **End-to-End Headless & Detached Live UAT Driver (`.agents/scripts/preflight_uat.sh`):**
-   - Captures 24-frame headless `clean.png`, `ui.png`, and `hdr.exr` on `DISPLAY=${DISPLAY:-:1}` (default scene `data/scenes/01_cornell_box_gi.usda`, `--ui-panels stats,gi,outliner`, `--select-prim /World/Geometry/TallBox`), asserts `validationErrors=0` and zero stray `./imgui.ini`, and runs `visual_diff.py` on both `clean.png` and `ui.png`.
-   - Golden baselines live in **local gitignored `.agents/baselines/<scene_slug>/{clean,ui}.png`** (blocked from accidental commit by `.gitignore` and `.agents/harness.json` `forbidden_paths`) and are recorded on demand via `--update-baseline`.
-   - Supports `--no-rt`, `--camera <spec>`, `--dry-run`, and explicit opt-in `--launch-ui` (spawns the interactive viewer detached via `setsid -f` ONLY after headless capture and visual diff pass, writing PID to `/tmp/usd_vk_uat.pid` and logs to `/tmp/usd_vk_uat.log`).
+   - Captures 24-frame headless `clean.png`, `ui.png`, and `hdr.exr` on `DISPLAY=${DISPLAY:-:1}` (default scene `data/scenes/01_cornell_box_gi.usda`, `--ui-panels stats,gi,outliner`, `--select-prim /World/Geometry/TallBox`), fails closed on any `validationErrors>=1` or Khronos `[Vulkan Validation]` error (including post-`[Diagnostics]` teardown VUIDs) and zero stray `./imgui.ini`, warns visibly if the chosen Release build has `validation=OFF`, and runs `visual_diff.py` on both `clean.png` and `ui.png`.
+   - Pass **`--require-validation`** to prefer Debug presets (`build/local-debug` → `build/gcc15-debug`) and fail closed if Vulkan validation layers are inactive (`validation=OFF`).
+   - Golden baselines live in **local gitignored `.agents/baselines/<slug>/{clean,ui}.png`** (collision-free slug incorporating relative scene path, RT mode, camera, `--ui-panels`, and `--select-prim`; blocked from accidental commit by `.gitignore` and `.agents/harness.json` `forbidden_paths`) and are recorded on demand via `--update-baseline`.
+   - Supports `--no-rt`, `--camera <spec>`, `--dry-run`, and explicit opt-in `--launch-ui` (spawns the interactive viewer detached via `setsid -f` ONLY after headless capture and visual diff pass, performs a post-launch liveness check failing with log tail if the process exits immediately, and stores PID/log in a private per-user runtime dir `${XDG_RUNTIME_DIR:-/tmp/usd_vk_uat_$UID}/uat_<slug>.{pid,log}`).
 
 ```bash
 # Pre-compile static diagnostics on modified C/C++ files
@@ -213,6 +213,7 @@ Local agent and developer verification helpers live under `.agents/scripts/` and
 # Record local golden baselines on primary GPU host, then run regression UAT
 .agents/scripts/preflight_uat.sh --update-baseline
 .agents/scripts/preflight_uat.sh
+.agents/scripts/preflight_uat.sh --require-validation   # live Vulkan validation layers (Debug build)
 
 # Dry-run or opt-in detached interactive GUI launch after passing UAT
 .agents/scripts/preflight_uat.sh --dry-run
