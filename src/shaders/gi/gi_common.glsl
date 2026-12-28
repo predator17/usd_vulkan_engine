@@ -426,4 +426,16 @@ vec4 sampleSceneTextureGrad(int slotOrUdim, vec2 uv, vec2 ddx, vec2 ddy) {
 }
 #endif // GI_HAS_BINDLESS_TEXTURES
 
+// Smoothly demodulates matte dielectric direct lighting by baseColor before temporal/spatial denoising
+// so fine painted/printed text (e.g. chalkboard, ceramic "SYD 0992/9") stays razor-sharp under
+// zero-diffusion static temporal accumulation while glossy dielectrics & metals keep factor = 1.0 (zero halos).
+vec3 computeDirectDemodFactor(vec3 baseColor, float roughness, float metalness, float transWeight, bool isCurve) {
+    if (isCurve || transWeight > 0.15) {
+        return vec3(1.0);
+    }
+    float matteMask = (1.0 - metalness) * smoothstep(0.35, 0.65, roughness);
+    vec3 safeAlb = max(baseColor, vec3(0.08));
+    return mix(vec3(1.0), safeAlb, matteMask);
+}
+
 #endif // USD_VK_GI_COMMON_GLSL

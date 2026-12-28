@@ -159,8 +159,11 @@ void main() {
         return;
     }
 
-    // Analytical OpenPBR direct lighting (unshadowed in non-RT fallback); crisp emissive added in lumen_atrous.comp
-    vec3 directEmissive = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, isCurve, rng));
+    // Analytical OpenPBR direct lighting (unshadowed in non-RT fallback); crisp emissive & matte albedo
+    // re-modulation happen after denoising in lumen_atrous.comp.
+    vec3 directRaw      = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, isCurve, rng));
+    vec3 directDemod    = computeDirectDemodFactor(albMet.rgb, nRough.w, localMetal, localTrans, isCurve);
+    vec3 directEmissive = sanitizeColor(directRaw / directDemod);
 
     // Screen-Space SSGI diffuse bounce + analytical hemisphere/Dome sky fallback
     vec3 ssgiIrrad = vec3(0.0);

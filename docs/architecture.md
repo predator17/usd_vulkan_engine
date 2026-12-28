@@ -64,16 +64,16 @@ usd_vulkan_engine/
 │   │                             lumen_gi_pipeline.{hpp,cpp} (6-MRT G-Buffer, picking, post-tonemap outline, RAII),
 │   │                             gpu_culling.{hpp,cpp}, gpu_skinning.{hpp,cpp}, volumetric_pass.{hpp,cpp},
 │   │                             temporal_upscaler.{hpp,cpp}, command_pool_ring.{hpp,cpp}, gpu_profiler.{hpp,cpp}
-│   ├── shaders/                  23 GLSL 460 files (20 compiled SPIR-V stages + 3 shared libraries):
+│   ├── shaders/                  24 GLSL 460 files (21 compiled SPIR-V stages + 3 shared libraries):
 │   │   ├── openpbr_bsdf.glsl     Shared 8-lobe OpenPBR Surface v1.1.2 BSDF library
 │   │   ├── basic.{vert,frag}     Baseline solid/wireframe stages w/ 80 B selection highlight push constants (2)
 │   │   ├── gbuffer.{vert,frag}   Deferred 6-MRT G-Buffer (+ m_gObjectId) + UDIM textureGrad + TAAU mip-LOD + motion (2)
 │   │   ├── tonemap.{vert,frag}   ACES / AgX / None linear HDR tonemap + 9 debug views (2)
 │   │   ├── selection_highlight.frag Post-tonemap jitter-compensated 21-tap selection outline + fill overlay (1)
-│   │   └── gi/                   gi_common.glsl, gi_rt_helpers.glsl + 13 compute stages (skel_skin, frustum_cull,
+│   │   └── gi/                   gi_common.glsl, gi_rt_helpers.glsl + 14 compute stages (skel_skin, frustum_cull,
 │   │                             hiz_build, surface_cache_update, lumen_gather, lumen_gather_fallback,
 │   │                             lumen_denoise, lumen_atrous, volumetric_raymarch, temporal_upscale, temporal_rcas,
-│   │                             selection_marquee, selection_ray_pick)
+│   │                             selection_mask_taau, selection_marquee, selection_ray_pick)
 │   ├── ui/                       Floating Dear ImGui v1.93.1 (ImGuiContext w/ OS user-config imgui.ini + sRGB
 │   │                             linearization + HiDPI, ImGuiRenderer, ImGuiUI w/ SelectionSet Outliner sync,
 │   │                             Edit menu & marquee overlay, imgui_test_hooks)
@@ -204,7 +204,7 @@ flowchart TD
 - **Frame Synchronization:** `MAX_FRAMES_IN_FLIGHT` command buffers and fences, `imagesInFlight` tracking, per-swapchain-image render-finished semaphores (`VUID-00067` safe), and Vulkan 1.2 timeline semaphores (`AsyncComputeSync`).
 
 ### 4.3 Build-Time & Runtime Shader Compilation
-- Build-time `glslc --target-env=vulkan1.3 -I src/shaders -MD -MF` compiles all **20 GLSL shader entrypoints** (23 files under `src/shaders/`) into `${PROJECT_BINARY_DIR}/shaders/<relpath>.spv`.
+- Build-time `glslc --target-env=vulkan1.3 -I src/shaders -MD -MF` compiles all **21 GLSL shader entrypoints** (24 files under `src/shaders/`) into `${PROJECT_BINARY_DIR}/shaders/<relpath>.spv`.
 - Runtime in-process compilation via `shaderc::Compiler` (`ShaderCompiler`, `MaterialXCompiler`) powers live MaterialX G-Buffer specialization (`--mtlx-live-shaders`) and the live GLSL hot-reload watcher (`--shader-hot-reload`), which retains the previous working pipeline on syntax errors.
 
 ---

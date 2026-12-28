@@ -388,6 +388,7 @@ bool Renderer::initialize(VulkanContext& context) {
         cleanup(context);
         return false;
     }
+    m_giPipeline->setSelectionOutlineEnabled(m_selectionOutlineEnabled);
 
     m_gpuProfiler = std::make_unique<usd_vk::GpuProfiler>();
     if (!m_gpuProfiler->initialize(context, MAX_FRAMES_IN_FLIGHT, 64u, /*useComputeQueue=*/false)) {
@@ -476,6 +477,9 @@ void Renderer::setSelection(const SelectionSet& selection) {
 
 void Renderer::setSelectionOutlineEnabled(bool enabled) {
     m_selectionOutlineEnabled = enabled;
+    if (m_giPipeline) {
+        m_giPipeline->setSelectionOutlineEnabled(enabled);
+    }
 }
 
 void Renderer::setPickResultCallback(PickResultCallback callback) {

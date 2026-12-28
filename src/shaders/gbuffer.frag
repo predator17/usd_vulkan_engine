@@ -40,10 +40,12 @@ void main() {
     // alpha-cutout discard, or UDIM fract(uv) so mip selection stays artifact-free at UDIM seams.
     // Scale gradients by renderScale when TemporalUpscaler renders below display resolution
     // (shifts hardware mip LOD by log2(renderScale) so TAAU resolves razor-sharp fine text!).
+    // Disable negative mip bias on BasisCurves so sub-pixel fur strands do not texture-alias at 0.67x.
     uint rsFixed = (ubo.flags.w >> 8u) & 0xFFFFu;
     float uvGradScale = (rsFixed > 0u) ? clamp(float(rsFixed) * (1.0 / 1024.0), 0.5, 1.0) : 1.0;
-    vec2 uvDdx = dFdx(inUV) * uvGradScale;
-    vec2 uvDdy = dFdy(inUV) * uvGradScale;
+    float effUvGradScale = (inIsCurve != 0u) ? 1.0 : uvGradScale;
+    vec2 uvDdx = dFdx(inUV) * effUvGradScale;
+    vec2 uvDdy = dFdy(inUV) * effUvGradScale;
 
     uint matCount = max(ubo.counts.y, 1u);
     uint matIdx   = min(inMaterialId, matCount - 1u);

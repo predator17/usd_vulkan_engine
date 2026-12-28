@@ -125,12 +125,19 @@ void main() {
         }
 
         // Conservative sub-pixel footprint floor: eliminates edge-on dropout & Halton coverage flipping
-        // while keeping fluffy tail strands airy & wispy (capped at 1.35x physical radius).
+        // while keeping fluffy tail strands airy & wispy. Scales smoothly at sub-native TAAU renderScale
+        // (byte-identical 0.28 / 1.35 at Native 1.0x; capped at 0.34 / 1.60 at 0.67x so fur never fattens).
+        uint rsFixed = (ubo.flags.w >> 8u) & 0xFFFFu;
+        float renderScale = (rsFixed > 0u) ? clamp(float(rsFixed) * (1.0 / 1024.0), 0.5, 1.0) : 1.0;
+        float lowResT   = clamp((1.0 - renderScale) * (1.0 / 0.33), 0.0, 1.0);
+        float minPxFrac = mix(0.28, 0.34, lowResT);
+        float radiusCap = mix(1.35, 1.60, lowResT);
+
         float worldRadius = abs(inColorPad.a) * length(model3 * origSideUnit);
         vec4 centerClip = ubo.viewProj * vec4(worldCenter, 1.0);
         float worldPx = (2.0 * max(centerClip.w, 0.01)) /
                         max(abs(ubo.proj[1][1]) * max(ubo.viewportParams.y, 1.0), 1e-4);
-        float effRadius = max(worldRadius, min(0.28 * worldPx, worldRadius * 1.35));
+        float effRadius = max(worldRadius, min(minPxFrac * worldPx, worldRadius * radiusCap));
 
         float sideSign = (inColorPad.a >= 0.0) ? 1.0 : -1.0;
         worldPos       = vec4(worldCenter + camSide * (sideSign * effRadius), 1.0);

@@ -17,13 +17,14 @@ layout(set = 0, binding = 0) uniform usampler2D gObjectId;
 layout(std430, set = 0, binding = 1) readonly buffer SelectionMaskBuffer {
     uint selectionMaskWords[];
 };
+layout(set = 0, binding = 2) uniform sampler2D resolvedSelectionMask;
 
 layout(push_constant) uniform SelectionHighlightPush {
     vec2  jitterUV;       // Render-res Halton jitter UV offset (0 when native/no TAAU)
     vec2  invDisplaySize; // 1.0 / displayExtent
     uvec2 renderSize;     // gObjectId dimensions (renderExtent)
     uint  instanceCount;  // Active GPU instance count
-    uint  flags;          // bit 0 = enable translucent fill tint
+    uint  flags;          // bit 0 = enable translucent fill tint, bit 1 = use display-res TAAU resolved mask
 } push;
 
 layout(location = 0) out vec4 outColor;
@@ -59,8 +60,83 @@ uint sampleStateAtDisplayOffset(vec2 baseCompUV, vec2 offsetDisplayPx, ivec2 max
     return getSelectionState(texelFetch(gObjectId, rc, 0).r);
 }
 
+vec2 sampleResolvedMaskAtOffset(vec2 offsetDisplayPx) {
+    vec2 sampleUV = inUV + offsetDisplayPx * push.invDisplaySize;
+    if (any(lessThan(sampleUV, vec2(0.0))) || any(greaterThan(sampleUV, vec2(1.0)))) {
+        return vec2(0.0);
+    }
+    return clamp(textureLod(resolvedSelectionMask, sampleUV, 0.0).rg, vec2(0.0), vec2(1.0));
+}
+
 void main() {
     if (push.instanceCount == 0u || push.renderSize.x == 0u || push.renderSize.y == 0u) {
+        discard;
+    }
+
+    // Display-resolution temporally resolved mask path (Issue #35):
+    // eliminates +/-1 display-px Halton jitter crawl under TAAU 0.67x / 0.50x while keeping
+    // crisp saturated outer core, smooth AA, 1-px thin-rod survival, and primary-over-secondary priority!
+    if ((push.flags & 2u) != 0u) {
+        vec2  cCov  = clamp(textureLod(resolvedSelectionMask, inUV, 0.0).rg, vec2(0.0), vec2(1.0));
+        float cPrim = cCov.r;
+        float cSec  = cCov.g;
+
+        float maxPrimOutline = 0.0;
+        float maxSecOutline  = 0.0;
+
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 > 5) {
+                    continue;
+                }
+                vec2  nCov  = (d2 == 0) ? cCov : sampleResolvedMaskAtOffset(vec2(float(dx), float(dy)));
+                float dist  = sqrt(float(d2));
+                float ringW = 1.0 - smoothstep(1.55, 2.55, dist);
+                // Smooth coverage support lets thin 1-px rods (cov ~ 0.20..0.35) survive cleanly
+                // while solid silhouettes (cov >= 0.42) reach saturated alpha = 1.0 across the core band!
+                maxPrimOutline = max(maxPrimOutline, smoothstep(0.14, 0.42, nCov.r) * ringW);
+                maxSecOutline  = max(maxSecOutline,  smoothstep(0.14, 0.42, nCov.g) * ringW);
+            }
+        }
+
+        // Primary outer silhouette (also wins cleanly over secondary interior border)
+        float outsidePrim = 1.0 - smoothstep(0.35, 0.65, cPrim);
+        float primBorder  = maxPrimOutline * outsidePrim;
+        if (primBorder > 0.02) {
+            outColor = vec4(PRIMARY_COLOR_LINEAR, clamp(primBorder, 0.0, 1.0));
+            return;
+        }
+
+        // Secondary outer silhouette (unselected exterior only)
+        float outsideAny = 1.0 - smoothstep(0.35, 0.65, cPrim + cSec);
+        float secBorder  = maxSecOutline * outsideAny;
+        if (secBorder > 0.02) {
+            outColor = vec4(SECONDARY_COLOR_LINEAR, clamp(secBorder, 0.0, 1.0));
+            return;
+        }
+
+        float maxCenter = max(cPrim, cSec);
+        if (maxCenter > 0.15) {
+            vec3 selColor = (cPrim >= cSec) ? PRIMARY_COLOR_LINEAR : SECONDARY_COLOR_LINEAR;
+
+            vec2 edgeMargin = push.invDisplaySize * 1.5;
+            bool onViewportEdge = (inUV.x < edgeMargin.x) || (inUV.x > 1.0 - edgeMargin.x) ||
+                                  (inUV.y < edgeMargin.y) || (inUV.y > 1.0 - edgeMargin.y);
+            if (onViewportEdge) {
+                float rimA = 0.90 * smoothstep(0.15, 0.45, maxCenter);
+                outColor = vec4(selColor, rimA);
+                return;
+            }
+
+            if ((push.flags & 1u) != 0u) {
+                float fillA = 0.10 * smoothstep(0.35, 0.65, maxCenter);
+                if (fillA > 0.005) {
+                    outColor = vec4(selColor, fillA);
+                    return;
+                }
+            }
+        }
         discard;
     }
 

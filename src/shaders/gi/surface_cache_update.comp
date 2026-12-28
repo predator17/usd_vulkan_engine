@@ -225,7 +225,7 @@ void main() {
     vec3 directIrrad = evalDirectDiffuseIrradiance(worldPos, geoN, geoN, rng);
     vec3 directLo    = emissive + (albedo * OPENPBR_INV_PI) * directIrrad;
 
-    // 2. Multi-bounce indirect lighting (4 stratified 2x2 cosine-weighted hemisphere RT rays!)
+    // 2. Multi-bounce indirect lighting (4 Cranley-Patterson R2 QMC stratified 2x2 cosine hemisphere RT rays!)
     const int kBounceRays = 4;
     vec3 bounceAccum = vec3(0.0);
     float bias = max(ubo.giParams0.w, 1e-5);
@@ -236,15 +236,20 @@ void main() {
     [[dont_unroll]]
     for (int r = 0; r < kBounceRays; ++r) {
         vec2 strata = vec2(float(r & 1), float((r >> 1) & 1));
-        vec2 xi = (strata + nextFloat2(rng)) * 0.5;
+        uint ch1 = pcgHash(slot * 1973u + uint(r) * 26699u + 91u);
+        uint ch2 = pcgHash(ch1 ^ 0x9E3779B9u);
+        vec2 r2Base = vec2(float(ch1 & 0x00FFFFFFu), float(ch2 & 0x00FFFFFFu)) * (1.0 / 16777216.0);
+        vec2 r2Xi   = fract(r2Base + vec2(0.7548776662, 0.5698402910) * float(frameIdx & 4095u));
+        vec2 xi     = (strata + r2Xi) * 0.5;
         vec3 rayDir = sampleCosineHemisphere(xi, geoN);
+        vec3 rayRad = vec3(0.0);
         HitSurface hit;
         if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, domeExMask, hit)) {
             bool hitBacklit = hit.isBacklit && (hit.transWeight > 0.02);
             vec4 prevHitCache = (hitBacklit || hit.isCurve) ? vec4(0.0) : lookupPrevCacheTotal(hit.worldPos, hit.geoNormal);
             vec3 hitDiffAlb = hit.albedo * (1.0 - clamp(hit.metalness, 0.0, 1.0));
             if (prevHitCache.a > 0.5) {
-                bounceAccum += prevHitCache.rgb;
+                rayRad = prevHitCache.rgb;
             } else {
                 // Single consolidated evalDirectDiffuseIrradianceEx call site (fast NVVM compile!)
                 vec3 evalPos = hitBacklit ? (hit.worldPos - hit.geoNormal * max(bias * 2.0, 0.002)) : hit.worldPos;
@@ -268,17 +273,23 @@ void main() {
                 vec3 hDirect = evalDirectDiffuseIrradianceEx(evalPos, evalRayOrig, evalShd, evalTMin, detCurveHit, rng);
                 if (hitBacklit) {
                     hDirect = (hDirect + evalEnvironmentRadiance(evalGeo) * OPENPBR_PI) * vec3(0.76, 0.67, 0.50);
-                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
+                    rayRad  = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
                 } else if (detCurveHit) {
                     vec3 curveAmbient = min(evalEnvironmentRadiance(evalGeo), vec3(1.5)) * 0.15 * hitDiffAlb;
-                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect * 0.75 + curveAmbient;
+                    rayRad = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect * 0.75 + curveAmbient;
                 } else {
-                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
+                    rayRad = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
                 }
             }
         } else {
-            bounceAccum += evalEnvironmentRadiance(rayDir);
+            rayRad = evalEnvironmentRadiance(rayDir);
         }
+        // Soft-knee firefly suppression on secondary cache bounce rays (prevents single-cell pumping)
+        float rayLum = openpbrLuminance(rayRad);
+        if (rayLum > 24.0) {
+            rayRad *= (24.0 + log(1.0 + rayLum - 24.0)) / rayLum;
+        }
+        bounceAccum += rayRad;
     }
 
     // Cosine-weighted hemisphere estimator: (albedo / PI) * (PI * avg(L_in)) = albedo * avg(L_in)
@@ -291,13 +302,38 @@ void main() {
     uint sampleCount = cacheCells[slot].keyAndMeta.z;
     bool isBrandNew  = (sampleCount == 0u);
     uint nextCount   = min(sampleCount + 1u, 1000000u);
-    cacheCells[slot].keyAndMeta.z = nextCount;
 
     vec4 prevTotal = isBrandNew ? vec4(0.0) : cacheTotalPrev[slot];
     vec4 prevInd   = isBrandNew ? vec4(0.0) : cacheIndirectPrev[slot];
 
-    // P0-2: Smooth adaptive EMA (1/N fast warmup -> 0.05 steady-state eliminates 20% whole-room GI pumping!)
-    float alpha = (isBrandNew || prevTotal.a < 0.5) ? 1.0 : max(1.0 / float(nextCount), 0.05);
+    // Nonparametric 4-consecutive-frame sign-run shift detector stored in cacheCells[slot].emissivePad.a:
+    //  - 100% invariant to spike magnitude: rare 1-frame bright emissive hits only bump streak to +/-1
+    //    and NEVER trigger false EMA boosts (zero upward bright-hit bias on Cornell Box / ALab!)
+    //  - Genuine sustained lighting changes (moving cyan beacon / shutter / dynamic lights) shift
+    //    currTotLum consistently for >= 4 consecutive frames -> instant alpha boost to 0.20!
+    float currTotLum = openpbrLuminance(totalLo);
+    float prevLum    = isBrandNew ? currTotLum : openpbrLuminance(prevTotal.rgb);
+    float streak     = isBrandNew ? 0.0 : cacheCells[slot].emissivePad.a;
+    if (!isBrandNew && prevTotal.a >= 0.5) {
+        if (currTotLum > prevLum * 1.45 + 0.12) {
+            streak = (streak > 0.0) ? min(streak + 1.0, 8.0) : 1.0;
+        } else if (currTotLum < prevLum * 0.65 - 0.06) {
+            streak = (streak < 0.0) ? max(streak - 1.0, -8.0) : -1.0;
+        } else {
+            streak *= 0.5;
+        }
+    }
+    cacheCells[slot].emissivePad.a = streak;
+
+    // Smooth progressive FP32 EMA (1/N -> 0.008 steady-state eliminates whole-room Surface Cache pumping)
+    // paired with nonparametric 4-frame sign-run boost for dynamic lighting changes!
+    float alpha = (isBrandNew || prevTotal.a < 0.5) ? 1.0 : max(1.0 / float(nextCount), 0.008);
+    if (!isBrandNew && prevTotal.a >= 0.5 && sampleCount >= 6u && abs(streak) >= 4.0) {
+        alpha     = max(alpha, 0.22);
+        nextCount = min(nextCount, 5u);
+    }
+    cacheCells[slot].keyAndMeta.z = nextCount;
+
     vec3 blendedTotal = mix(prevTotal.rgb, totalLo, alpha);
     vec3 blendedInd   = mix(prevInd.rgb, indirectLo, alpha);
 

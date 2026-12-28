@@ -6,7 +6,7 @@ Repo-specific ground truth for `usd_vulkan_engine` (paired with global `predator
 
 Real-time **C++23 / Vulkan 1.3–1.4 / OpenUSD `v26.11.1` / MaterialX `v1.39.6` / OpenPBR `v1.1.2`** hybrid hardware-RT Lumen GI viewer evolving into a USD-Native 3D Authoring Agent.
 
-- **Modules (`src/`):** `core/`, `usd/`, `scene/`, `animation/`, `command/`, `material/`, `camera/`, `render/` (+ `render/gi/`), `shaders/` (20 SPIR-V entrypoints + 3 `.glsl` headers), `ui/` (floating Dear ImGui `v1.93.1`), `app/`.
+- **Modules (`src/`):** `core/`, `usd/`, `scene/`, `animation/`, `command/`, `material/`, `camera/`, `render/` (+ `render/gi/`), `shaders/` (21 SPIR-V entrypoints + 3 `.glsl` headers), `ui/` (floating Dear ImGui `v1.93.1`), `app/`.
 - **Authoritative Docs:** [`docs/architecture.md`](docs/architecture.md), [`docs/roadmap.md`](docs/roadmap.md), [`docs/building.md`](docs/building.md), [`docs/testing.md`](docs/testing.md), [`docs/cli.md`](docs/cli.md), [`docs/usd_and_materials.md`](docs/usd_and_materials.md), [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **CI Gates ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** 4 required checks on `main` (`Linux (Ubuntu 24.04, GCC + Ninja + llvmpipe)`, `Windows (MSVC 2022 + Ninja + C++23)`, `macOS 15 (AppleClang + Ninja + MoltenVK)`, `Docs, CMakePresets, Scripts & Tier-1 Assets Lint`). Keep all remote `uses:` 40-char SHA-pinned and Vulkan SDK at `1.4.370.0`.
 
@@ -26,7 +26,7 @@ python3 scripts/bootstrap.py audit-headers --build-dir build/local-release
 /usr/bin/cmake --preset gcc15-release && /usr/bin/cmake --build --preset gcc15-release --parallel
 /usr/bin/cmake --preset gcc15-debug   && /usr/bin/cmake --build --preset gcc15-debug --parallel
 
-# Strict OpenUSD (10 Tier-1 .usda), SPIR-V (20 .spv), & Phase 3A verification oracles
+# Strict OpenUSD (10 Tier-1 .usda), SPIR-V (21 .spv), & Phase 3A verification oracles
 ( set -euo pipefail; shopt -s nullglob; files=(data/scenes/*.usda data/scenes/lib/*.usda); test "${#files[@]}" -eq 10; \
   for f in "${files[@]}"; do ./third_party/openusd/install/26.11.1/bin/usdchecker --strict "$f"; done )
 ( set -euo pipefail; mapfile -d '' -t files < <(find build/local-release/shaders -name '*.spv' -print0 | sort -z); test "${#files[@]}" -gt 0; \
