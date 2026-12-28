@@ -511,6 +511,15 @@ void main() {
             } else {
                 reflRad = evalEnvironmentRadiance(reflDir);
             }
+            // Soft-knee firefly suppression on 1-spp wide-cone rough dielectric reflections
+            // (matches diffuse GI's 18.0 knee without dulling glossy chrome or clear glass!)
+            float passRough = (reflPass == 0) ? specRough : coatRough;
+            if (passRough >= 0.50 && metalness < 0.1 && transWeight <= 0.15) {
+                float rLum = openpbrLuminance(reflRad);
+                if (rLum > 18.0) {
+                    reflRad *= (18.0 + log(1.0 + rLum - 18.0)) / rLum;
+                }
+            }
             indirectSpec += reflWeight * reflRad;
         }
     }

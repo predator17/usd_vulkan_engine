@@ -117,10 +117,13 @@ void main() {
     uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
 
     GpuOpenPBRMaterial mat = materials[matIdx];
+    bool isBacklit = (mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
     float localMetal = clamp(albMet.a, 0.0, 1.0);
-    float localTrans = (albMet.a < 0.0)
-                           ? clamp(-albMet.a, 0.0, 1.0)
-                           : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    float localTrans = isBacklit
+                           ? 0.0
+                           : ((albMet.a < 0.0)
+                                  ? clamp(-albMet.a, 0.0, 1.0)
+                                  : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0));
     mat.baseColorWeight.rgb           = albMet.rgb;
     mat.baseRoughMetalSpecWeightIor.y = localMetal;
     mat.specularColorRoughness.a      = nRough.w;

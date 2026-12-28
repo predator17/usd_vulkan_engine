@@ -29,8 +29,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -4659,5 +4661,634 @@ TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Ti
         const uint64_t vmaAfter = fx.context.getVmaAllocatedBytes();
         REQUIRE(vmaAfter <= vmaBefore);
         REQUIRE(fx.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// Issue #3C / #5A-2 / #5B-1 GPU Regression Tests
+// ============================================================================
+
+namespace {
+
+void writeBc4DdsForGpuTest(const std::filesystem::path& path, uint32_t width, uint32_t height,
+                           const std::function<void(uint32_t bx, uint32_t by, uint8_t outBlock[8])>& fillBlock) {
+    const uint32_t bw = (width + 3u) / 4u;
+    const uint32_t bh = (height + 3u) / 4u;
+    std::vector<uint8_t> buf(148u + static_cast<size_t>(bw) * bh * 8u, 0u);
+    std::memcpy(buf.data(), "DDS ", 4u);
+    auto putU32 = [&](size_t off, uint32_t v) { std::memcpy(buf.data() + off, &v, 4u); };
+    putU32(4u, 124u);
+    putU32(8u, 0x000A1007u);
+    putU32(12u, height);
+    putU32(16u, width);
+    putU32(28u, 1u);
+    putU32(76u, 32u);
+    putU32(80u, 0x4u);
+    std::memcpy(buf.data() + 84u, "DX10", 4u);
+    putU32(108u, 0x1000u);
+    putU32(128u, 80u); // DXGI_FORMAT_BC4_UNORM
+    putU32(132u, 3u);
+    putU32(140u, 1u);
+
+    size_t dst = 148u;
+    for (uint32_t by = 0u; by < bh; ++by) {
+        for (uint32_t bx = 0u; bx < bw; ++bx) {
+            fillBlock(bx, by, buf.data() + dst);
+            dst += 8u;
+        }
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    REQUIRE(ofs.good());
+    ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    REQUIRE(ofs.good());
+}
+
+void encodeUniformBc4ForGpuTest(uint8_t value, uint8_t outBlock[8]) {
+    outBlock[0] = value;
+    outBlock[1] = value;
+    std::memset(outBlock + 2, 0, 6u);
+}
+
+void encodeKnitBc4ForGpuTest(uint8_t yarnVal, uint8_t holeVal, uint8_t outBlock[8]) {
+    outBlock[0] = yarnVal;
+    outBlock[1] = holeVal;
+    uint64_t bits = 0ull;
+    for (uint32_t t = 0u; t < 16u; ++t) {
+        bits |= (((t < 12u) ? 0ull : 1ull) << (3u * t));
+    }
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        outBlock[2u + i] = static_cast<uint8_t>((bits >> (8u * i)) & 0xFFu);
+    }
+}
+
+} // namespace
+
+TEST_CASE("Test 20 (Issue #3C): Zero-TLAS resting motion-vector flush & headless play->pause zero motion",
+          "[lumen_gi][motion][issue3][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue3c_gpu_motion");
+    const std::filesystem::path sceneFile = tmp.dir / "moving_rigid_and_curve.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    startTimeCode = 1
+    endTimeCode = 3
+    timeCodesPerSecond = 24
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Box" {
+            token outputs:surface.connect = </World/Looks/Mat_Box/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.7, 0.3, 0.2)
+                float inputs:roughness = 0.6
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Bg" {
+            token outputs:surface.connect = </World/Looks/Mat_Bg/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.2, 0.2, 0.25)
+                float inputs:roughness = 0.8
+                token outputs:surface
+            }
+        }
+    }
+
+    def DistantLight "Sun" {
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float inputs:intensity = 4.0
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-45, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "Backdrop" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Bg>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4, -2, -2), (4, -2, -2), (4, 4, -2), (-4, 4, -2)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "MovingBox" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Box>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.4, -0.4, 0.4), (0.4, -0.4, 0.4), (0.4, 0.4, 0.4), (-0.4, 0.4, 0.4)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        double3 xformOp:translate.timeSamples = {
+            1: (-0.4, 0.4, 0.0),
+            2: (0.2, 0.4, 0.0),
+            3: (0.6, 0.4, 0.0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)usda";
+    }
+
+    // --- Part A: Direct SceneGpuBridge zero-TLAS flush contract ---
+    {
+        usd_vk::test::ScopedVulkanTestContext fx(320, 240, /*enableValidation=*/true, "Issue3CBridgeTest");
+        SKIP_IF_NO_DISPLAY(fx);
+        REQUIRE(fx.ready());
+
+        usd_vk::SceneGpuBridge bridge;
+        REQUIRE(bridge.initialize(fx.context, /*enableRT=*/true));
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.initialTimeCode = 1.0;
+        REQUIRE(scene.load(sceneFile.string(), opts));
+
+        const usd_vk::SceneSyncFlags f0 = bridge.syncScene(fx.context, &scene);
+        REQUIRE(f0.geometryRebuilt);
+        REQUIRE_FALSE(bridge.hasPendingMotion());
+        const uint64_t tlasAfterLoad = bridge.getTlasBuildCount();
+        const uint64_t flushesAfterLoad = bridge.getMotionFlushCount();
+
+        // Advance timeCode 1 -> 2: rigid transform moves -> hasPendingMotion becomes true
+        REQUIRE(scene.setTimeCode(2.0));
+        const usd_vk::SceneSyncFlags f1 = bridge.syncScene(fx.context, &scene);
+        REQUIRE_FALSE(f1.geometryRebuilt);
+        REQUIRE(f1.transformsUpdated);
+        REQUIRE(bridge.hasPendingMotion());
+        const uint64_t tlasAfterStep = bridge.getTlasBuildCount();
+        REQUIRE(bridge.isRayTracingActive());
+        REQUIRE(tlasAfterStep == tlasAfterLoad + 1u);
+
+        // Pause WITHOUT calling scene.clearTransformMotionHistory() (simulates headless Scene+Renderer):
+        // Next syncScene() MUST take the lightweight zero-TLAS resting motion-vector flush fast path!
+        const usd_vk::SceneSyncFlags f2 = bridge.syncScene(fx.context, &scene);
+        REQUIRE_FALSE(f2.geometryRebuilt);
+        REQUIRE_FALSE(f2.transformsUpdated);
+        REQUIRE_FALSE(f2.cullInstancesDirty);
+        REQUIRE(bridge.getTlasBuildCount() == tlasAfterStep); // ZERO TLAS rebuild!
+        REQUIRE(bridge.getMotionFlushCount() == flushesAfterLoad + 1u);
+        REQUIRE_FALSE(bridge.hasPendingMotion());
+
+        // Subsequent static frame is a pure O(1) no-op
+        const usd_vk::SceneSyncFlags f3 = bridge.syncScene(fx.context, &scene);
+        REQUIRE_FALSE(f3.geometryRebuilt);
+        REQUIRE_FALSE(f3.transformsUpdated);
+        REQUIRE(bridge.getTlasBuildCount() == tlasAfterStep);
+        REQUIRE(bridge.getMotionFlushCount() == flushesAfterLoad + 1u);
+
+        bridge.cleanup(fx.context);
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: End-to-end Renderer DebugView::MotionVectors play -> pause zero-motion proof ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.initialTimeCode = 1.0;
+        REQUIRE(scene.load(sceneFile.string(), opts));
+
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::MotionVectors);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.5f, 3.2f), glm::vec3(0.0f, 0.4f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.activeNear = 0.05f;
+        h.activeFar = 50.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> motHdr;
+
+        // Initial static frame at t=1: zero motion on MovingBox
+        h.renderFrames(2, 0.0f);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats staticBox = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(-0.4f, 0.4f, 0.4f), 20);
+        REQUIRE(staticBox.nonFiniteCount == 0u);
+        REQUIRE(staticBox.maxVal.r < 1e-3f);
+        REQUIRE(staticBox.maxVal.g < 1e-3f);
+
+        // Advance t=1 -> t=2: strong non-zero horizontal motion on MovingBox, zero on Backdrop
+        REQUIRE(scene.setTimeCode(2.0));
+        h.renderFrames(1, 1.0f / 24.0f);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const ImageStats movingBox = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(0.2f, 0.4f, 0.4f), 20);
+        const ImageStats bgDuringMove = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(-1.8f, 1.2f, -2.0f), 16);
+        REQUIRE(movingBox.nonFiniteCount == 0u);
+        REQUIRE(movingBox.mean.r > 0.25f);
+        REQUIRE(bgDuringMove.maxVal.r < 1e-3f);
+
+        // Pause at t=2 WITHOUT calling scene.clearTransformMotionHistory():
+        // GPU zero-TLAS flush MUST zero MovingBox's resting motion vector on the very first paused frame!
+        h.renderFrames(1, 1.0f / 24.0f);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const ImageStats pausedBox1 = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(0.2f, 0.4f, 0.4f), 20);
+        REQUIRE(pausedBox1.nonFiniteCount == 0u);
+        REQUIRE(pausedBox1.maxVal.r < 1e-3f);
+        REQUIRE(pausedBox1.maxVal.g < 1e-3f);
+
+        // Second paused frame remains zero
+        h.renderFrames(1, 1.0f / 24.0f);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const ImageStats pausedBox2 = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(0.2f, 0.4f, 0.4f), 20);
+        REQUIRE(pausedBox2.nonFiniteCount == 0u);
+        REQUIRE(pausedBox2.maxVal.r < 1e-3f);
+        REQUIRE(pausedBox2.maxVal.g < 1e-3f);
+
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+TEST_CASE("Test 21 (Issue #5A-2 + #5B-1): Knit BC4 sweater vs glass reflections, --no-rt backlit parity & "
+          "BasisCurves <1.5cm shadow acne skip",
+          "[lumen_gi][materials][curves][issue5][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue5_gpu");
+
+    // --- Part A (Issue #5A-2): Knit BC4 sweater stays matte (non-refractive) vs Clear Glass refracts bright backer ---
+    {
+        const std::filesystem::path knitOp = tmp.dir / "knit_op.dds";
+        const std::filesystem::path knitRg = tmp.dir / "knit_rg.dds";
+        const std::filesystem::path glassOp = tmp.dir / "glass_op.dds";
+        const std::filesystem::path glassRg = tmp.dir / "glass_rg.dds";
+        const std::filesystem::path skyOp = tmp.dir / "sky_op.dds";
+        const std::filesystem::path skyRg = tmp.dir / "sky_rg.dds";
+
+        writeBc4DdsForGpuTest(knitOp, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeKnitBc4ForGpuTest(240u, 20u, b); });
+        writeBc4DdsForGpuTest(knitRg, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(190u, b); });
+        writeBc4DdsForGpuTest(glassOp, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(20u, b); });
+        writeBc4DdsForGpuTest(glassRg, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(12u, b); });
+        writeBc4DdsForGpuTest(skyOp, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(140u, b); });
+        writeBc4DdsForGpuTest(skyRg, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(170u, b); });
+
+        const std::filesystem::path matSceneFile = tmp.dir / "knit_vs_glass.usda";
+        {
+            std::ofstream ofs(matSceneFile);
+            REQUIRE(ofs.good());
+            ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_BrightBacker" {
+            token outputs:surface.connect = </World/Looks/Mat_BrightBacker/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (1.0, 1.0, 1.0)
+                color3f inputs:emissiveColor = (8.0, 8.0, 8.0)
+                float inputs:roughness = 0.9
+                token outputs:surface
+            }
+        }
+        def Material "Mat_SweaterKnit" {
+            token outputs:surface.connect = </World/Looks/Mat_SweaterKnit/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.45, 0.06, 0.06)
+                float inputs:roughness.connect = </World/Looks/Mat_SweaterKnit/Rg.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_SweaterKnit/Op.outputs:r>
+                token outputs:surface
+            }
+            def Shader "Rg" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_rg.dds@
+                float outputs:r
+            }
+            def Shader "Op" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_op.dds@
+                float outputs:r
+            }
+        }
+        def Material "Mat_ClearGlass" {
+            token outputs:surface.connect = </World/Looks/Mat_ClearGlass/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.96, 0.98, 1.0)
+                float inputs:roughness.connect = </World/Looks/Mat_ClearGlass/Rg.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_ClearGlass/Op.outputs:r>
+                token outputs:surface
+            }
+            def Shader "Rg" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./glass_rg.dds@
+                float outputs:r
+            }
+            def Shader "Op" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./glass_op.dds@
+                float outputs:r
+            }
+        }
+        def Material "Mat_BacklitSkylight" {
+            token outputs:surface.connect = </World/Looks/Mat_BacklitSkylight/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.90, 0.93, 0.98)
+                float inputs:roughness.connect = </World/Looks/Mat_BacklitSkylight/Rg.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_BacklitSkylight/Op.outputs:r>
+                token outputs:surface
+            }
+            def Shader "Rg" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./sky_rg.dds@
+                float outputs:r
+            }
+            def Shader "Op" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./sky_op.dds@
+                float outputs:r
+            }
+        }
+    }
+
+    def DistantLight "FrontSun" {
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float inputs:intensity = 3.0
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-20, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "BrightBacker" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_BrightBacker>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4, -2, -1.0), (4, -2, -1.0), (4, 2, -1.0), (-4, 2, -1.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "SweaterPanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SweaterKnit>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.8, -0.7, 0.0), (-0.4, -0.7, 0.0), (-0.4, 0.7, 0.0), (-1.8, 0.7, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "GlassPanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_ClearGlass>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.4, -0.7, 0.0), (1.8, -0.7, 0.0), (1.8, 0.7, 0.0), (0.4, 0.7, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "SkylightPanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_BacklitSkylight>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.3, -0.7, 0.0), (0.3, -0.7, 0.0), (0.3, 0.7, 0.0), (-0.3, 0.7, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+}
+)usda";
+        }
+
+        // RT=ON: Verify SweaterPanel has matte/non-refractive reflections while GlassPanel refracts BrightBacker
+        {
+            HeadlessHarness h;
+            INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+            Scene scene;
+            REQUIRE(scene.load(matSceneFile.string()));
+            h.renderer.setScene(&scene);
+            h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.6f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            h.activeFovY = 45.0f;
+            h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+            h.renderer.setDebugView(usd_vk::DebugView::Reflections);
+            h.renderFrames(12, 0.0f);
+
+            uint32_t w = 0u, hgt = 0u;
+            std::vector<float> reflHdr;
+            REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, reflHdr));
+            const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+            const ImageStats sweaterRefl = sampleWorldROI(reflHdr, w, hgt, vp, glm::vec3(-1.1f, 0.0f, 0.0f), 20);
+            const ImageStats glassRefl = sampleWorldROI(reflHdr, w, hgt, vp, glm::vec3(1.1f, 0.0f, 0.0f), 20);
+            SPDLOG_INFO("Issue #5A-2 Reflections: sweaterMeanLum={:.4f}, glassMeanLum={:.4f} (rtActive={})",
+                        sweaterRefl.meanLuminance, glassRefl.meanLuminance, h.renderer.isRayTracingActive());
+
+            REQUIRE(sweaterRefl.nonFiniteCount == 0u);
+            REQUIRE(glassRefl.nonFiniteCount == 0u);
+            REQUIRE(h.renderer.isRayTracingActive());
+            // Knit sweater MUST NOT refract the 8.0 emissive white backer!
+            REQUIRE(sweaterRefl.meanLuminance < 0.25f);
+            // Smooth clear glass MUST refract/transmit the bright white backer!
+            REQUIRE(glassRefl.meanLuminance > 1.0f);
+            REQUIRE(glassRefl.meanLuminance > sweaterRefl.meanLuminance * 5.0f);
+            REQUIRE(h.context.getValidationErrorCount() == 0u);
+        }
+
+        // --no-rt parity: Backlit translucent skylight must not be mis-treated as refractive glass in fallback shader
+        {
+            HeadlessHarness h;
+            INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/true, 640u, 360u);
+
+            Scene scene;
+            REQUIRE(scene.load(matSceneFile.string()));
+            h.renderer.setScene(&scene);
+            h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.6f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            h.activeFovY = 45.0f;
+            h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+            h.renderer.setDebugView(usd_vk::DebugView::Final);
+            h.renderFrames(8, 0.0f);
+
+            uint32_t w = 0u, hgt = 0u;
+            std::vector<float> fallbackHdr;
+            REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, fallbackHdr));
+            const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+            const ImageStats skylightFb = sampleWorldROI(fallbackHdr, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 14);
+            const ImageStats sweaterFb = sampleWorldROI(fallbackHdr, w, hgt, vp, glm::vec3(-1.1f, 0.0f, 0.0f), 18);
+            REQUIRE(skylightFb.nonFiniteCount == 0u);
+            REQUIRE(sweaterFb.nonFiniteCount == 0u);
+            REQUIRE(skylightFb.meanLuminance > 0.05f);
+            REQUIRE(sweaterFb.mean.r > sweaterFb.mean.g * 2.0f); // Red knit sweater stays matte red in fallback too!
+            REQUIRE(h.context.getValidationErrorCount() == 0u);
+        }
+    }
+
+    // --- Part B (Issue #5B-1): Non-opaque BasisCurves < 1.5 cm acne skip vs >= 1.5 cm macro curve vs 7mm solid mesh ---
+    {
+        const std::filesystem::path shadowSceneFile = tmp.dir / "curve_shadow_threshold.usda";
+        {
+            std::ofstream ofs(shadowSceneFile);
+            REQUIRE(ofs.good());
+            // DistantLight rotateXYZ=(-12, 0, 0) emits along (0, -0.2079, -0.9781), so floor->sun ray is
+            // L = (0, +0.2079, +0.9781). From floor target z = +0.001:
+            //   - Strip 1 (x = -0.06): BasisCurves fence at z = +0.008 -> ray hit t ~= 7.2 mm (< 15 mm -> SKIP!)
+            //   - Strip 2 (x =  0.00): BasisCurves fence at z = +0.060 -> ray hit t ~= 60.3 mm (>= 15 mm -> SHADOW!)
+            //   - Strip 3 (x = +0.06): Solid mesh wall at z = +0.008 -> ray hit t ~= 7.2 mm (solid mesh -> SHADOW!)
+            //   - Control (x = -0.12): Unoccluded sunlit red floor
+            ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_RedFloor" {
+            token outputs:surface.connect = </World/Looks/Mat_RedFloor/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.75, 0.15, 0.12)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+        def Material "Mat_DarkOccluder" {
+            token outputs:surface.connect = </World/Looks/Mat_DarkOccluder/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.15, 0.15, 0.15)
+                float inputs:roughness = 0.90
+                token outputs:surface
+            }
+        }
+    }
+
+    def DistantLight "LowSun" {
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float inputs:intensity = 10.0
+        float inputs:angle = 0.1
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-12, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "Floor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_RedFloor>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.0, 0.0, -1.0), (1.0, 0.0, -1.0), (1.0, 0.0, 1.0), (-1.0, 0.0, 1.0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+
+    def BasisCurves "NearCurvesFence" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_DarkOccluder>
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2, 2, 2, 2, 2, 2]
+        float[] widths = [0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016] (interpolation = "vertex")
+        point3f[] points = [
+            (-0.085, 0.0035, 0.008), (-0.035, 0.0035, 0.008),
+            (-0.085, 0.0047, 0.008), (-0.035, 0.0047, 0.008),
+            (-0.085, 0.0059, 0.008), (-0.035, 0.0059, 0.008),
+            (-0.085, 0.0071, 0.008), (-0.035, 0.0071, 0.008),
+            (-0.085, 0.0083, 0.008), (-0.035, 0.0083, 0.008),
+            (-0.085, 0.0095, 0.008), (-0.035, 0.0095, 0.008)
+        ]
+    }
+
+    def BasisCurves "FarCurvesFence" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_DarkOccluder>
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2, 2, 2, 2, 2, 2, 2, 2]
+        float[] widths = [0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032] (interpolation = "vertex")
+        point3f[] points = [
+            (-0.025, 0.009, 0.060), (0.025, 0.009, 0.060),
+            (-0.025, 0.011, 0.060), (0.025, 0.011, 0.060),
+            (-0.025, 0.013, 0.060), (0.025, 0.013, 0.060),
+            (-0.025, 0.015, 0.060), (0.025, 0.015, 0.060),
+            (-0.025, 0.017, 0.060), (0.025, 0.017, 0.060),
+            (-0.025, 0.019, 0.060), (0.025, 0.019, 0.060),
+            (-0.025, 0.021, 0.060), (0.025, 0.021, 0.060),
+            (-0.025, 0.023, 0.060), (0.025, 0.023, 0.060)
+        ]
+    }
+
+    def Mesh "NearSolidWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_DarkOccluder>
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3, 4, 7, 6, 5]
+        point3f[] points = [
+            (0.035, 0.0030, 0.0075), (0.085, 0.0030, 0.0075), (0.085, 0.0100, 0.0075), (0.035, 0.0100, 0.0075),
+            (0.035, 0.0030, 0.0085), (0.085, 0.0030, 0.0085), (0.085, 0.0100, 0.0085), (0.035, 0.0100, 0.0085)
+        ]
+        normal3f[] normals = [
+            (0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1),
+            (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)
+        ] (interpolation = "vertex")
+    }
+}
+)usda";
+        }
+
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.curveMode = usd_vk::CurveTessellationMode::Ribbon;
+        REQUIRE(scene.load(shadowSceneFile.string(), opts));
+        REQUIRE(scene.findMeshByPath("/World/NearCurvesFence") != nullptr);
+        REQUIRE(scene.findMeshByPath("/World/FarCurvesFence") != nullptr);
+
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(-0.03f, 0.22f, -0.10f), glm::vec3(-0.03f, 0.0f, 0.001f),
+                             glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 35.0f;
+        h.activeNear = 0.005f;
+        h.activeFar = 20.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+        h.renderer.setDebugView(usd_vk::DebugView::DirectLighting);
+        h.renderFrames(8, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> directHdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, directHdr));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+        const ImageStats unoccluded = sampleWorldROI(directHdr, w, hgt, vp, glm::vec3(-0.12f, 0.0f, 0.001f), 6);
+        const ImageStats nearCurveFloor = sampleWorldROI(directHdr, w, hgt, vp, glm::vec3(-0.06f, 0.0f, 0.001f), 6);
+        const ImageStats farCurveFloor = sampleWorldROI(directHdr, w, hgt, vp, glm::vec3(0.00f, 0.0f, 0.001f), 6);
+        const ImageStats nearSolidFloor = sampleWorldROI(directHdr, w, hgt, vp, glm::vec3(0.06f, 0.0f, 0.001f), 6);
+
+        SPDLOG_INFO("Issue #5B-1 Shadow Threshold (Direct, rtActive={}): unoccluded={:.4f}, nearCurve(7mm)={:.4f}, "
+                    "farCurve(60mm)={:.4f}, nearSolidMesh(7mm)={:.4f}",
+                    h.renderer.isRayTracingActive(), unoccluded.meanLuminance, nearCurveFloor.meanLuminance,
+                    farCurveFloor.meanLuminance, nearSolidFloor.meanLuminance);
+
+        REQUIRE(unoccluded.nonFiniteCount == 0u);
+        REQUIRE(nearCurveFloor.nonFiniteCount == 0u);
+        REQUIRE(farCurveFloor.nonFiniteCount == 0u);
+        REQUIRE(nearSolidFloor.nonFiniteCount == 0u);
+        REQUIRE(unoccluded.meanLuminance > 0.15f);
+        REQUIRE(h.renderer.isRayTracingActive());
+
+        // Near floating BasisCurves (< 1.5 cm) MUST skip binary self-shadow acne!
+        REQUIRE(nearCurveFloor.meanLuminance > unoccluded.meanLuminance * 0.85f);
+        // Far macro BasisCurves (>= 1.5 cm) MUST cast real shadow!
+        REQUIRE(farCurveFloor.meanLuminance < unoccluded.meanLuminance * 0.25f);
+        // Near solid mesh (7 mm, non-curve) MUST preserve real solid contact shadow!
+        REQUIRE(nearSolidFloor.meanLuminance < unoccluded.meanLuminance * 0.25f);
+
+        // Also check Final view is finite and clean
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderFrames(4, 0.0f);
+        std::vector<float> finalHdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, finalHdr));
+        REQUIRE(analyzeRect(finalHdr, w, hgt, 0, 0, w, hgt).nonFiniteCount == 0u);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
     }
 }

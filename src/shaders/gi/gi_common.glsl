@@ -26,6 +26,7 @@ const uint  GI_MAT_CHAN_SHIFT_TRANSMISSION  = 16u;
 
 const uint  GI_MAT_FLAG_BASIS_CURVES        = (1u << 18); // Material used by OpenUSD BasisCurves / micro-fiber strands
 const uint  GPU_INST_FLAG_BASIS_CURVES      = (1u << 1);  // GpuInstanceData.meta.w bit 1: BasisCurves instance
+const uint  GPU_INST_FLAG_NON_OPAQUE_MAT    = (1u << 2);  // GpuInstanceData.meta.w bit 2: >=1 non-opaque submesh material
 const uint  CURVE_MATID_BIT                 = 0x00800000u; // Bit 23 in gEmissiveMatId.a / historyGeo.w (normal positive float, <= 8.3M mats)
 
 float packMatIdCurve(uint matIdPlusOne, bool isCurve) {

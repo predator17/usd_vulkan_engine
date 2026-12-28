@@ -6,12 +6,14 @@ set(MATERIAL_SOURCES
     image_io_impl.cpp
     material.cpp
     materialx_compiler.cpp
+    opacity_classifier.cpp
 )
 
 set(MATERIAL_HEADERS
     openpbr_material.hpp
     material.hpp
     materialx_compiler.hpp
+    opacity_classifier.hpp
 )
 
 add_library(usd_vk_material STATIC ${MATERIAL_SOURCES} ${MATERIAL_HEADERS})

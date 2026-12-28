@@ -12,8 +12,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 
@@ -679,8 +681,10 @@ TEST_CASE("ALab Compat: Ribbon BasisCurves tessellation, width*sqrt(stride) comp
             oss << "]\n        point3f[] points = [";
             bool first = true;
             for (int s = 0; s < kStrands; ++s) {
-                const float x = static_cast<float>(bundle * 10) + static_cast<float>(s % 50) * 0.05f;
-                const float z = static_cast<float>(s / 50) * 0.05f;
+                const int col = s % 50;
+                const int row = s / 50;
+                const float x = static_cast<float>(bundle * 10) + static_cast<float>(col) * 0.05f;
+                const float z = static_cast<float>(row) * 0.05f;
                 for (int k = 0; k < 6; ++k) {
                     if (!first)
                         oss << ", ";
@@ -1388,4 +1392,628 @@ TEST_CASE("ALab Live Smoke: Load real ALab Stage A entry.usda (hidden benchmark/
     REQUIRE(scene.getTransformRevision() > xfRev0);
     REQUIRE(scene.getDirtyDynamicPrototypeIds().size() > 0u);
     REQUIRE(scene.getDirtyDynamicPrototypeIdsSince(dynRev0).size() == scene.getDirtyDynamicPrototypeIds().size());
+}
+
+// ============================================================================
+// Issue #3C / #4A / #5A-2 Regression Tests (Deterministic CPU + OpenUSD)
+// ============================================================================
+
+namespace {
+
+bool matricesNearEqual(const glm::mat4& a, const glm::mat4& b, float eps = 1e-5f) {
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            if (std::abs(a[col][row] - b[col][row]) > eps) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void writeBc4DdsTestFile(const std::filesystem::path& path, uint32_t width, uint32_t height,
+                         const std::function<void(uint32_t bx, uint32_t by, uint8_t outBlock[8])>& fillBlock) {
+    std::vector<uint8_t> buf(128u + 20u + static_cast<size_t>((width + 3u) / 4u) * ((height + 3u) / 4u) * 8u, 0u);
+    auto putU32 = [&](size_t off, uint32_t v) { std::memcpy(buf.data() + off, &v, 4u); };
+    putU32(0u, 0x20534444u);  // "DDS "
+    putU32(4u, 124u);         // dwSize
+    putU32(8u, 0x000A1007u);  // dwFlags
+    putU32(12u, height);      // dwHeight
+    putU32(16u, width);       // dwWidth
+    putU32(28u, 1u);          // dwMipMapCount
+    putU32(76u, 32u);         // ddspf.dwSize
+    putU32(80u, 0x4u);        // DDPF_FOURCC
+    putU32(84u, 0x30315844u); // "DX10"
+    putU32(108u, 0x1000u);    // DDSCAPS_TEXTURE
+    putU32(128u, 80u);        // DXGI_FORMAT_BC4_UNORM
+    putU32(132u, 3u);         // RESOURCE_DIMENSION_TEXTURE2D
+    putU32(140u, 1u);         // arraySize
+
+    const uint32_t bw = (width + 3u) / 4u;
+    const uint32_t bh = (height + 3u) / 4u;
+    size_t dst = 148u;
+    for (uint32_t by = 0u; by < bh; ++by) {
+        for (uint32_t bx = 0u; bx < bw; ++bx) {
+            fillBlock(bx, by, buf.data() + dst);
+            dst += 8u;
+        }
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    REQUIRE(ofs.good());
+    ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    REQUIRE(ofs.good());
+}
+
+void encodeUniformBc4Block(uint8_t value, uint8_t outBlock[8]) {
+    outBlock[0] = value;
+    outBlock[1] = value;
+    std::memset(outBlock + 2, 0, 6u);
+}
+
+void encodeKnitWeaveBc4Block(uint8_t yarnVal, uint8_t holeVal, uint8_t outBlock[8]) {
+    // r0 > r1 -> 8-entry BC4 interpolation: index 0 = r0 (yarn), index 1 = r1 (hole).
+    // 12 yarn texels + 4 hole texels -> true 16-texel mean = (12*yarn + 4*hole)/16, spread = yarn - hole.
+    outBlock[0] = yarnVal;
+    outBlock[1] = holeVal;
+    uint64_t bits = 0ull;
+    for (uint32_t t = 0u; t < 16u; ++t) {
+        const uint64_t code = (t < 12u) ? 0ull : 1ull;
+        bits |= (code << (3u * t));
+    }
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        outBlock[2u + i] = static_cast<uint8_t>((bits >> (8u * i)) & 0xFFu);
+    }
+}
+
+} // namespace
+
+TEST_CASE("Issue #3C: Scene::clearTransformMotionHistory flushes meshes + PointInstancers & guards paused "
+          "setPrimVisible",
+          "[usd][alab][motion][issue3]") {
+    TempDir tmp("issue3c_motion");
+    const std::string usdPath = tmp.writeFile("anim_motion.usda", R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    startTimeCode = 1
+    endTimeCode = 3
+    timeCodesPerSecond = 24
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    def Mesh "StaticBox" {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0)]
+        double3 xformOp:translate = (-2, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Mesh "MovingBox" {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0)]
+        double3 xformOp:translate.timeSamples = {
+            1: (0, 0, 0),
+            2: (1, 0, 0),
+            3: (2, 0, 0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def PointInstancer "Swarm" {
+        rel prototypes = [</World/Swarm/ProtoCube>]
+        int[] protoIndices = [0, 0]
+        point3f[] positions.timeSamples = {
+            1: [(0, 2, 0), (1, 2, 0)],
+            2: [(0, 3, 0), (1, 3.5, 0)],
+            3: [(0, 4, 0), (1, 5, 0)],
+        }
+
+        def Mesh "ProtoCube" {
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-0.25, -0.25, 0), (0.25, -0.25, 0), (0.25, 0.25, 0), (-0.25, 0.25, 0)]
+        }
+    }
+}
+)usda");
+
+    Scene scene;
+    SceneLoadOptions opts{};
+    opts.initialTimeCode = 1.0;
+    REQUIRE(scene.load(usdPath, opts));
+    REQUIRE(scene.getInstanceCount() == 4u); // StaticBox + MovingBox + 2 PointInstancer instances
+
+    // At rest after initial load: prevTransform == transform everywhere, O(1) guard returns false
+    for (const auto& inst : scene.getInstances()) {
+        REQUIRE(matricesNearEqual(inst.prevTransform, inst.transform));
+    }
+    REQUIRE_FALSE(scene.clearTransformMotionHistory());
+
+    // Step 1 -> 2: MovingBox and both PointInstancer instances acquire non-zero transform velocity
+    const uint64_t geomRev0 = scene.getGeometryRevision();
+    const uint64_t xfRev0 = scene.getTransformRevision();
+    REQUIRE(scene.setTimeCode(2.0));
+    REQUIRE(scene.getGeometryRevision() == geomRev0);
+    REQUIRE(scene.getTransformRevision() == xfRev0 + 1u);
+
+    uint32_t movingRegular = 0u;
+    uint32_t movingPointInst = 0u;
+    for (const auto& inst : scene.getInstances()) {
+        if (!matricesNearEqual(inst.prevTransform, inst.transform)) {
+            if (inst.isPointInstance) {
+                ++movingPointInst;
+            } else {
+                ++movingRegular;
+            }
+        }
+    }
+    REQUIRE(movingRegular == 1u);
+    REQUIRE(movingPointInst == 2u);
+
+    // Repeating the identical timeCode must remain a no-op with zero revision bumps
+    const uint64_t xfRev1 = scene.getTransformRevision();
+    REQUIRE_FALSE(scene.setTimeCode(2.0));
+    REQUIRE(scene.getTransformRevision() == xfRev1);
+    REQUIRE(scene.getGeometryRevision() == geomRev0);
+
+    // Explicit clearTransformMotionHistory() zeroes ALL prevTransforms without bumping revisions
+    REQUIRE(scene.clearTransformMotionHistory());
+    REQUIRE(scene.getTransformRevision() == xfRev1);
+    REQUIRE(scene.getGeometryRevision() == geomRev0);
+    for (const auto& inst : scene.getInstances()) {
+        REQUIRE(matricesNearEqual(inst.prevTransform, inst.transform));
+    }
+    // Second call is an O(1) no-op
+    REQUIRE_FALSE(scene.clearTransformMotionHistory());
+
+    // Step 2 -> 3 (all dynamic instances have pending velocity), then toggle StaticBox visibility while paused:
+    // setPrimVisible() MUST flush stale prevTransforms BEFORE bumping m_transformRevision so a paused visibility
+    // toggle never resurrects stale motion vectors on unrelated animated instances!
+    REQUIRE(scene.setTimeCode(3.0));
+    uint32_t movingBeforeVis = 0u;
+    for (const auto& inst : scene.getInstances()) {
+        if (!matricesNearEqual(inst.prevTransform, inst.transform)) {
+            ++movingBeforeVis;
+        }
+    }
+    REQUIRE(movingBeforeVis == 3u);
+
+    const uint64_t xfRevBeforeVis = scene.getTransformRevision();
+    REQUIRE(scene.setPrimVisible("/World/StaticBox", false));
+    REQUIRE(scene.getTransformRevision() == xfRevBeforeVis + 1u);
+    REQUIRE_FALSE(scene.isDynamicVertexMotionSuppressed());
+    bool staticBoxHidden = false;
+    for (const auto& inst : scene.getInstances()) {
+        REQUIRE(matricesNearEqual(inst.prevTransform, inst.transform));
+        if (inst.primPath == "/World/StaticBox") {
+            staticBoxHidden = !inst.visible;
+        }
+    }
+    REQUIRE(staticBoxHidden);
+    REQUIRE_FALSE(scene.clearTransformMotionHistory());
+    REQUIRE_FALSE(scene.isDynamicVertexMotionSuppressed());
+    REQUIRE_FALSE(scene.clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true));
+    REQUIRE(scene.isDynamicVertexMotionSuppressed());
+}
+
+TEST_CASE("Issue #4A: Unit-scaled, topology-locked micro-stubble culling on BasisCurves (Ribbon & Tubular)",
+          "[usd][alab][curves][issue4]") {
+    TempDir tmp("issue4a_stubble");
+
+    // 1. cm-unit scene (metersPerUnit = 0.01, matching ALab):
+    //    - PureStubble: 2 micro-stubble strands (len = 0.6 mm < 2.8 mm, width = 0.04 mm < 0.16 mm) -> 100% culled
+    //    - MixedFur: 2 micro-stubble + 1 long thin fur (len = 8 mm, w = 0.10 mm) + 1 short thick bristle
+    //                (len = 1.5 mm, w = 0.30 mm) -> exactly 2 strands kept!
+    const std::string cmPath = tmp.writeFile("cm_stubble.usda", R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 0.01
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    def BasisCurves "PureStubble" {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2, 2]
+        point3f[] points = [
+            (0.0, 0.0, 0.0), (0.0, 0.06, 0.0),
+            (1.0, 0.0, 0.0), (1.0, 0.05, 0.0)
+        ]
+        float[] widths = [0.004, 0.004, 0.003, 0.003] (interpolation = "vertex")
+    }
+
+    def BasisCurves "MixedFur" {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2, 2, 2, 2]
+        point3f[] points = [
+            (0.0, 0.0, 0.0), (0.0, 0.06, 0.0),
+            (0.5, 0.0, 0.0), (0.5, 0.07, 0.0),
+            (1.0, 0.0, 0.0), (1.0, 0.80, 0.0),
+            (2.0, 0.0, 0.0), (2.0, 0.15, 0.0)
+        ]
+        float[] widths = [0.004, 0.004, 0.005, 0.005, 0.010, 0.010, 0.030, 0.030] (interpolation = "vertex")
+    }
+}
+)usda");
+
+    for (CurveTessellationMode mode : {CurveTessellationMode::Ribbon, CurveTessellationMode::Tubular}) {
+        Scene scene;
+        SceneLoadOptions opts{};
+        opts.curveMode = mode;
+        REQUIRE(scene.load(cmPath, opts));
+
+        // PureStubble must produce zero vertices / zero extracted mesh
+        REQUIRE(scene.findMeshByPath("/World/PureStubble") == nullptr);
+
+        // MixedFur must keep ONLY the 2 valid strands (long thin fur + short thick bristle)
+        const MeshData* mixed = scene.findMeshByPath("/World/MixedFur");
+        REQUIRE(mixed != nullptr);
+        REQUIRE(mixed->isBasisCurves);
+        REQUIRE(mixed->prototypeId >= 0);
+        const Mesh& proto = scene.getPrototypes()[static_cast<size_t>(mixed->prototypeId)];
+        REQUIRE(proto.getVertexCount() > 0u);
+        // Ribbon: 2 strands * 2 rings * 2 verts = 8; Tubular (6 radial sides + 2 caps): 2 strands * 16 verts = 32
+        const size_t expectedVerts = (mode == CurveTessellationMode::Ribbon) ? 8u : 32u;
+        REQUIRE(proto.getVertexCount() == expectedVerts);
+        // Invariant: |tangents[v].w| == 1.0f for every vertex
+        for (const glm::vec4& t : proto.getTangents()) {
+            REQUIRE(std::abs(std::abs(t.w) - 1.0f) < 1e-5f);
+        }
+    }
+
+    // 2. Unit invariance via Xform scale (metersPerUnit = 1.0):
+    //    - ScaledDown (scale 0.01): same local 0.06/0.004 -> world 0.6 mm / 0.04 mm -> CULLED!
+    //    - Unscaled (scale 1.0):   same local 0.06/0.004 -> world 60 mm / 4 mm     -> KEPT!
+    const std::string meterScalePath = tmp.writeFile("meter_scale.usda", R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    def Xform "ScaledDown" {
+        float3 xformOp:scale = (0.01, 0.01, 0.01)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+
+        def BasisCurves "Stubble" {
+            uniform token type = "linear"
+            int[] curveVertexCounts = [2]
+            point3f[] points = [(0, 0, 0), (0, 0.06, 0)]
+            float[] widths = [0.004, 0.004] (interpolation = "vertex")
+        }
+    }
+
+    def BasisCurves "MacroFiber" {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2]
+        point3f[] points = [(0, 0, 0), (0, 0.06, 0)]
+        float[] widths = [0.004, 0.004] (interpolation = "vertex")
+    }
+}
+)usda");
+
+    {
+        Scene scene;
+        SceneLoadOptions opts{};
+        opts.curveMode = CurveTessellationMode::Ribbon;
+        REQUIRE(scene.load(meterScalePath, opts));
+        REQUIRE(scene.findMeshByPath("/World/ScaledDown/Stubble") == nullptr);
+        const MeshData* macro = scene.findMeshByPath("/World/MacroFiber");
+        REQUIRE(macro != nullptr);
+        REQUIRE(scene.getPrototypes()[static_cast<size_t>(macro->prototypeId)].getVertexCount() == 4u);
+    }
+
+    // 3. Topology-locked animation across cutoff boundary:
+    //    Strand 0 starts culled (1.5 mm, w=0.05 mm) and stretches to 6.0 mm at t=2 (must STAY culled!).
+    //    Strand 1 starts kept   (4.0 mm, w=0.05 mm) and shrinks  to 1.2 mm at t=2 (must STAY kept!).
+    //    Strand 2 stays kept    (8.0 mm, w=0.12 mm) and sways at t=2,3.
+    const std::string animCurvePath = tmp.writeFile("anim_stubble_lock.usda", R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    startTimeCode = 1
+    endTimeCode = 3
+    timeCodesPerSecond = 24
+    metersPerUnit = 0.01
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    def BasisCurves "AnimFur" {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2, 2, 2]
+        float[] widths = [0.005, 0.005, 0.005, 0.005, 0.012, 0.012] (interpolation = "vertex")
+        point3f[] points.timeSamples = {
+            1: [(0, 0, 0), (0, 0.15, 0),  (1, 0, 0), (1, 0.40, 0),  (2, 0, 0), (2, 0.80, 0)],
+            2: [(0, 0, 0), (0, 0.60, 0),  (1, 0, 0), (1, 0.12, 0),  (2, 0, 0), (2.2, 0.82, 0)],
+            3: [(0, 0, 0), (0, 0.90, 0),  (1, 0, 0), (1, 0.08, 0),  (2, 0, 0), (2.4, 0.85, 0)],
+        }
+    }
+}
+)usda");
+
+    {
+        Scene scene;
+        SceneLoadOptions opts{};
+        opts.curveMode = CurveTessellationMode::Ribbon;
+        opts.initialTimeCode = 1.0;
+        REQUIRE(scene.load(animCurvePath, opts));
+
+        const MeshData* animFur = scene.findMeshByPath("/World/AnimFur");
+        REQUIRE(animFur != nullptr);
+        REQUIRE(animFur->isDynamicGeometry);
+        const int32_t pid = animFur->prototypeId;
+        REQUIRE(pid >= 0);
+
+        const uint64_t geomRev0 = scene.getGeometryRevision();
+        const uint64_t dynRev0 = scene.getDynamicVertexRevision();
+        const size_t vertCount0 = scene.getPrototypes()[static_cast<size_t>(pid)].getVertexCount();
+        const size_t idxCount0 = scene.getPrototypes()[static_cast<size_t>(pid)].getIndexCount();
+        const std::vector<glm::vec3> vertsT1 = scene.getPrototypes()[static_cast<size_t>(pid)].getVertices();
+        REQUIRE(vertCount0 == 8u); // Exactly 2 strands kept (Strand 1 + Strand 2)
+
+        for (double tc : {2.0, 3.0}) {
+            REQUIRE(scene.setTimeCode(tc));
+            REQUIRE(scene.getGeometryRevision() == geomRev0); // ZERO topology rebuild!
+            REQUIRE(scene.getDynamicVertexRevision() > dynRev0);
+            const Mesh& proto = scene.getPrototypes()[static_cast<size_t>(pid)];
+            REQUIRE(proto.getVertexCount() == vertCount0);
+            REQUIRE(proto.getIndexCount() == idxCount0);
+            for (const glm::vec4& t : proto.getTangents()) {
+                REQUIRE(std::abs(std::abs(t.w) - 1.0f) < 1e-5f);
+            }
+        }
+
+        // Verify vertices actually deformed between t=1 and t=3
+        const auto& vertsT3 = scene.getPrototypes()[static_cast<size_t>(pid)].getVertices();
+        float maxDisp = 0.0f;
+        for (size_t i = 0u; i < vertsT1.size(); ++i) {
+            maxDisp = std::max(maxDisp, glm::length(vertsT3[i] - vertsT1[i]));
+        }
+        REQUIRE(maxDisp > 0.001f);
+    }
+
+    // 4. Prim-level pure micro-vellus groom suppression (>=85% micro-stubble AND all outliers < 0.16 mm):
+    //    - PureVellusGroom: 36 micro-stubble (0.6 mm, 0.025 mm) + 4 stray long micro-hairs (5.0 mm, 0.025 mm) -> 100% culled!
+    //    - StubblePlusWhiskers: 36 micro-stubble (0.6 mm, 0.025 mm) + 4 thick whiskers (5.0 mm, 0.30 mm) -> whiskers KEPT!
+    {
+        std::string vellusPts, vellusWidths, vellusCounts;
+        std::string whiskerPts, whiskerWidths, whiskerCounts;
+        for (int i = 0; i < 40; ++i) {
+            const float x = static_cast<float>(i) * 0.1f;
+            const bool isOutlier = (i >= 36);
+            const float lenCm = isOutlier ? 0.50f : 0.06f;
+            const float wVellusCm = 0.0025f;
+            const float wWhiskerCm = isOutlier ? 0.030f : 0.0025f;
+            if (i > 0) {
+                vellusCounts += ", ";
+                whiskerCounts += ", ";
+                vellusPts += ", ";
+                whiskerPts += ", ";
+                vellusWidths += ", ";
+                whiskerWidths += ", ";
+            }
+            vellusCounts += "2";
+            whiskerCounts += "2";
+            const std::string seg =
+                "(" + std::to_string(x) + ", 0, 0), (" + std::to_string(x) + ", " + std::to_string(lenCm) + ", 0)";
+            vellusPts += seg;
+            whiskerPts += seg;
+            vellusWidths += std::to_string(wVellusCm) + ", " + std::to_string(wVellusCm);
+            whiskerWidths += std::to_string(wWhiskerCm) + ", " + std::to_string(wWhiskerCm);
+        }
+        const std::string primGroomUsd =
+            "#usda 1.0\n(\n  defaultPrim = \"World\"\n  metersPerUnit = 0.01\n  upAxis = \"Y\"\n)\n"
+            "def Xform \"World\" {\n"
+            "  def BasisCurves \"PureVellusGroom\" {\n"
+            "    uniform token type = \"linear\"\n"
+            "    int[] curveVertexCounts = [" +
+            vellusCounts + "]\n    point3f[] points = [" + vellusPts + "]\n    float[] widths = [" + vellusWidths +
+            "] (interpolation = \"vertex\")\n  }\n"
+            "  def BasisCurves \"StubblePlusWhiskers\" {\n"
+            "    uniform token type = \"linear\"\n"
+            "    int[] curveVertexCounts = [" +
+            whiskerCounts + "]\n    point3f[] points = [" + whiskerPts + "]\n    float[] widths = [" + whiskerWidths +
+            "] (interpolation = \"vertex\")\n  }\n}\n";
+        const std::string primGroomPath = tmp.writeFile("prim_vellus_groom.usda", primGroomUsd);
+
+        for (CurveTessellationMode mode : {CurveTessellationMode::Ribbon, CurveTessellationMode::Tubular}) {
+            Scene scene;
+            SceneLoadOptions opts{};
+            opts.curveMode = mode;
+            REQUIRE(scene.load(primGroomPath, opts));
+            REQUIRE(scene.findMeshByPath("/World/PureVellusGroom") == nullptr);
+            const MeshData* whiskers = scene.findMeshByPath("/World/StubblePlusWhiskers");
+            REQUIRE(whiskers != nullptr);
+            const size_t expectedVerts = (mode == CurveTessellationMode::Ribbon) ? 16u : 64u;
+            REQUIRE(scene.getPrototypes()[static_cast<size_t>(whiskers->prototypeId)].getVertexCount() ==
+                    expectedVerts);
+        }
+    }
+}
+
+TEST_CASE("Issue #5A-2: MaterialExtractor unified 3-way BC4 opacity classifier (knit vs glass vs skylight vs OpenPBR)",
+          "[usd][alab][materials][issue5]") {
+    TempDir tmp("issue5a2_mats");
+
+    // 1. High-variance rough knit sweater BC4 DDS (12 yarn @ 240 + 4 hole @ 20; roughness @ 184 ~= 0.72)
+    const std::filesystem::path knitOpPath = tmp.dir / "knit_opacity.dds";
+    const std::filesystem::path knitRgPath = tmp.dir / "knit_roughness.dds";
+    writeBc4DdsTestFile(knitOpPath, 32u, 32u,
+                        [](uint32_t, uint32_t, uint8_t b[8]) { encodeKnitWeaveBc4Block(240u, 20u, b); });
+    writeBc4DdsTestFile(knitRgPath, 32u, 32u, [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4Block(184u, b); });
+
+    // 2. Smooth clear glass BC4 DDS (opacity 20 ~= 0.08, roughness 13 ~= 0.05)
+    const std::filesystem::path glassOpPath = tmp.dir / "glass_opacity.dds";
+    const std::filesystem::path glassRgPath = tmp.dir / "glass_roughness.dds";
+    writeBc4DdsTestFile(glassOpPath, 32u, 32u, [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4Block(20u, b); });
+    writeBc4DdsTestFile(glassRgPath, 32u, 32u, [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4Block(13u, b); });
+
+    // 3. Frosted backlit skylight BC4 DDS (opacity 140 ~= 0.55, roughness 166 ~= 0.65)
+    const std::filesystem::path skyOpPath = tmp.dir / "skylight_opacity.dds";
+    const std::filesystem::path skyRgPath = tmp.dir / "skylight_roughness.dds";
+    writeBc4DdsTestFile(skyOpPath, 32u, 32u, [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4Block(140u, b); });
+    writeBc4DdsTestFile(skyRgPath, 32u, 32u, [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4Block(166u, b); });
+
+    const std::string usdPath = tmp.writeFile("opacity_3way.usda", R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_SweaterKnit" {
+            token outputs:surface.connect = </World/Looks/Mat_SweaterKnit/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.55, 0.08, 0.08)
+                float inputs:roughness.connect = </World/Looks/Mat_SweaterKnit/RoughTex.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_SweaterKnit/OpTex.outputs:r>
+                token outputs:surface
+            }
+            def Shader "RoughTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_roughness.dds@
+                float outputs:r
+            }
+            def Shader "OpTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_opacity.dds@
+                float outputs:r
+            }
+        }
+
+        def Material "Mat_ClearGlass" {
+            token outputs:surface.connect = </World/Looks/Mat_ClearGlass/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.95, 0.98, 1.0)
+                float inputs:roughness.connect = </World/Looks/Mat_ClearGlass/RoughTex.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_ClearGlass/OpTex.outputs:r>
+                token outputs:surface
+            }
+            def Shader "RoughTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./glass_roughness.dds@
+                float outputs:r
+            }
+            def Shader "OpTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./glass_opacity.dds@
+                float outputs:r
+            }
+        }
+
+        def Material "Mat_Skylight" {
+            token outputs:surface.connect = </World/Looks/Mat_Skylight/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.92, 0.94, 0.98)
+                float inputs:roughness.connect = </World/Looks/Mat_Skylight/RoughTex.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_Skylight/OpTex.outputs:r>
+                token outputs:surface
+            }
+            def Shader "RoughTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./skylight_roughness.dds@
+                float outputs:r
+            }
+            def Shader "OpTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./skylight_opacity.dds@
+                float outputs:r
+            }
+        }
+
+        def Material "Mat_ExplicitOpaqueOpenPBR" {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_ExplicitOpaqueOpenPBR/OpenPBR.outputs:out>
+            def Shader "OpenPBR" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.6, 0.2, 0.15)
+                float inputs:specular_roughness = 0.75
+                float inputs:transmission_weight = 0.0
+                float inputs:geometry_opacity = 1.0
+                token outputs:out
+            }
+        }
+    }
+
+    def Mesh "SweaterMesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SweaterKnit>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, 0, 0), (0, 0, 0), (0, 1, 0), (-1, 1, 0)]
+    }
+    def Mesh "GlassMesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_ClearGlass>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    }
+    def Mesh "SkylightMesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Skylight>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(1, 0, 0), (2, 0, 0), (2, 1, 0), (1, 1, 0)]
+    }
+    def Mesh "OpenPbrMesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_ExplicitOpaqueOpenPBR>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(2, 0, 0), (3, 0, 0), (3, 1, 0), (2, 1, 0)]
+    }
+}
+)usda");
+
+    Scene scene;
+    REQUIRE(scene.load(usdPath));
+
+    auto findMat = [&](const std::string& name) -> const UsdMaterialData* {
+        for (const auto& m : scene.getMaterials()) {
+            if (m.name == name) {
+                return &m;
+            }
+        }
+        return nullptr;
+    };
+
+    const UsdMaterialData* sweater = findMat("Mat_SweaterKnit");
+    REQUIRE(sweater != nullptr);
+    REQUIRE_FALSE(sweater->isDielectricGlass);
+    REQUIRE_FALSE(sweater->isBacklitTranslucent);
+    REQUIRE_FALSE(sweater->isAlphaCutout);
+    REQUIRE_FALSE(sweater->geometryThinWalled);
+    REQUIRE(sweater->transmissionWeight == Approx(0.0f));
+    REQUIRE(sweater->geometryOpacity == Approx(1.0f));
+    REQUIRE(sweater->opacityTexture.empty());
+
+    const UsdMaterialData* glass = findMat("Mat_ClearGlass");
+    REQUIRE(glass != nullptr);
+    REQUIRE(glass->isDielectricGlass);
+    REQUIRE_FALSE(glass->isBacklitTranslucent);
+    REQUIRE_FALSE(glass->isAlphaCutout);
+    REQUIRE_FALSE(glass->geometryThinWalled);
+    REQUIRE(glass->transmissionWeight == Approx(0.0f));
+    REQUIRE_FALSE(glass->opacityTexture.empty());
+
+    const UsdMaterialData* skylight = findMat("Mat_Skylight");
+    REQUIRE(skylight != nullptr);
+    REQUIRE(skylight->isDielectricGlass);
+    REQUIRE(skylight->isBacklitTranslucent);
+    REQUIRE_FALSE(skylight->isAlphaCutout);
+    REQUIRE(skylight->geometryThinWalled);
+    REQUIRE_FALSE(skylight->opacityTexture.empty());
+
+    const UsdMaterialData* openpbr = findMat("Mat_ExplicitOpaqueOpenPBR");
+    REQUIRE(openpbr != nullptr);
+    REQUIRE_FALSE(openpbr->isDielectricGlass);
+    REQUIRE_FALSE(openpbr->isBacklitTranslucent);
+    REQUIRE_FALSE(openpbr->isAlphaCutout);
+    REQUIRE(openpbr->transmissionWeight == Approx(0.0f));
+    REQUIRE(openpbr->geometryOpacity == Approx(1.0f));
 }

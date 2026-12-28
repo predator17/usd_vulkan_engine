@@ -1119,7 +1119,9 @@ bool MeshExtractor::estimateBasisCurvesStats(const pxr::UsdGeomBasisCurves& usdC
 bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves, Mesh& outMesh,
                                        pxr::UsdTimeCode timeCode, const MaterialResolver& materialResolver,
                                        const pxr::UsdPrim& bindingPrim, uint32_t radialSegments,
-                                       uint32_t subdivisionsPerSegment, const std::string& preferredUvPrimvar) {
+                                       uint32_t subdivisionsPerSegment, const std::string& preferredUvPrimvar,
+                                       float localToWorldScale, const std::vector<uint8_t>* lockedKeepMask,
+                                       std::vector<uint8_t>* outKeepMask) {
     if (!usdCurves || !usdCurves.GetPrim().IsValid()) {
         return false;
     }
@@ -1204,9 +1206,19 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
     std::vector<uint32_t> indices;
     std::vector<uint32_t> originalPointIndices;
 
+    const bool useLockedMask = (lockedKeepMask != nullptr) && (lockedKeepMask->size() == curveVertexCounts.size());
+    const bool enableMicroStubbleCull =
+        !useLockedMask && std::isfinite(localToWorldScale) && (localToWorldScale > 0.0f);
+    if (outKeepMask != nullptr) {
+        outKeepMask->assign(curveVertexCounts.size(), 0u);
+    }
+
     std::vector<CurveSample> samples;
     size_t vertexOffset = 0;
     size_t varyingOffset = 0;
+    size_t evaluatedStrandCount = 0;
+    size_t microStubbleStrandCount = 0;
+    float maxSurvivingWorldWidth = 0.0f;
 
     for (size_t curveIdx = 0; curveIdx < curveVertexCounts.size(); ++curveIdx) {
         const int rawCount = curveVertexCounts[curveIdx];
@@ -1234,7 +1246,8 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
 
         const size_t varyingAdvance = (numSegments > 0) ? (isPeriodic ? numSegments : (numSegments + 1)) : 0;
 
-        if (numSegments == 0 || vertexOffset + numVerts > points.size()) {
+        if (numSegments == 0 || vertexOffset + numVerts > points.size() ||
+            (useLockedMask && (*lockedKeepMask)[curveIdx] == 0u)) {
             vertexOffset += numVerts;
             varyingOffset += varyingAdvance;
             continue;
@@ -1243,6 +1256,7 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
         samples.clear();
         const size_t totalSteps = numSegments * subdivs;
         samples.reserve(totalSteps + 1);
+        float maxRawWidth = 0.0f;
 
         for (size_t seg = 0; seg < numSegments; ++seg) {
             const uint32_t stepEnd = (seg + 1 == numSegments && !isPeriodic) ? (subdivs + 1) : subdivs;
@@ -1283,6 +1297,9 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
                 const float width =
                     sampleCurvePrimvar<float>(widthsData, curveIdx, vertexOffset, numVerts, varyingOffset, numSegments,
                                               seg, u, isLinear, isPeriodic, isPinned, basis, vstep, kDefaultWidth);
+                if (std::isfinite(width) && width > maxRawWidth) {
+                    maxRawWidth = width;
+                }
                 smp.radius = std::max(width * 0.5f, 1e-4f);
 
                 if (hasColors) {
@@ -1324,6 +1341,21 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
         }
         if (isPeriodic) {
             totalArcLen += glm::length(samples[0].position - samples.back().position);
+        }
+
+        if (enableMicroStubbleCull) {
+            ++evaluatedStrandCount;
+            const float worldArcLen = totalArcLen * localToWorldScale;
+            const float worldMaxWidth = maxRawWidth * localToWorldScale;
+            if (worldArcLen < kMicroStubbleMaxWorldLengthMeters && worldMaxWidth < kMicroStubbleMaxWorldWidthMeters) {
+                ++microStubbleStrandCount;
+                continue;
+            }
+            maxSurvivingWorldWidth = std::max(maxSurvivingWorldWidth, worldMaxWidth);
+        }
+
+        if (outKeepMask != nullptr) {
+            (*outKeepMask)[curveIdx] = 1u;
         }
         if (totalArcLen > 1e-6f) {
             for (auto& smp : samples) {
@@ -1475,6 +1507,18 @@ bool MeshExtractor::extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves,
         }
     }
 
+    // Pure micro-vellus groom suppression: if >=85% of evaluated strands are sub-mm micro-stubble
+    // and even the few outlier longer strands remain microscopic (< 0.16 mm), drop the entire prim
+    // so stray sub-pixel vellus hairs cannot stipple underlying geometry at 1-spp.
+    if (enableMicroStubbleCull && evaluatedStrandCount >= 32u &&
+        microStubbleStrandCount * 100u >= evaluatedStrandCount * 85u &&
+        maxSurvivingWorldWidth < kMicroStubbleMaxWorldWidthMeters) {
+        if (outKeepMask != nullptr) {
+            std::fill(outKeepMask->begin(), outKeepMask->end(), 0u);
+        }
+        return false;
+    }
+
     if (vertices.empty() || indices.empty()) {
         return false;
     }
@@ -1510,7 +1554,9 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
                                              pxr::UsdTimeCode timeCode, const MaterialResolver& materialResolver,
                                              const pxr::UsdPrim& bindingPrim, uint32_t subdivisionsPerSegment,
                                              uint32_t strandStride, bool crossRibbon, uint64_t maxVertices,
-                                             const std::string& preferredUvPrimvar) {
+                                             const std::string& preferredUvPrimvar, float localToWorldScale,
+                                             const std::vector<uint8_t>* lockedKeepMask,
+                                             std::vector<uint8_t>* outKeepMask) {
     if (!usdCurves || !usdCurves.GetPrim().IsValid()) {
         return false;
     }
@@ -1631,11 +1677,21 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
     originalPointIndices.reserve(static_cast<size_t>(estimatedVerts));
     curveHalfWidths.reserve(static_cast<size_t>(estimatedVerts));
 
+    const bool useLockedMask = (lockedKeepMask != nullptr) && (lockedKeepMask->size() == curveVertexCounts.size());
+    const bool enableMicroStubbleCull =
+        !useLockedMask && std::isfinite(localToWorldScale) && (localToWorldScale > 0.0f);
+    if (outKeepMask != nullptr) {
+        outKeepMask->assign(curveVertexCounts.size(), 0u);
+    }
+
     std::vector<CurveSample> samples;
     std::vector<glm::vec3> frameNs;
     std::vector<glm::vec3> frameBs;
     size_t vertexOffset = 0;
     size_t varyingOffset = 0;
+    size_t evaluatedStrandCount = 0;
+    size_t microStubbleStrandCount = 0;
+    float maxSurvivingWorldWidth = 0.0f;
 
     for (size_t curveIdx = 0; curveIdx < curveVertexCounts.size(); ++curveIdx) {
         const int rawCount = curveVertexCounts[curveIdx];
@@ -1646,7 +1702,8 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
         const size_t numSegments = computeCurveSegmentCount(rawCount, isLinear, isPeriodic, isPinned, vstep);
         const size_t varyingAdvance = (numSegments > 0) ? (isPeriodic ? numSegments : (numSegments + 1)) : 0;
 
-        if (numSegments == 0 || vertexOffset + numVerts > points.size() || (curveIdx % stride) != 0) {
+        if (numSegments == 0 || vertexOffset + numVerts > points.size() ||
+            (useLockedMask ? ((*lockedKeepMask)[curveIdx] == 0u) : ((curveIdx % stride) != 0))) {
             vertexOffset += numVerts;
             varyingOffset += varyingAdvance;
             continue;
@@ -1655,12 +1712,10 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
         const size_t totalSteps = numSegments * subdivs;
         const size_t expectedRings = isPeriodic ? totalSteps : (totalSteps + 1);
         const uint64_t strandVertCost = static_cast<uint64_t>(expectedRings) * 2u * stripsPerStrand;
-        if (maxVertices > 0 && vertices.size() + strandVertCost > maxVertices) {
-            break;
-        }
 
         samples.clear();
         samples.reserve(expectedRings);
+        float maxRawWidth = 0.0f;
 
         for (size_t seg = 0; seg < numSegments; ++seg) {
             const uint32_t stepEnd = (seg + 1 == numSegments && !isPeriodic) ? (subdivs + 1) : subdivs;
@@ -1701,6 +1756,9 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
                 const float width =
                     sampleCurvePrimvar<float>(widthsData, curveIdx, vertexOffset, numVerts, varyingOffset, numSegments,
                                               seg, u, isLinear, isPeriodic, isPinned, basis, vstep, kDefaultWidth);
+                if (std::isfinite(width) && width > maxRawWidth) {
+                    maxRawWidth = width;
+                }
                 // Volume-preserving width compensation when striding strands: width * sqrt(strandStride)
                 smp.radius = std::max(width * 0.5f * widthScale, 1e-4f);
 
@@ -1742,6 +1800,25 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
         }
         if (isPeriodic) {
             totalArcLen += glm::length(samples[0].position - samples.back().position);
+        }
+
+        if (enableMicroStubbleCull) {
+            ++evaluatedStrandCount;
+            const float worldArcLen = totalArcLen * localToWorldScale;
+            const float worldMaxWidth = maxRawWidth * localToWorldScale;
+            if (worldArcLen < kMicroStubbleMaxWorldLengthMeters && worldMaxWidth < kMicroStubbleMaxWorldWidthMeters) {
+                ++microStubbleStrandCount;
+                continue;
+            }
+            maxSurvivingWorldWidth = std::max(maxSurvivingWorldWidth, worldMaxWidth);
+        }
+
+        if (!useLockedMask && maxVertices > 0 && vertices.size() + strandVertCost > maxVertices) {
+            break;
+        }
+
+        if (outKeepMask != nullptr) {
+            (*outKeepMask)[curveIdx] = 1u;
         }
         if (totalArcLen > 1e-6f) {
             for (auto& smp : samples) {
@@ -1879,6 +1956,18 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
                 indices.push_back(row1 + 1u);
             }
         }
+    }
+
+    // Pure micro-vellus groom suppression: if >=85% of evaluated strands are sub-mm micro-stubble
+    // and even the few outlier longer strands remain microscopic (< 0.16 mm), drop the entire prim
+    // so stray sub-pixel vellus hairs cannot stipple underlying geometry at 1-spp.
+    if (enableMicroStubbleCull && evaluatedStrandCount >= 32u &&
+        microStubbleStrandCount * 100u >= evaluatedStrandCount * 85u &&
+        maxSurvivingWorldWidth < kMicroStubbleMaxWorldWidthMeters) {
+        if (outKeepMask != nullptr) {
+            std::fill(outKeepMask->begin(), outKeepMask->end(), 0u);
+        }
+        return false;
     }
 
     if (vertices.empty() || indices.empty()) {

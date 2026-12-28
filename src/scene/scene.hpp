@@ -393,6 +393,19 @@ public:
     bool updateAnimationAtTimeCode(double timeCode);
     bool setTimeCode(double timeCode) { return updateAnimationAtTimeCode(timeCode); }
 
+    /**
+     * @brief Flush pending per-instance transform motion history (`prevTransform = transform`)
+     *        across all instances (regular, scenegraph-instanced, and PointInstancer) without
+     *        bumping geometry or transform revisions.
+     *
+     * O(1) no-op when no pending transform velocity exists.
+     * @param suppressDynamicVertexMotion When true (discontinuous timeline seek/step/loop wrap),
+     *        also suppresses per-vertex dynamic geocache velocity on the next GPU sync.
+     * @return true if any instance had pending velocity cleared, false if already at rest.
+     */
+    bool clearTransformMotionHistory(bool suppressDynamicVertexMotion = false);
+    bool isDynamicVertexMotionSuppressed() const { return m_dynamicVertexMotionSuppressed; }
+
     // Dynamic vertex-cache prototypes (constant-topology geocaches for fast VB upload + BLAS refit)
     const std::vector<uint32_t>& getDynamicPrototypeIds() const { return m_dynamicPrototypeIds; }
     const std::vector<uint32_t>& getDirtyDynamicPrototypeIds() const { return m_dirtyDynamicPrototypeIds; }
@@ -473,6 +486,8 @@ private:
     double m_fps = 24.0;
     double m_currentTimeCode = 0.0;
     bool m_hasEvaluatedTimeCode = false;
+    bool m_hasPendingTransformVelocity = false;
+    bool m_dynamicVertexMotionSuppressed = false;
 
     uint64_t m_revision = 0;
     uint64_t m_geometryRevision = 0;

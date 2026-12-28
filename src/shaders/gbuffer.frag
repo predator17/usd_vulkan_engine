@@ -185,12 +185,17 @@ void main() {
 
     // Encode per-texel dielectric glass / backlit skylight transmission into signed RGBA16F outAlbedoMetal.a (< 0)
     // so mixed UDIM glass+mullion/beaker-label and roof-skylight+opaque-beam materials shade cleanly per texel!
+    // Defense-in-depth guard: opacity-derived glass never encodes refractive transmission on rough matte texels.
     float packedMetalOrTrans = metalness;
     if (isGlass && metalness < 0.1) {
-        float effTrans = max(transTexWeight,
-                             hasOpTex ? (1.0 - effAlpha) : (1.0 - clamp(mat.transmissionColorOpacity.a, 0.0, 1.0)));
-        if (effTrans > 0.02) {
-            packedMetalOrTrans = -clamp(effTrans, 0.0, 1.0);
+        bool opacityDerivedGlass = !hasSceneTexture(mat.texIndices1.z) && (transTexWeight <= 0.02);
+        bool roughMatteTexel = opacityDerivedGlass && (roughness >= 0.45) && (effAlpha >= 0.45);
+        if (!roughMatteTexel) {
+            float effTrans = max(transTexWeight,
+                                 hasOpTex ? (1.0 - effAlpha) : (1.0 - clamp(mat.transmissionColorOpacity.a, 0.0, 1.0)));
+            if (effTrans > 0.02) {
+                packedMetalOrTrans = -clamp(effTrans, 0.0, 1.0);
+            }
         }
     } else if (isBacklit && metalness < 0.1) {
         // For corrugated translucent skylight panels (e.g. bigPlasticPanels_M_geo opacity ~ 0.938..0.953 vs opaque roof 1.0),

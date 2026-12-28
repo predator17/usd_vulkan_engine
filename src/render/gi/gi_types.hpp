@@ -99,9 +99,11 @@ inline constexpr uint32_t kGiMatFlagBasisCurves = 1u << 18;
 // Instance flags packed into GpuInstanceData::meta.w
 //   bit 0     : isEmissive
 //   bit 1     : isBasisCurves
+//   bit 2     : hasNonOpaqueMaterial (at least one submesh uses glass/backlit/cutout/opacity material)
 //   bits 8..15: shadowExcludeGroupMask (UsdLux shadowLink:excludes)
 inline constexpr uint32_t kGpuInstFlagEmissive = 1u << 0;
 inline constexpr uint32_t kGpuInstFlagBasisCurves = 1u << 1;
+inline constexpr uint32_t kGpuInstFlagNonOpaqueMaterial = 1u << 2;
 
 inline constexpr uint32_t kSurfaceCacheTombstone = 0xFFFFFFFEu;
 

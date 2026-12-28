@@ -27,6 +27,7 @@ target_link_libraries(usd_vk_usd
     PUBLIC
         usd_vk_core
     PRIVATE
+        usd_vk_material
         usd_vk_compiler_options
 )
 

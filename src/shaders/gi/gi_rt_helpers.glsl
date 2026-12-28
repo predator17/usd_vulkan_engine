@@ -95,10 +95,14 @@ void evaluateCandidateSurface(uint instId,
 
     bool hasOpTex    = hasSceneTexture(outMat.texIndices1.w);
     bool hasTransTex = hasSceneTexture(outMat.texIndices1.z);
-    float opTexVal   = 1.0;
+    bool hasRoughTex = hasSceneTexture(outMat.texIndices0.z);
+    float opTexVal    = 1.0;
     float transTexVal = 1.0;
+    float roughTexVal = 1.0;
+    bool opacityDerivedGlass = outIsGlass && !hasTransTex && (clamp(outMat.specularAnisoTransWeightDepth.z, 0.0, 1.0) <= 0.02);
+    bool needRoughForGuard   = opacityDerivedGlass && hasRoughTex;
 
-    if (hasOpTex || hasTransTex) {
+    if (hasOpTex || hasTransTex || needRoughForGuard) {
         VertexBufferBDA vBuf = VertexBufferBDA(sub.vertexBDA);
         IndexBufferBDA  iBuf = IndexBufferBDA(sub.indexBDA);
 
@@ -122,6 +126,10 @@ void evaluateCandidateSurface(uint instId,
             transTexVal = clamp(extractTexChannel(sampleSceneTexture(outMat.texIndices1.z, uv),
                                                   outMat.flags.x, GI_MAT_CHAN_SHIFT_TRANSMISSION), 0.0, 1.0);
         }
+        if (needRoughForGuard && (opTexVal * clamp(outMat.transmissionColorOpacity.a, 0.0, 1.0) >= 0.45)) {
+            roughTexVal = clamp(extractTexChannel(sampleSceneTexture(outMat.texIndices0.z, uv),
+                                                  outMat.flags.x, GI_MAT_CHAN_SHIFT_ROUGHNESS), 0.0, 1.0);
+        }
     }
 
     outEffAlpha = opTexVal * clamp(outMat.transmissionColorOpacity.a, 0.0, 1.0);
@@ -131,9 +139,15 @@ void evaluateCandidateSurface(uint instId,
     }
 
     if (outIsGlass) {
-        outEffTrans = clamp(max(baseTransW,
-                                hasOpTex ? (1.0 - outEffAlpha) : (1.0 - clamp(outMat.transmissionColorOpacity.a, 0.0, 1.0))),
-                            0.0, 1.0);
+        float candRough = clamp(outMat.specularColorRoughness.a * roughTexVal, 0.02, 1.0);
+        bool roughMatteTexel = opacityDerivedGlass && (candRough >= 0.45) && (outEffAlpha >= 0.45);
+        if (roughMatteTexel) {
+            outEffTrans = 0.0;
+        } else {
+            outEffTrans = clamp(max(baseTransW,
+                                    hasOpTex ? (1.0 - outEffAlpha) : (1.0 - clamp(outMat.transmissionColorOpacity.a, 0.0, 1.0))),
+                                0.0, 1.0);
+        }
     } else if (outIsBacklit) {
         outEffTrans = (outEffAlpha < 0.99) ? clamp(1.0 - outEffAlpha, 0.0, 1.0) : 0.0;
     } else {
@@ -166,11 +180,32 @@ vec3 traceShadowTransmittance(vec3 origin, vec3 dir, float tMin, float tMax, uin
 
     vec3 transmittance = vec3(1.0);
     int glassHits = 0;
+    uint instCount = max(ubo.counts.z, 1u);
 
     [[dont_unroll]]
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
             uint instId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+            uint instFlags = instances[min(instId, instCount - 1u)].meta.w;
+
+            // Zero-texture fast path for BasisCurves candidates (Issue #5B-1):
+            //  - Skip millimeter-range (< 1.5 cm) curve-on-mesh contact acne without touching BDA/textures
+            //  - Immediately confirm + terminate opaque macro curve shadows (>= 1.5 cm)
+            if ((instFlags & GPU_INST_FLAG_BASIS_CURVES) != 0u) {
+                if (rayQueryGetIntersectionTEXT(rq, false) < 0.015) {
+                    continue;
+                }
+                uint curveExcludeMask = (instFlags >> 8u) & 0xFFu;
+                if ((curveExcludeMask & lightExcludeMask) != 0u) {
+                    continue;
+                }
+                if ((instFlags & GPU_INST_FLAG_NON_OPAQUE_MAT) == 0u) {
+                    rayQueryConfirmIntersectionEXT(rq);
+                    rayQueryTerminateEXT(rq);
+                    break;
+                }
+            }
+
             uint geomId = rayQueryGetIntersectionGeometryIndexEXT(rq, false);
             uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
             vec2 bary   = rayQueryGetIntersectionBarycentricsEXT(rq, false);
@@ -275,10 +310,31 @@ bool traceClosestHit(vec3 origin,
         dir,
         tMax);
 
+    uint instCount = max(ubo.counts.z, 1u);
+
     [[dont_unroll]]
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
             uint instId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+            uint instFlags = instances[min(instId, instCount - 1u)].meta.w;
+
+            // Zero-texture fast path for BasisCurves candidates (Issue #5B-1):
+            //  - Skip millimeter-range (< 1.5 cm) curve-on-mesh indirect-GI/reflection acne
+            //  - Immediately confirm opaque macro curve hits (>= 1.5 cm) without BDA/texture fetches
+            if ((instFlags & GPU_INST_FLAG_BASIS_CURVES) != 0u) {
+                if (rayQueryGetIntersectionTEXT(rq, false) < 0.015) {
+                    continue;
+                }
+                uint curveExcludeMask = (instFlags >> 8u) & 0xFFu;
+                if (excludeMask != 0u && (curveExcludeMask & excludeMask) != 0u) {
+                    continue;
+                }
+                if ((instFlags & GPU_INST_FLAG_NON_OPAQUE_MAT) == 0u) {
+                    rayQueryConfirmIntersectionEXT(rq);
+                    continue;
+                }
+            }
+
             uint geomId = rayQueryGetIntersectionGeometryIndexEXT(rq, false);
             uint primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
             vec2 bary   = rayQueryGetIntersectionBarycentricsEXT(rq, false);
@@ -328,7 +384,6 @@ bool traceClosestHit(vec3 origin,
     hit.hitT      = rayQueryGetIntersectionTEXT(rq, true);
     hit.frontFace = rayQueryGetIntersectionFrontFaceEXT(rq, true);
 
-    uint instCount = max(ubo.counts.z, 1u);
     instId = min(instId, instCount - 1u);
     GpuInstanceData inst = instances[instId];
     uint subIdx = inst.meta.y + min(geomId, max(inst.meta.z, 1u) - 1u);
@@ -468,9 +523,15 @@ bool traceClosestHit(vec3 origin,
                           ((hit.mat.flags.x & OPENPBR_FLAG_TRANSMISSIVE) != 0u) ||
                           (hitTransW > 0.05));
     if (hitIsGlass && metal < 0.1) {
-        hitTransW = clamp(max(hitTransW,
-                              hitHasOpTex ? (1.0 - hitEffAlpha) : (1.0 - clamp(hit.mat.transmissionColorOpacity.a, 0.0, 1.0))),
-                          0.0, 1.0);
+        bool opacityDerivedGlass = !hitHasTransTex && (hitTransW <= 0.02);
+        bool roughMatteTexel = opacityDerivedGlass && (rough >= 0.45) && (hitEffAlpha >= 0.45);
+        if (roughMatteTexel) {
+            hitTransW = 0.0;
+        } else {
+            hitTransW = clamp(max(hitTransW,
+                                  hitHasOpTex ? (1.0 - hitEffAlpha) : (1.0 - clamp(hit.mat.transmissionColorOpacity.a, 0.0, 1.0))),
+                              0.0, 1.0);
+        }
     } else if (hit.isBacklit && metal < 0.1) {
         hitTransW = (hitEffAlpha < 0.99) ? clamp(1.0 - hitEffAlpha, 0.03, 0.99) : 0.0;
     } else {

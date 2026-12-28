@@ -547,3 +547,112 @@ TEST_CASE("GUI usdview 3: PlaybackControls (Play/Pause, <</>>, Slider, Speed +/-
     driver.detachTracker();
     app.shutdown();
 }
+
+// ============================================================================
+// Issue #3C: Application Play -> Pause, Discontinuous seekFrame & stepFrames Zero Resting Motion
+// ============================================================================
+
+TEST_CASE("GUI usdview 4 (Issue #3C): Play->Pause, seekFrame & stepFrames zero resting motion vectors",
+          "[gui][usdview][playback][motion][issue3]") {
+    Application app;
+    INIT_APP_OR_SKIP(app, "GUI_Test_MotionResting", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
+    REQUIRE(app.loadScene(scenePath("04_usd_composition_instancing.usda").string()));
+
+    GuiHumanDriver driver(app);
+    constexpr float kAnimDt = 1.0f / 24.0f;
+
+    VulkanContext* ctx = app.getVulkanContext();
+    Renderer* ren = app.getRenderer();
+    Scene* scene = app.getScene();
+    REQUIRE(ctx != nullptr);
+    REQUIRE(ren != nullptr);
+    REQUIRE(scene != nullptr);
+
+    ren->setDebugView(DebugView::MotionVectors);
+
+    auto measureMaxMotion = [&]() -> float {
+        uint32_t w = 0u, h = 0u;
+        std::vector<float> hdr;
+        REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdr));
+        float maxMot = 0.0f;
+        uint64_t nonFinite = 0u;
+        for (size_t i = 0u; i + 3u < hdr.size(); i += 4u) {
+            const float r = hdr[i + 0u];
+            const float g = hdr[i + 1u];
+            if (!std::isfinite(r) || !std::isfinite(g)) {
+                ++nonFinite;
+            } else {
+                maxMot = std::max({maxMot, r, g});
+            }
+        }
+        REQUIRE(nonFinite == 0u);
+        return maxMot;
+    };
+
+    auto requireAllInstancesAtRest = [&]() {
+        for (const auto& inst : scene->getInstances()) {
+            for (int c = 0; c < 4; ++c) {
+                for (int r = 0; r < 4; ++r) {
+                    REQUIRE(inst.prevTransform[c][r] == Approx(inst.transform[c][r]).margin(1e-5f));
+                }
+            }
+        }
+    };
+
+    // 1. Play forward several frames -> animated Spinner/OrbitRig MUST emit visible motion vectors!
+    app.seekFrame(10.0);
+    driver.step(2, kAnimDt);
+    app.setPlaying(true);
+    driver.step(4, kAnimDt);
+    const float playingMaxMot = measureMaxMotion();
+    SPDLOG_INFO("GUI Issue #3C MotionVectors: playingMax={:.4f}", playingMaxMot);
+    REQUIRE(playingMaxMot > 0.015f);
+
+    // 2. Pause -> very first paused frame MUST flush GPU + CPU resting motion vectors to zero!
+    app.setPlaying(false);
+    driver.step(1, kAnimDt);
+    const float paused1MaxMot = measureMaxMotion();
+    SPDLOG_INFO("GUI Issue #3C MotionVectors: pausedFrame1Max={:.6f}", paused1MaxMot);
+    REQUIRE(paused1MaxMot < 1e-3f);
+    requireAllInstancesAtRest();
+
+    driver.step(1, kAnimDt);
+    REQUIRE(measureMaxMotion() < 1e-3f);
+
+    // 3. Discontinuous timeline jump (seekFrame +65 frames) -> ZERO teleport velocity spike!
+    app.seekFrame(80.0);
+    driver.step(1, kAnimDt);
+    const float seekMaxMot = measureMaxMotion();
+    SPDLOG_INFO("GUI Issue #3C MotionVectors: seekFrame80Max={:.6f}", seekMaxMot);
+    REQUIRE(seekMaxMot < 1e-3f);
+    requireAllInstancesAtRest();
+
+    // 4. Discontinuous stepFrames(+5) while paused -> ZERO step velocity spike!
+    app.stepFrames(5);
+    driver.step(1, kAnimDt);
+    const float stepMaxMot = measureMaxMotion();
+    SPDLOG_INFO("GUI Issue #3C MotionVectors: stepFrames5Max={:.6f}", stepMaxMot);
+    REQUIRE(stepMaxMot < 1e-3f);
+    requireAllInstancesAtRest();
+
+    // 5. Continuous playback wrapping end -> start (loop discontinuity) -> ZERO wrap-around teleport spike!
+    app.setLoop(true);
+    app.seekFrame(119.5);
+    driver.step(1, kAnimDt);
+    app.setPlaying(true);
+    driver.step(1, kAnimDt); // Wraps 119.5 + 1.0 -> ~0.5
+    REQUIRE(scene->getCurrentTimeCode() < 5.0);
+    const float wrapMaxMot = measureMaxMotion();
+    SPDLOG_INFO("GUI Issue #3C MotionVectors: loopWrapMax={:.6f}", wrapMaxMot);
+    REQUIRE(wrapMaxMot < 1e-3f);
+    requireAllInstancesAtRest();
+    // Next continuous playback frame after wrap MUST resume normal non-zero motion!
+    driver.step(2, kAnimDt);
+    REQUIRE(measureMaxMotion() > 0.015f);
+    app.setPlaying(false);
+
+    REQUIRE(ctx->getValidationErrorCount() == 0u);
+
+    driver.detachTracker();
+    app.shutdown();
+}

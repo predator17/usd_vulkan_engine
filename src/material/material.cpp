@@ -396,104 +396,20 @@ float sampleRepresentativeDielectricIor(const std::string& iorTexturePath, float
 bool refineTranslucentClassificationFromTextures(const std::string& opacityTexturePath,
                                                  const std::string& roughnessTexturePath, bool& inOutThinWalled,
                                                  bool& inOutBacklitTranslucent) {
-    if (opacityTexturePath.empty() || roughnessTexturePath.empty()) {
-        return false;
+    const OpacityClassification cls = classifyOpacityRoughnessFromTextures(opacityTexturePath, roughnessTexturePath);
+    switch (cls) {
+    case OpacityClassification::BacklitTranslucent:
+        inOutThinWalled = true;
+        inOutBacklitTranslucent = true;
+        return true;
+    case OpacityClassification::SolidGlass:
+    case OpacityClassification::OpaqueFabric:
+        inOutThinWalled = false;
+        inOutBacklitTranslucent = false;
+        return true;
+    case OpacityClassification::Unknown:
+    default: return false;
     }
-
-    struct CachedResult {
-        bool valid = false;
-        bool thinWalled = false;
-        bool backlitTranslucent = false;
-    };
-
-    const std::string cacheKey = opacityTexturePath + "|" + roughnessTexturePath;
-    static std::mutex s_transCacheMutex;
-    static std::unordered_map<std::string, CachedResult> s_transCache;
-    {
-        std::scoped_lock lock(s_transCacheMutex);
-        if (auto it = s_transCache.find(cacheKey); it != s_transCache.end()) {
-            if (!it->second.valid) {
-                return false;
-            }
-            inOutThinWalled = it->second.thinWalled;
-            inOutBacklitTranslucent = it->second.backlitTranslucent;
-            return true;
-        }
-    }
-
-    const auto opTiles = resolveUdimTilePathsMat(opacityTexturePath);
-    const auto rgTiles = resolveUdimTilePathsMat(roughnessTexturePath);
-    if (opTiles.empty() || rgTiles.empty()) {
-        return false;
-    }
-
-    size_t clearCount = 0u;
-    size_t backlitCount = 0u;
-    size_t inspectedPairs = 0u;
-    std::vector<float> opSamples;
-    std::vector<float> rgSamples;
-
-    for (const auto& [tileId, opPath] : opTiles) {
-        if (inspectedPairs >= 32u) {
-            break;
-        }
-        auto rgIt = rgTiles.find(tileId);
-        if (rgIt == rgTiles.end()) {
-            continue;
-        }
-        if (!readScalarTextureSamples(opPath, opSamples, true, 512u) ||
-            !readScalarTextureSamples(rgIt->second, rgSamples, true, 512u)) {
-            continue;
-        }
-        ++inspectedPairs;
-        const size_t n = std::min(opSamples.size(), rgSamples.size());
-        for (size_t i = 0; i < n; ++i) {
-            const float o = opSamples[i];
-            const float r = rgSamples[i];
-            if (!std::isfinite(o) || !std::isfinite(r) || o < 0.0f || r < 0.0f) {
-                continue;
-            }
-            if (o <= 0.004f && r <= 0.004f) {
-                continue; // UV gutter
-            }
-            if (o < 0.45f && r < 0.25f) {
-                ++clearCount;
-            } else if (o >= 0.50f && o <= 0.985f && r >= 0.30f) {
-                ++backlitCount;
-            }
-        }
-    }
-
-    CachedResult res{};
-    if (inspectedPairs > 0u && (clearCount > 0u || backlitCount > 0u)) {
-        res.valid = true;
-        if (backlitCount >= 32u && backlitCount >= 3u * clearCount) {
-            res.backlitTranslucent = true;
-            res.thinWalled = true;
-        } else if (clearCount > 0u) {
-            res.backlitTranslucent = false;
-            res.thinWalled = false;
-        } else {
-            res.backlitTranslucent = (backlitCount > 0u);
-            res.thinWalled = res.backlitTranslucent;
-        }
-    }
-
-    {
-        constexpr size_t kMaxTransCacheEntries = 2048u;
-        std::scoped_lock lock(s_transCacheMutex);
-        if (s_transCache.size() >= kMaxTransCacheEntries) {
-            s_transCache.clear();
-        }
-        s_transCache.emplace(cacheKey, res);
-    }
-
-    if (!res.valid) {
-        return false;
-    }
-    inOutThinWalled = res.thinWalled;
-    inOutBacklitTranslucent = res.backlitTranslucent;
-    return true;
 }
 
 } // namespace usd_vk
