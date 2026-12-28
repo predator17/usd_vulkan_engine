@@ -14,6 +14,10 @@ namespace usd_vk {
  * @brief High-level OpenPBR / MaterialX material asset binding CPU parameters,
  *        std430 GPU payload, and optional compiled MaterialX SPIR-V artifact.
  */
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // GpuOpenPBRMaterial intentionally uses alignas(16) for std430 layout
+#endif
 class Material {
 public:
     Material() = default;
@@ -84,6 +88,9 @@ private:
     std::optional<MaterialCompiledArtifact> m_artifact;
     std::optional<MaterialCompiledArtifact> m_gbufferArtifact;
 };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 /**
  * @brief Fast cached CPU sampling of a representative dielectric IOR from an IOR texture

@@ -232,26 +232,25 @@ def _vulkan_sdk_version_key(sdk_dir: pathlib.Path, vulkan_root: pathlib.Path) ->
 
 
 def find_vulkan_tool(tool_name: str, repo_root: pathlib.Path, explicit_bin_dir: Optional[pathlib.Path]) -> Optional[pathlib.Path]:
+    tool_names = [f"{tool_name}.exe", tool_name] if os.name == "nt" and not tool_name.endswith(".exe") else [tool_name]
     candidates: List[pathlib.Path] = []
     if explicit_bin_dir is not None:
-        candidates.append(explicit_bin_dir / tool_name)
+        for tn in tool_names:
+            candidates.append(explicit_bin_dir / tn)
     vulkan_root = repo_root / ".toolchain/vulkan"
-    for sdk_bin in sorted(
-        vulkan_root.glob("*/x86_64/bin"),
-        key=lambda p: _vulkan_sdk_version_key(p, vulkan_root),
-        reverse=True,
-    ):
-        candidates.append(sdk_bin / tool_name)
-    for sdk_bin in sorted(
-        vulkan_root.glob("*/bin"),
-        key=lambda p: _vulkan_sdk_version_key(p, vulkan_root),
-        reverse=True,
-    ):
-        candidates.append(sdk_bin / tool_name)
+    for pattern in ("*/x86_64/bin", "*/macOS/bin", "*/Bin", "*/bin"):
+        for sdk_bin in sorted(
+            vulkan_root.glob(pattern),
+            key=lambda p: _vulkan_sdk_version_key(p, vulkan_root),
+            reverse=True,
+        ):
+            for tn in tool_names:
+                candidates.append(sdk_bin / tn)
     env_sdk = (os.environ.get("VULKAN_SDK") or "").strip()
     if env_sdk:
-        candidates.append(pathlib.Path(env_sdk) / "bin" / tool_name)
-        candidates.append(pathlib.Path(env_sdk) / "Bin" / tool_name)
+        for sub in ("bin", "Bin"):
+            for tn in tool_names:
+                candidates.append(pathlib.Path(env_sdk) / sub / tn)
     for cand in candidates:
         if cand.is_file() and os.access(cand, os.X_OK):
             return cand

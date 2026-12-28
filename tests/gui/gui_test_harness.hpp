@@ -73,7 +73,11 @@ inline std::string readEnvVar(const char* name) {
 }
 
 inline bool hasDisplayEnvironment() {
+#if defined(_WIN32) || defined(__APPLE__)
+    return true;
+#else
     return !readEnvVar("DISPLAY").empty() || !readEnvVar("WAYLAND_DISPLAY").empty();
+#endif
 }
 
 inline std::string jsonEscape(std::string_view input) {

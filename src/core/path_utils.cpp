@@ -1,6 +1,7 @@
 #include "path_utils.hpp"
 
 #include <cctype>
+#include <cstdlib>
 #include <vector>
 
 #if defined(_WIN32)
@@ -52,6 +53,31 @@ std::filesystem::path getExecutablePath() {
 std::filesystem::path getExecutableDirectory() {
     std::filesystem::path exePath = getExecutablePath();
     return exePath.empty() ? std::filesystem::path{} : exePath.parent_path();
+}
+
+std::optional<std::string> getEnvVar(const char* name) {
+    if (!name || name[0] == '\0') {
+        return std::nullopt;
+    }
+#if defined(_MSC_VER)
+    char* raw = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&raw, &len, name) != 0 || raw == nullptr) {
+        return std::nullopt;
+    }
+    std::string value(raw);
+    std::free(raw);
+    if (value.empty()) {
+        return std::nullopt;
+    }
+    return value;
+#else
+    const char* raw = std::getenv(name);
+    if (!raw || raw[0] == '\0') {
+        return std::nullopt;
+    }
+    return std::string(raw);
+#endif
 }
 
 std::string toLowerAscii(std::string_view input) {

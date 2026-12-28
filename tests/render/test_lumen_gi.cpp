@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "camera/camera.hpp"
+#include "core/path_utils.hpp"
 #include "glfw_test_fixture.hpp"
 #include "render/gi/gi_types.hpp"
 #include "render/gi/lumen_gi_pipeline.hpp"
@@ -53,8 +54,8 @@ constexpr uint32_t kTestHeight = 720u;
 
 std::filesystem::path getScreenshotDir() {
     std::filesystem::path dir;
-    if (const char* envDir = std::getenv("USD_VK_TEST_SCREENSHOT_DIR"); envDir != nullptr && envDir[0] != '\0') {
-        dir = envDir;
+    if (const auto envDir = usd_vk::getEnvVar("USD_VK_TEST_SCREENSHOT_DIR"); envDir.has_value()) {
+        dir = *envDir;
     } else {
         std::error_code ec;
         const auto tmp = std::filesystem::temp_directory_path(ec);

@@ -1,5 +1,6 @@
 #include "imgui_context.hpp"
 
+#include "core/path_utils.hpp"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 
@@ -19,20 +20,20 @@ std::string resolveUserConfigIniPath() {
     fs::path configBase;
 
 #if defined(_WIN32)
-    if (const char* appData = std::getenv("APPDATA"); appData && appData[0] != '\0') {
-        configBase = fs::path(appData);
-    } else if (const char* localAppData = std::getenv("LOCALAPPDATA"); localAppData && localAppData[0] != '\0') {
-        configBase = fs::path(localAppData);
+    if (const auto appData = getEnvVar("APPDATA"); appData.has_value()) {
+        configBase = fs::path(*appData);
+    } else if (const auto localAppData = getEnvVar("LOCALAPPDATA"); localAppData.has_value()) {
+        configBase = fs::path(*localAppData);
     }
 #elif defined(__APPLE__)
-    if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
-        configBase = fs::path(home) / "Library" / "Application Support";
+    if (const auto home = getEnvVar("HOME"); home.has_value()) {
+        configBase = fs::path(*home) / "Library" / "Application Support";
     }
 #else
-    if (const char* xdgConfig = std::getenv("XDG_CONFIG_HOME"); xdgConfig && xdgConfig[0] != '\0') {
-        configBase = fs::path(xdgConfig);
-    } else if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
-        configBase = fs::path(home) / ".config";
+    if (const auto xdgConfig = getEnvVar("XDG_CONFIG_HOME"); xdgConfig.has_value()) {
+        configBase = fs::path(*xdgConfig);
+    } else if (const auto home = getEnvVar("HOME"); home.has_value()) {
+        configBase = fs::path(*home) / ".config";
     }
 #endif
 

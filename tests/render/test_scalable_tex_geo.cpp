@@ -1,6 +1,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "core/path_utils.hpp"
 #include "glfw_test_fixture.hpp"
 #include "render/gi/gi_types.hpp"
 #include "render/texture_manager.hpp"
@@ -49,13 +50,13 @@ struct TempDirGuard {
 
 fs::path resolveAlabRootDir() {
     std::error_code ec;
-    if (const char* envDir = std::getenv("USD_VK_ALAB_DIR"); envDir && envDir[0] != '\0') {
-        const fs::path candidate = fs::path(envDir) / "alab_techvars" / "ALab";
+    if (const auto envDir = usd_vk::getEnvVar("USD_VK_ALAB_DIR"); envDir.has_value()) {
+        const fs::path candidate = fs::path(*envDir) / "alab_techvars" / "ALab";
         if (fs::is_directory(candidate, ec) && !ec) {
             return candidate;
         }
         ec.clear();
-        const fs::path direct = fs::path(envDir) / "ALab";
+        const fs::path direct = fs::path(*envDir) / "ALab";
         if (fs::is_directory(direct, ec) && !ec) {
             return direct;
         }

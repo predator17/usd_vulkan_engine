@@ -2,8 +2,10 @@
 #include "stage_internal.hpp"
 
 #include "core/logger.hpp"
+#include "core/path_utils.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/errorMark.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/path.h>
@@ -13,17 +15,94 @@
 #include <pxr/usd/usdGeom/tokens.h>
 
 #include <filesystem>
+#include <mutex>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace usd_vk {
+
+namespace {
+
+void ensureUsdPluginsRegistered() {
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        auto& registry = pxr::PlugRegistry::GetInstance();
+        if (registry.GetPluginWithName("sdf") && registry.GetPluginWithName("usdMtlx")) {
+            return;
+        }
+
+        namespace fs = std::filesystem;
+        std::vector<std::string> pluginDirs;
+        std::unordered_set<std::string> seen;
+
+        auto addIfPlugInfoDir = [&](const fs::path& dir) {
+            if (dir.empty()) {
+                return;
+            }
+            std::error_code ec;
+            if (!fs::exists(dir / "plugInfo.json", ec) || ec) {
+                return;
+            }
+            const fs::path canonical = fs::weakly_canonical(dir, ec);
+            const std::string normalized = (ec ? dir : canonical).string();
+            if (seen.insert(normalized).second) {
+                pluginDirs.push_back(normalized);
+            }
+        };
+
+        if (const fs::path exeDir = getExecutableDirectory(); !exeDir.empty()) {
+            addIfPlugInfoDir(exeDir / "usd");
+        }
+        if (pluginDirs.empty()) {
+#ifdef USD_VK_PLUGIN_DIR
+            addIfPlugInfoDir(fs::path(USD_VK_PLUGIN_DIR));
+#endif
+#ifdef USD_VK_USD_ROOT
+            addIfPlugInfoDir(fs::path(USD_VK_USD_ROOT) / "lib" / "usd");
+#endif
+            auto searchAncestors = [&](fs::path start) {
+                for (int depth = 0; depth < 7 && !start.empty(); ++depth) {
+                    addIfPlugInfoDir(start / "usd");
+                    addIfPlugInfoDir(start / "third_party" / "openusd" / "install" / "26.11.1" / "lib" / "usd");
+                    addIfPlugInfoDir(start / "OpenUSD" / "install" / "26.11.1" / "lib" / "usd");
+                    const fs::path parent = start.parent_path();
+                    if (parent == start) {
+                        break;
+                    }
+                    start = parent;
+                }
+            };
+
+            if (const fs::path exeDir = getExecutableDirectory(); !exeDir.empty()) {
+                searchAncestors(exeDir);
+            }
+            std::error_code cwdEc;
+            if (const fs::path cwd = fs::current_path(cwdEc); !cwdEc && !cwd.empty()) {
+                searchAncestors(cwd);
+            }
+        }
+#ifdef USD_VK_USD_ROOT
+        addIfPlugInfoDir(fs::path(USD_VK_USD_ROOT) / "plugin" / "usd");
+#endif
+
+        if (!pluginDirs.empty()) {
+            (void)registry.RegisterPlugins(pluginDirs);
+        }
+    });
+}
+
+} // namespace
 
 class USDStage::Impl {
 public:
     pxr::UsdStageRefPtr stage;
 };
 
-USDStage::USDStage() : m_impl(std::make_unique<Impl>()) {}
+USDStage::USDStage() : m_impl(std::make_unique<Impl>()) {
+    ensureUsdPluginsRegistered();
+}
 
 USDStage::~USDStage() = default;
 
@@ -42,6 +121,7 @@ USDStage& USDStage::operator=(USDStage&& other) noexcept {
 }
 
 bool USDStage::load(const std::string& path, bool loadPayloads) {
+    ensureUsdPluginsRegistered();
     unload();
 
     if (path.empty()) {

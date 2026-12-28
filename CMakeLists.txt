@@ -51,6 +51,15 @@ if(WIN32)
             $<$<COMPILE_LANGUAGE:CXX>:/permissive->
             $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
         )
+        # The local native OpenUSD/MaterialX/oneTBB stack is built in Release (/MD).
+        # Matching MultiThreadedDLL (/MD) when linking against it prevents MSVC /MDd vs /MD
+        # CRT / _ITERATOR_DEBUG_LEVEL ABI crashes and tbb12_debug.lib link errors while
+        # preserving full /Zi /Od debug symbols and Vulkan validation layers in Debug builds.
+        if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY AND
+           (USD_VK_REQUIRE_USD OR EXISTS "${PROJECT_SOURCE_DIR}/third_party/openusd/install/26.11.1/pxrConfig.cmake"))
+            set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL" CACHE STRING
+                "MSVC runtime library (matches Release OpenUSD/MaterialX/oneTBB stack)")
+        endif()
     endif()
     if(USD_VK_ENABLE_WAYLAND)
         message(STATUS "USD_VK_ENABLE_WAYLAND=ON ignored on Windows (using Win32 WSI)")

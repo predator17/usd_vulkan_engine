@@ -870,8 +870,16 @@ def capture_msvc_vcvars_env(vs_path: Optional[str]) -> Optional[Dict[str, str]]:
     vcvars = Path(effective_vs_path) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
     if not vcvars.is_file():
         return None
+    # On Windows, passing a list to subprocess.run causes list2cmdline() to
+    # backslash-escape inner quotes (e.g. `\"C:\Program Files...\"`), which
+    # cmd.exe rejects. Pass a raw CreateProcess command string with /d /s /c.
+    vcvars_cmd: Any = (
+        f'cmd.exe /d /s /c "call "{vcvars}" >nul && set"'
+        if os.name == "nt"
+        else ["cmd", "/c", f'call "{vcvars}" >nul && set']
+    )
     proc = subprocess.run(
-        ["cmd", "/c", f'call "{vcvars}" >nul && set'],
+        vcvars_cmd,
         capture_output=True,
         text=True,
         check=False,

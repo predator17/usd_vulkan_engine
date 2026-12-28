@@ -1,5 +1,7 @@
 #include "material/materialx_compiler.hpp"
 
+#include "core/path_utils.hpp"
+
 #include <MaterialXCore/Document.h>
 #include <MaterialXCore/Material.h>
 #include <MaterialXCore/Node.h>
@@ -1805,11 +1807,15 @@ std::filesystem::path MaterialXCompiler::Impl::discoverStdlibLibrariesDir(const 
         pushCandidate(explicitPath);
     }
 
-    if (const char* envPath = std::getenv("MATERIALX_SEARCH_PATH"); envPath && envPath[0] != '\0') {
-        std::string raw(envPath);
-        std::istringstream ss(raw);
+    if (const auto envPath = getEnvVar("MATERIALX_SEARCH_PATH"); envPath.has_value()) {
+#if defined(_WIN32)
+        constexpr char kEnvPathListSep = ';';
+#else
+        constexpr char kEnvPathListSep = ':';
+#endif
+        std::istringstream ss(*envPath);
         std::string segment;
-        while (std::getline(ss, segment, ':')) {
+        while (std::getline(ss, segment, kEnvPathListSep)) {
             if (!segment.empty()) {
                 pushCandidate(fs::path(segment));
             }

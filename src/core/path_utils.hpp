@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -16,6 +17,11 @@ namespace usd_vk {
  * @brief Return the parent directory of the currently running executable, or empty on failure.
  */
 [[nodiscard]] std::filesystem::path getExecutableDirectory();
+
+/**
+ * @brief Return the value of environment variable `name` if set and non-empty (MSVC-safe).
+ */
+[[nodiscard]] std::optional<std::string> getEnvVar(const char* name);
 
 /**
  * @brief Convert ASCII characters in `input` to lowercase without signed-char UB or sign warnings.

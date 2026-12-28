@@ -1327,12 +1327,19 @@ void encodeBc6hBlock(const float rgb[16][3], uint8_t out[16]) {
 
 } // namespace
 
+#if defined(_WIN32)
+#define BC_ENCODE_API __declspec(dllexport)
+#else
+#define BC_ENCODE_API
+#endif
+
 extern "C" {
 
 // Encode linear float RGB/RGBA image -> resized -> optional ACEScg->Rec709 -> flipped -> mipmapped BC7 DDS DX10
 // Returns 0 on success, non-zero on failure.
-int bc_encode_dds_bc7(const char* out_path, const float* src_pixels, int src_w, int src_h, int src_channels, int dst_w,
-                      int dst_h, int convert_acescg, int is_srgb, int is_normal, int flip_y) {
+BC_ENCODE_API int bc_encode_dds_bc7(const char* out_path, const float* src_pixels, int src_w, int src_h,
+                                    int src_channels, int dst_w, int dst_h, int convert_acescg, int is_srgb,
+                                    int is_normal, int flip_y) {
     if (!out_path || !src_pixels || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 ||
         (src_channels != 3 && src_channels != 4)) {
         return -1;
@@ -1474,8 +1481,8 @@ int bc_encode_dds_bc7(const char* out_path, const float* src_pixels, int src_w, 
 }
 
 // Encode single-channel scalar float [0,1] image -> resized -> flipped -> mipmapped BC4_UNORM DDS DX10
-int bc_encode_dds_bc4(const char* out_path, const float* src_pixels, int src_w, int src_h, int dst_w, int dst_h,
-                      int flip_y) {
+BC_ENCODE_API int bc_encode_dds_bc4(const char* out_path, const float* src_pixels, int src_w, int src_h, int dst_w,
+                                    int dst_h, int flip_y) {
     if (!out_path || !src_pixels || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
         return -1;
     }
@@ -1549,8 +1556,8 @@ int bc_encode_dds_bc4(const char* out_path, const float* src_pixels, int src_w, 
 }
 
 // Encode HDR linear RGB float image -> resized -> optional ACEScg->Rec709 -> optional flip -> mipmapped BC6H_UF16 DDS DX10
-int bc_encode_dds_bc6h(const char* out_path, const float* src_pixels, int src_w, int src_h, int src_channels, int dst_w,
-                       int dst_h, int convert_acescg, int flip_y) {
+BC_ENCODE_API int bc_encode_dds_bc6h(const char* out_path, const float* src_pixels, int src_w, int src_h,
+                                     int src_channels, int dst_w, int dst_h, int convert_acescg, int flip_y) {
     if (!out_path || !src_pixels || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 ||
         (src_channels != 3 && src_channels != 4)) {
         return -1;

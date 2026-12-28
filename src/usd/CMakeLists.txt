@@ -42,6 +42,7 @@ set(_REQUIRED_USD_TARGETS
     vt
     sdf
     tf
+    plug
     arch
 )
 
@@ -56,6 +57,12 @@ endforeach()
 
 if(_ALL_USD_TARGETS_FOUND)
     target_compile_definitions(usd_vk_usd PUBLIC USD_ENABLED=1)
+    if(DEFINED USD_ROOT AND NOT "${USD_ROOT}" STREQUAL "")
+        target_compile_definitions(usd_vk_usd PRIVATE USD_VK_USD_ROOT="${USD_ROOT}")
+    endif()
+    if(DEFINED USD_PLUGIN_DIR AND NOT "${USD_PLUGIN_DIR}" STREQUAL "")
+        target_compile_definitions(usd_vk_usd PRIVATE USD_VK_PLUGIN_DIR="${USD_PLUGIN_DIR}")
+    endif()
     # Silence GCC 15 backward_warning.h from OpenUSD's internal <ext/hash_set>/<ext/hash_map> (PRIVATE only)
     target_compile_options(usd_vk_usd PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wno-deprecated>)
     if(DEFINED PXR_INCLUDE_DIRS)

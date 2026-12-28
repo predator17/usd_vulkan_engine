@@ -52,6 +52,9 @@ if("${_USD_VK_TEST_LAYER_PATH}" STREQUAL "")
 endif()
 
 function(_usd_vk_configure_test_runtime_env test_name)
+    if(WIN32)
+        usd_vk_stage_windows_runtime(${test_name})
+    endif()
     if(UNIX AND NOT APPLE)
         set_property(TEST ${test_name} APPEND PROPERTY
             ENVIRONMENT_MODIFICATION "LD_LIBRARY_PATH=unset:"

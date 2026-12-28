@@ -1,5 +1,6 @@
 #include <catch2/catch_all.hpp>
 
+#include "core/path_utils.hpp"
 #include "scene/scene.hpp"
 #include "usd/material_extractor.hpp"
 #include "usd/mesh_extractor.hpp"
@@ -68,8 +69,8 @@ struct TempDir {
 };
 
 std::string resolveAlabAssetPath(const std::string& relFromAlabRoot) {
-    if (const char* envDir = std::getenv("USD_VK_ALAB_DIR"); envDir && envDir[0] != '\0') {
-        const std::filesystem::path candidate = std::filesystem::path(envDir) / relFromAlabRoot;
+    if (const auto envDir = usd_vk::getEnvVar("USD_VK_ALAB_DIR"); envDir.has_value()) {
+        const std::filesystem::path candidate = std::filesystem::path(*envDir) / relFromAlabRoot;
         if (std::filesystem::exists(candidate)) {
             return candidate.string();
         }
