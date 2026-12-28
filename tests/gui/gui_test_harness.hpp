@@ -6,6 +6,7 @@
 #include "ImGuiFileDialog.h"
 #include "app/application.hpp"
 #include "camera/camera.hpp"
+#include "core/path_utils.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "render/gi/gi_types.hpp"
@@ -54,22 +55,7 @@ inline std::filesystem::path scenePath(const char* filename) {
 }
 
 inline std::string readEnvVar(const char* name) {
-    if (!name || name[0] == '\0') {
-        return {};
-    }
-#if defined(_MSC_VER)
-    char* buf = nullptr;
-    size_t len = 0;
-    if (_dupenv_s(&buf, &len, name) != 0 || buf == nullptr) {
-        return {};
-    }
-    std::string value(buf);
-    std::free(buf);
-    return value;
-#else
-    const char* val = std::getenv(name);
-    return (val != nullptr) ? std::string(val) : std::string{};
-#endif
+    return usd_vk::getEnvVar(name).value_or(std::string{});
 }
 
 inline bool hasDisplayEnvironment() {

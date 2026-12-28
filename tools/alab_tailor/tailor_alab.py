@@ -110,11 +110,15 @@ def ensure_hython_runtime() -> None:
         from pxr import Sdf, Usd  # noqa: F401
         return
     except ImportError:
+        if os.environ.get("_USD_VK_HYTHON_REEXEC") == "1":
+            raise
         hython = _find_hython_executable()
-        if hython and os.path.realpath(sys.executable) != os.path.realpath(hython):
+        if hython and os.path.normcase(os.path.realpath(sys.executable)) != os.path.normcase(os.path.realpath(hython)):
+            reexec_env = dict(os.environ)
+            reexec_env["_USD_VK_HYTHON_REEXEC"] = "1"
             if os.name == "nt":
-                raise SystemExit(subprocess.call([hython] + sys.argv))
-            os.execv(hython, [hython] + sys.argv)
+                raise SystemExit(subprocess.call([hython] + sys.argv, env=reexec_env))
+            os.execve(hython, [hython] + sys.argv, reexec_env)
         raise
 
 
@@ -137,26 +141,28 @@ def _find_vcvars64_windows() -> Optional[Path]:
         / "vswhere.exe"
     )
     if vswhere.is_file():
-        proc = subprocess.run(
-            [
-                str(vswhere),
-                "-latest",
-                "-products",
-                "*",
-                "-requires",
-                "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                "-property",
-                "installationPath",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        vs_path = proc.stdout.strip()
-        if proc.returncode == 0 and vs_path:
-            cand = Path(vs_path) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
-            if cand.is_file():
-                return cand
+        for extra_flags in ([], ["-prerelease"]):
+            proc = subprocess.run(
+                [
+                    str(vswhere),
+                    "-latest",
+                    "-products",
+                    "*",
+                    *extra_flags,
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            vs_path = proc.stdout.strip()
+            if proc.returncode == 0 and vs_path:
+                cand = Path(vs_path) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+                if cand.is_file():
+                    return cand
     return None
 
 
@@ -202,7 +208,15 @@ def compile_and_load_bc_encoder() -> ctypes.CDLL:
             ]
             print(f"[bc_encode] Compiling {cpp_path.name} -> {lib_path} ({cxx}) ...")
             subprocess.run(cmd, check=True)
-        os.replace(tmp_lib, lib_path)
+        try:
+            os.replace(tmp_lib, lib_path)
+        except PermissionError:
+            if not lib_path.is_file():
+                raise
+            try:
+                tmp_lib.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     lib = ctypes.CDLL(str(lib_path))
     lib.bc_encode_dds_bc7.argtypes = [
@@ -1345,7 +1359,7 @@ def _rewrite_procedural_materials_usda(src_mat: Path, dst_mat: Path, dst_alab: P
             ok = cand_abs.is_file()
         if not ok:
             return None
-        authored_rel = new_path
+        authored_rel = new_path.replace("\\", "/")
         if not authored_rel.startswith(("./", "../", "/")):
             authored_rel = "./" + authored_rel
         return authored_rel, slot
@@ -1445,8 +1459,15 @@ def tailor_baked_procedurals(
     if not stage:
         raise RuntimeError(f"Failed to open source entry stage for procedurals inspection: {src_entry}")
 
-    src_bp_real = os.path.realpath(str(src_bp_dir))
+    src_bp_real = os.path.normcase(os.path.realpath(str(src_bp_dir)))
     ref_time = Usd.TimeCode(1004.0)
+
+    def _is_under_src_bp(layer_path: str) -> bool:
+        norm_layer = os.path.normcase(os.path.realpath(layer_path))
+        try:
+            return os.path.commonpath([norm_layer, src_bp_real]) == src_bp_real
+        except ValueError:
+            return False
 
     prim_infos: List[Dict[str, Any]] = []
     for prim in stage.TraverseAll():
@@ -1459,7 +1480,7 @@ def tailor_baked_procedurals(
         stack = pts_attr.GetPropertyStack(ref_time)
         if not stack or not stack[0].layer.realPath:
             continue
-        if not os.path.realpath(stack[0].layer.realPath).startswith(src_bp_real):
+        if not _is_under_src_bp(stack[0].layer.realPath):
             continue
 
         vc = bc.GetCurveVertexCountsAttr().Get(ref_time)
@@ -1816,17 +1837,37 @@ def _find_bold_sans_font(size: int) -> Any:
     """Locate a crisp sans-serif TrueType font for the TV test-card caption."""
     from PIL import ImageFont
 
-    candidates = (
-        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/gnu-free/FreeSansBold.ttf",
+    candidates: List[str] = []
+    if os.name == "nt":
+        win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        candidates.extend(
+            str(win_fonts / name)
+            for name in ("arialbd.ttf", "segoeuib.ttf", "calibrib.ttf", "verdanab.ttf")
+        )
+    elif sys.platform == "darwin":
+        candidates.extend(
+            (
+                "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                "/Library/Fonts/Arial Bold.ttf",
+                "/System/Library/Fonts/Helvetica.ttc",
+            )
+        )
+    candidates.extend(
+        (
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/gnu-free/FreeSansBold.ttf",
+        )
     )
     for fp in candidates:
         if os.path.isfile(fp):
             return ImageFont.truetype(fp, size)
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _gaussian_blur_f32(arr: np.ndarray, radius: float) -> np.ndarray:

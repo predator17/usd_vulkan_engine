@@ -8,7 +8,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
@@ -35,18 +34,20 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugUtilsCallback(VkDebugUtilsMessageSeverityFla
 
     if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
         // Count genuine Vulkan validation errors (VALIDATION bit) and non-loader errors,
-        // while logging ambient host Vulkan-Loader GENERAL messages (e.g. stale third-party
-        // Windows implicit-layer registry entries such as EOSOverlayVkLayer-Win64.json)
-        // without falsely incrementing m_validationErrorCount.
-        const bool isLoaderOnlyGeneral = ((messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) == 0u) &&
-                                         ((messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT) != 0u) &&
-                                         pCallbackData != nullptr && pCallbackData->pMessageIdName != nullptr &&
-                                         std::strcmp(pCallbackData->pMessageIdName, "Loader Message") == 0;
-        if (pUserData && !isLoaderOnlyGeneral) {
+        // while downgrading only ambient host missing third-party layer manifest errors
+        // (e.g. stale Windows registry entries like EOSOverlayVkLayer-Win64.json) without
+        // masking real Vulkan Loader failures.
+        const bool isStaleLoaderManifestError =
+            ((messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) == 0u) &&
+            ((messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT) != 0u) && pCallbackData != nullptr &&
+            pCallbackData->pMessageIdName != nullptr &&
+            std::strcmp(pCallbackData->pMessageIdName, "Loader Message") == 0 &&
+            std::strstr(message, "loader_get_json: Failed to open JSON file") != nullptr;
+        if (pUserData && !isStaleLoaderManifestError) {
             auto* errorCounter = static_cast<std::atomic<uint32_t>*>(pUserData);
             errorCounter->fetch_add(1, std::memory_order_relaxed);
         }
-        if (isLoaderOnlyGeneral) {
+        if (isStaleLoaderManifestError) {
             SPDLOG_WARN("[Vulkan Loader] {}", message);
         } else {
             SPDLOG_ERROR("[Vulkan Validation] {}", message);

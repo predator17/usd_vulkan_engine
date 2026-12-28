@@ -8,8 +8,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
+#include <vector>
 
 namespace usd_vk {
 
@@ -17,39 +17,42 @@ namespace {
 
 std::string resolveUserConfigIniPath() {
     namespace fs = std::filesystem;
-    fs::path configBase;
+    std::vector<fs::path> configBases;
 
 #if defined(_WIN32)
     if (const auto appData = getEnvVar("APPDATA"); appData.has_value()) {
-        configBase = fs::path(*appData);
-    } else if (const auto localAppData = getEnvVar("LOCALAPPDATA"); localAppData.has_value()) {
-        configBase = fs::path(*localAppData);
+        configBases.emplace_back(*appData);
+    }
+    if (const auto localAppData = getEnvVar("LOCALAPPDATA"); localAppData.has_value()) {
+        configBases.emplace_back(*localAppData);
     }
 #elif defined(__APPLE__)
     if (const auto home = getEnvVar("HOME"); home.has_value()) {
-        configBase = fs::path(*home) / "Library" / "Application Support";
+        configBases.push_back(fs::path(*home) / "Library" / "Application Support");
     }
 #else
     if (const auto xdgConfig = getEnvVar("XDG_CONFIG_HOME"); xdgConfig.has_value()) {
-        configBase = fs::path(*xdgConfig);
-    } else if (const auto home = getEnvVar("HOME"); home.has_value()) {
-        configBase = fs::path(*home) / ".config";
+        configBases.emplace_back(*xdgConfig);
+    }
+    if (const auto home = getEnvVar("HOME"); home.has_value()) {
+        configBases.push_back(fs::path(*home) / ".config");
     }
 #endif
 
-    if (configBase.empty()) {
-        return {};
-    }
-
-    const fs::path appConfigDir = configBase / "usd_vulkan_engine";
-    std::error_code ec;
-    fs::create_directories(appConfigDir, ec);
-    if (ec && !fs::is_directory(appConfigDir, ec)) {
+    for (const fs::path& configBase : configBases) {
+        if (configBase.empty()) {
+            continue;
+        }
+        const fs::path appConfigDir = configBase / "usd_vulkan_engine";
+        std::error_code ec;
+        fs::create_directories(appConfigDir, ec);
+        if (!ec || fs::is_directory(appConfigDir, ec)) {
+            return (appConfigDir / "imgui.ini").string();
+        }
         SPDLOG_WARN("ImGuiContext: Unable to create config directory '{}': {}", appConfigDir.string(), ec.message());
-        return {};
     }
 
-    return (appConfigDir / "imgui.ini").string();
+    return {};
 }
 
 float srgbToLinearChannel(float c) {

@@ -231,6 +231,54 @@ function(usd_vk_stage_windows_runtime target_name)
     endif()
 endfunction()
 
+# Shared-directory staging helper for sibling executables emitted into the same
+# output directory (e.g. all test executables in ${PROJECT_BINARY_DIR}/tests/).
+# Running a single custom target once avoids concurrent POST_BUILD NTFS
+# file-sharing collisions during parallel Ninja builds while still ensuring DLLs
+# and OpenUSD plugins are staged when building any individual target.
+function(usd_vk_create_windows_runtime_stage_target stage_target source_target dest_dir)
+    if(NOT WIN32)
+        return()
+    endif()
+    if(TARGET "${stage_target}")
+        return()
+    endif()
+    get_property(_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(_is_multi_config)
+        set(_effective_dest "${dest_dir}/$<CONFIG>")
+    else()
+        set(_effective_dest "${dest_dir}")
+    endif()
+    set(_stage_cmds
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_effective_dest}"
+        COMMAND "${CMAKE_COMMAND}" -E
+            $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:${source_target}>>,copy_if_different,true>
+            $<TARGET_RUNTIME_DLLS:${source_target}>
+            "${_effective_dest}"
+    )
+    if(DEFINED USD_PLUGIN_DIR AND IS_DIRECTORY "${USD_PLUGIN_DIR}")
+        list(APPEND _stage_cmds
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+                "${USD_PLUGIN_DIR}"
+                "${_effective_dest}/usd"
+        )
+    endif()
+    add_custom_target(${stage_target}
+        ${_stage_cmds}
+        COMMAND_EXPAND_LISTS
+        COMMENT "Staging Windows runtime DLLs and OpenUSD plugins into ${_effective_dest}"
+    )
+    if(TARGET vulkan)
+        add_dependencies(${stage_target} vulkan)
+    endif()
+    if(TARGET shaderc_shared)
+        get_target_property(_shaderc_imported shaderc_shared IMPORTED)
+        if(NOT _shaderc_imported)
+            add_dependencies(${stage_target} shaderc_shared)
+        endif()
+    endif()
+endfunction()
+
 message(STATUS "OpenUSD Configuration Summary:")
 message(STATUS "  OpenUSD Version:      ${PXR_VERSION} (${USD_ROOT})")
 message(STATUS "  OpenUSD Include:      ${PXR_INCLUDE_DIRS}")

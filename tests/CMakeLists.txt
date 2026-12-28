@@ -51,9 +51,25 @@ if("${_USD_VK_TEST_LAYER_PATH}" STREQUAL "")
     endif()
 endif()
 
+if(WIN32 AND TARGET usd_vulkan_engine)
+    usd_vk_create_windows_runtime_stage_target(
+        usd_vk_stage_test_runtime
+        usd_vulkan_engine
+        "${CMAKE_CURRENT_BINARY_DIR}"
+    )
+endif()
+
 function(_usd_vk_configure_test_runtime_env test_name)
-    if(WIN32)
-        usd_vk_stage_windows_runtime(${test_name})
+    set(_stage_runtime TRUE)
+    if(ARGC GREATER 1 AND "${ARGV1}" STREQUAL "NO_WINDOWS_RUNTIME")
+        set(_stage_runtime FALSE)
+    endif()
+    if(WIN32 AND _stage_runtime)
+        if(TARGET usd_vk_stage_test_runtime)
+            add_dependencies(${test_name} usd_vk_stage_test_runtime)
+        else()
+            usd_vk_stage_windows_runtime(${test_name})
+        endif()
     endif()
     if(UNIX AND NOT APPLE)
         set_property(TEST ${test_name} APPEND PROPERTY
@@ -101,7 +117,7 @@ function(add_usd_vk_core_test test_name)
         TIMEOUT 60
         LABELS "core;unit;cpu"
     )
-    _usd_vk_configure_test_runtime_env(${test_name})
+    _usd_vk_configure_test_runtime_env(${test_name} NO_WINDOWS_RUNTIME)
     set_target_properties(${test_name} PROPERTIES FOLDER "Tests")
 endfunction()
 
