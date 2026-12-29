@@ -61,6 +61,7 @@ struct DrawSubMeshCommand {
 struct SceneSyncFlags {
     bool geometryRebuilt = false;
     bool transformsUpdated = false;
+    bool lightsChanged = false;
     bool descriptorsDirty = false;
     bool bindlessTexturesDirty = false;
     bool cullInstancesDirty = false;
@@ -249,6 +250,8 @@ private:
         false; // True when >=1 dynamic prototype emitted non-zero prevVertMeta.xy on previous syncScene()
     bool m_hasTransformMotion = false; // True when >=1 GPU instance emitted prevModel != model on previous syncScene()
     std::vector<GpuInstanceData> m_gpuInstancesCpu;
+    std::vector<GpuLight> m_lastUploadedLights;
+    bool m_lightsChangedThisSync = false;
     uint64_t m_tlasBuildCount = 0;
     uint64_t m_motionFlushCount = 0;
     std::vector<uint8_t> m_materialNonOpaque;

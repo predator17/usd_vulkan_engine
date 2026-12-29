@@ -228,8 +228,18 @@ bool LumenGIPipeline::initialize(VulkanContext& context, vk::RenderPass swapchai
 void LumenGIPipeline::resetTemporalHistory() {
     m_resetHistoryRequested = true;
     m_selectionMaskHistoryValid = false;
+    m_sceneDynamicCooldown = 0u;
+    m_lightsChangedThisFrame = false;
+    m_hasLastUnjitteredViewProj = false;
     if (m_temporalUpscaler.isInitialized()) {
         m_temporalUpscaler.resetHistory();
+    }
+}
+
+void LumenGIPipeline::notifySceneDynamic(bool lightsChanged) {
+    m_sceneDynamicCooldown = std::max(m_sceneDynamicCooldown, 24u);
+    if (lightsChanged) {
+        m_lightsChangedThisFrame = true;
     }
 }
 
@@ -2448,6 +2458,32 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     const bool useRT = m_rtPipelinesCreated && !settings.forceDisableRT && bridge.isRayTracingActive() &&
                        bridge.getAccelStructures().hasValidTLAS();
 
+    // Detect unjittered camera motion or GI parameter changes cleanly (immune to TAAU Halton jitter!)
+    bool cameraOrGiChanged = false;
+    const uint32_t curGiFlagsMask =
+        (useRT ? kFrameFlagRTActive : 0u) |
+        (frameUniforms.flags.z & (kFrameFlagSSGIEnabled | kFrameFlagCacheEnabled | kFrameFlagDenoiseEnabled));
+    if (m_hasLastUnjitteredViewProj && !m_resetHistoryRequested) {
+        float maxMatDiff = 0.0f;
+        for (int col = 0; col < 4; ++col) {
+            const glm::vec4 d = glm::abs(unjitteredViewProj[col] - m_lastUnjitteredViewProj[col]);
+            maxMatDiff = std::max(maxMatDiff, std::max(std::max(d.x, d.y), std::max(d.z, d.w)));
+        }
+        const bool giParamsChanged = (glm::length(frameUniforms.giParams0 - m_lastGiParams0) > 1e-5f) ||
+                                     (std::abs(frameUniforms.giParams1.y - m_lastBounceGain) > 1e-5f) ||
+                                     (curGiFlagsMask != m_lastGiFlagsMask);
+        if (maxMatDiff > 1e-5f || giParamsChanged) {
+            cameraOrGiChanged = true;
+            m_sceneDynamicCooldown = std::max(m_sceneDynamicCooldown, 24u);
+        }
+    }
+    if (m_resetHistoryRequested) {
+        m_sceneDynamicCooldown = 0u;
+        m_lightsChangedThisFrame = false;
+    }
+    const bool sceneDynamic = (m_sceneDynamicCooldown > 0u) || cameraOrGiChanged;
+    const bool lightsChangedNow = m_lightsChangedThisFrame;
+
     GpuFrameUniforms ubo = frameUniforms;
     ubo.counts.w = m_frameCounter;
     if (m_resetHistoryRequested) {
@@ -2457,6 +2493,16 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         ubo.flags.z |= kFrameFlagRTActive;
     } else {
         ubo.flags.z &= ~kFrameFlagRTActive;
+    }
+    if (sceneDynamic) {
+        ubo.flags.z |= kFrameFlagSceneDynamic;
+    } else {
+        ubo.flags.z &= ~kFrameFlagSceneDynamic;
+    }
+    if (lightsChangedNow) {
+        ubo.flags.z |= kFrameFlagLightsChanged;
+    } else {
+        ubo.flags.z &= ~kFrameFlagLightsChanged;
     }
     m_frameUBOs[slot].setData(context, &ubo, sizeof(GpuFrameUniforms));
 
@@ -2798,6 +2844,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
                                 vk::AccessFlagBits::eTransferWrite,
                                 vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
         m_pendingClearSurfaceCache = false;
+        m_surfaceCacheAge = 0u;
     }
 
     if (useRT && settings.enableSurfaceCache && settings.renderMode == RenderMode::LumenGI) {
@@ -2807,14 +2854,48 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         std::array<vk::DescriptorSet, 2> sets = {m_sceneSets[slot], m_cacheSets[parity]};
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_cachePipelineLayout, 0, 2, sets.data(), 0, nullptr);
 
-        constexpr uint32_t kSeedStride = 4u;
+        // Stride=2 deterministic 4-phase scan guarantees 100% G-Buffer pixel coverage every 4 frames
+        // (zero frame-40 late pops or visible cell evictions). Split Pass 3a into deterministic
+        // claim (0) -> atomicMin voxel-center rank (2) -> unique-winner payload write (3) ->
+        // barriered 1/4 sub-grid off-screen discovery rays (4) to eliminate warp races (RC-33.2b)!
+        constexpr uint32_t kSeedStride = 2u;
         const uint32_t gridW = divUp(m_renderExtent.width, kSeedStride);
         const uint32_t gridH = divUp(m_renderExtent.height, kSeedStride);
-        const std::array<uint32_t, 4> pcSeed = {0u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
-        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcSeed), pcSeed.data());
-        cmd.dispatch(divUp(gridW * gridH, 64u), 1u, 1u);
+        const uint32_t gridGroups = divUp(gridW * gridH, 64u);
+        const uint32_t subW = divUp(gridW, 2u);
+        const uint32_t subH = divUp(gridH, 2u);
+        const uint32_t subGroups = divUp(subW * subH, 64u);
 
+        const std::array<uint32_t, 4> pcClaim = {0u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
+        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcClaim), pcClaim.data());
+        // On initial 4-phase seeding (age < 4), run 4 lightweight claim passes so up to 4-way simultaneous
+        // linear-probe bucket collisions all settle on the exact same frame -> 100% deterministic SurfaceCache!
+        const uint32_t claimPasses = (m_surfaceCacheAge < 4u) ? 4u : 1u;
+        for (uint32_t cp = 0u; cp < claimPasses; ++cp) {
+            cmd.dispatch(gridGroups, 1u, 1u);
+            cmdComputeMemoryBarrier(cmd);
+        }
+
+        const std::array<uint32_t, 4> pcElect = {2u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
+        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcElect), pcElect.data());
+        cmd.dispatch(gridGroups, 1u, 1u);
         cmdComputeMemoryBarrier(cmd);
+
+        const std::array<uint32_t, 4> pcWrite = {3u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
+        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcWrite), pcWrite.data());
+        cmd.dispatch(gridGroups, 1u, 1u);
+        cmdComputeMemoryBarrier(cmd);
+
+        // Wait until all 4 deterministic stride=2 G-Buffer phases (frames 0..3) have seeded 100% of
+        // visible pixels before shooting off-screen discovery rays so discovery rays never race against
+        // not-yet-scanned visible G-Buffer voxels (RC-33.2b)!
+        if (m_surfaceCacheAge >= 4u) {
+            const std::array<uint32_t, 4> pcDiscover = {4u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
+            cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcDiscover),
+                              pcDiscover.data());
+            cmd.dispatch(subGroups, 1u, 1u);
+            cmdComputeMemoryBarrier(cmd);
+        }
 
         const std::array<uint32_t, 4> pcUpdate = {1u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
         cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcUpdate),
@@ -2822,6 +2903,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         cmd.dispatch(divUp(kSurfaceCacheCapacity, 64u), 1u, 1u);
 
         cmdComputeMemoryBarrier(cmd);
+        ++m_surfaceCacheAge;
         endScope("SurfaceCache");
     }
 
@@ -2983,8 +3065,15 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     // ========================================================================
     if (isUpscalerActive()) {
         beginScope("Upscale");
+        if (settings.debugView != m_lastDebugView) {
+            m_temporalUpscaler.resetHistory();
+        }
+        // Instantaneous MotionVectors diagnostic view MUST bypass temporal accumulation & RCAS
+        // so pausing animation drops velocity to exact 0.000000 on frame 1 with zero TAAU ghosts (RC-NEW-2).
+        const bool bypassTemporal = (settings.debugView == DebugView::MotionVectors);
         m_temporalUpscaler.recordUpscale(cmd, m_hdrDisplay[parity].view, m_gDepth.view, m_gMotionGeoNorm.view,
-                                         m_frameCounter, m_upscalerConfig.sharpness, m_gEmissiveMatId.view);
+                                         m_frameCounter, m_upscalerConfig.sharpness, m_gEmissiveMatId.view,
+                                         bypassTemporal, sceneDynamic, lightsChangedNow);
 
         vk::DescriptorImageInfo upInfo{m_linearSampler, m_temporalUpscaler.getOutputImageView(),
                                        vk::ImageLayout::eShaderReadOnlyOptimal};
@@ -3028,7 +3117,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         maskPc.displaySize = glm::uvec2(m_displayExtent.width, m_displayExtent.height);
         maskPc.jitterUV = glm::vec2(frameUniforms.jitterParams.x, frameUniforms.jitterParams.y);
         maskPc.instanceCount = m_selectionMaskInstanceCount;
-        maskPc.flags = resetMaskHistory ? 1u : 0u;
+        maskPc.flags = (resetMaskHistory ? 1u : 0u) | (sceneDynamic ? 2u : 0u);
         cmd.pushConstants(m_selectionMaskTaauPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(maskPc),
                           &maskPc);
         cmd.dispatch(divUp(m_displayExtent.width, 8u), divUp(m_displayExtent.height, 8u), 1u);
@@ -3048,6 +3137,16 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         m_lastFrameUsedSelectionMaskTaau = false;
     }
 
+    m_lastDebugView = settings.debugView;
+    m_lastUnjitteredViewProj = unjitteredViewProj;
+    m_hasLastUnjitteredViewProj = true;
+    m_lastGiParams0 = frameUniforms.giParams0;
+    m_lastBounceGain = frameUniforms.giParams1.y;
+    m_lastGiFlagsMask = curGiFlagsMask;
+    if (m_sceneDynamicCooldown > 0u) {
+        --m_sceneDynamicCooldown;
+    }
+    m_lightsChangedThisFrame = false;
     m_lastJitterUV = glm::vec2(frameUniforms.jitterParams.x, frameUniforms.jitterParams.y);
     m_lastInstanceCount = bridge.getInstanceCount();
     m_lastWrittenParity = parity;

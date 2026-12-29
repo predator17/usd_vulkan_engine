@@ -2213,4 +2213,62 @@ TEST_CASE("Issue #5A-2: classifyOpacityRoughnessFromTextures matches identically
     REQUIRE(classifyOpacityRoughnessFromTextures((tmpDir.path / "missing_op.dds").string(),
                                                  (tmpDir.path / "missing_rg.dds").string()) ==
             OpacityClassification::Unknown);
+
+    // 5. Issue #5A-2 regression: knit-pore zeroed roughness (opacity=0 <-> roughness=0 inside 4x4 weave blocks)
+    //    must still classify as OpaqueFabric and derive a matte yarn roughness floor >= 0.50 across DDS/EXR/PNG,
+    //    while SolidGlass / BacklitTranslucent / Unknown MUST keep solidRoughnessFloor == 0.0f!
+    const fs::path poreOpDds = tmpDir.path / "pore_op.1001.dds";
+    const fs::path poreRgDds = tmpDir.path / "pore_rg.1001.dds";
+    writeBc4Dds(poreOpDds, kDim, kDim, [](uint32_t, uint32_t, uint8_t b[8]) {
+        b[0] = 255; // solid yarn
+        b[1] = 0;   // knit pore gap (opacity == 0)
+        uint64_t bits = 0u;
+        for (int k = 12; k < 16; ++k) {
+            bits |= (1ull << (3u * static_cast<uint32_t>(k)));
+        }
+        for (int i = 0; i < 6; ++i) {
+            b[2 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xFFu);
+        }
+    });
+    writeBc4Dds(poreRgDds, kDim, kDim, [](uint32_t, uint32_t, uint8_t b[8]) {
+        b[0] = 186; // matte wool yarn (~0.73)
+        b[1] = 0;   // baked zero roughness in knit pores (0.00 -> causes glossy mirror pinpricks if unfloored!)
+        uint64_t bits = 0u;
+        for (int k = 12; k < 16; ++k) {
+            bits |= (1ull << (3u * static_cast<uint32_t>(k)));
+        }
+        for (int i = 0; i < 6; ++i) {
+            b[2 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xFFu);
+        }
+    });
+    const fs::path poreOpPng = tmpDir.path / "pore_op.png";
+    const fs::path poreOpExr = tmpDir.path / "pore_op.exr";
+    const fs::path poreRgPng = tmpDir.path / "pore_rg.png";
+    const fs::path poreRgExr = tmpDir.path / "pore_rg.exr";
+    writePngAndExr(poreOpPng, poreOpExr, kDim, kDim, [](int, int y) { return ((y % 4) == 3) ? 0.0f : 1.0f; });
+    writePngAndExr(poreRgPng, poreRgExr, kDim, kDim, [](int, int y) { return ((y % 4) == 3) ? 0.0f : 0.73f; });
+
+    const auto poreDdsRes = classifyOpacityRoughnessDetailed((tmpDir.path / "pore_op.<UDIM>.dds").string(),
+                                                             (tmpDir.path / "pore_rg.<UDIM>.dds").string());
+    const auto poreExrRes = classifyOpacityRoughnessDetailed(poreOpExr.string(), poreRgExr.string());
+    const auto porePngRes = classifyOpacityRoughnessDetailed(poreOpPng.string(), poreRgPng.string());
+    REQUIRE(poreDdsRes.classification == OpacityClassification::OpaqueFabric);
+    REQUIRE(poreExrRes.classification == OpacityClassification::OpaqueFabric);
+    REQUIRE(porePngRes.classification == OpacityClassification::OpaqueFabric);
+    CHECK(poreDdsRes.solidRoughnessFloor >= 0.50f);
+    CHECK(poreDdsRes.solidRoughnessFloor <= 0.85f);
+    CHECK(poreExrRes.solidRoughnessFloor >= 0.50f);
+    CHECK(poreExrRes.solidRoughnessFloor <= 0.85f);
+    CHECK(porePngRes.solidRoughnessFloor >= 0.50f);
+    CHECK(porePngRes.solidRoughnessFloor <= 0.85f);
+
+    const auto glassRes = classifyOpacityRoughnessDetailed(glsOpDds.string(), glsRgDds.string());
+    const auto skyRes = classifyOpacityRoughnessDetailed(skyOpDds.string(), skyRgDds.string());
+    const auto unkRes = classifyOpacityRoughnessDetailed("", "");
+    REQUIRE(glassRes.classification == OpacityClassification::SolidGlass);
+    CHECK(glassRes.solidRoughnessFloor == 0.0f);
+    REQUIRE(skyRes.classification == OpacityClassification::BacklitTranslucent);
+    CHECK(skyRes.solidRoughnessFloor == 0.0f);
+    REQUIRE(unkRes.classification == OpacityClassification::Unknown);
+    CHECK(unkRes.solidRoughnessFloor == 0.0f);
 }

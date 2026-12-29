@@ -44,6 +44,14 @@ static_assert(offsetof(GpuCullInstance, instanceIndex) == 36);
 static_assert(offsetof(GpuCullInstance, instanceCount) == 40);
 static_assert(offsetof(GpuCullInstance, flags) == 44);
 
+struct GpuCullScratchEntry {
+    uint32_t value = 0u;
+};
+
+static_assert(std::is_trivially_copyable_v<GpuCullScratchEntry>);
+static_assert(sizeof(GpuCullScratchEntry) == 4);
+static_assert(offsetof(GpuCullScratchEntry, value) == 0);
+
 struct GpuCullStats {
     uint32_t totalInstances = 0u;
     uint32_t visibleInstances = 0u;
@@ -133,6 +141,7 @@ private:
     VulkanBuffer m_instanceBuffer;
     std::vector<VulkanBuffer> m_indirectBuffers;
     std::vector<VulkanBuffer> m_countBuffers;
+    std::vector<VulkanBuffer> m_scratchBuffers;
     std::vector<uint32_t> m_concurrentQueueFamilies;
 
     uint32_t m_framesInFlight = 1u;

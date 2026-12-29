@@ -1885,6 +1885,8 @@ void Renderer::render(VulkanContext& context, float time) {
         }
         if (syncFlags.resetHistory && m_giPipeline) {
             m_giPipeline->resetTemporalHistory();
+        } else if ((syncFlags.transformsUpdated || syncFlags.lightsChanged) && m_giPipeline) {
+            m_giPipeline->notifySceneDynamic(syncFlags.lightsChanged);
         }
         m_sceneDirty = false;
     }

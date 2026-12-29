@@ -95,6 +95,7 @@ inline constexpr uint32_t kGiMatChanShiftOpacity = 12u;
 inline constexpr uint32_t kGiMatChanShiftCoatRoughness = 14u;
 inline constexpr uint32_t kGiMatChanShiftTransmission = 16u;
 inline constexpr uint32_t kGiMatFlagBasisCurves = 1u << 18;
+inline constexpr uint32_t kGiMatFlagOpaqueFabric = 1u << 19;
 
 // Instance flags packed into GpuInstanceData::meta.w
 //   bit 0     : isEmissive
@@ -266,6 +267,8 @@ inline constexpr uint32_t kFrameFlagSSGIEnabled = 1u << 1;
 inline constexpr uint32_t kFrameFlagCacheEnabled = 1u << 2;
 inline constexpr uint32_t kFrameFlagDenoiseEnabled = 1u << 3;
 inline constexpr uint32_t kFrameFlagResetHistory = 1u << 4;
+inline constexpr uint32_t kFrameFlagSceneDynamic = 1u << 5;
+inline constexpr uint32_t kFrameFlagLightsChanged = 1u << 6;
 
 static_assert(std::is_trivially_copyable_v<GpuFrameUniforms>);
 static_assert(sizeof(GpuFrameUniforms) == 512);

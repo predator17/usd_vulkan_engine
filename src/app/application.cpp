@@ -1303,11 +1303,29 @@ void Application::setPlaying(bool playing) {
         m_animPlayer.play();
     } else {
         m_animPlayer.pause();
+        // Flush pending transform & dynamic vertex motion immediately so even the exact
+        // ImGui Pause click-frame renders zero resting motion vectors (Issue #3 / RC-NEW-2).
+        // If animation already advanced earlier in this same frame (t1 -> t2 before ImGui Pause click),
+        // also reset temporal history so pose t2 with zero motion never ghosts t1's history!
+        if (m_scene && m_scene->isLoaded()) {
+            (void)m_scene->clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true);
+        }
+        if (m_timeChangedThisFrame && m_renderer) {
+            m_renderer->resetTemporalHistory();
+        }
     }
 }
 
 void Application::togglePlayback() {
     m_animPlayer.togglePlayback();
+    if (!m_animPlayer.isPlaying()) {
+        if (m_scene && m_scene->isLoaded()) {
+            (void)m_scene->clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true);
+        }
+        if (m_timeChangedThisFrame && m_renderer) {
+            m_renderer->resetTemporalHistory();
+        }
+    }
     SPDLOG_INFO("Animation {}", m_animPlayer.isPlaying() ? "playing" : "paused");
 }
 
@@ -1602,6 +1620,7 @@ bool Application::renderFrameInternal(float fixedDeltaTime, bool pollEvents, boo
         m_animPlayer.update(static_cast<double>(m_deltaTime));
     }
 
+    m_timeChangedThisFrame = false;
     const double animTime = getCurrentTime();
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
         const double tc = m_animPlayer.getCurrentTimeCode();
@@ -1612,6 +1631,7 @@ bool Application::renderFrameInternal(float fixedDeltaTime, bool pollEvents, boo
             const bool loopWrapped = m_hasAppliedTimeCode && m_animPlayer.isPlaying() && m_animPlayer.isLooping() &&
                                      ((speed > 0.0 && tc < prevTc - 1e-6) || (speed < 0.0 && tc > prevTc + 1e-6));
             m_scene->updateAnimationAtTimeCode(tc);
+            m_timeChangedThisFrame = true;
             if (loopWrapped) {
                 // Discontinuous timeline loop wrap (end -> start or reverse start -> end):
                 // suppress giant wrap-around velocity spike and reset temporal history cleanly.

@@ -504,6 +504,67 @@ TEST_CASE("GpuFrustumCuller: Compute frustum culling matches analytical frustum"
         REQUIRE(stats.culledInstances == 0u);
     }
 
+    // 3) RC-NEW-1 regression: Multi-workgroup (> 64 workgroups = > 4096 instances) deterministic
+    //    order-preserving compaction (strictly ascending firstInstance across repeated dispatches
+    //    and ring-buffered frameSlots -> eliminates coplanar z-fighting under GpuFrustumCuller!).
+    {
+        constexpr uint32_t kLargeCount = 4300u; // 68 workgroups -> exercises multi-chunk Pass 1 prefix sum!
+        std::vector<usd_vk::GpuCullInstance> largeInstances;
+        largeInstances.reserve(kLargeCount);
+        std::vector<uint32_t> expectedOrder;
+        expectedOrder.reserve(kLargeCount);
+
+        for (uint32_t i = 0u; i < kLargeCount; ++i) {
+            const uint32_t mod = i % 7u;
+            usd_vk::GpuCullInstance inst{};
+            inst.indexCount = (mod == 5u) ? 0u : (36u + (i % 13u) * 3u);
+            inst.firstIndex = i * 6u;
+            inst.vertexOffset = static_cast<int32_t>(i * 2u);
+            inst.instanceIndex = i;
+            inst.instanceCount = 1u;
+            if (mod == 0u || mod == 2u || mod == 4u) {
+                // Inside frustum
+                inst.aabbMin = {-0.5f, -0.5f, -5.0f};
+                inst.aabbMax = {0.5f, 0.5f, -3.0f};
+                inst.flags = 0u;
+                expectedOrder.push_back(i);
+            } else if (mod == 6u) {
+                // Outside frustum but forced always-visible
+                inst.aabbMin = {120.0f, 120.0f, 120.0f};
+                inst.aabbMax = {122.0f, 122.0f, 122.0f};
+                inst.flags = usd_vk::kCullFlagAlwaysVisible;
+                expectedOrder.push_back(i);
+            } else {
+                // Culled outside frustum (or zero indexCount when mod == 5)
+                inst.aabbMin = {80.0f, 0.0f, -5.0f};
+                inst.aabbMax = {82.0f, 2.0f, -3.0f};
+                inst.flags = 0u;
+            }
+            largeInstances.push_back(inst);
+        }
+
+        REQUIRE(expectedOrder.size() > 2000u);
+        REQUIRE(culler.uploadInstances(fx.context, largeInstances));
+
+        for (uint32_t iter = 0u; iter < 6u; ++iter) {
+            const uint32_t slot = iter & 1u;
+            vk::CommandBuffer cmd = fx.context.beginSingleTimeCommands();
+            REQUIRE(cmd != vk::CommandBuffer());
+            culler.recordCull(cmd, viewProj, true, slot);
+            REQUIRE(fx.context.endSingleTimeCommands(cmd));
+
+            const auto cmds = culler.readbackIndirectCommands(fx.context, slot);
+            REQUIRE(cmds.size() == expectedOrder.size());
+            for (size_t k = 0; k < expectedOrder.size(); ++k) {
+                REQUIRE(cmds[k].firstInstance == expectedOrder[k]);
+                const auto& src = largeInstances[expectedOrder[k]];
+                REQUIRE(cmds[k].indexCount == src.indexCount);
+                REQUIRE(cmds[k].firstIndex == src.firstIndex);
+                REQUIRE(cmds[k].vertexOffset == src.vertexOffset);
+            }
+        }
+    }
+
     culler.cleanup(fx.context);
     fx.context.waitIdle();
     REQUIRE(fx.context.getValidationErrorCount() == 0);

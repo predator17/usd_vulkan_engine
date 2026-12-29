@@ -23,6 +23,7 @@ namespace {
 struct BlockSample {
     float mean = -1.0f;
     float spread = 0.0f;
+    float maxVal = 0.0f;
     bool valid = false;
 };
 
@@ -158,6 +159,7 @@ BlockSample decodeBc4BlockSample(const uint8_t block[8]) {
     // capturing explicit 0/1 extremes in the r0 <= r1 6-step BC4 mode.
     s.spread =
         std::max(maxV - minV, static_cast<float>(std::abs(static_cast<int>(r0) - static_cast<int>(r1))) / 255.0f);
+    s.maxVal = maxV;
     s.valid = true;
     return s;
 }
@@ -265,6 +267,7 @@ bool readExrBlockSamples(const std::filesystem::path& path, std::vector<BlockSam
             if (validCount > 0u) {
                 bs.mean = sumV / static_cast<float>(validCount);
                 bs.spread = maxV - minV;
+                bs.maxVal = maxV;
                 bs.valid = true;
             }
             outSamples.push_back(bs);
@@ -317,6 +320,7 @@ bool readLdrBlockSamples(const std::filesystem::path& path, std::vector<BlockSam
             if (count > 0u) {
                 bs.mean = sumV / static_cast<float>(count);
                 bs.spread = maxV - minV;
+                bs.maxVal = maxV;
                 bs.valid = true;
             }
             outSamples.push_back(bs);
@@ -337,26 +341,33 @@ bool readScalarBlockSamples(const std::filesystem::path& path, std::vector<Block
     return readLdrBlockSamples(path, outSamples);
 }
 
-float computeMedian(std::vector<float>& vals) {
+float computeQuantile(std::vector<float>& vals, float q) {
     if (vals.empty()) {
         return 0.0f;
     }
-    const size_t mid = vals.size() / 2u;
-    std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(mid), vals.end());
-    return vals[mid];
+    const float clampedQ = std::clamp(q, 0.0f, 1.0f);
+    const size_t idx =
+        std::min(vals.size() - 1u, static_cast<size_t>(std::floor(clampedQ * static_cast<float>(vals.size() - 1u))));
+    std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(idx), vals.end());
+    return vals[idx];
+}
+
+float computeMedian(std::vector<float>& vals) {
+    return computeQuantile(vals, 0.5f);
 }
 
 } // namespace
 
-OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& opacityTexturePath,
-                                                           const std::string& roughnessTexturePath,
-                                                           float fallbackRoughness) {
+OpacityClassificationResult classifyOpacityRoughnessDetailed(const std::string& opacityTexturePath,
+                                                             const std::string& roughnessTexturePath,
+                                                             float fallbackRoughness) {
+    OpacityClassificationResult unknownRes{};
     if (opacityTexturePath.empty()) {
-        return OpacityClassification::Unknown;
+        return unknownRes;
     }
     const bool useScalarRoughness = roughnessTexturePath.empty();
     if (useScalarRoughness && (!std::isfinite(fallbackRoughness) || fallbackRoughness < 0.0f)) {
-        return OpacityClassification::Unknown;
+        return unknownRes;
     }
 
     const int fallbackKey =
@@ -364,7 +375,7 @@ OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& op
     const std::string cacheKey = opacityTexturePath + "|" + roughnessTexturePath + "|" + std::to_string(fallbackKey);
 
     static std::mutex s_cacheMutex;
-    static std::unordered_map<std::string, OpacityClassification> s_cache;
+    static std::unordered_map<std::string, OpacityClassificationResult> s_cache;
     {
         std::scoped_lock lock(s_cacheMutex);
         if (auto it = s_cache.find(cacheKey); it != s_cache.end()) {
@@ -380,8 +391,8 @@ OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& op
         if (s_cache.size() >= 2048u) {
             s_cache.clear();
         }
-        s_cache.emplace(cacheKey, OpacityClassification::Unknown);
-        return OpacityClassification::Unknown;
+        s_cache.emplace(cacheKey, unknownRes);
+        return unknownRes;
     }
 
     const float clampedFallbackRough = useScalarRoughness ? std::clamp(fallbackRoughness, 0.0f, 1.0f) : 0.0f;
@@ -393,8 +404,12 @@ OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& op
     size_t backlitCount = 0u;
     std::vector<float> allOpMeans;
     std::vector<float> allRgMeans;
+    std::vector<float> solidYarnRg;
+    std::vector<float> yarnMaxRg;
     allOpMeans.reserve(2048u);
     allRgMeans.reserve(2048u);
+    solidYarnRg.reserve(2048u);
+    yarnMaxRg.reserve(2048u);
 
     std::vector<BlockSample> opSamples;
     std::vector<BlockSample> rgSamples;
@@ -428,6 +443,7 @@ OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& op
             if (useScalarRoughness) {
                 rs.mean = clampedFallbackRough;
                 rs.spread = 0.0f;
+                rs.maxVal = clampedFallbackRough;
                 rs.valid = true;
             } else {
                 rs = rgSamples[i];
@@ -446,6 +462,12 @@ OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& op
             ++nonGutterCount;
             allOpMeans.push_back(os.mean);
             allRgMeans.push_back(rs.mean);
+            if (os.mean >= 0.70f && rs.mean >= 0.30f) {
+                solidYarnRg.push_back(rs.mean);
+            }
+            if (os.maxVal >= 0.50f && rs.maxVal >= 0.30f) {
+                yarnMaxRg.push_back(rs.maxVal);
+            }
 
             const bool isHighVar = (os.spread > kHighVarSpreadThreshold) || (rs.spread > kHighVarSpreadThreshold);
             if (isHighVar) {
@@ -461,7 +483,7 @@ OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& op
         }
     }
 
-    OpacityClassification result = OpacityClassification::Unknown;
+    OpacityClassificationResult result{};
     if (inspectedPairs > 0u && nonGutterCount > 0u) {
         const float oMedian = computeMedian(allOpMeans);
         const float rMedian = computeMedian(allRgMeans);
@@ -470,13 +492,22 @@ OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& op
             std::max<size_t>(16u, static_cast<size_t>(std::floor(0.05 * static_cast<double>(nonGutterCount))));
 
         if (highVarFrac >= 0.50 && clearCount < maxClearForFabric && rMedian >= 0.35f && oMedian >= 0.65f) {
-            result = OpacityClassification::OpaqueFabric;
+            result.classification = OpacityClassification::OpaqueFabric;
+            // Derive a matte yarn roughness floor from solid yarn blocks (ignoring zeroed knit pores!)
+            // so clearing opacityTexture never exposes 0.00-roughness mirror pores or mip-diluted glossy bands.
+            float yarnFloor = rMedian;
+            if (!solidYarnRg.empty()) {
+                yarnFloor = computeQuantile(solidYarnRg, 0.25f);
+            } else if (!yarnMaxRg.empty()) {
+                yarnFloor = computeQuantile(yarnMaxRg, 0.25f);
+            }
+            result.solidRoughnessFloor = std::clamp(yarnFloor, 0.50f, 0.90f);
         } else if (clearCount > 0u || backlitCount > 0u) {
             const bool backlitDominant = (backlitCount >= 32u && backlitCount >= 3u * clearCount);
             if (clearCount > 0u && !backlitDominant) {
-                result = OpacityClassification::SolidGlass;
+                result.classification = OpacityClassification::SolidGlass;
             } else {
-                result = OpacityClassification::BacklitTranslucent;
+                result.classification = OpacityClassification::BacklitTranslucent;
             }
         }
     }
@@ -490,6 +521,12 @@ OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& op
         s_cache.emplace(cacheKey, result);
     }
     return result;
+}
+
+OpacityClassification classifyOpacityRoughnessFromTextures(const std::string& opacityTexturePath,
+                                                           const std::string& roughnessTexturePath,
+                                                           float fallbackRoughness) {
+    return classifyOpacityRoughnessDetailed(opacityTexturePath, roughnessTexturePath, fallbackRoughness).classification;
 }
 
 } // namespace usd_vk

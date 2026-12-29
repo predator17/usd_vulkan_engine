@@ -1267,19 +1267,22 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader, pxr::Us
                 data.transmissionColor = glm::vec3(1.0f);
                 // Do NOT blindly force geometryThinWalled = true on solid textured glass meshes!
                 data.geometryThinWalled = false;
-                const OpacityClassification opClass = classifyOpacityRoughnessFromTextures(
-                    data.opacityTexture, data.roughnessTexture,
-                    data.roughnessTexture.empty() ? data.specularRoughness : -1.0f);
-                switch (opClass) {
+                const OpacityClassificationResult opRes =
+                    classifyOpacityRoughnessDetailed(data.opacityTexture, data.roughnessTexture,
+                                                     data.roughnessTexture.empty() ? data.specularRoughness : -1.0f);
+                switch (opRes.classification) {
                 case OpacityClassification::OpaqueFabric:
                     // High-variance rough matte knit/fabric opacity: keep opaque so G-Buffer and RT
-                    // agree 100% with zero refractive glass sequins or knit-hole pinholes.
+                    // agree 100% with zero refractive glass sequins or knit-hole pinholes, and carry
+                    // the derived solid yarn roughness floor so baked 0.00-roughness knit pores never
+                    // produce glossy sheen bands or 0.02 mirror specular pinpricks (Issue #5A-2).
                     data.isDielectricGlass = false;
                     data.isBacklitTranslucent = false;
                     data.isAlphaCutout = false;
                     data.geometryThinWalled = false;
                     data.transmissionWeight = 0.0f;
                     data.geometryOpacity = 1.0f;
+                    data.opaqueFabricRoughnessFloor = opRes.solidRoughnessFloor;
                     data.opacityTexture.clear();
                     data.opacityTextureInfo = UsdTextureInfo{};
                     break;

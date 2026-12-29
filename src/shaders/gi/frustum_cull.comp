@@ -23,6 +23,11 @@ struct DrawIndexedIndirectCommand {
     uint firstInstance;
 };
 
+// Matches usd_vk::GpuCullScratchEntry (4 bytes, std430)
+struct GpuCullScratchEntry {
+    uint value;
+};
+
 layout(std430, set = 0, binding = 0) readonly buffer CullInstanceBuffer {
     GpuCullInstance instances[];
 };
@@ -35,16 +40,22 @@ layout(std430, set = 0, binding = 2) buffer DrawCountBuffer {
     uint drawCount;
 };
 
+layout(std430, set = 0, binding = 3) buffer CullScratchBuffer {
+    GpuCullScratchEntry scratch[];
+};
+
 // 112 bytes total (<= 128-byte minimum push constant guarantee)
 layout(push_constant) uniform FrustumCullPush {
     vec4 planes[6];     // Inward-pointing normalized Gribb-Hartmann frustum planes
     uint instanceCount; // Total candidate instances
     uint enableCulling; // 1 = test frustum planes, 0 = pass all valid draws through
     uint maxDrawCount;  // Capacity of IndirectCommandBuffer
-    uint pad0;
+    uint passMode;      // 0 = classify + group sum, 1 = group exclusive prefix sum, 2 = deterministic scatter
 } push;
 
 const uint CULL_FLAG_ALWAYS_VISIBLE = 1u;
+
+shared uint sScan[64];
 
 bool isAabbInsideFrustum(vec3 aabbMin, vec3 aabbMax) {
     vec3 center = 0.5 * (aabbMin + aabbMax);
@@ -62,36 +73,98 @@ bool isAabbInsideFrustum(vec3 aabbMin, vec3 aabbMax) {
 }
 
 void main() {
-    uint idx = gl_GlobalInvocationID.x;
-    if (idx >= push.instanceCount) {
+    uint lid        = gl_LocalInvocationID.x;
+    uint wg         = gl_WorkGroupID.x;
+    uint groupCount = (push.instanceCount + 63u) >> 6u;
+
+    if (push.passMode == 0u) {
+        // Pass 0: Frustum test + store per-instance visibility flag + per-workgroup total
+        uint idx = wg * 64u + lid;
+        uint vis = 0u;
+        if (idx < push.instanceCount) {
+            GpuCullInstance inst = instances[idx];
+            if (inst.indexCount != 0u && inst.instanceCount != 0u) {
+                bool ok = true;
+                if (push.enableCulling != 0u && ((inst.flags & CULL_FLAG_ALWAYS_VISIBLE) == 0u)) {
+                    ok = isAabbInsideFrustum(inst.aabbMin, inst.aabbMax);
+                }
+                vis = ok ? 1u : 0u;
+            }
+            scratch[groupCount + idx].value = vis;
+        }
+
+        sScan[lid] = vis;
+        barrier();
+
+        for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+            if (lid < stride) {
+                sScan[lid] += sScan[lid + stride];
+            }
+            barrier();
+        }
+
+        if (lid == 0u && wg < groupCount) {
+            scratch[wg].value = sScan[0];
+        }
         return;
     }
 
-    GpuCullInstance inst = instances[idx];
-    if (inst.indexCount == 0u || inst.instanceCount == 0u) {
+    if (push.passMode == 1u) {
+        // Pass 1 (single 64-thread workgroup): Exclusive prefix sum of per-workgroup totals
+        uint runningBase = 0u;
+        for (uint base = 0u; base < groupCount; base += 64u) {
+            uint gIdx = base + lid;
+            uint val  = (gIdx < groupCount) ? scratch[gIdx].value : 0u;
+            sScan[lid] = val;
+            barrier();
+
+            for (uint offset = 1u; offset < 64u; offset <<= 1u) {
+                uint addVal = (lid >= offset) ? sScan[lid - offset] : 0u;
+                barrier();
+                sScan[lid] += addVal;
+                barrier();
+            }
+
+            uint excl = (lid > 0u) ? sScan[lid - 1u] : 0u;
+            if (gIdx < groupCount) {
+                scratch[gIdx].value = runningBase + excl;
+            }
+            uint chunkTotal = sScan[63];
+            barrier();
+            runningBase += chunkTotal;
+        }
+
+        if (lid == 0u) {
+            drawCount = min(runningBase, push.maxDrawCount);
+        }
         return;
     }
 
-    bool visible = true;
-    if (push.enableCulling != 0u && ((inst.flags & CULL_FLAG_ALWAYS_VISIBLE) == 0u)) {
-        visible = isAabbInsideFrustum(inst.aabbMin, inst.aabbMax);
+    // Pass 2: Deterministic order-preserving scatter (strictly ascending instance order -> zero z-fighting!)
+    uint idx = wg * 64u + lid;
+    uint vis = (idx < push.instanceCount) ? scratch[groupCount + idx].value : 0u;
+    sScan[lid] = vis;
+    barrier();
+
+    for (uint offset = 1u; offset < 64u; offset <<= 1u) {
+        uint addVal = (lid >= offset) ? sScan[lid - offset] : 0u;
+        barrier();
+        sScan[lid] += addVal;
+        barrier();
     }
 
-    if (!visible) {
-        return;
+    if (vis != 0u && idx < push.instanceCount) {
+        uint localOff = (lid > 0u) ? sScan[lid - 1u] : 0u;
+        uint dstSlot  = scratch[wg].value + localOff;
+        if (dstSlot < push.maxDrawCount) {
+            GpuCullInstance inst = instances[idx];
+            DrawIndexedIndirectCommand cmd;
+            cmd.indexCount    = inst.indexCount;
+            cmd.instanceCount = inst.instanceCount;
+            cmd.firstIndex    = inst.firstIndex;
+            cmd.vertexOffset  = inst.vertexOffset;
+            cmd.firstInstance = inst.instanceIndex;
+            draws[dstSlot]    = cmd;
+        }
     }
-
-    uint dstSlot = atomicAdd(drawCount, 1u);
-    if (dstSlot >= push.maxDrawCount) {
-        atomicMin(drawCount, push.maxDrawCount);
-        return;
-    }
-
-    DrawIndexedIndirectCommand cmd;
-    cmd.indexCount    = inst.indexCount;
-    cmd.instanceCount = inst.instanceCount;
-    cmd.firstIndex    = inst.firstIndex;
-    cmd.vertexOffset  = inst.vertexOffset;
-    cmd.firstInstance = inst.instanceIndex;
-    draws[dstSlot]    = cmd;
 }

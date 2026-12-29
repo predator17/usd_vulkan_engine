@@ -73,6 +73,7 @@ public:
     bool isInitialized() const { return m_initialized; }
 
     void resetTemporalHistory();
+    void notifySceneDynamic(bool lightsChanged);
     void requestClearSurfaceCache() { m_pendingClearSurfaceCache = true; }
 
     // ========================================================================
@@ -423,12 +424,21 @@ private:
 
     // State
     glm::vec2 m_lastJitterUV{0.0f, 0.0f};
+    glm::mat4 m_lastUnjitteredViewProj{0.0f};
+    bool m_hasLastUnjitteredViewProj = false;
+    glm::vec4 m_lastGiParams0{0.0f};
+    float m_lastBounceGain = 0.0f;
+    uint32_t m_lastGiFlagsMask = 0u;
+    uint32_t m_sceneDynamicCooldown = 0u;
+    uint32_t m_surfaceCacheAge = 0u;
+    bool m_lightsChangedThisFrame = false;
     uint32_t m_lastInstanceCount = 0u;
     uint32_t m_maxBindlessTextures = kMaxBindlessTextures;
     uint32_t m_lastWrittenBindlessCount = 0u;
     uint32_t m_frameCounter = 0u;
     uint32_t m_lastWrittenParity = 0u;
     uint32_t m_lastTonemapSlot = 0u;
+    DebugView m_lastDebugView = DebugView::Final;
     bool m_lastFrameUsedUpscaler = false;
     bool m_gpuCullingEnabled = true;
     bool m_gpuCullingUserOverridden = false;

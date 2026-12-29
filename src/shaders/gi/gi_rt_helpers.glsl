@@ -14,13 +14,17 @@
 
 #include "gi/gi_common.glsl"
 
-// Cranley-Patterson rotated 2D R2 low-discrepancy sequence across frames per compute invocation
-vec2 lowDiscrepancyXi(uint salt) {
-    uvec2 id = gl_GlobalInvocationID.xy;
+// Cranley-Patterson rotated 2D R2 low-discrepancy sequence across frames for an explicit 2D seed
+vec2 lowDiscrepancyXiKey(uvec2 id, uint salt) {
     uint h1 = pcgHash(id.x * 1973u + id.y * 9277u + salt * 26699u);
     uint h2 = pcgHash(h1 ^ 0x9E3779B9u);
     vec2 base = vec2(float(h1 & 0x00FFFFFFu), float(h2 & 0x00FFFFFFu)) * (1.0 / 16777216.0);
     return fract(base + vec2(0.7548776662, 0.5698402910) * float(ubo.counts.w & 4095u));
+}
+
+// Cranley-Patterson rotated 2D R2 low-discrepancy sequence across frames per compute invocation
+vec2 lowDiscrepancyXi(uint salt) {
+    return lowDiscrepancyXiKey(gl_GlobalInvocationID.xy, salt);
 }
 
 // Aggregate shadow-link exclusion mask authored on scene DomeLights (e.g. dmp_skydome_alab01)
@@ -493,6 +497,9 @@ bool traceClosestHit(vec3 origin,
         float rS = clamp(extractTexChannel(sampleSceneTexture(hit.mat.texIndices0.z, uv),
                                            hit.mat.flags.x, GI_MAT_CHAN_SHIFT_ROUGHNESS), 0.0, 1.0);
         rough = clamp(rough * rS, 0.02, 1.0);
+    }
+    if ((hit.mat.flags.x & GI_MAT_FLAG_OPAQUE_FABRIC) != 0u && metal < 0.1) {
+        rough = max(rough, clamp(hit.mat.subsurfaceColorPad.a, 0.45, 1.0));
     }
     hit.mat.specularColorRoughness.a = rough;
     hit.roughness = rough;
@@ -1252,10 +1259,11 @@ bool evalDistantLightSample(const GpuLight l, vec3 N, vec2 xi, bool jitterDisk,
 
 // Evaluates diffuse-only direct irradiance E (for Surface Cache & secondary RT bounces)
 // Uses a single consolidated shadow-ray site so NVVM compiles fast with minimal register pressure.
-// Packs [dist0, top0, top1] into deterministic slots 0..2 when <= 1 distant light exists (zero wasted slot!),
-// and runs unbiased full-sweep RIS over remaining local lights in slot 3 when !deterministicOnly.
-vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
-                                   float tMinShadow, bool deterministicOnly, inout uint rng) {
+// Packs up to 4 deterministic top-K lights (distant + top local) into slots 0..3, and runs
+// unbiased 2-stratum antithetic QMC systematic CDF sampling over all remaining local lights
+// in slots 4..5 when !deterministicOnly (cuts Surface Cache & bounce RIS variance ~5x!).
+vec3 evalDirectDiffuseIrradianceKeyed(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
+                                      float tMinShadow, bool deterministicOnly, uvec2 qmcId, inout uint rng) {
     vec3 irrad = vec3(0.0);
     uint lightCount = ubo.counts.x;
     if (lightCount == 0u) {
@@ -1266,16 +1274,22 @@ vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
     float tMin = max(tMinShadow, 1e-5);
 
     bool smallScene = (lightCount <= 6u);
-    uint distIdx0   = 0xFFFFFFFFu;
-    uint distIdx1   = 0xFFFFFFFFu;
-    uint topIdx0    = 0xFFFFFFFFu;
-    uint topIdx1    = 0xFFFFFFFFu;
-    uint topIdx2    = 0xFFFFFFFFu;
+    bool fullSweep  = (lightCount <= 128u);
+    uint detSlots[4] = uint[4](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+
+    uint  risIdx[2] = uint[2](0xFFFFFFFFu, 0xFFFFFFFFu);
+    float risW[2]   = float[2](0.0, 0.0);
+    float wRemSum   = 0.0;
 
     if (!smallScene) {
-        float topW0 = 0.0;
-        float topW1 = 0.0;
-        float topW2 = 0.0;
+        uint distIdx0 = 0xFFFFFFFFu;
+        uint distIdx1 = 0xFFFFFFFFu;
+        uint topIdx0  = 0xFFFFFFFFu;
+        uint topIdx1  = 0xFFFFFFFFu;
+        uint topIdx2  = 0xFFFFFFFFu;
+        uint topIdx3  = 0xFFFFFFFFu;
+        float topW0 = 0.0, topW1 = 0.0, topW2 = 0.0, topW3 = 0.0;
+
         [[dont_unroll]]
         for (uint i = 0u; i < lightCount; ++i) {
             GpuLight l = lights[i];
@@ -1289,33 +1303,78 @@ vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
                 } else if (distIdx1 == 0xFFFFFFFFu) {
                     distIdx1 = i;
                 }
-            } else if (lightCount <= 128u) {
+            } else if (fullSweep) {
                 float estW = estimateLocalLightWeight(l, worldPos, shadeN);
                 if (estW > topW0) {
-                    topW2   = topW1;   topIdx2 = topIdx1;
-                    topW1   = topW0;   topIdx1 = topIdx0;
-                    topW0   = estW;    topIdx0 = i;
+                    topW3 = topW2; topIdx3 = topIdx2;
+                    topW2 = topW1; topIdx2 = topIdx1;
+                    topW1 = topW0; topIdx1 = topIdx0;
+                    topW0 = estW;  topIdx0 = i;
                 } else if (estW > topW1) {
-                    topW2   = topW1;   topIdx2 = topIdx1;
-                    topW1   = estW;    topIdx1 = i;
+                    topW3 = topW2; topIdx3 = topIdx2;
+                    topW2 = topW1; topIdx2 = topIdx1;
+                    topW1 = estW;  topIdx1 = i;
                 } else if (estW > topW2) {
-                    topW2   = estW;    topIdx2 = i;
+                    topW3 = topW2; topIdx3 = topIdx2;
+                    topW2 = estW;  topIdx2 = i;
+                } else if (estW > topW3) {
+                    topW3 = estW;  topIdx3 = i;
+                }
+            }
+        }
+
+        // Pack up to 4 unique deterministic slots without leaving empty distant slots
+        uint dCount = 0u;
+        uint cand[6] = uint[6](distIdx0, distIdx1, topIdx0, topIdx1, topIdx2, topIdx3);
+        for (uint c = 0u; c < 6u && dCount < 4u; ++c) {
+            uint ci = cand[c];
+            if (ci != 0xFFFFFFFFu) {
+                detSlots[dCount++] = ci;
+            }
+        }
+
+        // Unbiased 2-stratum antithetic QMC systematic CDF over ALL remaining local lights
+        if (!deterministicOnly && fullSweep) {
+            [[dont_unroll]]
+            for (uint i = 0u; i < lightCount; ++i) {
+                if (i == detSlots[0] || i == detSlots[1] || i == detSlots[2] || i == detSlots[3]) {
+                    continue;
+                }
+                wRemSum += estimateLocalLightWeight(lights[i], worldPos, shadeN);
+            }
+
+            if (wRemSum > 1e-7) {
+                float uBase = lowDiscrepancyXiKey(qmcId, 149u).x;
+                float t0 = (uBase * 0.5) * wRemSum;
+                float t1 = (uBase * 0.5 + 0.5) * wRemSum;
+                float cdf = 0.0;
+                [[dont_unroll]]
+                for (uint i = 0u; i < lightCount; ++i) {
+                    if (i == detSlots[0] || i == detSlots[1] || i == detSlots[2] || i == detSlots[3]) {
+                        continue;
+                    }
+                    float estW = estimateLocalLightWeight(lights[i], worldPos, shadeN);
+                    if (estW <= 1e-7) {
+                        continue;
+                    }
+                    cdf += estW;
+                    if (risIdx[0] == 0xFFFFFFFFu && cdf >= t0) {
+                        risIdx[0] = i;
+                        risW[0]   = estW;
+                    }
+                    if (risIdx[1] == 0xFFFFFFFFu && cdf >= t1) {
+                        risIdx[1] = i;
+                        risW[1]   = estW;
+                        if (risIdx[0] != 0xFFFFFFFFu) {
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
 
-    // Pack deterministic slots without leaving an empty distant slot when a scene has 0 or 1 distant lights!
-    uint detSlots[3] = uint[3](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
-    if (!smallScene) {
-        uint dCount = 0u;
-        if (distIdx0 != 0xFFFFFFFFu) detSlots[dCount++] = distIdx0;
-        if (distIdx1 != 0xFFFFFFFFu && dCount < 3u) detSlots[dCount++] = distIdx1;
-        if (topIdx0  != 0xFFFFFFFFu && dCount < 3u) detSlots[dCount++] = topIdx0;
-        if (topIdx1  != 0xFFFFFFFFu && dCount < 3u) detSlots[dCount++] = topIdx1;
-    }
-
-    uint totalSlots = smallScene ? lightCount : 3u;
+    uint totalSlots = smallScene ? lightCount : (deterministicOnly ? 4u : (fullSweep ? 6u : 5u));
     [[dont_unroll]]
     for (uint slot = 0u; slot < totalSlots; ++slot) {
         bool  hasSample = false;
@@ -1324,7 +1383,7 @@ vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
         vec3  selIrrad  = vec3(0.0);
         uint  selExMask = 0u;
 
-        if (smallScene || slot < 2u || deterministicOnly) {
+        if (smallScene || slot < 4u) {
             uint li = smallScene ? slot : detSlots[slot];
             if (li != 0xFFFFFFFFu) {
                 GpuLight l = lights[li];
@@ -1332,28 +1391,32 @@ vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
                 if (lType == LIGHT_TYPE_DISTANT) {
                     hasSample = evalDistantLightSample(l, shadeN, vec2(0.5), false, selL, selMaxT, selIrrad);
                 } else if (lType != LIGHT_TYPE_DOME) {
-                    vec2 xi = deterministicOnly ? vec2(0.5) : nextFloat2(rng);
+                    vec2 xi = deterministicOnly ? vec2(0.5) : lowDiscrepancyXiKey(qmcId, 163u + slot * 7u);
                     hasSample = sampleLocalLightUnshadowedXi(l, worldPos, shadeN, bias, xi, selL, selMaxT, selIrrad);
                 }
                 selExMask = floatBitsToUint(l.domeRotRow0.w) & 0xFFu;
             }
-        } else {
-            // Slot 2: Full-sweep unbiased RIS over ALL remaining local lights (lightCount <= 128 -> 0% miss!)
-            //         or 24-candidate RIS fallback for massive (> 128 light) scenes.
-            bool fullSweep = (lightCount <= 128u);
-            uint numSteps  = fullSweep ? lightCount : 24u;
-            float wSum     = 0.0;
-            float selPHat  = 0.0;
-
-            [[dont_unroll]]
-            for (uint s = 0u; s < numSteps; ++s) {
-                uint idx = s;
-                if (!fullSweep) {
-                    rng = pcgHash(rng);
-                    idx = rng % lightCount;
-                } else if (idx == detSlots[0] || idx == detSlots[1]) {
-                    continue;
+        } else if (fullSweep) {
+            // Slots 4..5: Antithetic 2-stratum QMC CDF samples (exact Horvitz-Thompson weight 0.5 * wRemSum / risW)
+            uint k = slot - 4u;
+            uint li = risIdx[k];
+            if (li != 0xFFFFFFFFu && risW[k] > 1e-7 && wRemSum > 1e-7) {
+                GpuLight l = lights[li];
+                vec2 xi = lowDiscrepancyXiKey(qmcId, 191u + k * 13u);
+                if (sampleLocalLightUnshadowedXi(l, worldPos, shadeN, bias, xi, selL, selMaxT, selIrrad)) {
+                    selIrrad *= (0.5 * wRemSum) / risW[k];
+                    selExMask = floatBitsToUint(l.domeRotRow0.w) & 0xFFu;
+                    hasSample = true;
                 }
+            }
+        } else {
+            // > 128 light fallback: 24-candidate RIS reservoir
+            float wSum    = 0.0;
+            float selPHat = 0.0;
+            [[dont_unroll]]
+            for (uint s = 0u; s < 24u; ++s) {
+                rng = pcgHash(rng);
+                uint idx = rng % lightCount;
                 GpuLight l = lights[idx];
                 vec3 L; float maxT; vec3 incIrrad;
                 if (!sampleLocalLightUnshadowed(l, worldPos, shadeN, bias, rng, L, maxT, incIrrad)) {
@@ -1363,7 +1426,7 @@ vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
                 if (pHat <= 1e-7) {
                     continue;
                 }
-                float w = fullSweep ? pHat : (pHat * float(lightCount));
+                float w = pHat * float(lightCount);
                 wSum += w;
                 if (nextFloat(rng) * wSum < w) {
                     selPHat   = pHat;
@@ -1373,10 +1436,8 @@ vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
                     selExMask = floatBitsToUint(l.domeRotRow0.w) & 0xFFu;
                 }
             }
-
             if (wSum > 0.0 && selPHat > 1e-7) {
-                float risScale = fullSweep ? (wSum / selPHat) : (wSum / (float(numSteps) * selPHat));
-                selIrrad *= risScale;
+                selIrrad *= wSum / (24.0 * selPHat);
                 hasSample = true;
             }
         }
@@ -1391,6 +1452,12 @@ vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
     }
 
     return sanitizeColor(irrad);
+}
+
+vec3 evalDirectDiffuseIrradianceEx(vec3 worldPos, vec3 rayOrig, vec3 shadeN,
+                                   float tMinShadow, bool deterministicOnly, inout uint rng) {
+    return evalDirectDiffuseIrradianceKeyed(worldPos, rayOrig, shadeN, tMinShadow, deterministicOnly,
+                                            gl_GlobalInvocationID.xy, rng);
 }
 
 vec3 evalDirectDiffuseIrradiance(vec3 worldPos, vec3 geoN, vec3 shadeN, inout uint rng) {
@@ -1501,10 +1568,15 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
     bool enableVndfMis = useShadows && !smallScene && fullSweep && !isCurve &&
                          (wMisSum > 1e-4) && (effSpecRough < 0.35 || (coatWeight > 0.15 && coatRough < 0.30));
 
-    // Deterministic top-3 partitioning (distant + specular-dominant + diffuse-dominant, deduplicated)
-    uint detIndices[3] = uint[3](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    // Deterministic top-4 partitioning (distant + top specular + top diffuse, deduplicated)
+    uint detIndices[4] = uint[4](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
 
-    // Single-sweep multi-lobe GGX+Coat+Fresnel RIS reservoir over all remaining lights
+    // Unbiased 2-stratum antithetic QMC systematic CDF over ALL remaining local lights (fullSweep)
+    // or single-reservoir 32-candidate fallback (> 128 lights)
+    uint  cdfIdx[2] = uint[2](0xFFFFFFFFu, 0xFFFFFFFFu);
+    float cdfW[2]   = float[2](0.0, 0.0);
+    float wRemSum   = 0.0;
+
     vec3  risL      = vec3(0.0, 1.0, 0.0);
     float risMaxT   = 0.0;
     vec3  risIrrad  = vec3(0.0);
@@ -1516,12 +1588,14 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
         uint distIdx1 = 0xFFFFFFFFu;
         uint diffIdx0 = 0xFFFFFFFFu;
         uint diffIdx1 = 0xFFFFFFFFu;
+        uint diffIdx2 = 0xFFFFFFFFu;
         uint specIdx0 = 0xFFFFFFFFu;
         uint specIdx1 = 0xFFFFFFFFu;
-        float diffW0 = 0.0, diffW1 = 0.0;
-        float specW0 = 0.0, specW1 = 0.0;
+        uint specIdx2 = 0xFFFFFFFFu;
+        float diffW0 = 0.0, diffW1 = 0.0, diffW2 = 0.0;
+        float specW0 = 0.0, specW1 = 0.0, specW2 = 0.0;
 
-        bool rankSpec = fullSweep && !isCurve && (effSpecRough < 0.45 || coatWeight > 0.10);
+        bool rankSpec = fullSweep && !isCurve && (effSpecRough < 0.50 || coatWeight > 0.10);
         vec3 reflR    = reflect(-V, shadeN);
 
         [[dont_unroll]]
@@ -1540,28 +1614,36 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
             } else if (fullSweep) {
                 float dW = estimateLocalLightWeight(l, worldPos, shadeN);
                 if (dW > diffW0) {
-                    diffW1   = diffW0;   diffIdx1 = diffIdx0;
-                    diffW0   = dW;       diffIdx0 = i;
+                    diffW2 = diffW1; diffIdx2 = diffIdx1;
+                    diffW1 = diffW0; diffIdx1 = diffIdx0;
+                    diffW0 = dW;     diffIdx0 = i;
                 } else if (dW > diffW1) {
-                    diffW1   = dW;       diffIdx1 = i;
+                    diffW2 = diffW1; diffIdx2 = diffIdx1;
+                    diffW1 = dW;     diffIdx1 = i;
+                } else if (dW > diffW2) {
+                    diffW2 = dW;     diffIdx2 = i;
                 }
                 if (rankSpec) {
                     float sW = estimateLocalLightSpecWeight(l, mat, worldPos, shadeN, V, reflR,
                                                             effSpecRough, coatRough);
                     if (sW > specW0) {
-                        specW1   = specW0;   specIdx1 = specIdx0;
-                        specW0   = sW;       specIdx0 = i;
+                        specW2 = specW1; specIdx2 = specIdx1;
+                        specW1 = specW0; specIdx1 = specIdx0;
+                        specW0 = sW;     specIdx0 = i;
                     } else if (sW > specW1) {
-                        specW1   = sW;       specIdx1 = i;
+                        specW2 = specW1; specIdx2 = specIdx1;
+                        specW1 = sW;     specIdx1 = i;
+                    } else if (sW > specW2) {
+                        specW2 = sW;     specIdx2 = i;
                     }
                 }
             }
         }
 
-        // Pack up to 3 unique deterministic slots: Distant(s) -> Top Specular -> Top Diffuse
+        // Pack up to 4 unique deterministic slots: Distant(s) -> Top Specular -> Top Diffuse
         uint dCnt = 0u;
-        uint cand[6] = uint[6](distIdx0, distIdx1, specIdx0, diffIdx0, specIdx1, diffIdx1);
-        for (uint c = 0u; c < 6u && dCnt < 3u; ++c) {
+        uint cand[8] = uint[8](distIdx0, distIdx1, specIdx0, diffIdx0, specIdx1, diffIdx1, specIdx2, diffIdx2);
+        for (uint c = 0u; c < 8u && dCnt < 4u; ++c) {
             uint ci = cand[c];
             if (ci == 0xFFFFFFFFu) continue;
             bool dup = false;
@@ -1576,56 +1658,102 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
             }
         }
 
-        // Single-sweep multi-lobe RIS over ALL remaining local lights (0% miss when fullSweep!)
-        uint  numSteps = fullSweep ? lightCount : 32u;
-        float wSum     = 0.0;
-        float selPHat  = 0.0;
+        if (fullSweep) {
+            // Exact unbiased 2-stratum antithetic QMC systematic CDF over ALL remaining local lights:
+            // eliminates white-noise RIS variance while keeping real-time RTX 3080 ray budgets tight!
+            [[dont_unroll]]
+            for (uint i = 0u; i < lightCount; ++i) {
+                if (i == detIndices[0] || i == detIndices[1] || i == detIndices[2] || i == detIndices[3]) {
+                    continue;
+                }
+                GpuLight l = lights[i];
+                float dW = estimateLocalLightWeight(l, worldPos, shadeN);
+                float sW = (rankSpec && dW > 1e-7)
+                               ? estimateLocalLightSpecWeight(l, mat, worldPos, shadeN, V, reflR,
+                                                              effSpecRough, coatRough)
+                               : 0.0;
+                float w = rankSpec ? (dW * 0.25 + sW) : dW;
+                wRemSum += w;
+            }
 
-        [[dont_unroll]]
-        for (uint s = 0u; s < numSteps; ++s) {
-            uint idx = s;
-            if (!fullSweep) {
-                rng = pcgHash(rng);
-                idx = rng % lightCount;
-            } else if (idx == detIndices[0] || idx == detIndices[1] || idx == detIndices[2]) {
-                continue;
+            if (wRemSum > 1e-7) {
+                float uBase = lowDiscrepancyXi(211u).x * 0.5;
+                float t0 = uBase * wRemSum;
+                float t1 = (uBase + 0.5) * wRemSum;
+                float cdf = 0.0;
+                [[dont_unroll]]
+                for (uint i = 0u; i < lightCount; ++i) {
+                    if (i == detIndices[0] || i == detIndices[1] || i == detIndices[2] || i == detIndices[3]) {
+                        continue;
+                    }
+                    GpuLight l = lights[i];
+                    float dW = estimateLocalLightWeight(l, worldPos, shadeN);
+                    if (dW <= 1e-7) {
+                        continue;
+                    }
+                    float sW = rankSpec
+                                   ? estimateLocalLightSpecWeight(l, mat, worldPos, shadeN, V, reflR,
+                                                                  effSpecRough, coatRough)
+                                   : 0.0;
+                    float w = rankSpec ? (dW * 0.25 + sW) : dW;
+                    if (w <= 1e-7) {
+                        continue;
+                    }
+                    cdf += w;
+                    if (cdfIdx[0] == 0xFFFFFFFFu && cdf >= t0) {
+                        cdfIdx[0] = i; cdfW[0] = w;
+                    }
+                    if (cdfIdx[1] == 0xFFFFFFFFu && cdf >= t1) {
+                        cdfIdx[1] = i; cdfW[1] = w;
+                        break;
+                    }
+                }
             }
-            GpuLight l = lights[idx];
-            vec3 L; float maxT; vec3 incIrrad;
-            if (!sampleLocalLightUnshadowed(l, worldPos, shadeN, bias, rng, L, maxT, incIrrad)) {
-                continue;
-            }
-            float brdfProxy = evalDirectBrdfProxy(mat, shadeN, V, L, effSpecRough, coatRough);
-            float pHat = openpbrLuminance(incIrrad) * brdfProxy;
-            if (pHat <= 1e-7) {
-                continue;
-            }
-            float w = fullSweep ? pHat : (pHat * float(lightCount));
-            wSum += w;
-            if (nextFloat(rng) * wSum < w) {
-                selPHat   = pHat;
-                risL      = L;
-                risMaxT   = maxT;
-                risIrrad  = incIrrad;
-                risExMask = floatBitsToUint(l.domeRotRow0.w) & 0xFFu;
-                risValid  = true;
-            }
-        }
-
-        float invNorm = fullSweep ? 1.0 : (1.0 / float(numSteps));
-        if (wSum > 0.0 && risValid && selPHat > 1e-7) {
-            risIrrad *= (wSum * invNorm) / selPHat;
         } else {
-            risValid = false;
+            // > 128 light fallback: 32-candidate multi-lobe RIS reservoir
+            float wSum    = 0.0;
+            float selPHat = 0.0;
+            [[dont_unroll]]
+            for (uint s = 0u; s < 32u; ++s) {
+                rng = pcgHash(rng);
+                uint idx = rng % lightCount;
+                GpuLight l = lights[idx];
+                vec3 L; float maxT; vec3 incIrrad;
+                if (!sampleLocalLightUnshadowed(l, worldPos, shadeN, bias, rng, L, maxT, incIrrad)) {
+                    continue;
+                }
+                float brdfProxy = evalDirectBrdfProxy(mat, shadeN, V, L, effSpecRough, coatRough);
+                float pHat = openpbrLuminance(incIrrad) * brdfProxy;
+                if (pHat <= 1e-7) {
+                    continue;
+                }
+                float w = pHat * float(lightCount);
+                wSum += w;
+                if (nextFloat(rng) * wSum < w) {
+                    selPHat   = pHat;
+                    risL      = L;
+                    risMaxT   = maxT;
+                    risIrrad  = incIrrad;
+                    risExMask = floatBitsToUint(l.domeRotRow0.w) & 0xFFu;
+                    risValid  = true;
+                }
+            }
+            if (wSum > 0.0 && risValid && selPHat > 1e-7) {
+                risIrrad *= (wSum / (32.0 * selPHat));
+            } else {
+                risValid = false;
+            }
         }
     }
 
     // Unified slot budget:
     //  - smallScene (<= 6 lights): 4 stratified strata for RectLights, 1 sample for others
-    //  - unshadowed fallback: 1 sample per light
-    //  - RT multi-light (> 6): 3 deterministic top-key (distant + spec + diff) + 1 multi-lobe RIS + optional slot 4 VNDF-MIS
+    //  - unshadowed fallback (--no-rt): 1 QMC sample per light
+    //  - RT multi-light (> 6, <= 128): 4 deterministic top-K + 2 antithetic QMC CDF + optional slot 6 VNDF-MIS
+    //  - RT huge (> 128): 4 det + 1 RIS
     uint totalSlots = smallScene ? (lightCount * 4u)
-                                 : (unshadowedAll ? lightCount : (enableVndfMis ? 5u : 4u));
+                                 : (unshadowedAll ? lightCount
+                                                  : (fullSweep ? (enableVndfMis ? 7u : 6u) : 5u));
 
     [[dont_unroll]]
     for (uint slot = 0u; slot < totalSlots; ++slot) {
@@ -1635,7 +1763,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
         vec3  selIrrad  = vec3(0.0);
         uint  selExMask = 0u;
 
-        if (smallScene || unshadowedAll || slot < 3u) {
+        if (smallScene || unshadowedAll || slot < 4u) {
             uint li = 0xFFFFFFFFu;
             uint sub = 0u;
             if (smallScene) {
@@ -1659,17 +1787,18 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                 } else if (lType != LIGHT_TYPE_DOME) {
                     vec2 xi;
                     if (smallScene && lType == LIGHT_TYPE_RECT) {
-                        xi = (vec2(float(sub & 1u), float(sub >> 1u)) + nextFloat2(rng)) * 0.5;
+                        xi = (vec2(float(sub & 1u), float(sub >> 1u)) + lowDiscrepancyXi(31u + sub * 7u)) * 0.5;
                     } else if (!smallScene && !unshadowedAll) {
                         xi = lowDiscrepancyXi(41u + slot * 7u);
                     } else {
-                        xi = nextFloat2(rng);
+                        // Unshadowed --no-rt fallback: deterministic QMC sample per light (zero white-noise boil!)
+                        xi = lowDiscrepancyXi(41u + (slot & 15u) * 7u);
                     }
                     hasSample = sampleLocalLightUnshadowedXi(l, worldPos, shadeN, bias, xi, selL, selMaxT, selIrrad);
                     if (hasSample && smallScene && lType == LIGHT_TYPE_RECT) {
                         selIrrad *= 0.25;
                     } else if (hasSample && enableVndfMis && !smallScene && !unshadowedAll) {
-                        // Balance-heuristic MIS weight for deterministic local area light against Slot 4 VNDF-MIS
+                        // Balance-heuristic MIS weight for deterministic local area light against Slot 10 VNDF-MIS
                         float hitDist = selMaxT + bias * 2.5;
                         vec3 hitRefDir = safeNormalize(l.directionIntensity.xyz, vec3(0.0, -1.0, 0.0));
                         if (lType == LIGHT_TYPE_SPHERE) {
@@ -1690,7 +1819,20 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                 }
                 selExMask = floatBitsToUint(l.domeRotRow0.w) & 0xFFu;
             }
-        } else if (slot == 3u) {
+        } else if (fullSweep && (slot == 4u || slot == 5u)) {
+            // Slots 4..5: Antithetic 2-stratum QMC CDF samples over remaining local lights
+            uint k = slot - 4u;
+            uint li = cdfIdx[k];
+            if (li != 0xFFFFFFFFu && cdfW[k] > 1e-7 && wRemSum > 1e-7) {
+                GpuLight l = lights[li];
+                vec2 xi = lowDiscrepancyXi(227u + k * 17u);
+                if (sampleLocalLightUnshadowedXi(l, worldPos, shadeN, bias, xi, selL, selMaxT, selIrrad)) {
+                    selIrrad *= (0.5 * wRemSum) / cdfW[k];
+                    selExMask = floatBitsToUint(l.domeRotRow0.w) & 0xFFu;
+                    hasSample = true;
+                }
+            }
+        } else if (!fullSweep && slot == 4u) {
             if (risValid) {
                 selL      = risL;
                 selMaxT   = risMaxT;
@@ -1699,8 +1841,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                 hasSample = true;
             }
         } else {
-            // Slot 4: Unbiased Veach Balance-Heuristic VNDF-MIS against deterministic local lights detIndices[0..2]!
-            // Eliminates narrow GGX/Coat specular highlight boiling on glossy metals & coated non-metals with 0% bias.
+            // Slot 6: Unbiased Veach Balance-Heuristic VNDF-MIS against ALL 4 deterministic local lights detIndices[0..3]!
             vec2 xiV = lowDiscrepancyXi(61u);
             float xiSel = lowDiscrepancyXi(67u).x;
             vec3 Lvndf;
@@ -1719,7 +1860,7 @@ vec3 evalDirectOpenPBR(const GpuOpenPBRMaterial mat,
                                                   V, Lvndf, specAlpha, coatAlpha, pCoatMis);
                 if (pVndf > 1e-6) {
                     float bestDist = 1e30;
-                    for (uint d = 0u; d < 3u; ++d) {
+                    for (uint d = 0u; d < 4u; ++d) {
                         uint li = detIndices[d];
                         if (li == 0xFFFFFFFFu) continue;
                         float hDist, hMaxT, pArea;

@@ -19,6 +19,25 @@ namespace usd_vk {
 enum class OpacityClassification : uint8_t { Unknown = 0, SolidGlass = 1, BacklitTranslucent = 2, OpaqueFabric = 3 };
 
 /**
+ * @brief Detailed opacity/roughness classification result including repaired yarn roughness floor
+ *        for `OpaqueFabric` materials whose knit pores bake `roughness == 0.0` (Issue #5A-2).
+ */
+struct OpacityClassificationResult {
+    OpacityClassification classification = OpacityClassification::Unknown;
+    float solidRoughnessFloor = 0.0f; ///< >0 only for `OpaqueFabric`: safe matte floor for zeroed knit pores
+};
+
+/**
+ * @brief Inspect paired opacity & roughness textures (`.dds` BC4, `.exr`, `.png`/`.jpg`,
+ *        including `<UDIM>` tiles) using consistent 4x4 local block mean and spread (`> 24/255`)
+ *        statistics to classify `UsdPreviewSurface` opacity-driven candidates and derive the
+ *        matte yarn roughness floor for `OpaqueFabric` materials.
+ */
+OpacityClassificationResult classifyOpacityRoughnessDetailed(const std::string& opacityTexturePath,
+                                                             const std::string& roughnessTexturePath,
+                                                             float fallbackRoughness = -1.0f);
+
+/**
  * @brief Inspect paired opacity & roughness textures (`.dds` BC4, `.exr`, `.png`/`.jpg`,
  *        including `<UDIM>` tiles) using consistent 4x4 local block mean and spread (`> 24/255`)
  *        statistics to classify `UsdPreviewSurface` opacity-driven candidates.

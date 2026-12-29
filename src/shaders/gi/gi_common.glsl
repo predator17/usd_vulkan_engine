@@ -25,6 +25,7 @@ const uint  GI_MAT_CHAN_SHIFT_COAT_ROUGH    = 14u;
 const uint  GI_MAT_CHAN_SHIFT_TRANSMISSION  = 16u;
 
 const uint  GI_MAT_FLAG_BASIS_CURVES        = (1u << 18); // Material used by OpenUSD BasisCurves / micro-fiber strands
+const uint  GI_MAT_FLAG_OPAQUE_FABRIC       = (1u << 19); // OpaqueFabric knit/cloth: subsurfaceColorPad.a holds matte roughness floor for zeroed knit pores
 const uint  GPU_INST_FLAG_BASIS_CURVES      = (1u << 1);  // GpuInstanceData.meta.w bit 1: BasisCurves instance
 const uint  GPU_INST_FLAG_NON_OPAQUE_MAT    = (1u << 2);  // GpuInstanceData.meta.w bit 2: >=1 non-opaque submesh material
 const uint  CURVE_MATID_BIT                 = 0x00800000u; // Bit 23 in gEmissiveMatId.a / historyGeo.w (normal positive float, <= 8.3M mats)
@@ -51,6 +52,8 @@ const uint FRAME_FLAG_SSGI_ENABLED    = 1u << 1;
 const uint FRAME_FLAG_CACHE_ENABLED   = 1u << 2;
 const uint FRAME_FLAG_DENOISE_ENABLED = 1u << 3;
 const uint FRAME_FLAG_RESET_HISTORY   = 1u << 4;
+const uint FRAME_FLAG_SCENE_DYNAMIC   = 1u << 5;
+const uint FRAME_FLAG_LIGHTS_CHANGED  = 1u << 6;
 
 const uint RENDER_MODE_SOLID     = 0u;
 const uint RENDER_MODE_WIREFRAME = 1u;

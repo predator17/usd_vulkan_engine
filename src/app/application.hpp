@@ -400,6 +400,7 @@ private:
     double m_avgFrameTimeMs = 0.0;
     double m_lastAppliedTimeCode = 0.0;
     bool m_hasAppliedTimeCode = false;
+    bool m_timeChangedThisFrame = false;
     AnimationPlayer m_animPlayer{0.0, 100.0, 24.0};
 
     uint64_t m_maxFrames = 0;
