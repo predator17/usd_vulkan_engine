@@ -136,9 +136,11 @@ TEST_CASE("VulkanContext: Shutdown and reinitialize", "[render][vulkan][context]
     VulkanContext context;
     REQUIRE(context.initialize(window.get(), true));
     REQUIRE(context.isInitialized());
+    REQUIRE_FALSE(context.getDeviceName().empty());
 
     context.shutdown();
     REQUIRE_FALSE(context.isInitialized());
+    REQUIRE(context.getDeviceName().empty());
     REQUIRE(context.getInstance() == vk::Instance());
     REQUIRE(context.getDevice() == vk::Device());
     REQUIRE(context.getVmaAllocator() == VK_NULL_HANDLE);
@@ -164,10 +166,13 @@ TEST_CASE("VulkanContext: Move semantics", "[render][vulkan][context][VulkanGPUT
     REQUIRE(ctx1.initialize(window.get(), true));
     vk::Device originalDevice = ctx1.getDevice();
     VmaAllocator originalVma = ctx1.getVmaAllocator();
+    const std::string originalName = ctx1.getDeviceName();
+    REQUIRE_FALSE(originalName.empty());
 
     VulkanContext ctx2(std::move(ctx1));
     REQUIRE_FALSE(ctx1.isInitialized());
     REQUIRE(ctx1.getDevice() == vk::Device());
+    REQUIRE(ctx2.getDeviceName() == originalName);
     REQUIRE(ctx1.getVmaAllocator() == VK_NULL_HANDLE);
 
     REQUIRE(ctx2.isInitialized());

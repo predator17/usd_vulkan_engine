@@ -16,6 +16,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+// Request the discrete high-performance GPU on hybrid/Optimus Windows laptops
+// (including DXGI/WSI swapchain presentation handoff over Remote Desktop).
+extern "C" {
+__declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 namespace {

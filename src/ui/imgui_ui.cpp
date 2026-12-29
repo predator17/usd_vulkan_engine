@@ -1071,9 +1071,12 @@ void ImGuiUI::renderGpuProfiler() {
             ? ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 380.0f, viewport->WorkPos.y + 584.0f)
             : ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 760.0f, viewport->WorkPos.y + 32.0f);
     ImGui::SetNextWindowPos(profilerPos, ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(370.0f, 410.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(370.0f, 428.0f), ImGuiCond_FirstUseEver);
 
     if (ImGui::Begin("GPU Profiler & Telemetry", &m_showGpuProfiler)) {
+        if (!m_gpuDeviceName.empty()) {
+            ImGui::Text("GPU: %s", m_gpuDeviceName.c_str());
+        }
         ImGui::Text("Total GPU Frame: %.3f ms", m_telemetry.totalGpuMs);
         if (!m_telemetry.profilerSupported) {
             ImGui::TextDisabled("(GPU timestamp queries unsupported on this queue)");
@@ -1333,7 +1336,11 @@ void ImGuiUI::renderStats() {
         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse;
 
     if (ImGui::Begin("Stats", &m_showStats, windowFlags)) {
-        ImGui::Text("USD Vulkan Engine (OpenPBR + Lumen GI)");
+        if (!m_gpuDeviceName.empty()) {
+            ImGui::Text("GPU: %s", m_gpuDeviceName.c_str());
+        } else {
+            ImGui::Text("USD Vulkan Engine (OpenPBR + Lumen GI)");
+        }
         ImGui::Separator();
         ImGui::Text("FPS: %.1f | GPU: %.2f ms (GI #%u)", ImGui::GetIO().Framerate, m_telemetry.totalGpuMs,
                     m_giStats.frameIndex);

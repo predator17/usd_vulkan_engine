@@ -553,6 +553,7 @@ bool Application::initialize(const std::string& windowTitle, int width, int heig
     m_imguiUI->setLinearizeColorsForSrgb(srgbSwapchain);
     m_imguiUI->setSelectionOutlineEnabled(m_selectionOutlineEnabled);
     m_imguiUI->setRayTracingSupported(m_context->supportsRayTracing());
+    m_imguiUI->setGpuDeviceName(m_context->getDeviceName());
     m_imguiUI->setGISettings(m_renderer->getGISettings());
     m_imguiUI->setUpscalerConfig(m_renderer->getUpscalerConfig());
     m_imguiUI->setGpuSkinningEnabled(m_gpuSkinningEnabled);

@@ -161,6 +161,9 @@ public:
     void setRayTracingSupported(bool supported) { m_rayTracingSupported = supported; }
     bool isRayTracingSupported() const { return m_rayTracingSupported; }
 
+    void setGpuDeviceName(std::string name) { m_gpuDeviceName = std::move(name); }
+    [[nodiscard]] const std::string& getGpuDeviceName() const noexcept { return m_gpuDeviceName; }
+
     // Wave 2 GPU feature toggles synced from Renderer/Application
     void setGpuSkinningEnabled(bool enabled) { m_gpuSkinningEnabled = enabled; }
     bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
@@ -345,6 +348,7 @@ private:
     GpuTelemetryUIInfo m_telemetry{};
     RenderMode m_prevNonWireframeMode = RenderMode::LumenGI;
     bool m_rayTracingSupported = false;
+    std::string m_gpuDeviceName;
     float m_currentFrame = 0.0f;
     float m_startFrame = 0.0f;
     float m_endFrame = 100.0f;

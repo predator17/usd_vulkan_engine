@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.hpp>
@@ -78,6 +79,7 @@ public:
     [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
 
     uint32_t getApiVersion() const { return m_apiVersion; }
+    [[nodiscard]] const std::string& getDeviceName() const noexcept { return m_deviceName; }
     bool supportsRayTracing() const { return m_supportsRayTracing; }
     bool supportsDynamicRendering() const { return m_supportsDynamicRendering; }
     bool supportsBufferDeviceAddress() const { return m_supportsBufferDeviceAddress; }
@@ -198,6 +200,7 @@ private:
 
     VulkanQueueFamilyIndices m_queueFamilyIndices;
     uint32_t m_apiVersion = VK_API_VERSION_1_3;
+    std::string m_deviceName;
     float m_timestampPeriodNs = 0.0f;
     uint32_t m_graphicsTimestampValidBits = 0u;
     uint32_t m_computeTimestampValidBits = 0u;

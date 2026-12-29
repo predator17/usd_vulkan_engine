@@ -170,7 +170,7 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
       m_vmaAllocator(std::exchange(other.m_vmaAllocator, VK_NULL_HANDLE)),
       m_window(std::exchange(other.m_window, nullptr)), m_swapchain(std::move(other.m_swapchain)),
       m_queueFamilyIndices(std::exchange(other.m_queueFamilyIndices, VulkanQueueFamilyIndices{})),
-      m_apiVersion(std::exchange(other.m_apiVersion, VK_API_VERSION_1_3)),
+      m_apiVersion(std::exchange(other.m_apiVersion, VK_API_VERSION_1_3)), m_deviceName(std::move(other.m_deviceName)),
       m_timestampPeriodNs(std::exchange(other.m_timestampPeriodNs, 0.0f)),
       m_graphicsTimestampValidBits(std::exchange(other.m_graphicsTimestampValidBits, 0u)),
       m_computeTimestampValidBits(std::exchange(other.m_computeTimestampValidBits, 0u)),
@@ -217,6 +217,7 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_swapchain = std::move(other.m_swapchain);
         m_queueFamilyIndices = std::exchange(other.m_queueFamilyIndices, VulkanQueueFamilyIndices{});
         m_apiVersion = std::exchange(other.m_apiVersion, VK_API_VERSION_1_3);
+        m_deviceName = std::move(other.m_deviceName);
         m_timestampPeriodNs = std::exchange(other.m_timestampPeriodNs, 0.0f);
         m_graphicsTimestampValidBits = std::exchange(other.m_graphicsTimestampValidBits, 0u);
         m_computeTimestampValidBits = std::exchange(other.m_computeTimestampValidBits, 0u);
@@ -399,6 +400,7 @@ void VulkanContext::shutdown() noexcept {
     m_queueFamilyIndices = VulkanQueueFamilyIndices{};
     m_window = nullptr;
     m_apiVersion = VK_API_VERSION_1_3;
+    m_deviceName.clear();
     m_timestampPeriodNs = 0.0f;
     m_graphicsTimestampValidBits = 0u;
     m_computeTimestampValidBits = 0u;
@@ -815,10 +817,11 @@ bool VulkanContext::pickPhysicalDevice() {
     m_apiVersion = std::max(VK_API_VERSION_1_3, bestApiVersion);
 
     vk::PhysicalDeviceProperties chosenProps = m_physicalDevice.getProperties();
-    SPDLOG_INFO("VulkanContext: Selected GPU '{}' (device Vulkan {}.{}.{}, active API {}.{})",
-                chosenProps.deviceName.data(), VK_API_VERSION_MAJOR(chosenProps.apiVersion),
-                VK_API_VERSION_MINOR(chosenProps.apiVersion), VK_API_VERSION_PATCH(chosenProps.apiVersion),
-                VK_API_VERSION_MAJOR(m_apiVersion), VK_API_VERSION_MINOR(m_apiVersion));
+    m_deviceName = chosenProps.deviceName.data();
+    SPDLOG_INFO("VulkanContext: Selected GPU '{}' (device Vulkan {}.{}.{}, active API {}.{})", m_deviceName,
+                VK_API_VERSION_MAJOR(chosenProps.apiVersion), VK_API_VERSION_MINOR(chosenProps.apiVersion),
+                VK_API_VERSION_PATCH(chosenProps.apiVersion), VK_API_VERSION_MAJOR(m_apiVersion),
+                VK_API_VERSION_MINOR(m_apiVersion));
     return true;
 }
 
