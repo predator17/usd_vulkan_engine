@@ -3,6 +3,7 @@
 #include "core/logger.hpp"
 #include "usd/material_extractor.hpp"
 #include "usd/mesh_extractor.hpp"
+#include "usd/primvar_policy.hpp"
 #include "usd/stage.hpp"
 #include "usd/stage_internal.hpp"
 #include "usd/volume_extractor.hpp"
@@ -34,6 +35,7 @@
 #include <pxr/usd/usdGeom/points.h>
 #include <pxr/usd/usdGeom/primvar.h>
 #include <pxr/usd/usdGeom/primvarsAPI.h>
+#include <pxr/usd/usdGeom/subset.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdLux/blackbody.h>
@@ -960,6 +962,7 @@ struct Scene::Impl {
     std::unordered_map<int32_t, size_t> protoIdToTimeSampledPointsIdx;
     std::unordered_map<std::string, int32_t> hierarchyPathToIndex;
     std::vector<bool> hierarchyLocalVisible;
+    std::vector<bool> hierarchyGlimpseHidden;
     std::unordered_map<std::string, bool> primVisibilityOverrides;
 
     void clearBindings() {
@@ -979,6 +982,7 @@ struct Scene::Impl {
         protoIdToTimeSampledPointsIdx.clear();
         hierarchyPathToIndex.clear();
         hierarchyLocalVisible.clear();
+        hierarchyGlimpseHidden.clear();
         stageRootTransform = glm::mat4(1.0f);
         metersPerUnit = 1.0;
         stageUpIsZ = false;
@@ -1244,6 +1248,9 @@ bool Scene::setPrimVisible(const std::string& primPath, bool visible) {
     }
 
     m_impl->hierarchyLocalVisible[idx] = visible;
+    if (idx < m_impl->hierarchyGlimpseHidden.size()) {
+        m_impl->hierarchyGlimpseHidden[idx] = false;
+    }
     m_impl->primVisibilityOverrides[primPath] = visible;
 
     bool anyLightVisChanged = false;
@@ -1309,12 +1316,16 @@ bool Scene::refreshHierarchyVisibility(bool* outAnyLightVisChanged, bool* outAny
     bool anyChanged = false;
     bool anyMeshOrVolVisChanged = false;
     bool anyLightVisChanged = false;
+    std::vector<uint8_t> subtreeVisible(m_hierarchy.size(), 1u);
     for (size_t i = 0; i < m_hierarchy.size() && i < m_impl->hierarchyLocalVisible.size(); ++i) {
         SceneHierarchyNode& node = m_hierarchy[i];
-        const bool parentVis = (node.parentIndex >= 0 && static_cast<size_t>(node.parentIndex) < m_hierarchy.size())
-                                   ? m_hierarchy[static_cast<size_t>(node.parentIndex)].visible
+        const bool parentVis = (node.parentIndex >= 0 && static_cast<size_t>(node.parentIndex) < subtreeVisible.size())
+                                   ? (subtreeVisible[static_cast<size_t>(node.parentIndex)] != 0u)
                                    : true;
-        const bool effectiveVis = parentVis && m_impl->hierarchyLocalVisible[i];
+        const bool nodeSubtreeVis = parentVis && m_impl->hierarchyLocalVisible[i];
+        subtreeVisible[i] = nodeSubtreeVis ? 1u : 0u;
+        const bool leafGlimpseHidden = (i < m_impl->hierarchyGlimpseHidden.size()) && m_impl->hierarchyGlimpseHidden[i];
+        const bool effectiveVis = nodeSubtreeVis && !leafGlimpseHidden;
         if (node.visible != effectiveVis) {
             node.visible = effectiveVis;
             anyChanged = true;
@@ -1404,7 +1415,7 @@ void Scene::restoreRestPoseForSkinnedMeshes() {
         md.normals = gpuData.restNormals;
         md.tangents = gpuData.restTangents;
 
-        proto.setVertices(gpuData.restPositions);
+        proto.getVerticesMutable() = gpuData.restPositions;
         proto.setNormals(gpuData.restNormals);
         proto.setTangents(gpuData.restTangents);
         proto.computeBounds();
@@ -1446,7 +1457,7 @@ void Scene::applyCpuSkinningAtTimeCode(double timeCode) {
                     md.vertices[v] = glm::vec3(p[0], p[1], p[2]);
                 }
             }
-            proto.setVertices(md.vertices);
+            proto.getVerticesMutable() = md.vertices;
 
             bool normalsUpdated = false;
             if (smb.hasRestNormals) {
@@ -1527,7 +1538,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     // Deduplicated material cache: material prim path -> index in m_materials
     std::unordered_map<std::string, int32_t> materialPathToIndex;
 
-    auto resolveOrAddMaterial = [&](const pxr::UsdPrim& prim) -> std::pair<int32_t, std::string> {
+    auto resolveOrAddMaterial = [&](const pxr::UsdPrim& prim, const pxr::UsdPrim& stopAtPrim =
+                                                                  pxr::UsdPrim()) -> std::pair<int32_t, std::string> {
         const pxr::UsdShadeMaterial boundMat =
             MaterialExtractor::computeBoundMaterial(prim, &materialBindingCaches, m_loadOptions.materialPurposeMode);
         if (!boundMat || !boundMat.GetPrim().IsValid()) {
@@ -1535,24 +1547,73 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         }
 
         const std::string matPath = boundMat.GetPrim().GetPath().GetString();
-        auto it = materialPathToIndex.find(matPath);
-        if (it != materialPathToIndex.end()) {
-            return {it->second, matPath};
+        int32_t baseIdx = -1;
+        if (auto it = materialPathToIndex.find(matPath); it != materialPathToIndex.end()) {
+            baseIdx = it->second;
+        } else {
+            baseIdx = static_cast<int32_t>(m_materials.size());
+            UsdMaterialData matData = MaterialExtractor::extract(boundMat, tc);
+            cacheMaterialEmbeddedAssets(matData, m_embeddedAssets);
+            m_materials.push_back(std::move(matData));
+            materialPathToIndex.emplace(matPath, baseIdx);
         }
 
-        const int32_t newIdx = static_cast<int32_t>(m_materials.size());
-        UsdMaterialData matData = MaterialExtractor::extract(boundMat, tc);
-        cacheMaterialEmbeddedAssets(matData, m_embeddedAssets);
-        m_materials.push_back(std::move(matData));
-        materialPathToIndex.emplace(matPath, newIdx);
-        return {newIdx, matPath};
+        // Honor explicit transparent-shell primvars (primvars:glimpse:mode:shadow="transparent" +
+        // partial primvars:displayOpacity < 1) when a gprim shares an opaque glossy dielectric
+        // UsdPreviewSurface that omitted inputs:opacity (e.g. outer clear cornea/resin eye shells
+        // over an inner eye/pupil). Check material eligibility BEFORE querying USD primvars.
+        if (baseIdx >= 0 && static_cast<size_t>(baseIdx) < m_materials.size()) {
+            const UsdMaterialData& baseMat = m_materials[static_cast<size_t>(baseIdx)];
+            const bool isGlossyDielectric = !baseMat.roughnessTexture.empty() || baseMat.specularRoughness < 0.35f;
+            const bool isOpaqueDielectricPreview =
+                (baseMat.sourceType == UsdMaterialSourceType::UsdPreviewSurface) && !baseMat.isDielectricGlass &&
+                !baseMat.isBacklitTranslucent && !baseMat.isAlphaCutout && baseMat.opacityTexture.empty() &&
+                baseMat.geometryOpacity >= 0.999f &&
+                (!baseMat.metallicTexture.empty() || baseMat.baseMetalness < 0.1f) && isGlossyDielectric;
+            float shellOpacity = 1.0f;
+            if (isOpaqueDielectricPreview && hasTransparentShellPrimvars(prim, tc, shellOpacity, stopAtPrim)) {
+                const long long opacityBucket =
+                    std::llround(static_cast<double>(std::clamp(shellOpacity, 0.0f, 1.0f)) * 100.0);
+                const std::string shellPrimPath =
+                    baseMat.primPath + "#transparentShell_" + std::to_string(opacityBucket);
+                if (auto sIt = materialPathToIndex.find(shellPrimPath); sIt != materialPathToIndex.end()) {
+                    return {sIt->second, shellPrimPath};
+                }
+                UsdMaterialData shellMat = baseMat;
+                shellMat.name = baseMat.name + "_transparentShell";
+                shellMat.primPath = shellPrimPath;
+                shellMat.isDielectricGlass = true;
+                shellMat.isBacklitTranslucent = false;
+                shellMat.isAlphaCutout = false;
+                shellMat.geometryThinWalled = false;
+                shellMat.transmissionWeight = 1.0f;
+                if (baseMat.metallicTexture.empty()) {
+                    shellMat.baseMetalness = 0.0f;
+                }
+                // Modulate glass transmission tint by authored displayOpacity so low-opacity corneas stay
+                // crystal-clear while higher-opacity smoked resin/glass buttons (e.g. 0.84) preserve deep dark richness.
+                const float transTint = std::clamp(1.0f - 0.82f * std::clamp(shellOpacity, 0.0f, 1.0f), 0.18f, 1.0f);
+                shellMat.transmissionColor = glm::vec3(transTint);
+                shellMat.specularIOR = std::max(baseMat.specularIOR, 1.48f);
+                shellMat.iorTexture.clear();
+                shellMat.iorTextureInfo = UsdTextureInfo{};
+                shellMat.fuzzWeight = 0.0f;
+                const int32_t shellIdx = static_cast<int32_t>(m_materials.size());
+                m_materials.push_back(std::move(shellMat));
+                materialPathToIndex.emplace(shellPrimPath, shellIdx);
+                return {shellIdx, shellPrimPath};
+            }
+        }
+
+        return {baseIdx, matPath};
     };
 
-    auto resolvePreferredUvPrimvar = [&](const pxr::UsdPrim& bindingPrim) -> std::string {
+    auto resolvePreferredUvPrimvar = [&](const pxr::UsdPrim& bindingPrim,
+                                         const pxr::UsdPrim& stopAtPrim = pxr::UsdPrim()) -> std::string {
         if (!bindingPrim.IsValid()) {
             return {};
         }
-        const int32_t matIdx = resolveOrAddMaterial(bindingPrim).first;
+        const int32_t matIdx = resolveOrAddMaterial(bindingPrim, stopAtPrim).first;
         if (matIdx >= 0 && static_cast<size_t>(matIdx) < m_materials.size() &&
             !m_materials[static_cast<size_t>(matIdx)].uvPrimvarName.empty()) {
             return m_materials[static_cast<size_t>(matIdx)].uvPrimvarName;
@@ -1561,7 +1622,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         const std::vector<pxr::UsdGeomSubset> subsets =
             pxr::UsdGeomSubset::GetGeomSubsets(img, pxr::UsdGeomTokens->face, pxr::UsdShadeTokens->materialBind);
         for (const auto& s : subsets) {
-            const int32_t sIdx = resolveOrAddMaterial(s.GetPrim()).first;
+            const int32_t sIdx = resolveOrAddMaterial(s.GetPrim(), stopAtPrim).first;
             if (sIdx >= 0 && static_cast<size_t>(sIdx) < m_materials.size() &&
                 !m_materials[static_cast<size_t>(sIdx)].uvPrimvarName.empty()) {
                 return m_materials[static_cast<size_t>(sIdx)].uvPrimvarName;
@@ -1619,6 +1680,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         continue;
                     }
                     if (pi->IsA<pxr::UsdGeomBasisCurves>()) {
+                        if (isHiddenByRendererVisibilityPrimvars(*pi, tc)) {
+                            continue;
+                        }
                         const pxr::UsdPrim protoP = pi->GetPrimInPrototype();
                         countCurveProto(protoP.IsValid() ? protoP : *pi);
                     }
@@ -1642,6 +1706,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                             continue;
                         }
                         if (pi->IsA<pxr::UsdGeomBasisCurves>()) {
+                            if (isHiddenByRendererVisibilityPrimvars(*pi, tc, protoRoot, p)) {
+                                continue;
+                            }
                             const pxr::UsdPrim src = pi->IsInstanceProxy() && pi->GetPrimInPrototype().IsValid()
                                                          ? pi->GetPrimInPrototype()
                                                          : *pi;
@@ -1653,6 +1720,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 continue;
             }
             if (p.IsA<pxr::UsdGeomBasisCurves>()) {
+                if (isHiddenByRendererVisibilityPrimvars(p, tc)) {
+                    continue;
+                }
                 countCurveProto(p);
             }
         }
@@ -1728,11 +1798,15 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     // Deduplicated prototype geometry cache: prototype key -> prototypeId
     std::unordered_map<std::string, int32_t> protoPathToId;
 
-    auto getOrExtractPrototype = [&](const pxr::UsdGeomMesh& usdMesh, const pxr::UsdPrim& bindingPrim) -> int32_t {
+    auto getOrExtractPrototype = [&](const pxr::UsdGeomMesh& usdMesh, const pxr::UsdPrim& bindingPrim,
+                                     const pxr::UsdPrim& stopAtPrim = pxr::UsdPrim()) -> int32_t {
         const pxr::UsdPrim matPrim = bindingPrim.IsValid() ? bindingPrim : usdMesh.GetPrim();
-        const std::string preferredUv = resolvePreferredUvPrimvar(matPrim);
+        const std::string preferredUv = resolvePreferredUvPrimvar(matPrim, stopAtPrim);
         const std::string rawPath = usdMesh.GetPrim().GetPath().GetString();
-        const std::string key = preferredUv.empty() ? rawPath : (rawPath + "|uv:" + preferredUv);
+        std::string key = preferredUv.empty() ? rawPath : (rawPath + "|uv:" + preferredUv);
+        if (stopAtPrim.IsValid()) {
+            key += "|stop:" + stopAtPrim.GetPath().GetString();
+        }
 
         auto it = protoPathToId.find(key);
         if (it != protoPathToId.end()) {
@@ -1740,7 +1814,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         }
 
         Mesh protoMesh;
-        if (!MeshExtractor::extract(usdMesh, protoMesh, tc, resolveOrAddMaterial, bindingPrim, preferredUv)) {
+        auto boundedMatResolver = [&](const pxr::UsdPrim& p) { return resolveOrAddMaterial(p, stopAtPrim); };
+        if (!MeshExtractor::extract(usdMesh, protoMesh, tc, boundedMatResolver, bindingPrim, preferredUv)) {
             return -1;
         }
 
@@ -1799,11 +1874,15 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
     };
 
     auto getOrExtractCurvesPrototype = [&](const pxr::UsdGeomBasisCurves& usdCurves, const pxr::UsdPrim& bindingPrim,
-                                           float localToWorldScale) -> int32_t {
+                                           float localToWorldScale,
+                                           const pxr::UsdPrim& stopAtPrim = pxr::UsdPrim()) -> int32_t {
         const pxr::UsdPrim matPrim = bindingPrim.IsValid() ? bindingPrim : usdCurves.GetPrim();
-        const std::string preferredUv = resolvePreferredUvPrimvar(matPrim);
+        const std::string preferredUv = resolvePreferredUvPrimvar(matPrim, stopAtPrim);
         const std::string rawPath = usdCurves.GetPrim().GetPath().GetString();
-        const std::string key = preferredUv.empty() ? rawPath : (rawPath + "|uv:" + preferredUv);
+        std::string key = preferredUv.empty() ? rawPath : (rawPath + "|uv:" + preferredUv);
+        if (stopAtPrim.IsValid()) {
+            key += "|stop:" + stopAtPrim.GetPath().GetString();
+        }
 
         auto it = protoPathToId.find(key);
         if (it != protoPathToId.end()) {
@@ -1826,13 +1905,14 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         Mesh protoMesh;
         std::vector<uint8_t> keptStrandMask;
         std::vector<uint8_t>* keptMaskOut = curvesVary ? &keptStrandMask : nullptr;
+        auto boundedMatResolver = [&](const pxr::UsdPrim& p) { return resolveOrAddMaterial(p, stopAtPrim); };
         bool ok = false;
         if (curvePlan.useRibbon) {
             ok = MeshExtractor::extractBasisCurvesRibbon(
-                usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim, curvePlan.subdivisionsPerSegment,
+                usdCurves, protoMesh, tc, boundedMatResolver, bindingPrim, curvePlan.subdivisionsPerSegment,
                 curvePlan.strandStride, false, remainingBudget, preferredUv, localToWorldScale, nullptr, keptMaskOut);
         } else {
-            ok = MeshExtractor::extractBasisCurves(usdCurves, protoMesh, tc, resolveOrAddMaterial, bindingPrim,
+            ok = MeshExtractor::extractBasisCurves(usdCurves, protoMesh, tc, boundedMatResolver, bindingPrim,
                                                    curvePlan.radialSegments, curvePlan.subdivisionsPerSegment,
                                                    preferredUv, localToWorldScale, nullptr, keptMaskOut);
         }
@@ -1876,17 +1956,21 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         return protoId;
     };
 
-    auto getOrExtractPointsPrototype = [&](const pxr::UsdGeomPoints& usdPoints,
-                                           const pxr::UsdPrim& bindingPrim) -> int32_t {
+    auto getOrExtractPointsPrototype = [&](const pxr::UsdGeomPoints& usdPoints, const pxr::UsdPrim& bindingPrim,
+                                           const pxr::UsdPrim& stopAtPrim = pxr::UsdPrim()) -> int32_t {
         const pxr::UsdPrim matPrim = bindingPrim.IsValid() ? bindingPrim : usdPoints.GetPrim();
-        const std::string key = usdPoints.GetPrim().GetPath().GetString();
+        std::string key = usdPoints.GetPrim().GetPath().GetString();
+        if (stopAtPrim.IsValid()) {
+            key += "|stop:" + stopAtPrim.GetPath().GetString();
+        }
         auto it = protoPathToId.find(key);
         if (it != protoPathToId.end()) {
             return it->second;
         }
 
         Mesh protoMesh;
-        if (!MeshExtractor::extractPoints(usdPoints, protoMesh, tc, resolveOrAddMaterial, bindingPrim)) {
+        auto boundedMatResolver = [&](const pxr::UsdPrim& p) { return resolveOrAddMaterial(p, stopAtPrim); };
+        if (!MeshExtractor::extractPoints(usdPoints, protoMesh, tc, boundedMatResolver, bindingPrim)) {
             return -1;
         }
 
@@ -1919,9 +2003,10 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
     // Resolve per-proxy material & subset bindings when an instance reuses an existing prototype
     auto resolveInstanceMaterials = [&](const pxr::UsdPrim& queryPrim, const Mesh& proto, int32_t& outMatIdx,
-                                        std::string& outMatPath, std::vector<SubMesh>& outSubMeshes) {
+                                        std::string& outMatPath, std::vector<SubMesh>& outSubMeshes,
+                                        const pxr::UsdPrim& stopAtPrim = pxr::UsdPrim()) {
         outSubMeshes = proto.getSubMeshes();
-        auto [mIdx, mPath] = resolveOrAddMaterial(queryPrim);
+        auto [mIdx, mPath] = resolveOrAddMaterial(queryPrim, stopAtPrim);
         outMatIdx = mIdx;
         outMatPath = std::move(mPath);
 
@@ -1932,7 +2017,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
         if (!subsets.empty()) {
             std::unordered_map<std::string, std::pair<int32_t, std::string>> subsetMatMap;
             for (const auto& s : subsets) {
-                subsetMatMap.emplace(s.GetPrim().GetName().GetString(), resolveOrAddMaterial(s.GetPrim()));
+                subsetMatMap.emplace(s.GetPrim().GetName().GetString(), resolveOrAddMaterial(s.GetPrim(), stopAtPrim));
             }
             for (auto& sm : outSubMeshes) {
                 auto found = subsetMatMap.find(sm.name);
@@ -2279,6 +2364,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 }
 
                 if (proxyPrim.IsA<pxr::UsdGeomMesh>()) {
+                    if (isHiddenByRendererVisibilityPrimvars(proxyPrim, tc)) {
+                        continue;
+                    }
                     const pxr::UsdPrim protoMeshPrim = proxyPrim.GetPrimInPrototype();
                     const pxr::UsdGeomMesh protoUsdMesh(protoMeshPrim.IsValid() ? protoMeshPrim : proxyPrim);
                     const std::string proxyPathStr = proxyPrim.GetPath().GetString();
@@ -2291,7 +2379,8 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         // Dedicated prototype per skinned instance so deformation never mutates shared static geometry
                         const std::string preferredUv = resolvePreferredUvPrimvar(proxyPrim);
                         Mesh skinnedProto;
-                        if (!MeshExtractor::extract(protoUsdMesh, skinnedProto, tc, resolveOrAddMaterial, proxyPrim,
+                        auto matResolver = [&](const pxr::UsdPrim& p) { return resolveOrAddMaterial(p); };
+                        if (!MeshExtractor::extract(protoUsdMesh, skinnedProto, tc, matResolver, proxyPrim,
                                                     preferredUv)) {
                             continue;
                         }
@@ -2330,6 +2419,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                                             skelMatch->second.second);
                     }
                 } else if (proxyPrim.IsA<pxr::UsdGeomBasisCurves>()) {
+                    if (isHiddenByRendererVisibilityPrimvars(proxyPrim, tc)) {
+                        continue;
+                    }
                     const pxr::UsdPrim protoCurvesPrim = proxyPrim.GetPrimInPrototype();
                     const pxr::UsdGeomBasisCurves protoCurves(protoCurvesPrim.IsValid() ? protoCurvesPrim : proxyPrim);
                     const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(proxyPrim));
@@ -2351,6 +2443,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                     m_impl->animatedMeshes.push_back(Impl::AnimatedMeshBinding{meshIdx, proxyPrim.GetPath()});
                     primPathToMeshIndices[proxyPrim.GetPath().GetString()].push_back(meshIdx);
                 } else if (proxyPrim.IsA<pxr::UsdGeomPoints>()) {
+                    if (isHiddenByRendererVisibilityPrimvars(proxyPrim, tc)) {
+                        continue;
+                    }
                     const pxr::UsdPrim protoPtsPrim = proxyPrim.GetPrimInPrototype();
                     const pxr::UsdGeomPoints protoPts(protoPtsPrim.IsValid() ? protoPtsPrim : proxyPrim);
                     const int32_t protoId = getOrExtractPointsPrototype(protoPts, proxyPrim);
@@ -2443,6 +2538,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         if (!isMesh && !isCurves && !isPoints) {
                             continue;
                         }
+                        if (isHiddenByRendererVisibilityPrimvars(pmPrim, tc, protoRoot, prim)) {
+                            continue;
+                        }
 
                         glm::mat4 relToRoot(1.0f);
                         bool resetsStack = false;
@@ -2458,17 +2556,17 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
                         int32_t protoId = -1;
                         if (isMesh) {
-                            protoId = getOrExtractPrototype(pxr::UsdGeomMesh(geomSource), pmPrim);
+                            protoId = getOrExtractPrototype(pxr::UsdGeomMesh(geomSource), pmPrim, protoRoot);
                         } else if (isCurves) {
                             const float instScale =
                                 (maxInstScaleByProto[pIdx] > 0.0f) ? maxInstScaleByProto[pIdx] : 1.0f;
                             const float worldScale =
                                 resetsStack ? computeMatrixMaxLinearScale(stageRoot * relToRoot)
                                             : (computeMatrixMaxLinearScale(instancerWorldXf * relToRoot) * instScale);
-                            protoId =
-                                getOrExtractCurvesPrototype(pxr::UsdGeomBasisCurves(geomSource), pmPrim, worldScale);
+                            protoId = getOrExtractCurvesPrototype(pxr::UsdGeomBasisCurves(geomSource), pmPrim,
+                                                                  worldScale, protoRoot);
                         } else if (isPoints) {
-                            protoId = getOrExtractPointsPrototype(pxr::UsdGeomPoints(geomSource), pmPrim);
+                            protoId = getOrExtractPointsPrototype(pxr::UsdGeomPoints(geomSource), pmPrim, protoRoot);
                         }
                         if (protoId < 0) {
                             continue;
@@ -2478,7 +2576,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                         std::string matPath;
                         std::vector<SubMesh> subMeshes;
                         resolveInstanceMaterials(pmPrim, m_prototypes[static_cast<size_t>(protoId)], matIdx, matPath,
-                                                 subMeshes);
+                                                 subMeshes, protoRoot);
 
                         Impl::PointInstancerProtoMesh entry;
                         entry.prototypeId = protoId;
@@ -2541,6 +2639,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
         // 3. Regular UsdGeomMesh
         if (prim.IsA<pxr::UsdGeomMesh>()) {
+            if (isHiddenByRendererVisibilityPrimvars(prim, tc)) {
+                continue;
+            }
             const pxr::UsdGeomMesh usdMesh(prim);
             const int32_t protoId = getOrExtractPrototype(usdMesh, prim);
             if (protoId < 0) {
@@ -2575,6 +2676,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
         // 3b. UsdGeomBasisCurves (hair/fur/grass tubular/ribbon tessellation)
         if (prim.IsA<pxr::UsdGeomBasisCurves>()) {
+            if (isHiddenByRendererVisibilityPrimvars(prim, tc)) {
+                continue;
+            }
             const pxr::UsdGeomBasisCurves usdCurves(prim);
             const glm::mat4 worldXf = stageRoot * gfMatrixToGlm(xformCache.GetLocalToWorldTransform(prim));
             const int32_t protoId = getOrExtractCurvesPrototype(usdCurves, prim, computeMatrixMaxLinearScale(worldXf));
@@ -2595,6 +2699,9 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
         // 3c. UsdGeomPoints (point cloud icosahedron splat tessellation)
         if (prim.IsA<pxr::UsdGeomPoints>()) {
+            if (isHiddenByRendererVisibilityPrimvars(prim, tc)) {
+                continue;
+            }
             const pxr::UsdGeomPoints usdPoints(prim);
             const int32_t protoId = getOrExtractPointsPrototype(usdPoints, prim);
             if (protoId < 0) {
@@ -2834,11 +2941,13 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 localVis = false;
             }
         }
+        bool glimpseHidden = false;
         const auto ovIt = m_impl->primVisibilityOverrides.find(hPath);
         if (ovIt != m_impl->primVisibilityOverrides.end()) {
             localVis = ovIt->second;
+        } else {
+            glimpseHidden = isHiddenByRendererVisibilityPrimvars(hPrim, tc);
         }
-        node.visible = localVis;
 
         const auto meshIt = primPathToMeshIndices.find(hPath);
         if (meshIt != primPathToMeshIndices.end()) {
@@ -2854,6 +2963,12 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
                 }
             }
         }
+        if (ovIt == m_impl->primVisibilityOverrides.end() && !glimpseHidden &&
+            hPrim.IsA<pxr::UsdGeomPointInstancer>() && node.meshIndices.empty() &&
+            isPrimHiddenByRendererVisibilityPrimvars(hPrim, tc)) {
+            glimpseHidden = true;
+        }
+        node.visible = localVis && !glimpseHidden;
 
         const auto volIt = volumePathToIndex.find(hPath);
         if (volIt != volumePathToIndex.end()) {
@@ -2865,6 +2980,7 @@ bool Scene::extractSceneAtTimeCode(double timeCode) {
 
         m_impl->hierarchyPathToIndex.emplace(hPath, nodeIdx);
         m_impl->hierarchyLocalVisible.push_back(localVis);
+        m_impl->hierarchyGlimpseHidden.push_back(glimpseHidden);
         m_hierarchy.push_back(std::move(node));
 
         if (parentIdx >= 0 && static_cast<size_t>(parentIdx) < m_hierarchy.size()) {
@@ -3015,6 +3131,16 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             if (m_impl->hierarchyLocalVisible[i] != localVis) {
                 m_impl->hierarchyLocalVisible[i] = localVis;
                 anyLocalVisChanged = true;
+            }
+            if (i < m_impl->hierarchyGlimpseHidden.size()) {
+                const bool glimpseHidden =
+                    isHiddenByRendererVisibilityPrimvars(hPrim, tc) ||
+                    (hPrim.IsA<pxr::UsdGeomPointInstancer>() && m_hierarchy[i].meshIndices.empty() &&
+                     isPrimHiddenByRendererVisibilityPrimvars(hPrim, tc));
+                if (m_impl->hierarchyGlimpseHidden[i] != glimpseHidden) {
+                    m_impl->hierarchyGlimpseHidden[i] = glimpseHidden;
+                    anyLocalVisChanged = true;
+                }
             }
         }
         if (anyLocalVisChanged) {
@@ -3274,7 +3400,7 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                     }
 
                     if (vertsMoved) {
-                        proto.setVertices(md.vertices);
+                        proto.getVerticesMutable() = md.vertices;
                         bool normalsUpdated = false;
                         if (smb.hasRestNormals) {
                             pxr::VtVec3fArray skinnedNormals = smb.restNormals;

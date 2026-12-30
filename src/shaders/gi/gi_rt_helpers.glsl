@@ -100,13 +100,17 @@ void evaluateCandidateSurface(uint instId,
     bool hasOpTex    = hasSceneTexture(outMat.texIndices1.w);
     bool hasTransTex = hasSceneTexture(outMat.texIndices1.z);
     bool hasRoughTex = hasSceneTexture(outMat.texIndices0.z);
+    bool hasMetalTex = hasSceneTexture(outMat.texIndices0.y);
     float opTexVal    = 1.0;
     float transTexVal = 1.0;
     float roughTexVal = 1.0;
+    float metalTexVal = 1.0;
     bool opacityDerivedGlass = outIsGlass && !hasTransTex && (clamp(outMat.specularAnisoTransWeightDepth.z, 0.0, 1.0) <= 0.02);
     bool needRoughForGuard   = opacityDerivedGlass && hasRoughTex;
+    bool needMetalForGuard   = outIsGlass && hasMetalTex;
+    bool needUv = hasOpTex || hasTransTex || needRoughForGuard || needMetalForGuard;
 
-    if (hasOpTex || hasTransTex || needRoughForGuard) {
+    if (needUv) {
         VertexBufferBDA vBuf = VertexBufferBDA(sub.vertexBDA);
         IndexBufferBDA  iBuf = IndexBufferBDA(sub.indexBDA);
 
@@ -134,6 +138,10 @@ void evaluateCandidateSurface(uint instId,
             roughTexVal = clamp(extractTexChannel(sampleSceneTexture(outMat.texIndices0.z, uv),
                                                   outMat.flags.x, GI_MAT_CHAN_SHIFT_ROUGHNESS), 0.0, 1.0);
         }
+        if (needMetalForGuard) {
+            metalTexVal = clamp(extractTexChannel(sampleSceneTexture(outMat.texIndices0.y, uv),
+                                                  outMat.flags.x, GI_MAT_CHAN_SHIFT_METALLIC), 0.0, 1.0);
+        }
     }
 
     outEffAlpha = opTexVal * clamp(outMat.transmissionColorOpacity.a, 0.0, 1.0);
@@ -143,9 +151,10 @@ void evaluateCandidateSurface(uint instId,
     }
 
     if (outIsGlass) {
+        float candMetal = clamp(clamp(outMat.baseRoughMetalSpecWeightIor.y, 0.0, 1.0) * metalTexVal, 0.0, 1.0);
         float candRough = clamp(outMat.specularColorRoughness.a * roughTexVal, 0.02, 1.0);
         bool roughMatteTexel = opacityDerivedGlass && (candRough >= 0.45) && (outEffAlpha >= 0.45);
-        if (roughMatteTexel) {
+        if (candMetal >= 0.1 || roughMatteTexel) {
             outEffTrans = 0.0;
         } else {
             outEffTrans = clamp(max(baseTransW,

@@ -45,6 +45,8 @@ class TemporalUpscaler {
 public:
     static constexpr uint32_t kJitterPhaseCount = 16u;
     static constexpr uint32_t kDescriptorRingSize = 8u;
+    static constexpr uint32_t kAdaptiveFloorRefWidth = 1280u;
+    static constexpr uint32_t kAdaptiveFloorRefHeight = 720u;
 
     TemporalUpscaler() = default;
     ~TemporalUpscaler();
@@ -56,6 +58,7 @@ public:
     static bool isBackendAvailable(UpscalerBackend backend);
     static UpscalerBackend resolveEffectiveBackend(UpscalerBackend requested);
     static const char* getBackendName(UpscalerBackend backend);
+    static float computeEffectiveRenderScale(uint32_t displayW, uint32_t displayH, float renderScale);
     static vk::Extent2D computeRenderExtent(uint32_t displayW, uint32_t displayH, float renderScale);
 
     // Halton (2, 3) 16-phase sub-pixel camera jitter

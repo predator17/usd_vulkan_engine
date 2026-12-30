@@ -5,8 +5,10 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace usd_vk {
@@ -65,6 +67,7 @@ public:
     const std::vector<glm::vec3>& getColors() const { return m_colors; }
     const std::vector<SubMesh>& getSubMeshes() const { return m_subMeshes; }
     const std::vector<uint32_t>& getOriginalPointIndices() const { return m_originalPointIndices; }
+    const std::vector<uint8_t>& getCreasedVertexMask() const { return m_creasedVertexMask; }
     const std::vector<float>& getCurveHalfWidths() const { return m_curveHalfWidths; }
 
     std::vector<glm::vec3>& getVerticesMutable() { return m_vertices; }
@@ -73,8 +76,16 @@ public:
     std::vector<SubMesh>& getSubMeshesMutable() { return m_subMeshes; }
     std::vector<float>& getCurveHalfWidthsMutable() { return m_curveHalfWidths; }
 
-    void setVertices(const std::vector<glm::vec3>& v) { m_vertices = v; }
-    void setVertices(std::vector<glm::vec3>&& v) { m_vertices = std::move(v); }
+    void setVertices(const std::vector<glm::vec3>& v) {
+        m_vertices = v;
+        m_originalPointIndices.clear();
+        m_creasedVertexMask.clear();
+    }
+    void setVertices(std::vector<glm::vec3>&& v) {
+        m_vertices = std::move(v);
+        m_originalPointIndices.clear();
+        m_creasedVertexMask.clear();
+    }
     void setIndices(const std::vector<uint32_t>& i) { m_indices = i; }
     void setIndices(std::vector<uint32_t>&& i) { m_indices = std::move(i); }
     void setNormals(const std::vector<glm::vec3>& n) { m_normals = n; }
@@ -88,6 +99,8 @@ public:
     void setSubMeshes(const std::vector<SubMesh>& s) { m_subMeshes = s; }
     void setSubMeshes(std::vector<SubMesh>&& s) { m_subMeshes = std::move(s); }
     void setOriginalPointIndices(std::vector<uint32_t>&& map) { m_originalPointIndices = std::move(map); }
+    void setCreasedVertexMask(const std::vector<uint8_t>& mask) { m_creasedVertexMask = mask; }
+    void setCreasedVertexMask(std::vector<uint8_t>&& mask) { m_creasedVertexMask = std::move(mask); }
     void setCurveHalfWidths(const std::vector<float>& w) { m_curveHalfWidths = w; }
     void setCurveHalfWidths(std::vector<float>&& w) { m_curveHalfWidths = std::move(w); }
 
@@ -131,6 +144,9 @@ public:
     bool isBasisCurves() const { return m_isBasisCurves; }
     void setIsBasisCurves(bool value) { m_isBasisCurves = value; }
 
+    bool smoothNormalsAcrossSeams() const { return m_smoothNormalsAcrossSeams; }
+    void setSmoothNormalsAcrossSeams(bool value) { m_smoothNormalsAcrossSeams = value; }
+
     /// Reset all geometry buffers (including m_curveHalfWidths), bounds, transforms, and metadata flags (including m_isBasisCurves).
     void clear() { *this = Mesh{}; }
 
@@ -167,6 +183,7 @@ private:
     std::vector<glm::vec3> m_colors;
     std::vector<SubMesh> m_subMeshes;
     std::vector<uint32_t> m_originalPointIndices;
+    std::vector<uint8_t> m_creasedVertexMask;
     std::vector<float> m_curveHalfWidths;
 
     std::string m_name;
@@ -191,6 +208,7 @@ private:
     bool m_isSkinned = false;
     bool m_isDynamicGeometry = false;
     bool m_isBasisCurves = false;
+    bool m_smoothNormalsAcrossSeams = false;
 };
 
 } // namespace usd_vk

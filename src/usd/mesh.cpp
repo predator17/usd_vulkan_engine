@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <unordered_map>
 
 namespace usd_vk {
 
@@ -100,6 +101,91 @@ void Mesh::computeNormals() {
     }
 
     const size_t triCount = m_indices.size() / 3;
+
+    // On smooth subdivision surfaces without authored normals, accumulate face normals per
+    // original USD topological point so UV-seam & displayColor splits never carve hard creases.
+    if (m_smoothNormalsAcrossSeams && m_originalPointIndices.size() == vertCount) {
+        uint32_t maxOrigIdx = 0u;
+        for (uint32_t idx : m_originalPointIndices) {
+            if (idx > maxOrigIdx) {
+                maxOrigIdx = idx;
+            }
+        }
+        const bool denseOrigIndices = (static_cast<size_t>(maxOrigIdx) < vertCount * 4u + 64u);
+        std::vector<uint32_t> compactOrigIndices;
+        size_t weldedCount = 0u;
+        if (denseOrigIndices) {
+            weldedCount = static_cast<size_t>(maxOrigIdx) + 1u;
+        } else {
+            compactOrigIndices.resize(vertCount);
+            std::unordered_map<uint32_t, uint32_t> sparseRemap;
+            sparseRemap.reserve(vertCount);
+            for (size_t v = 0; v < vertCount; ++v) {
+                auto [it, inserted] =
+                    sparseRemap.emplace(m_originalPointIndices[v], static_cast<uint32_t>(sparseRemap.size()));
+                compactOrigIndices[v] = it->second;
+            }
+            weldedCount = sparseRemap.size();
+        }
+
+        const uint32_t* pointMap = denseOrigIndices ? m_originalPointIndices.data() : compactOrigIndices.data();
+        const bool hasCreaseMask = (m_creasedVertexMask.size() == vertCount);
+        std::vector<glm::vec3> unwelded(vertCount, glm::vec3(0.0f));
+        std::vector<glm::vec3> welded(weldedCount, glm::vec3(0.0f));
+        for (size_t t = 0; t < triCount; ++t) {
+            const uint32_t i0 = m_indices[t * 3 + 0];
+            const uint32_t i1 = m_indices[t * 3 + 1];
+            const uint32_t i2 = m_indices[t * 3 + 2];
+            if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount) {
+                continue;
+            }
+
+            const glm::vec3 e1 = m_vertices[i1] - m_vertices[i0];
+            const glm::vec3 e2 = m_vertices[i2] - m_vertices[i0];
+            const glm::vec3 faceNormal = glm::cross(e1, e2); // area-weighted
+
+            unwelded[i0] += faceNormal;
+            unwelded[i1] += faceNormal;
+            unwelded[i2] += faceNormal;
+
+            if (!hasCreaseMask || m_creasedVertexMask[i0] == 0u) {
+                welded[pointMap[i0]] += faceNormal;
+            }
+            if (!hasCreaseMask || m_creasedVertexMask[i1] == 0u) {
+                welded[pointMap[i1]] += faceNormal;
+            }
+            if (!hasCreaseMask || m_creasedVertexMask[i2] == 0u) {
+                welded[pointMap[i2]] += faceNormal;
+            }
+        }
+
+        for (size_t v = 0; v < vertCount; ++v) {
+            const float ownLen = glm::length(unwelded[v]);
+            const glm::vec3 ownNormal = (ownLen > 1e-8f) ? (unwelded[v] / ownLen) : glm::vec3(0.0f, 1.0f, 0.0f);
+
+            if (hasCreaseMask && m_creasedVertexMask[v] != 0u) {
+                m_normals[v] = ownNormal;
+                continue;
+            }
+
+            const glm::vec3& wSum = welded[pointMap[v]];
+            const float wLen = glm::length(wSum);
+            if (wLen > 1e-8f) {
+                const glm::vec3 wDir = wSum / wLen;
+                // Avoid cancelling or flipping opposite-winding double-sided shells that share
+                // original USD points: fall back to the vertex's own face normal when welded cancels or opposes it.
+                if (ownLen > 1e-8f && (wLen <= 1e-5f * ownLen || glm::dot(wDir, ownNormal) <= 0.0f)) {
+                    m_normals[v] = ownNormal;
+                } else {
+                    m_normals[v] = wDir;
+                }
+            } else {
+                m_normals[v] = ownNormal;
+            }
+        }
+        return;
+    }
+
     for (size_t t = 0; t < triCount; ++t) {
         const uint32_t i0 = m_indices[t * 3 + 0];
         const uint32_t i1 = m_indices[t * 3 + 1];

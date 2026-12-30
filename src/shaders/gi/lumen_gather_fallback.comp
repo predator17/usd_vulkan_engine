@@ -124,13 +124,14 @@ void main() {
                            ? 0.0
                            : ((albMet.a < 0.0)
                                   ? clamp(-albMet.a, 0.0, 1.0)
-                                  : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0));
+                                  : ((localMetal < 0.1) ? clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0) : 0.0));
     mat.baseColorWeight.rgb           = albMet.rgb;
     mat.baseRoughMetalSpecWeightIor.y = localMetal;
     mat.specularColorRoughness.a      = nRough.w;
     mat.specularAnisoTransWeightDepth.z = localTrans;
     if ((mat.flags.x & GI_MAT_FLAG_FUZZ_TINT_ALBEDO) != 0u) {
         mat.fuzzColorWeight.rgb = mix(albMet.rgb, vec3(1.0), 0.12);
+        mat.fuzzColorWeight.a = evalAutoFuzzWeight(mat.fuzzColorWeight.a, nRough.w);
     }
 
     vec3 P    = wpDepth.xyz;

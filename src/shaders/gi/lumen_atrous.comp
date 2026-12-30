@@ -93,11 +93,14 @@ void main() {
         uint cMatCount = max(ubo.counts.y, 1u);
         uint cMatIdx   = (cMatRaw > 0u) ? min(cMatRaw - 1u, cMatCount - 1u) : 0u;
         bool cIsBacklit = (materials[cMatIdx].flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
+        float cMetal    = clamp(albMet.a, 0.0, 1.0);
         float cTransWeight = cIsBacklit
                                  ? 0.0
                                  : ((albMet.a < 0.0)
                                         ? clamp(-albMet.a, 0.0, 1.0)
-                                        : clamp(materials[cMatIdx].specularAnisoTransWeightDepth.z, 0.0, 1.0));
+                                        : ((cMetal < 0.1)
+                                               ? clamp(materials[cMatIdx].specularAnisoTransWeightDepth.z, 0.0, 1.0)
+                                               : 0.0));
         bool isSmoothClearGlass = (cRough < 0.12) && (cTransWeight > 0.15);
         // Smooth opaque mirror chrome (< 0.05) & clear refractive glass stay razor-sharp unblurred;
         // glossy/satin opaque lacquer (e.g. workbench rough ~ 0.10-0.14) denoises across all 4 À-Trous steps!
@@ -240,7 +243,7 @@ void main() {
                             ? 0.0
                             : ((albMet.a < 0.0)
                                    ? clamp(-albMet.a, 0.0, 1.0)
-                                   : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0));
+                                   : ((metalness < 0.1) ? clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0) : 0.0));
 
     vec3 directDemod = (ubo.flags.x == RENDER_MODE_SOLID)
                            ? vec3(1.0)
@@ -252,6 +255,9 @@ void main() {
     float coatIor     = max(mat.coatRoughIorDarkAniso.y, 1.0);
     float coatDark    = clamp(mat.coatRoughIorDarkAniso.z, 0.0, 1.0);
     float fuzzWeight  = clamp(mat.fuzzColorWeight.a, 0.0, 1.0);
+    if ((mat.flags.x & GI_MAT_FLAG_FUZZ_TINT_ALBEDO) != 0u) {
+        fuzzWeight = evalAutoFuzzWeight(fuzzWeight, nRough.w);
+    }
     float fuzzRough   = clamp(mat.fuzzRoughThinFilm.x, 0.01, 1.0);
 
     vec3 N = safeNormalize(nRough.xyz, octDecodeNormal(motGeo.zw));

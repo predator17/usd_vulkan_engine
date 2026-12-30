@@ -387,8 +387,19 @@ TEST_CASE(
         const vk::Extent2D renderExt = ren->getInternalRenderExtent();
         if (expectUpscaled) {
             REQUIRE(ren->isUpscalerActive());
-            REQUIRE(renderExt.width < expectedW);
-            REQUIRE(renderExt.height < expectedH);
+            const vk::Extent2D expectedRenderExt =
+                TemporalUpscaler::computeRenderExtent(expectedW, expectedH, ren->getUpscalerConfig().renderScale);
+            REQUIRE(renderExt.width == expectedRenderExt.width);
+            REQUIRE(renderExt.height == expectedRenderExt.height);
+            if (static_cast<uint64_t>(expectedW) * expectedH >=
+                static_cast<uint64_t>(TemporalUpscaler::kAdaptiveFloorRefWidth) *
+                    TemporalUpscaler::kAdaptiveFloorRefHeight) {
+                REQUIRE(renderExt.width < expectedW);
+                REQUIRE(renderExt.height < expectedH);
+            } else {
+                REQUIRE(renderExt.width <= expectedW);
+                REQUIRE(renderExt.height <= expectedH);
+            }
             REQUIRE(renderExt.width >= expectedW / 2u);
             REQUIRE(renderExt.height >= expectedH / 2u);
         } else {
@@ -438,6 +449,8 @@ TEST_CASE(
     REQUIRE(ren->getUpscalerConfig().backend == UpscalerBackend::BuiltinTAAU);
     REQUIRE(ren->getUpscalerConfig().renderScale == Approx(0.67f));
 
+    // Verify >= 720p preserves strictly sub-native 0.67x (858x482) while compact viewports honor the adaptive floor
+    verifySize(1280u, 720u, true);
     verifySize(800u, 600u, true);
     verifySize(1152u, 480u, true);
     verifySize(500u, 700u, true);
@@ -465,6 +478,208 @@ TEST_CASE(
     REQUIRE(afterVma.total.statistics.allocationBytes <= baseAllocBytes + 2ull * 1024ull * 1024ull);
     REQUIRE(ctx->getValidationErrorCount() == 0u);
 
+    driver.detachTracker();
+    app.shutdown();
+}
+
+// ============================================================================
+// Issue #6: Compact-Viewport (798x448) Responsive Stats HUD & PlaybackControls
+// ============================================================================
+
+TEST_CASE(
+    "GUI Maya 4 (Issue #6): Compact 798x448 responsive Stats 2-line HUD, slim PlaybackControls & 1280x720 restore",
+    "[gui][resize][hud][issue6]") {
+    Application app;
+    app.setIniPersistenceEnabled(false);
+    INIT_APP_OR_SKIP(app, "GUI_Test_CompactHUD", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
+    REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
+
+    // 0. Frame-1 launch at 1280x720 (1.0x logical DPI) must preserve a pre-seeded imgui.ini Stats position
+    //    while enforcing full 320x280 size even if imgui.ini recorded a stale compact Size=210,58.
+    const float origHostDpi = ImGui::GetStyle().FontScaleDpi;
+    ImGui::GetStyle().FontScaleDpi = 1.0f;
+    ImGui::LoadIniSettingsFromMemory("[Window][Stats]\nPos=420,180\nSize=210,58\nCollapsed=0\n");
+
+    GuiHumanDriver driver(app);
+    driver.step(4);
+
+    ImGuiUI* ui = app.getUI();
+    VulkanContext* ctx = app.getVulkanContext();
+    REQUIRE(ui != nullptr);
+    REQUIRE(ui->isStatsVisible());
+    REQUIRE_FALSE(ui->isStatsCompact());
+
+    ImGuiWindow* statsFull = ImGui::FindWindowByName("Stats");
+    ImGuiWindow* pbFull = ImGui::FindWindowByName("PlaybackControls");
+    REQUIRE(statsFull != nullptr);
+    REQUIRE(pbFull != nullptr);
+    REQUIRE(statsFull->Pos.x == Approx(420.0f).margin(2.0f));
+    REQUIRE(statsFull->Pos.y == Approx(180.0f).margin(2.0f));
+    REQUIRE(statsFull->Size.x == Approx(320.0f).margin(2.0f));
+    REQUIRE(statsFull->Size.y >= 260.0f);
+    const float fullStatsHeight = statsFull->Size.y;
+    const float fullPbHeight = pbFull->Size.y;
+
+    // 0b. Dragged Stats position must clamp back inside WorkArea IMMEDIATELY on Frame 1 when viewport shrinks
+    //     (zero 1-frame off-screen flash while still non-compact).
+    ImGui::SetWindowPos("Stats", ImVec2(940.0f, 420.0f));
+    driver.step(2);
+    app.simulateFramebufferResize(1050u, 580u);
+    driver.step(1);
+    const ImGuiViewport* vpShrunk = ImGui::GetMainViewport();
+    REQUIRE(vpShrunk != nullptr);
+    REQUIRE_FALSE(ui->isStatsCompact());
+    REQUIRE(statsFull->Pos.x >= vpShrunk->WorkPos.x - 1.0f);
+    REQUIRE(statsFull->Pos.y >= std::max(vpShrunk->WorkPos.y, ImGui::GetFrameHeight()) - 1.0f);
+    REQUIRE(statsFull->Pos.x + statsFull->Size.x <= vpShrunk->WorkPos.x + vpShrunk->WorkSize.x + 1.0f);
+    REQUIRE(statsFull->Pos.y + statsFull->Size.y <= vpShrunk->WorkPos.y + vpShrunk->WorkSize.y + 1.0f);
+
+    // 0c. 1280x720 @ 1.5x DPI (853x480 logical px) must engage compact logical HUD
+    app.simulateFramebufferResize(static_cast<uint32_t>(kGuiWidth), static_cast<uint32_t>(kGuiHeight));
+    ImGui::GetStyle().FontScaleDpi = 1.5f;
+    driver.step(3);
+    REQUIRE(ui->isStatsCompact());
+    ImGui::GetStyle().FontScaleDpi = 1.0f;
+    driver.step(3);
+    REQUIRE_FALSE(ui->isStatsCompact());
+
+    // 1. Resize down to compact 798x448 viewport (exact Issue #6 window size)
+    app.simulateFramebufferResize(798u, 448u);
+    driver.step(4);
+
+    REQUIRE(ui->isStatsCompact());
+    ImGuiWindow* statsCompact = ImGui::FindWindowByName("Stats");
+    ImGuiWindow* pbCompact = ImGui::FindWindowByName("PlaybackControls");
+    const ImGuiViewport* vpCompact = ImGui::GetMainViewport();
+    REQUIRE(statsCompact != nullptr);
+    REQUIRE(pbCompact != nullptr);
+    REQUIRE(vpCompact != nullptr);
+
+    // Compact 2-line Stats HUD: strictly below main menu bar, small vertical footprint, center unobstructed
+    const float curDpi = (ImGui::GetStyle().FontScaleDpi > 0.1f) ? ImGui::GetStyle().FontScaleDpi : 1.0f;
+    const float menuBarH = ImGui::GetFrameHeight();
+    REQUIRE(statsCompact->Pos.y >= menuBarH);
+    REQUIRE(statsCompact->Size.y < 100.0f * curDpi);
+    REQUIRE(statsCompact->Size.y < fullStatsHeight * 0.40f);
+    const float vpCompactArea = std::max(1.0f, vpCompact->Size.x * vpCompact->Size.y);
+    const float compactAreaFrac = (statsCompact->Size.x * statsCompact->Size.y) / vpCompactArea;
+    REQUIRE(compactAreaFrac < 0.08f * curDpi * curDpi);
+    const float centerX = vpCompact->WorkPos.x + vpCompact->WorkSize.x * 0.5f;
+    const float centerY = vpCompact->WorkPos.y + vpCompact->WorkSize.y * 0.5f;
+    const bool statsCoversCenter =
+        (centerX >= statsCompact->Pos.x && centerX <= statsCompact->Pos.x + statsCompact->Size.x &&
+         centerY >= statsCompact->Pos.y && centerY <= statsCompact->Pos.y + statsCompact->Size.y);
+    REQUIRE_FALSE(statsCoversCenter);
+
+    // Compact PlaybackControls: slimmer height, bottom-centered, all interactive controls still usable
+    REQUIRE(pbCompact->Size.y < fullPbHeight);
+    const float pbActualCenterX = pbCompact->Pos.x + pbCompact->Size.x * 0.5f;
+    REQUIRE(pbActualCenterX == Approx(centerX).margin(8.0f));
+    REQUIRE(pbCompact->Pos.y + pbCompact->Size.y <= vpCompact->WorkPos.y + vpCompact->WorkSize.y + 1.0f);
+    REQUIRE(pbCompact->Size.x <= vpCompact->WorkSize.x + 1.0f);
+
+    const bool loopBefore = ui->isLoop();
+    driver.clickWidget("PlaybackControls", "Loop");
+    driver.step(2);
+    REQUIRE(ui->isLoop() == !loopBefore);
+    driver.clickWidget("PlaybackControls", "Loop");
+    driver.step(2);
+    REQUIRE(ui->isLoop() == loopBefore);
+
+    // 2. Expand & collapse Stats interactively on compact viewport via '+' / '-' buttons,
+    //    even with an extra-long GPU device name & High-DPI (1.5x) font scale!
+    const std::string origGpuName = ui->getGpuDeviceName();
+    ui->setGpuDeviceName("AMD Radeon(TM) RX 7900 XTX Workstation Edition (24GB)");
+    ImGui::GetStyle().FontScaleDpi = 1.5f;
+    driver.step(2);
+
+    driver.clickWidget("Stats", "+##ExpandStats");
+    driver.step(2);
+    REQUIRE(ui->isStatsExpandedInCompact());
+    REQUIRE_FALSE(ui->isStatsCompact());
+    REQUIRE(statsCompact->Size.y >= 200.0f);
+
+    // Clicking '-' must succeed even with a 53-char GPU string at 1.5x DPI (left-anchored before GPU text)
+    driver.clickWidget("Stats", "-##CollapseStats");
+    driver.step(2);
+    REQUIRE_FALSE(ui->isStatsExpandedInCompact());
+    REQUIRE(ui->isStatsCompact());
+    REQUIRE(statsCompact->Size.y < 140.0f);
+
+    // Narrow HiDPI 360x300 @ 1.5x DPI must keep PlaybackControls strictly inside WorkSize.x
+    app.simulateFramebufferResize(360u, 300u);
+    driver.step(3);
+    const ImGuiViewport* vpNarrowHiDpi = ImGui::GetMainViewport();
+    REQUIRE(vpNarrowHiDpi != nullptr);
+    REQUIRE(ui->isStatsCompact());
+    REQUIRE(pbCompact->Size.x <= vpNarrowHiDpi->WorkSize.x + 1.0f);
+
+    ImGui::GetStyle().FontScaleDpi = 1.0f;
+    ui->setGpuDeviceName(origGpuName);
+    app.simulateFramebufferResize(798u, 448u);
+    driver.step(2);
+    REQUIRE(statsCompact->Size.y < 100.0f);
+
+    // 2b. Resizing down while expanded in compact mode (including < 196px tiny viewport) must
+    //     dynamically re-clamp Stats inside the viewport with zero overflow.
+    driver.clickWidget("Stats", "+##ExpandStats");
+    driver.step(2);
+    REQUIRE(ui->isStatsExpandedInCompact());
+    for (const auto [tw, th] : std::array<std::pair<uint32_t, uint32_t>, 2>{{{400u, 240u}, {160u, 140u}}}) {
+        app.simulateFramebufferResize(tw, th);
+        driver.step(3);
+        const ImGuiViewport* vpTiny = ImGui::GetMainViewport();
+        REQUIRE(vpTiny != nullptr);
+        REQUIRE(statsCompact->Size.x <= vpTiny->WorkSize.x + 1.0f);
+        REQUIRE(statsCompact->Pos.y + statsCompact->Size.y <= vpTiny->WorkPos.y + vpTiny->WorkSize.y + 1.0f);
+        REQUIRE(pbCompact->Size.x <= vpTiny->WorkSize.x + 1.0f);
+    }
+
+    // 2c. Hiding Stats while expanded, resizing up to >= 960x540, then back down to 798x448 & re-showing
+    //     must reset m_statsExpandedInCompact cleanly back to the compact 2-line HUD.
+    ui->showStats(false);
+    driver.step(2);
+    REQUIRE_FALSE(ui->isStatsVisible());
+    REQUIRE_FALSE(ui->isStatsCompact());
+    app.simulateFramebufferResize(static_cast<uint32_t>(kGuiWidth), static_cast<uint32_t>(kGuiHeight));
+    driver.step(2);
+    app.simulateFramebufferResize(798u, 448u);
+    driver.step(2);
+    ui->showStats(true);
+    driver.step(2);
+    REQUIRE(ui->isStatsVisible());
+    REQUIRE_FALSE(ui->isStatsExpandedInCompact());
+    REQUIRE(ui->isStatsCompact());
+    REQUIRE(statsCompact->Size.y < 100.0f);
+
+    // 2d. Extreme aspect ratios (wide-short 1100x400, tall-narrow 500x800, narrow 360x300)
+    //     all engage compact Stats HUD and keep PlaybackControls inside viewport width.
+    for (const auto [w, h] :
+         std::array<std::pair<uint32_t, uint32_t>, 3>{{{1100u, 400u}, {500u, 800u}, {360u, 300u}}}) {
+        app.simulateFramebufferResize(w, h);
+        driver.step(3);
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        REQUIRE(vp != nullptr);
+        REQUIRE(ui->isStatsCompact());
+        REQUIRE(statsCompact->Size.y < 100.0f);
+        REQUIRE(pbCompact->Size.x <= vp->WorkSize.x + 1.0f);
+    }
+
+    // 3. Resize back to 1280x720 -> full Stats & standard PlaybackControls restore with zero Outliner overlap
+    app.simulateFramebufferResize(static_cast<uint32_t>(kGuiWidth), static_cast<uint32_t>(kGuiHeight));
+    driver.step(4);
+    REQUIRE_FALSE(ui->isStatsCompact());
+    REQUIRE(statsCompact->Size.y >= 260.0f);
+    REQUIRE(statsCompact->Size.x == Approx(320.0f).margin(4.0f));
+    REQUIRE(pbCompact->Size.y == Approx(fullPbHeight).margin(2.0f));
+
+    driver.clickViewCheckbox("Scene Outliner");
+    driver.step(2);
+    REQUIRE(ui->isSceneOutlinerVisible());
+    GuiHumanDriver::requireNoWindowOverlap({"Stats", "Scene Outliner"});
+
+    ImGui::GetStyle().FontScaleDpi = origHostDpi;
+    REQUIRE(ctx->getValidationErrorCount() == 0u);
     driver.detachTracker();
     app.shutdown();
 }

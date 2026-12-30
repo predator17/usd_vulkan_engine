@@ -7,6 +7,7 @@ set(USD_SOURCES
     mesh.cpp
     material_extractor.cpp
     mesh_extractor.cpp
+    primvar_policy.cpp
     volume_extractor.cpp
 )
 
@@ -18,6 +19,7 @@ set(USD_HEADERS
     volume_data.hpp
     material_extractor.hpp
     mesh_extractor.hpp
+    primvar_policy.hpp
     volume_extractor.hpp
 )
 

@@ -5,6 +5,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -112,10 +113,34 @@ const char* TemporalUpscaler::getBackendName(UpscalerBackend backend) {
     }
 }
 
+float TemporalUpscaler::computeEffectiveRenderScale(uint32_t displayW, uint32_t displayH, float renderScale) {
+    const float clampedScale = std::isnan(renderScale) ? 1.0f : std::clamp(renderScale, 0.5f, 1.0f);
+    if (clampedScale >= 1.0f || displayW == 0u || displayH == 0u) {
+        return clampedScale;
+    }
+
+    // Preserve requested renderScale at >= 720p, and smoothly lift effective renderScale on compact
+    // viewports (< 1280x720 pixel area) up to 1.0x (Native TAA) so small/resized windows retain
+    // 720p-equivalent primary G-Buffer density for thin fur strands and diagonal silhouettes.
+    const double displayArea = static_cast<double>(displayW) * static_cast<double>(displayH);
+    const double refArea = static_cast<double>(kAdaptiveFloorRefWidth) * static_cast<double>(kAdaptiveFloorRefHeight);
+    if (displayArea >= refArea) {
+        return clampedScale;
+    }
+
+    const double boosted = static_cast<double>(clampedScale) * std::sqrt(refArea / displayArea);
+    return static_cast<float>(std::clamp(boosted, static_cast<double>(clampedScale), 1.0));
+}
+
 vk::Extent2D TemporalUpscaler::computeRenderExtent(uint32_t displayW, uint32_t displayH, float renderScale) {
-    const float clampedScale = std::clamp(renderScale, 0.5f, 1.0f);
-    const uint32_t rw = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(displayW) * clampedScale)));
-    const uint32_t rh = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(displayH) * clampedScale)));
+    if (displayW == 0u || displayH == 0u) {
+        return vk::Extent2D{std::max(1u, displayW), std::max(1u, displayH)};
+    }
+    const float effScale = computeEffectiveRenderScale(displayW, displayH, renderScale);
+    const long long rwRaw = std::llround(static_cast<double>(displayW) * static_cast<double>(effScale));
+    const long long rhRaw = std::llround(static_cast<double>(displayH) * static_cast<double>(effScale));
+    const uint32_t rw = static_cast<uint32_t>(std::clamp<long long>(rwRaw, 1LL, static_cast<long long>(displayW)));
+    const uint32_t rh = static_cast<uint32_t>(std::clamp<long long>(rhRaw, 1LL, static_cast<long long>(displayH)));
     return vk::Extent2D{rw, rh};
 }
 

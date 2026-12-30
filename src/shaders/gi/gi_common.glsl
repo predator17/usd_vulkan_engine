@@ -429,6 +429,13 @@ vec4 sampleSceneTextureGrad(int slotOrUdim, vec2 uv, vec2 ddx, vec2 ddy) {
 }
 #endif // GI_HAS_BINDLESS_TEXTURES
 
+// Gate auto-synthesized fur/knit velvet sheen to matte/rough texels strictly above the
+// G-Buffer specular AA roughness cap (sqrt(0.18) ~= 0.424) so glossy curved silhouettes
+// never leak grazing-rim auto-fuzz lift.
+float evalAutoFuzzWeight(float baseWeight, float roughness) {
+    return clamp(baseWeight, 0.0, 1.0) * smoothstep(0.45, 0.65, roughness);
+}
+
 // Smoothly demodulates matte dielectric direct lighting by baseColor before temporal/spatial denoising
 // so fine painted/printed text (e.g. chalkboard, ceramic "SYD 0992/9") stays razor-sharp under
 // zero-diffusion static temporal accumulation while glossy dielectrics & metals keep factor = 1.0 (zero halos).

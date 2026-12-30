@@ -52,6 +52,7 @@ PXR_BEARING_USD_HEADERS = frozenset(
         "src/usd/stage_internal.hpp",
         "src/usd/mesh_extractor.hpp",
         "src/usd/material_extractor.hpp",
+        "src/usd/primvar_policy.hpp",
         "src/usd/volume_extractor.hpp",
     }
 )

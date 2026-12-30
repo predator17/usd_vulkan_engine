@@ -877,6 +877,108 @@ bool MeshExtractor::extract(const pxr::UsdGeomMesh& usdMesh, Mesh& outMesh, pxr:
     outMesh.setSubMeshes(std::move(subMeshes));
     outMesh.setOriginalPointIndices(std::move(originalPointIndices));
 
+    // In OpenUSD UsdGeomMesh, subdivisionScheme defaults to "catmullClark" (smooth surface);
+    // only smooth C1/C2 subdivision schemes ("catmullClark" / "loop") weld generated normals
+    // across UV/primvar splits, while polygonal "none" and piecewise-flat "bilinear" keep creases.
+    pxr::TfToken subdivScheme = pxr::UsdGeomTokens->catmullClark;
+    if (!usdMesh.GetSubdivisionSchemeAttr().Get(&subdivScheme) || subdivScheme.IsEmpty()) {
+        subdivScheme = pxr::UsdGeomTokens->catmullClark;
+    }
+    const bool smoothSubdiv =
+        (subdivScheme == pxr::UsdGeomTokens->catmullClark || subdivScheme == pxr::UsdGeomTokens->loop);
+    outMesh.setSmoothNormalsAcrossSeams(smoothSubdiv);
+
+    // Inspect subdivision creases & corners so sharp creased points (sharpness > 0) are NOT welded across splits.
+    if (smoothSubdiv && !hasNormals) {
+        std::vector<uint8_t> creasedPoints(points.size(), 0u);
+        bool anyCreased = false;
+        auto markPoint = [&](int rawIdx) {
+            if (rawIdx >= 0 && static_cast<size_t>(rawIdx) < creasedPoints.size()) {
+                creasedPoints[static_cast<size_t>(rawIdx)] = 1u;
+                anyCreased = true;
+            }
+        };
+
+        pxr::VtIntArray creaseIndices;
+        pxr::VtIntArray creaseLengths;
+        pxr::VtFloatArray creaseSharpnesses;
+        if (usdMesh.GetCreaseIndicesAttr().Get(&creaseIndices, timeCode) &&
+            usdMesh.GetCreaseLengthsAttr().Get(&creaseLengths, timeCode) &&
+            usdMesh.GetCreaseSharpnessesAttr().Get(&creaseSharpnesses, timeCode) && !creaseIndices.empty() &&
+            !creaseLengths.empty() && !creaseSharpnesses.empty()) {
+            size_t totalCreaseEdges = 0u;
+            for (int len : creaseLengths) {
+                if (len > 1) {
+                    totalCreaseEdges += static_cast<size_t>(len - 1);
+                }
+            }
+            const bool perChainSharpness = (creaseSharpnesses.size() == creaseLengths.size());
+            const bool perEdgeSharpness = (!perChainSharpness && creaseSharpnesses.size() == totalCreaseEdges);
+            const bool singleConstantSharpness =
+                (!perChainSharpness && !perEdgeSharpness && creaseSharpnesses.size() == 1u);
+
+            size_t idxCursor = 0u;
+            size_t edgeCursor = 0u;
+            for (size_t c = 0u; c < creaseLengths.size(); ++c) {
+                const int len = creaseLengths[c];
+                if (len <= 0) {
+                    continue;
+                }
+                const size_t uLen = static_cast<size_t>(len);
+                if (idxCursor + uLen > creaseIndices.size()) {
+                    break;
+                }
+                if (uLen >= 2u) {
+                    if (perChainSharpness || singleConstantSharpness) {
+                        const float s = perChainSharpness ? creaseSharpnesses[c] : creaseSharpnesses[0];
+                        // OpenUSD/OpenSubdiv encode infinitely sharp creases as +inf; accept +inf while rejecting NaN.
+                        if (!std::isnan(s) && s > 0.0f) {
+                            for (size_t k = 0u; k < uLen; ++k) {
+                                markPoint(creaseIndices[idxCursor + k]);
+                            }
+                        }
+                    } else if (perEdgeSharpness) {
+                        for (size_t e = 0u; e + 1u < uLen && edgeCursor < creaseSharpnesses.size(); ++e, ++edgeCursor) {
+                            const float s = creaseSharpnesses[edgeCursor];
+                            if (!std::isnan(s) && s > 0.0f) {
+                                markPoint(creaseIndices[idxCursor + e]);
+                                markPoint(creaseIndices[idxCursor + e + 1u]);
+                            }
+                        }
+                    }
+                }
+                idxCursor += uLen;
+            }
+        }
+
+        pxr::VtIntArray cornerIndices;
+        pxr::VtFloatArray cornerSharpnesses;
+        if (usdMesh.GetCornerIndicesAttr().Get(&cornerIndices, timeCode) &&
+            usdMesh.GetCornerSharpnessesAttr().Get(&cornerSharpnesses, timeCode) && !cornerIndices.empty() &&
+            !cornerSharpnesses.empty()) {
+            const bool singleConstantCorner = (cornerSharpnesses.size() == 1u);
+            for (size_t i = 0u; i < cornerIndices.size(); ++i) {
+                const float s = singleConstantCorner ? cornerSharpnesses[0]
+                                                     : (i < cornerSharpnesses.size() ? cornerSharpnesses[i] : 0.0f);
+                if (!std::isnan(s) && s > 0.0f) {
+                    markPoint(cornerIndices[i]);
+                }
+            }
+        }
+
+        if (anyCreased) {
+            const auto& origPts = outMesh.getOriginalPointIndices();
+            std::vector<uint8_t> creasedVertexMask(outMesh.getVertexCount(), 0u);
+            for (size_t v = 0u; v < origPts.size() && v < creasedVertexMask.size(); ++v) {
+                const uint32_t ptIdx = origPts[v];
+                if (ptIdx < creasedPoints.size() && creasedPoints[ptIdx] != 0u) {
+                    creasedVertexMask[v] = 1u;
+                }
+            }
+            outMesh.setCreasedVertexMask(std::move(creasedVertexMask));
+        }
+    }
+
     if (hasNormals && normals.size() == outMesh.getVertexCount()) {
         // Normalize authored normals defensively
         for (auto& n : normals) {

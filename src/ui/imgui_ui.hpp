@@ -13,6 +13,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace usd_vk {
@@ -93,6 +94,14 @@ public:
     using MultithreadedRecordingCallback = std::function<void(bool)>;
     using ShaderHotReloadCallback = std::function<void(bool)>;
     using ManualShaderReloadCallback = std::function<void()>;
+
+    static constexpr float kCompactViewportWidth = 960.0f;
+    static constexpr float kCompactViewportHeight = 540.0f;
+
+    [[nodiscard]] static bool isCompactViewportSize(float width, float height, float dpiScale = 1.0f) noexcept {
+        const float safeDpi = (dpiScale > 0.1f) ? dpiScale : 1.0f;
+        return (width / safeDpi) < kCompactViewportWidth || (height / safeDpi) < kCompactViewportHeight;
+    }
 
     ImGuiUI();
     ~ImGuiUI();
@@ -263,6 +272,9 @@ public:
     bool dismissActiveDialog();
 
     [[nodiscard]] bool isStatsVisible() const noexcept { return m_showStats; }
+    [[nodiscard]] bool isStatsCompact() const noexcept { return m_statsRenderedCompact; }
+    void setStatsExpandedInCompact(bool expanded) noexcept { m_statsExpandedInCompact = expanded; }
+    [[nodiscard]] bool isStatsExpandedInCompact() const noexcept { return m_statsExpandedInCompact; }
     [[nodiscard]] bool isFileLoaderVisible() const noexcept { return m_showFileLoader; }
     [[nodiscard]] bool isSceneOutlinerVisible() const noexcept { return m_showOutliner; }
     [[nodiscard]] bool isSkeletonInspectorVisible() const noexcept { return m_showSkeletonInspector; }
@@ -384,9 +396,19 @@ private:
     MarqueeOverlayState m_marquee{};
     int m_outlinerDefaultExpandDepth = 1;
 
-    // Window visibility
+    // Window visibility & responsive HUD state
     bool m_showFileLoader = false;
     bool m_showStats = true;
+    bool m_statsRenderedCompact = false;
+    bool m_statsLayoutInitialized = false;
+    bool m_statsLastLayoutCompact = false;
+    bool m_statsLastViewportCompact = false;
+    bool m_statsExpandedInCompact = false;
+    bool m_statsHasLastWindowRect = false;
+    float m_statsLastPosX = 0.0f;
+    float m_statsLastPosY = 0.0f;
+    float m_statsLastSizeX = 0.0f;
+    float m_statsLastSizeY = 0.0f;
     bool m_showGIControls = false;
     bool m_showOutliner = false;
     bool m_showSkeletonInspector = false;

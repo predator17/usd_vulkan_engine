@@ -8830,3 +8830,571 @@ def Xform "World" {
         REQUIRE(h.context.getValidationErrorCount() == 0u);
     }
 }
+
+// ============================================================================
+// Test 36 (Issue #6): Compact-viewport (798x448) Native TAA Floor, Glossy
+// Dual-Layer Button Eye Specular Catchlights & Zero Grazing-Rim Auto-Fuzz Lift
+// ============================================================================
+
+TEST_CASE("Test 36 (Issue #6): Compact 798x448 Native TAA floor, dual-layer button eye catchlights & zero "
+          "glossy-silhouette auto-fuzz",
+          "[lumen_gi][taau][materials][issue6][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue6_eye_taau");
+    const std::filesystem::path sceneFile = tmp.dir / "button_eye_closeup.usda";
+
+    auto writeUvSphere = [](std::ofstream& ofs, const char* name, const char* matPath, float radius,
+                            const glm::vec3& center, bool isOuterShell) {
+        constexpr int kLat = 16;
+        constexpr int kLon = 24;
+        ofs << "    def Mesh \"" << name << "\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+            << "        rel material:binding = <" << matPath << ">\n";
+        if (isOuterShell) {
+            ofs << "        token primvars:glimpse:mode:shadow = \"transparent\"\n"
+                << "        float[] primvars:displayOpacity = [0.84] (interpolation = \"constant\")\n";
+        }
+        std::vector<glm::vec3> pts;
+        for (int y = 0; y <= kLat; ++y) {
+            const float phi = 3.14159265f * static_cast<float>(y) / static_cast<float>(kLat);
+            for (int x = 0; x <= kLon; ++x) {
+                const float theta = 2.0f * 3.14159265f * static_cast<float>(x) / static_cast<float>(kLon);
+                pts.emplace_back(center.x + radius * std::sin(phi) * std::cos(theta), center.y + radius * std::cos(phi),
+                                 center.z + radius * std::sin(phi) * std::sin(theta));
+            }
+        }
+        const int numFaces = kLat * kLon;
+        ofs << "        int[] faceVertexCounts = [";
+        for (int f = 0; f < numFaces; ++f) {
+            ofs << (f > 0 ? ", " : "") << "4";
+        }
+        ofs << "]\n        int[] faceVertexIndices = [";
+        bool firstIdx = true;
+        for (int y = 0; y < kLat; ++y) {
+            for (int x = 0; x < kLon; ++x) {
+                const int i0 = y * (kLon + 1) + x;
+                const int i1 = i0 + 1;
+                const int i2 = i0 + (kLon + 1) + 1;
+                const int i3 = i0 + (kLon + 1);
+                ofs << (firstIdx ? "" : ", ") << i0 << ", " << i3 << ", " << i2 << ", " << i1;
+                firstIdx = false;
+            }
+        }
+        ofs << "]\n        point3f[] points = [";
+        for (size_t i = 0; i < pts.size(); ++i) {
+            ofs << (i > 0 ? ", " : "") << "(" << pts[i].x << ", " << pts[i].y << ", " << pts[i].z << ")";
+        }
+        ofs << "]\n    }\n\n";
+    };
+
+    // Build a smooth spherical dual-layer button eye (outer transparent shell with
+    // primvars:glimpse:mode:shadow="transparent" + constant displayOpacity=[0.84] over
+    // a dark inner button sharing the same UsdPreviewSurface) plus a bright overhead key light.
+    {
+        std::ofstream ofs(sceneFile);
+        ofs << "#usda 1.0\n"
+               "(\n"
+               "    defaultPrim = \"World\"\n"
+               "    metersPerUnit = 1.0\n"
+               "    upAxis = \"Y\"\n"
+               ")\n\n"
+               "def Xform \"World\" {\n"
+               "    def Scope \"Looks\" {\n"
+               "        def Material \"Mat_SharedButtonBody\" {\n"
+               "            token outputs:surface.connect = "
+               "</World/Looks/Mat_SharedButtonBody/Preview.outputs:surface>\n"
+               "            def Shader \"Preview\" {\n"
+               "                uniform token info:id = \"UsdPreviewSurface\"\n"
+               "                color3f inputs:diffuseColor = (0.08, 0.08, 0.08)\n"
+               "                float inputs:metallic = 0.0\n"
+               "                float inputs:roughness = 0.002\n"
+               "                float inputs:ior = 1.35\n"
+               "                token outputs:surface\n"
+               "            }\n"
+               "        }\n"
+               "        def Material \"Mat_Backdrop\" {\n"
+               "            token outputs:surface.connect = </World/Looks/Mat_Backdrop/Preview.outputs:surface>\n"
+               "            def Shader \"Preview\" {\n"
+               "                uniform token info:id = \"UsdPreviewSurface\"\n"
+               "                color3f inputs:diffuseColor = (0.65, 0.63, 0.60)\n"
+               "                float inputs:roughness = 0.85\n"
+               "                token outputs:surface\n"
+               "            }\n"
+               "        }\n"
+               "    }\n\n"
+               "    def Mesh \"Backdrop\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+               "        uniform token subdivisionScheme = \"none\"\n"
+               "        rel material:binding = </World/Looks/Mat_Backdrop>\n"
+               "        int[] faceVertexCounts = [4]\n"
+               "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+               "        point3f[] points = [(-4, -4, -1.0), (4, -4, -1.0), (4, 4, -1.0), (-4, 4, -1.0)]\n"
+               "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "
+               "\"vertex\")\n"
+               "    }\n\n";
+
+        writeUvSphere(ofs, "EyeOuterShell", "/World/Looks/Mat_SharedButtonBody", 0.32f, glm::vec3(0.0f), true);
+        writeUvSphere(ofs, "EyeInnerPart", "/World/Looks/Mat_SharedButtonBody", 0.28f, glm::vec3(0.0f), false);
+
+        ofs << "    def RectLight \"KeySkylight\" {\n"
+               "        float inputs:intensity = 45.0\n"
+               "        float inputs:width = 1.2\n"
+               "        float inputs:height = 1.2\n"
+               "        color3f inputs:color = (1.0, 0.98, 0.94)\n"
+               "        double3 xformOp:translate = (0.7, 0.9, 1.8)\n"
+               "        float3 xformOp:rotateXYZ = (-25, 22, 0)\n"
+               "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+               "    }\n"
+               "    def DomeLight \"WorkshopDome\" {\n"
+               "        float inputs:intensity = 0.25\n"
+               "        color3f inputs:color = (0.75, 0.72, 0.68)\n"
+               "    }\n"
+               "}\n";
+    }
+
+    auto runCheck = [&](bool forceDisableRT) -> bool {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, forceDisableRT, 798u, 448u);
+
+        Scene scene;
+        REQUIRE(scene.load(sceneFile.string()));
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 1.9f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 35.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(16, 0.0f);
+
+        // 1. Verify compact-viewport 798x448 @ 0.67x engages 1.0x Native TAA floor (798x448)
+        REQUIRE(h.renderer.isUpscalerActive());
+        const vk::Extent2D internalExt = h.renderer.getInternalRenderExtent();
+        REQUIRE(internalExt.width == 798u);
+        REQUIRE(internalExt.height == 448u);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> hdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+        REQUIRE(w == 798u);
+        REQUIRE(hgt == 448u);
+
+        // 2. Sample the button eye sphere disc in the center of the viewport:
+        //    dark glossy resin body (low median) + crisp clustered catchlight (top-10 mean)
+        const uint32_t cx = w / 2u;
+        const uint32_t cy = hgt / 2u;
+        const uint32_t rPx = 80u;
+        std::vector<float> eyeLums;
+        eyeLums.reserve((2u * rPx + 1u) * (2u * rPx + 1u));
+        uint32_t nonFinite = 0u;
+        for (uint32_t y = cy - rPx; y <= cy + rPx; ++y) {
+            for (uint32_t x = cx - rPx; x <= cx + rPx; ++x) {
+                const int dx = static_cast<int>(x) - static_cast<int>(cx);
+                const int dy = static_cast<int>(y) - static_cast<int>(cy);
+                if (dx * dx + dy * dy > static_cast<int>(rPx * rPx)) {
+                    continue;
+                }
+                const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+                const float r = hdr[idx + 0u];
+                const float g = hdr[idx + 1u];
+                const float b = hdr[idx + 2u];
+                if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+                    ++nonFinite;
+                    continue;
+                }
+                eyeLums.push_back(0.2126f * r + 0.7152f * g + 0.0722f * b);
+            }
+        }
+        REQUIRE(nonFinite == 0u);
+        REQUIRE(eyeLums.size() > 1000u);
+        std::sort(eyeLums.begin(), eyeLums.end());
+        const float medLum = eyeLums[eyeLums.size() / 2u];
+        const size_t topK = std::min<size_t>(10u, eyeLums.size());
+        double topSum = 0.0;
+        for (size_t i = eyeLums.size() - topK; i < eyeLums.size(); ++i) {
+            topSum += static_cast<double>(eyeLums[i]);
+        }
+        const float topMeanLum = static_cast<float>(topSum / static_cast<double>(topK));
+        const bool rtActive = h.renderer.isRayTracingActive();
+        SPDLOG_INFO("Test 36 (RT={}): internal={}x{}, eye medLum={:.4f}, top10MeanLum={:.4f}, contrast={:.2f}x",
+                    rtActive ? "ON" : "OFF", internalExt.width, internalExt.height, medLum, topMeanLum,
+                    topMeanLum / std::max(medLum, 1e-4f));
+
+        // Dark glossy resin button (NOT cloudy grey matte) + bright clustered specular catchlight!
+        // RT path also refracts EyeInnerPart cleanly (non-black medLum > 0.005).
+        REQUIRE(medLum < 0.25f);
+        REQUIRE(medLum > (rtActive ? 0.005f : 0.0005f));
+        REQUIRE(topMeanLum > 0.65f);
+        REQUIRE(topMeanLum > medLum * 4.0f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+        return h.context.supportsRayTracing();
+    };
+
+    const bool rtSupported = runCheck(/*forceDisableRT=*/false);
+    if (rtSupported) {
+        (void)runCheck(/*forceDisableRT=*/true);
+    }
+
+    // 3. Opaque glossy dark sphere (r = 0.02) on a GI_MAT_FLAG_FUZZ_TINT_ALBEDO material must exhibit
+    //    ZERO grazing-rim auto-fuzz lift at high-curvature silhouettes (nVar > 0.05) where specular AA
+    //    caps roughness at sqrt(0.02^2 + 0.18) ~= 0.425 (strictly below evalAutoFuzzWeight onset 0.45).
+    auto writeSingleGlossySphereScene = [&](const std::filesystem::path& path, const char* matName,
+                                            const char* meshName) {
+        std::ofstream ofs(path);
+        const std::string matPath = std::string("/World/Looks/") + matName;
+        ofs << "#usda 1.0\n"
+               "(\n"
+               "    defaultPrim = \"World\"\n"
+               "    metersPerUnit = 1.0\n"
+               "    upAxis = \"Y\"\n"
+               ")\n\n"
+               "def Xform \"World\" {\n"
+               "    def Scope \"Looks\" {\n"
+               "        def Material \""
+            << matName << "\" {\n"
+            << "            token outputs:surface.connect = <" << matPath
+            << "/Preview.outputs:surface>\n"
+               "            def Shader \"Preview\" {\n"
+               "                uniform token info:id = \"UsdPreviewSurface\"\n"
+               "                color3f inputs:diffuseColor = (0.04, 0.04, 0.04)\n"
+               "                float inputs:metallic = 0.0\n"
+               "                float inputs:roughness = 0.02\n"
+               "                float inputs:ior = 1.5\n"
+               "                token outputs:surface\n"
+               "            }\n"
+               "        }\n"
+               "    }\n\n";
+        writeUvSphere(ofs, meshName, matPath.c_str(), 0.22f, glm::vec3(0.0f), false);
+        ofs << "    def DomeLight \"UniformDome\" {\n"
+               "        float inputs:intensity = 2.0\n"
+               "        color3f inputs:color = (1.0, 1.0, 1.0)\n"
+               "    }\n"
+               "}\n";
+    };
+
+    const std::filesystem::path plainSphereFile = tmp.dir / "glossy_silhouette_plain.usda";
+    const std::filesystem::path furSphereFile = tmp.dir / "glossy_silhouette_fur.usda";
+    writeSingleGlossySphereScene(plainSphereFile, "Mat_PlainDarkGlossy", "PlainGlossySphere");
+    writeSingleGlossySphereScene(furSphereFile, "Mat_FurDarkGlossy", "FurHintGlossySphere");
+
+    auto measureCenteredSilhouette = [&](const std::filesystem::path& usdPath, float& outMaxRimRough,
+                                         size_t& outRimPxCount) -> float {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        REQUIRE(scene.load(usdPath.string()));
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 2.6f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 35.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, false});
+
+        // Inspect G-Buffer RoughnessMetallic to confirm specular AA lifted silhouette roughness
+        // above 0.25 (old buggy fuzz onset) while staying strictly below 0.45 (evalAutoFuzzWeight onset).
+        h.renderer.setDebugView(usd_vk::DebugView::RoughnessMetallic);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(4, 0.0f);
+
+        uint32_t rw = 0u, rh = 0u;
+        std::vector<float> roughHdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, rw, rh, roughHdr));
+        REQUIRE(rw == 640u);
+        REQUIRE(rh == 360u);
+
+        std::vector<std::pair<uint32_t, uint32_t>> rimPx;
+        outMaxRimRough = 0.0f;
+        for (uint32_t y = 0u; y < rh; ++y) {
+            for (uint32_t x = 0u; x < rw; ++x) {
+                const float rVal = roughHdr[(static_cast<size_t>(y) * rw + x) * 4u];
+                if (std::isfinite(rVal) && rVal > 0.25f) {
+                    rimPx.emplace_back(x, y);
+                    outMaxRimRough = std::max(outMaxRimRough, rVal);
+                }
+            }
+        }
+        outRimPxCount = rimPx.size();
+        REQUIRE(outRimPxCount >= 40u);
+        REQUIRE(outMaxRimRough > 0.28f);
+        REQUIRE(outMaxRimRough < 0.44f);
+
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(16, 0.0f);
+
+        uint32_t fw = 0u, fh = 0u;
+        std::vector<float> finalHdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, fw, fh, finalHdr));
+        REQUIRE(fw == rw);
+        REQUIRE(fh == rh);
+
+        double sum = 0.0;
+        for (const auto& [x, y] : rimPx) {
+            const size_t idx = (static_cast<size_t>(y) * fw + x) * 4u;
+            const float r = finalHdr[idx + 0u];
+            const float g = finalHdr[idx + 1u];
+            const float b = finalHdr[idx + 2u];
+            REQUIRE(std::isfinite(r));
+            REQUIRE(std::isfinite(g));
+            REQUIRE(std::isfinite(b));
+            sum += static_cast<double>(0.2126f * r + 0.7152f * g + 0.0722f * b);
+        }
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+        return static_cast<float>(sum / static_cast<double>(rimPx.size()));
+    };
+
+    float plainMaxR = 0.0f;
+    float furMaxR = 0.0f;
+    size_t plainRimCount = 0u;
+    size_t furRimCount = 0u;
+    const float plainRimLum = measureCenteredSilhouette(plainSphereFile, plainMaxR, plainRimCount);
+    const float furRimLum = measureCenteredSilhouette(furSphereFile, furMaxR, furRimCount);
+    SPDLOG_INFO("Test 36 Silhouette Auto-Fuzz: plainRimPx={} (maxR={:.3f}, lum={:.4f}) vs furRimPx={} "
+                "(maxR={:.3f}, lum={:.4f}), delta={:.5f}",
+                plainRimCount, plainMaxR, plainRimLum, furRimCount, furMaxR, furRimLum, furRimLum - plainRimLum);
+    REQUIRE(plainRimCount == furRimCount);
+    REQUIRE(std::abs(furRimLum - plainRimLum) < 0.005f);
+
+    // 4. P0 [B1]: Textured-metal transparent shell shader sync (G-Buffer + Lumen Gather/À-Trous +
+    //    RT evaluateCandidateSurface). Left half (u < 0.5) has metallic=0.0 (dielectric glass -> transmits
+    //    backdrop & sunlight); right half (u >= 0.5) has metallic=1.0 (opaque metal -> blocks transmission
+    //    and casts a hard shadow with zero RT/G-Buffer desync).
+    {
+        const std::filesystem::path splitTexPath = tmp.dir / "metallic_split.tga";
+        {
+            std::ofstream ofs(splitTexPath, std::ios::binary);
+            REQUIRE(ofs.good());
+            const uint8_t hdr[18] = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 16, 0, 24, 0};
+            ofs.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+            for (int y = 0; y < 16; ++y) {
+                for (int x = 0; x < 16; ++x) {
+                    const uint8_t v = (x < 8) ? 0u : 255u;
+                    const uint8_t bgr[3] = {v, v, v};
+                    ofs.write(reinterpret_cast<const char*>(bgr), sizeof(bgr));
+                }
+            }
+            REQUIRE(ofs.good());
+        }
+
+        const char* kSplitMetalMatUsda = R"usda(
+        def Material "Mat_SplitMetalShell" {
+            token outputs:surface.connect = </World/Looks/Mat_SplitMetalShell/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.04, 0.04, 0.04)
+                float inputs:metallic.connect = </World/Looks/Mat_SplitMetalShell/MetalTex.outputs:r>
+                float inputs:roughness = 0.04
+                float inputs:ior = 1.5
+                token outputs:surface
+            }
+            def Shader "MetalTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @metallic_split.tga@
+                token inputs:sourceColorSpace = "raw"
+                float2 inputs:st.connect = </World/Looks/Mat_SplitMetalShell/ST.outputs:result>
+                float outputs:r
+            }
+            def Shader "ST" {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+)usda";
+
+        const std::filesystem::path primarySplitFile = tmp.dir / "split_metal_primary.usda";
+        {
+            std::ofstream ofs(primarySplitFile);
+            ofs << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1.0\n    upAxis = \"Y\"\n)\n"
+                   "def Xform \"World\" {\n    def Scope \"Looks\" {\n"
+                << kSplitMetalMatUsda << R"usda(
+        def Material "Mat_GreenEmissive" {
+            token outputs:surface.connect = </World/Looks/Mat_GreenEmissive/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.0, 0.0, 0.0)
+                color3f inputs:emissiveColor = (0.0, 8.0, 0.0)
+                float inputs:roughness = 1.0
+                token outputs:surface
+            }
+        }
+    }
+    def Mesh "SplitQuad" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Mat_SplitMetalShell>
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.20] (interpolation = "constant")
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.8, -0.5, 0.0), (0.8, -0.5, 0.0), (0.8, 0.5, 0.0), (-0.8, 0.5, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "GreenEmissiveWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Mat_GreenEmissive>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.5, -1.0, -0.6), (1.5, -1.0, -0.6), (1.5, 1.0, -0.6), (-1.5, 1.0, -0.6)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def DomeLight "DarkDome" {
+        float inputs:intensity = 0.02
+        color3f inputs:color = (1.0, 1.0, 1.0)
+    }
+}
+)usda";
+        }
+
+        const std::filesystem::path shadowSplitFile = tmp.dir / "split_metal_shadow.usda";
+        {
+            std::ofstream ofs(shadowSplitFile);
+            ofs << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1.0\n    upAxis = \"Y\"\n)\n"
+                   "def Xform \"World\" {\n    def Scope \"Looks\" {\n"
+                << kSplitMetalMatUsda << R"usda(
+        def Material "Mat_WhiteFloor" {
+            token outputs:surface.connect = </World/Looks/Mat_WhiteFloor/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.85, 0.85, 0.85)
+                float inputs:roughness = 0.90
+                token outputs:surface
+            }
+        }
+    }
+    def Mesh "SplitShadowCaster" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Mat_SplitMetalShell>
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.20] (interpolation = "constant")
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.2, 0.6, 1.0), (1.2, 0.6, 1.0), (1.2, 0.6, -1.0), (-1.2, 0.6, -1.0)]
+        normal3f[] normals = [(0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "WhiteFloor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Mat_WhiteFloor>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.5, -0.5, 1.0), (1.5, -0.5, 1.0), (1.5, -0.5, -1.0), (-1.5, -0.5, -1.0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+    def DistantLight "TopSun" {
+        float inputs:intensity = 8.0
+        bool inputs:normalize = true
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float3 xformOp:rotateXYZ = (-90, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+}
+)usda";
+        }
+
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, false});
+
+        auto samplePatchChannelMean = [](const std::vector<float>& hdr, uint32_t w, uint32_t hgt, float x0Frac,
+                                         float x1Frac, float y0Frac, float y1Frac, uint32_t chan) -> float {
+            const uint32_t x0 = static_cast<uint32_t>(static_cast<float>(w) * x0Frac);
+            const uint32_t x1 = static_cast<uint32_t>(static_cast<float>(w) * x1Frac);
+            const uint32_t y0 = static_cast<uint32_t>(static_cast<float>(hgt) * y0Frac);
+            const uint32_t y1 = static_cast<uint32_t>(static_cast<float>(hgt) * y1Frac);
+            double sum = 0.0;
+            size_t count = 0u;
+            for (uint32_t y = y0; y < y1; ++y) {
+                for (uint32_t x = x0; x < x1; ++x) {
+                    const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+                    const float val =
+                        (chan < 3u) ? hdr[idx + chan]
+                                    : (0.2126f * hdr[idx + 0u] + 0.7152f * hdr[idx + 1u] + 0.0722f * hdr[idx + 2u]);
+                    REQUIRE(std::isfinite(val));
+                    sum += static_cast<double>(val);
+                    ++count;
+                }
+            }
+            REQUIRE(count > 100u);
+            return static_cast<float>(sum / static_cast<double>(count));
+        };
+
+        // 4a. Primary G-Buffer + Lumen refraction check
+        {
+            Scene primaryScene;
+            REQUIRE(primaryScene.load(primarySplitFile.string()));
+            const usd_vk::MeshData* quadMesh = primaryScene.findMeshByPath("/World/SplitQuad");
+            REQUIRE(quadMesh != nullptr);
+            REQUIRE(quadMesh->materialIndex >= 0);
+            const usd_vk::UsdMaterialData& splitMat =
+                primaryScene.getMaterials()[static_cast<size_t>(quadMesh->materialIndex)];
+            REQUIRE(splitMat.isDielectricGlass);
+            REQUIRE_FALSE(splitMat.metallicTexture.empty());
+
+            h.renderer.setScene(&primaryScene);
+            h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 2.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            h.activeFovY = 45.0f;
+            h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+
+            // G-Buffer RoughnessMetallic: left half metallic=0.0 (encoded as glass), right half metallic=1.0
+            h.renderer.setDebugView(usd_vk::DebugView::RoughnessMetallic);
+            h.renderer.resetTemporalHistory();
+            h.renderFrames(4, 0.0f);
+            uint32_t rw = 0u, rh = 0u;
+            std::vector<float> rmHdr;
+            REQUIRE(h.renderer.captureLinearHDR(h.context, rw, rh, rmHdr));
+            const float leftMetal = samplePatchChannelMean(rmHdr, rw, rh, 0.30f, 0.42f, 0.35f, 0.65f, 1u);
+            const float rightMetal = samplePatchChannelMean(rmHdr, rw, rh, 0.58f, 0.70f, 0.35f, 0.65f, 1u);
+            REQUIRE(leftMetal < 0.05f);
+            REQUIRE(rightMetal > 0.90f);
+
+            // Final pass: dielectric left half refracts bright green backdrop; metallic right half blocks it!
+            h.renderer.setDebugView(usd_vk::DebugView::Final);
+            h.renderer.resetTemporalHistory();
+            h.renderFrames(12, 0.0f);
+            uint32_t fw = 0u, fh = 0u;
+            std::vector<float> finHdr;
+            REQUIRE(h.renderer.captureLinearHDR(h.context, fw, fh, finHdr));
+            const float leftGreen = samplePatchChannelMean(finHdr, fw, fh, 0.30f, 0.42f, 0.35f, 0.65f, 1u);
+            const float rightGreen = samplePatchChannelMean(finHdr, fw, fh, 0.58f, 0.70f, 0.35f, 0.65f, 1u);
+            SPDLOG_INFO("Test 36 [B1] Primary Split-Metal Glass (RT={}): leftMetal={:.3f} rightMetal={:.3f} "
+                        "leftGreen={:.3f} rightGreen={:.3f}",
+                        h.renderer.isRayTracingActive() ? "ON" : "OFF", leftMetal, rightMetal, leftGreen, rightGreen);
+            if (h.renderer.isRayTracingActive()) {
+                REQUIRE(leftGreen > 1.0f);
+                REQUIRE(rightGreen < 0.25f);
+                REQUIRE(leftGreen > rightGreen * 4.0f);
+            } else {
+                REQUIRE(rightGreen < 0.25f);
+            }
+        }
+
+        // 4b. RT evaluateCandidateSurface shadow transmittance check
+        {
+            Scene shadowScene;
+            REQUIRE(shadowScene.load(shadowSplitFile.string()));
+            h.renderer.setScene(&shadowScene);
+            h.camera.setFromPose(glm::vec3(0.0f, 0.35f, 2.2f), glm::vec3(0.0f, -0.45f, 0.0f),
+                                 glm::vec3(0.0f, 1.0f, 0.0f));
+            h.activeFovY = 45.0f;
+            h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+            h.renderer.setDebugView(usd_vk::DebugView::Final);
+            h.renderer.resetTemporalHistory();
+            h.renderFrames(12, 0.0f);
+
+            uint32_t sw = 0u, sh = 0u;
+            std::vector<float> shHdr;
+            REQUIRE(h.renderer.captureLinearHDR(h.context, sw, sh, shHdr));
+            const float floorLeftLum = samplePatchChannelMean(shHdr, sw, sh, 0.30f, 0.42f, 0.45f, 0.65f, 3u);
+            const float floorRightLum = samplePatchChannelMean(shHdr, sw, sh, 0.58f, 0.70f, 0.45f, 0.65f, 3u);
+            SPDLOG_INFO("Test 36 [B1] RT Shadow Split-Metal Glass (RT={}): floorLeftLum={:.3f} floorRightLum={:.3f}",
+                        h.renderer.isRayTracingActive() ? "ON" : "OFF", floorLeftLum, floorRightLum);
+            if (h.renderer.isRayTracingActive()) {
+                REQUIRE(floorLeftLum > 0.60f);
+                REQUIRE(floorRightLum < 0.25f);
+                REQUIRE(floorLeftLum > floorRightLum * 3.0f);
+            } else {
+                REQUIRE(floorLeftLum > 0.60f);
+                REQUIRE(floorRightLum > 0.60f);
+            }
+        }
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}

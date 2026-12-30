@@ -2017,3 +2017,736 @@ def Xform "World" {
     REQUIRE(openpbr->transmissionWeight == Approx(0.0f));
     REQUIRE(openpbr->geometryOpacity == Approx(1.0f));
 }
+
+TEST_CASE("Issue #6: Subdiv UV-seam normal welding, hidden proxy visibility primvars & transparent eye shell cloning",
+          "[usd][alab][mesh][material][issue6]") {
+    TempDir tmp("usd_vk_issue6_usd");
+
+    // 1. Subdiv UV-seam + uniform displayColor normal welding vs polygonal subdivisionScheme="none"
+    const std::string seamPath = tmp.writeFile("uv_seam_normals.usda", R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    # Smooth Catmull-Clark surface (default scheme) bent along the shared center edge (points 1, 4)
+    # with BOTH a faceVarying UV seam AND a uniform displayColor seam splitting those shared points!
+    def Mesh "SmoothDome" {
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 4, 3,  1, 2, 5, 4]
+        point3f[] points = [
+            (-1, 0, 0), (0, 0, 0.5), (1, 0, 0),
+            (-1, 1, 0), (0, 1, 0.5), (1, 1, 0)
+        ]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0, 1), (0.6, 0), (1, 0), (1, 1), (0.6, 1)] (
+            interpolation = "faceVarying"
+        )
+        color3f[] primvars:displayColor = [(0.20, 0.20, 0.20), (0.18, 0.18, 0.18)] (
+            interpolation = "uniform"
+        )
+    }
+
+    # Explicit polygonal mesh (subdivisionScheme = "none") keeps split normals un-welded across UV seams
+    def Mesh "HardPoly" {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 4, 3,  1, 2, 5, 4]
+        point3f[] points = [
+            (-1, 0, 0), (0, 0, 0.5), (1, 0, 0),
+            (-1, 1, 0), (0, 1, 0.5), (1, 1, 0)
+        ]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0, 1), (0.6, 0), (1, 0), (1, 1), (0.6, 1)] (
+            interpolation = "faceVarying"
+        )
+    }
+
+    # Piecewise-flat bilinear scheme must also preserve hard edges (not smooth C1)
+    def Mesh "BilinearMesh" {
+        uniform token subdivisionScheme = "bilinear"
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 4, 3,  1, 2, 5, 4]
+        point3f[] points = [
+            (-1, 0, 0), (0, 0, 0.5), (1, 0, 0),
+            (-1, 1, 0), (0, 1, 0.5), (1, 1, 0)
+        ]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0, 1), (0.6, 0), (1, 0), (1, 1), (0.6, 1)] (
+            interpolation = "faceVarying"
+        )
+    }
+
+    # Loop smooth subdivision scheme welds normals across UV seams
+    def Mesh "LoopMesh" {
+        uniform token subdivisionScheme = "loop"
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 3,  1, 2, 3]
+        point3f[] points = [
+            (-1, 0, 0), (0, 0, 0.5), (1, 0, 0), (0, 1, 0.5)
+        ]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0.6, 0), (1, 0), (0.6, 1)] (
+            interpolation = "faceVarying"
+        )
+    }
+
+    # Sharp crease along the UV-seam edge (points 1, 4) must NOT weld split normals
+    def Mesh "CreasedSubdiv" {
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 4, 3,  1, 2, 5, 4]
+        point3f[] points = [
+            (-1, 0, 0), (0, 0, 0.5), (1, 0, 0),
+            (-1, 1, 0), (0, 1, 0.5), (1, 1, 0)
+        ]
+        int[] creaseIndices = [1, 4]
+        int[] creaseLengths = [2]
+        float[] creaseSharpnesses = [10.0]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0, 1), (0.6, 0), (1, 0), (1, 1), (0.6, 1)] (
+            interpolation = "faceVarying"
+        )
+    }
+
+    # Sharp corner on point 1 keeps point 1 split while un-creased point 4 still welds smoothly
+    def Mesh "CornerCreasedSubdiv" {
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 4, 3,  1, 2, 5, 4]
+        point3f[] points = [
+            (-1, 0, 0), (0, 0, 0.5), (1, 0, 0),
+            (-1, 1, 0), (0, 1, 0.5), (1, 1, 0)
+        ]
+        int[] cornerIndices = [1]
+        float[] cornerSharpnesses = [10.0]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0, 1), (0.6, 0), (1, 0), (1, 1), (0.6, 1)] (
+            interpolation = "faceVarying"
+        )
+    }
+
+    # Infinitely sharp crease (OpenUSD/OpenSubdiv `inf`) along UV-seam edge (1, 4) must NOT weld
+    def Mesh "InfCreasedSubdiv" {
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 4, 3,  1, 2, 5, 4]
+        point3f[] points = [
+            (-1, 0, 0), (0, 0, 0.5), (1, 0, 0),
+            (-1, 1, 0), (0, 1, 0.5), (1, 1, 0)
+        ]
+        int[] creaseIndices = [1, 4]
+        int[] creaseLengths = [2]
+        float[] creaseSharpnesses = [inf]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0, 1), (0.6, 0), (1, 0), (1, 1), (0.6, 1)] (
+            interpolation = "faceVarying"
+        )
+    }
+
+    # Infinitely sharp corner (OpenUSD/OpenSubdiv `inf`) on point 1 keeps point 1 split while point 4 welds
+    def Mesh "InfCornerCreasedSubdiv" {
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 4, 3,  1, 2, 5, 4]
+        point3f[] points = [
+            (-1, 0, 0), (0, 0, 0.5), (1, 0, 0),
+            (-1, 1, 0), (0, 1, 0.5), (1, 1, 0)
+        ]
+        int[] cornerIndices = [1]
+        float[] cornerSharpnesses = [inf]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0, 1), (0.6, 0), (1, 0), (1, 1), (0.6, 1)] (
+            interpolation = "faceVarying"
+        )
+    }
+
+    # Opposite-winding double-sided shell sharing original points via UV split must NOT cancel to (0, 1, 0)
+    def Mesh "DoubleSidedShell" {
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3,  0, 3, 2, 1]
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (0.4, 0), (0.4, 1), (0, 1), (0.6, 0), (0.6, 1), (1, 1), (1, 0)] (
+            interpolation = "faceVarying"
+        )
+    }
+}
+)usda");
+
+    {
+        Scene scene;
+        REQUIRE(scene.load(seamPath));
+
+        const MeshData* smoothMesh = scene.findMeshByPath("/World/SmoothDome");
+        const MeshData* hardMesh = scene.findMeshByPath("/World/HardPoly");
+        const MeshData* bilinearMesh = scene.findMeshByPath("/World/BilinearMesh");
+        const MeshData* loopMesh = scene.findMeshByPath("/World/LoopMesh");
+        const MeshData* creasedMesh = scene.findMeshByPath("/World/CreasedSubdiv");
+        const MeshData* cornerMesh = scene.findMeshByPath("/World/CornerCreasedSubdiv");
+        const MeshData* infCreasedMesh = scene.findMeshByPath("/World/InfCreasedSubdiv");
+        const MeshData* infCornerMesh = scene.findMeshByPath("/World/InfCornerCreasedSubdiv");
+        const MeshData* doubleSidedMesh = scene.findMeshByPath("/World/DoubleSidedShell");
+        REQUIRE(smoothMesh != nullptr);
+        REQUIRE(hardMesh != nullptr);
+        REQUIRE(bilinearMesh != nullptr);
+        REQUIRE(loopMesh != nullptr);
+        REQUIRE(creasedMesh != nullptr);
+        REQUIRE(cornerMesh != nullptr);
+        REQUIRE(infCreasedMesh != nullptr);
+        REQUIRE(infCornerMesh != nullptr);
+        REQUIRE(doubleSidedMesh != nullptr);
+
+        const Mesh& smoothProto = scene.getPrototypes()[static_cast<size_t>(smoothMesh->prototypeId)];
+        const Mesh& hardProto = scene.getPrototypes()[static_cast<size_t>(hardMesh->prototypeId)];
+        const Mesh& bilinearProto = scene.getPrototypes()[static_cast<size_t>(bilinearMesh->prototypeId)];
+        const Mesh& loopProto = scene.getPrototypes()[static_cast<size_t>(loopMesh->prototypeId)];
+        const Mesh& creasedProto = scene.getPrototypes()[static_cast<size_t>(creasedMesh->prototypeId)];
+        const Mesh& cornerProto = scene.getPrototypes()[static_cast<size_t>(cornerMesh->prototypeId)];
+        const Mesh& infCreasedProto = scene.getPrototypes()[static_cast<size_t>(infCreasedMesh->prototypeId)];
+        const Mesh& infCornerProto = scene.getPrototypes()[static_cast<size_t>(infCornerMesh->prototypeId)];
+        const Mesh& doubleSidedProto = scene.getPrototypes()[static_cast<size_t>(doubleSidedMesh->prototypeId)];
+        REQUIRE(smoothProto.smoothNormalsAcrossSeams());
+        REQUIRE_FALSE(hardProto.smoothNormalsAcrossSeams());
+        REQUIRE_FALSE(bilinearProto.smoothNormalsAcrossSeams());
+        REQUIRE(loopProto.smoothNormalsAcrossSeams());
+        REQUIRE(creasedProto.smoothNormalsAcrossSeams());
+        REQUIRE(cornerProto.smoothNormalsAcrossSeams());
+        REQUIRE(doubleSidedProto.smoothNormalsAcrossSeams());
+
+        // Points 1 and 4 were split into 2 vertices each due to UV + displayColor seam
+        auto collectNormalsForOrigPoint = [](const Mesh& m, uint32_t origIdx) {
+            std::vector<glm::vec3> out;
+            const auto& orig = m.getOriginalPointIndices();
+            const auto& norms = m.getNormals();
+            for (size_t i = 0; i < orig.size() && i < norms.size(); ++i) {
+                if (orig[i] == origIdx) {
+                    out.push_back(norms[i]);
+                }
+            }
+            return out;
+        };
+
+        const auto smoothSeamNormals = collectNormalsForOrigPoint(smoothProto, 1u);
+        REQUIRE(smoothSeamNormals.size() == 2u);
+        REQUIRE(glm::dot(smoothSeamNormals[0], smoothSeamNormals[1]) == Approx(1.0f).margin(1e-5f));
+        // Quad triangulation weights point 1 by 1 left + 2 right triangles -> z = 3 / sqrt(9.25) ~= 0.9864
+        REQUIRE(smoothSeamNormals[0].z > 0.95f);
+
+        const auto hardSeamNormals = collectNormalsForOrigPoint(hardProto, 1u);
+        REQUIRE(hardSeamNormals.size() == 2u);
+        REQUIRE(glm::dot(hardSeamNormals[0], hardSeamNormals[1]) < 0.75f); // Distinct flat face normals preserved!
+
+        const auto bilinearSeamNormals = collectNormalsForOrigPoint(bilinearProto, 1u);
+        REQUIRE(bilinearSeamNormals.size() == 2u);
+        REQUIRE(glm::dot(bilinearSeamNormals[0], bilinearSeamNormals[1]) < 0.75f);
+
+        const auto loopSeamNormals = collectNormalsForOrigPoint(loopProto, 1u);
+        REQUIRE(loopSeamNormals.size() == 2u);
+        REQUIRE(glm::dot(loopSeamNormals[0], loopSeamNormals[1]) == Approx(1.0f).margin(1e-5f));
+
+        // CreasedSubdiv preserves split normals on BOTH creased endpoints (1 and 4)
+        const auto creasedPt1 = collectNormalsForOrigPoint(creasedProto, 1u);
+        const auto creasedPt4 = collectNormalsForOrigPoint(creasedProto, 4u);
+        REQUIRE(creasedPt1.size() == 2u);
+        REQUIRE(creasedPt4.size() == 2u);
+        REQUIRE(glm::dot(creasedPt1[0], creasedPt1[1]) < 0.75f);
+        REQUIRE(glm::dot(creasedPt4[0], creasedPt4[1]) < 0.75f);
+
+        // CornerCreasedSubdiv keeps sharp corner point 1 un-welded while smoothly welding un-creased point 4
+        const auto cornerPt1 = collectNormalsForOrigPoint(cornerProto, 1u);
+        const auto cornerPt4 = collectNormalsForOrigPoint(cornerProto, 4u);
+        REQUIRE(cornerPt1.size() == 2u);
+        REQUIRE(cornerPt4.size() == 2u);
+        REQUIRE(glm::dot(cornerPt1[0], cornerPt1[1]) < 0.75f);
+        REQUIRE(glm::dot(cornerPt4[0], cornerPt4[1]) == Approx(1.0f).margin(1e-5f));
+
+        // Infinitely sharp (`inf`) creases and corners MUST be preserved (never rejected by isfinite)
+        const auto infCreasedPt1 = collectNormalsForOrigPoint(infCreasedProto, 1u);
+        const auto infCreasedPt4 = collectNormalsForOrigPoint(infCreasedProto, 4u);
+        REQUIRE(infCreasedPt1.size() == 2u);
+        REQUIRE(infCreasedPt4.size() == 2u);
+        REQUIRE(glm::dot(infCreasedPt1[0], infCreasedPt1[1]) < 0.75f);
+        REQUIRE(glm::dot(infCreasedPt4[0], infCreasedPt4[1]) < 0.75f);
+
+        const auto infCornerPt1 = collectNormalsForOrigPoint(infCornerProto, 1u);
+        const auto infCornerPt4 = collectNormalsForOrigPoint(infCornerProto, 4u);
+        REQUIRE(infCornerPt1.size() == 2u);
+        REQUIRE(infCornerPt4.size() == 2u);
+        REQUIRE(glm::dot(infCornerPt1[0], infCornerPt1[1]) < 0.75f);
+        REQUIRE(glm::dot(infCornerPt4[0], infCornerPt4[1]) == Approx(1.0f).margin(1e-5f));
+
+        // DoubleSidedShell opposite-winding quads must retain +Z and -Z normals (NEVER cancel to (0, 1, 0)!)
+        const auto dsPt0 = collectNormalsForOrigPoint(doubleSidedProto, 0u);
+        REQUIRE(dsPt0.size() == 2u);
+        REQUIRE(std::abs(dsPt0[0].z) == Approx(1.0f).margin(1e-5f));
+        REQUIRE(std::abs(dsPt0[1].z) == Approx(1.0f).margin(1e-5f));
+        REQUIRE(glm::dot(dsPt0[0], dsPt0[1]) == Approx(-1.0f).margin(1e-5f));
+
+        // Sparse high originalPointIndices (> vertCount*4+64) still weld cleanly without huge allocation,
+        // and calling setVertices() clears stale originalPointIndices cleanly.
+        Mesh sparseMesh;
+        sparseMesh.setVertices({
+            {-1.0f, 0.0f, 0.0f},
+            {0.0f, 0.0f, 0.5f},
+            {0.0f, 1.0f, 0.5f},
+            {0.0f, 0.0f, 0.5f},
+            {1.0f, 0.0f, 0.0f},
+            {0.0f, 1.0f, 0.5f},
+        });
+        sparseMesh.setIndices({0u, 1u, 2u, 3u, 4u, 5u});
+        sparseMesh.setOriginalPointIndices({10000u, 10001u, 10003u, 10001u, 10002u, 10003u});
+        sparseMesh.setSmoothNormalsAcrossSeams(true);
+        sparseMesh.computeNormals();
+        REQUIRE(glm::dot(sparseMesh.getNormals()[1], sparseMesh.getNormals()[3]) == Approx(1.0f).margin(1e-5f));
+        REQUIRE(sparseMesh.getNormals()[1].z > 0.99f);
+        sparseMesh.setVertices({{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}});
+        REQUIRE(sparseMesh.getOriginalPointIndices().empty());
+    }
+
+    // 2. primvars:glimpse:visibility (hidden proxy suppression + inheritance + child override) and
+    //    primvars:glimpse:mode:shadow="transparent" with indexed/inherited displayOpacity & metalness guard
+    const std::string eyePath = tmp.writeFile("stoat_eye_and_hidden_proxy.usda", R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_SharedBody" {
+            token outputs:surface.connect = </World/Looks/Mat_SharedBody/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.08, 0.08, 0.08)
+                float inputs:metallic = 0.0
+                float inputs:roughness = 0.002
+                float inputs:ior = 1.35
+                token outputs:surface
+            }
+        }
+        def Material "Mat_SemiMetallic" {
+            token outputs:surface.connect = </World/Looks/Mat_SemiMetallic/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.3, 0.3, 0.3)
+                float inputs:metallic = 0.15
+                float inputs:roughness = 0.05
+                float inputs:ior = 1.5
+                token outputs:surface
+            }
+        }
+        def Material "Mat_RoughMatte" {
+            token outputs:surface.connect = </World/Looks/Mat_RoughMatte/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.55, 0.52, 0.48)
+                float inputs:metallic = 0.0
+                float inputs:roughness = 0.85
+                float inputs:ior = 1.5
+                token outputs:surface
+            }
+        }
+    }
+
+    def Mesh "EyeOuterShell" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SharedBody>
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.84, 1.0] (interpolation = "uniform")
+        int[] primvars:displayOpacity:indices = [0, 0, 0, 0, 0, 1]
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [
+            0, 1, 2, 3,  0, 1, 2, 3,  0, 1, 2, 3,
+            0, 1, 2, 3,  0, 1, 2, 3,  0, 3, 2, 1
+        ]
+        point3f[] points = [(-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+    }
+
+    def Mesh "EyeInnerPart" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SharedBody>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    }
+
+    # Sibling with shadow=transparent but displayOpacity=1.0 must stay opaque
+    def Mesh "OpaqueWithFullDisplayOpacity" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SharedBody>
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [1.0] (interpolation = "constant")
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(2, -1, 0), (4, -1, 0), (4, 1, 0), (2, 1, 0)]
+    }
+
+    # Indexed displayOpacity with an UNREFERENCED 0.5 palette entry must stay opaque after flattening!
+    def Mesh "IndexedUnusedPartialPalette" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SharedBody>
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.5, 1.0] (interpolation = "uniform")
+        int[] primvars:displayOpacity:indices = [1, 1]
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3,  0, 3, 2, 1]
+        point3f[] points = [(2, 2, 0), (4, 2, 0), (4, 4, 0), (2, 4, 0)]
+    }
+
+    # Single stray 0.0 face out of 10 opaque faces (10% < 25%) must NOT turn the entire mesh into clear glass!
+    def Mesh "SingleOutlierOpacityFace" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SharedBody>
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0] (interpolation = "uniform")
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [
+            0, 1, 2,  0, 1, 2,  0, 1, 2,  0, 1, 2,  0, 1, 2,
+            0, 1, 2,  0, 1, 2,  0, 1, 2,  0, 1, 2,  0, 1, 2
+        ]
+        point3f[] points = [(5, 2, 0), (6, 2, 0), (5, 3, 0)]
+    }
+
+    # Untextured semi-metallic material (metallic=0.15 >= 0.1 G-Buffer gate) must stay opaque (no RT/G-Buffer mismatch)
+    def Mesh "SemiMetallicShell" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SemiMetallic>
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.2] (interpolation = "constant")
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(7, 2, 0), (8, 2, 0), (8, 3, 0), (7, 3, 0)]
+    }
+
+    # Rough matte material (roughness=0.85 >= 0.35 untextured) must NOT turn into glass
+    def Mesh "RoughMatteNotGlass" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_RoughMatte>
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.5] (interpolation = "constant")
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(9, 2, 0), (10, 2, 0), (10, 3, 0), (9, 3, 0)]
+    }
+
+    # Multi-subset mesh with uniform displayOpacity=[0.25, 1.0]: only CorneaSub becomes glass (zero bleed to ScleraSub)
+    def Mesh "MultiSubsetEye" {
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.25, 1.0] (interpolation = "uniform")
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3,  1, 4, 5, 2]
+        point3f[] points = [(-12, 2, 0), (-11, 2, 0), (-11, 3, 0), (-12, 3, 0), (-10, 2, 0), (-10, 3, 0)]
+        def GeomSubset "CorneaSub" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [0]
+            rel material:binding = </World/Looks/Mat_SharedBody>
+        }
+        def GeomSubset "ScleraSub" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [1]
+            rel material:binding = </World/Looks/Mat_SharedBody>
+        }
+    }
+
+    # Inherited string shadow mode on parent Xform + UsdGeomSubset material binding
+    def Xform "InheritedTransparentGroup" {
+        string primvars:glimpse:mode:shadow = "transparent"
+        def Mesh "SubsetCornea" {
+            float[] primvars:displayOpacity = [0.25] (interpolation = "constant")
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-5, 2, 0), (-4, 2, 0), (-4, 3, 0), (-5, 3, 0)]
+            def GeomSubset "FrontLens" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+                uniform token elementType = "face"
+                uniform token familyName = "materialBind"
+                int[] indices = [0]
+                rel material:binding = </World/Looks/Mat_SharedBody>
+            }
+        }
+        def Mesh "BlockedShadowModeChild" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+            rel material:binding = </World/Looks/Mat_SharedBody>
+            string primvars:glimpse:mode:shadow = None
+            float[] primvars:displayOpacity = [0.25] (interpolation = "constant")
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-5, 4, 0), (-4, 4, 0), (-4, 5, 0), (-5, 5, 0)]
+        }
+        def Mesh "SubsetLocalUniformOpacity" {
+            int[] faceVertexCounts = [4, 4]
+            int[] faceVertexIndices = [0, 1, 2, 3,  1, 4, 5, 2]
+            point3f[] points = [(-8, 4, 0), (-7, 4, 0), (-7, 5, 0), (-8, 5, 0), (-6, 4, 0), (-6, 5, 0)]
+            def GeomSubset "OpaqueFace0" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+                uniform token elementType = "face"
+                uniform token familyName = "materialBind"
+                int[] indices = [0]
+                rel material:binding = </World/Looks/Mat_SharedBody>
+            }
+            def GeomSubset "LocalLensFace1" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+                uniform token elementType = "face"
+                uniform token familyName = "materialBind"
+                int[] indices = [1]
+                float[] primvars:displayOpacity = [0.25] (interpolation = "uniform")
+                rel material:binding = </World/Looks/Mat_SharedBody>
+            }
+        }
+    }
+
+    # Hidden proxy hair mesh (primary=0 AND shadow=0) must be suppressed AND Outliner-hidden
+    def Mesh "tailHair_M_geo" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SharedBody>
+        bool primvars:glimpse:visibility:primary = 0
+        bool primvars:glimpse:visibility:shadow = 0
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3, -1, 0), (-2, -1, 0), (-2, 1, 0), (-3, 1, 0)]
+    }
+
+    # Nested UsdGeomMesh child overriding primary=1 under a hidden parent UsdGeomMesh must NOT be pruned
+    def Mesh "ParentHiddenMesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SharedBody>
+        bool primvars:glimpse:visibility:primary = 0
+        bool primvars:glimpse:visibility:shadow = 0
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-14, -1, 0), (-13, -1, 0), (-13, 1, 0), (-14, 1, 0)]
+
+        def Mesh "ChildOverrideVisibleMesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+            rel material:binding = </World/Looks/Mat_SharedBody>
+            bool primvars:glimpse:visibility:primary = 1
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-16, -1, 0), (-15, -1, 0), (-15, 1, 0), (-16, 1, 0)]
+        }
+    }
+
+    # Inherited int visibility=0 on parent Xform hides default child, allows primary=1 override,
+    # AND stops inheritance when blocked via `= None` (OpenUSD v26.11.1 ResolveInfo::ValueIsBlocked)
+    def Xform "HiddenProxyGroup" {
+        int primvars:glimpse:visibility:primary = 0
+        int primvars:glimpse:visibility:shadow = 0
+
+        def Mesh "InheritedHiddenChild" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+            rel material:binding = </World/Looks/Mat_SharedBody>
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-7, -1, 0), (-6, -1, 0), (-6, 1, 0), (-7, 1, 0)]
+        }
+
+        def Mesh "OverrideVisibleChild" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+            rel material:binding = </World/Looks/Mat_SharedBody>
+            bool primvars:glimpse:visibility:primary = 1
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-9, -1, 0), (-8, -1, 0), (-8, 1, 0), (-9, 1, 0)]
+        }
+
+        def Mesh "BlockedInheritChild" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+            rel material:binding = </World/Looks/Mat_SharedBody>
+            int primvars:glimpse:visibility:primary = None
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-11, -1, 0), (-10, -1, 0), (-10, 1, 0), (-11, 1, 0)]
+        }
+    }
+
+    # Non-constant ancestor primvar must NOT inherit to child gprim (OpenUSD constant-only inheritance)
+    def Xform "NonConstantAncestorGroup" {
+        int primvars:glimpse:visibility:primary = 0 (interpolation = "uniform")
+        int primvars:glimpse:visibility:shadow = 0 (interpolation = "uniform")
+
+        def Mesh "UniformDoesNotInheritChild" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+            rel material:binding = </World/Looks/Mat_SharedBody>
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(-18, -1, 0), (-17, -1, 0), (-17, 1, 0), (-18, 1, 0)]
+        }
+    }
+
+    # PointInstancer glimpse visibility inheritance + prototype override + protoRoot transparent-shell isolation
+    def Xform "ProtoLibrary" {
+        token primvars:glimpse:mode:shadow = "transparent"
+        float[] primvars:displayOpacity = [0.25] (interpolation = "constant")
+        token visibility = "invisible"
+
+        def Xform "ProtoHiddenByInstancer" {
+            def Mesh "HiddenProtoMesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+                rel material:binding = </World/Looks/Mat_SharedBody>
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+            }
+        }
+        def Xform "ProtoOverrideVisible" {
+            def Mesh "VisibleProtoMesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+                rel material:binding = </World/Looks/Mat_SharedBody>
+                bool primvars:glimpse:visibility:primary = 1
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+            }
+        }
+    }
+
+    def PointInstancer "MixedGlimpseInstancer" {
+        bool primvars:glimpse:visibility:primary = 0
+        bool primvars:glimpse:visibility:shadow = 0
+        rel prototypes = [
+            </World/ProtoLibrary/ProtoHiddenByInstancer>,
+            </World/ProtoLibrary/ProtoOverrideVisible>,
+        ]
+        int[] protoIndices = [0, 1]
+        point3f[] positions = [(12, 0, 0), (14, 0, 0)]
+    }
+
+    def PointInstancer "FullyHiddenInstancer" {
+        bool primvars:glimpse:visibility:primary = 0
+        bool primvars:glimpse:visibility:shadow = 0
+        rel prototypes = [</World/ProtoLibrary/ProtoHiddenByInstancer>]
+        int[] protoIndices = [0]
+        point3f[] positions = [(16, 0, 0)]
+    }
+
+    # Shadow-only caster (primary=0, shadow=1) must NOT be dropped
+    def Mesh "ShadowCasterProxy" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SharedBody>
+        bool primvars:glimpse:visibility:primary = 0
+        bool primvars:glimpse:visibility:shadow = 1
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(5, -1, 0), (6, -1, 0), (6, 1, 0), (5, 1, 0)]
+    }
+}
+)usda");
+
+    {
+        Scene scene;
+        REQUIRE(scene.load(eyePath));
+
+        REQUIRE(scene.findMeshByPath("/World/tailHair_M_geo") == nullptr);
+        REQUIRE_FALSE(scene.isPrimVisible("/World/tailHair_M_geo"));
+        bool foundTailHairNode = false;
+        bool tailHairNodeVisible = true;
+        for (const auto& node : scene.getHierarchy()) {
+            if (node.primPath == "/World/tailHair_M_geo") {
+                foundTailHairNode = true;
+                tailHairNodeVisible = node.visible;
+            }
+        }
+        REQUIRE(foundTailHairNode);
+        REQUIRE_FALSE(tailHairNodeVisible);
+
+        REQUIRE(scene.findMeshByPath("/World/ParentHiddenMesh") == nullptr);
+        REQUIRE_FALSE(scene.isPrimVisible("/World/ParentHiddenMesh"));
+        const MeshData* nestedChild = scene.findMeshByPath("/World/ParentHiddenMesh/ChildOverrideVisibleMesh");
+        REQUIRE(nestedChild != nullptr);
+        REQUIRE(nestedChild->visible);
+        REQUIRE(scene.isPrimVisible("/World/ParentHiddenMesh/ChildOverrideVisibleMesh"));
+
+        REQUIRE(scene.findMeshByPath("/World/HiddenProxyGroup/InheritedHiddenChild") == nullptr);
+        REQUIRE(scene.findMeshByPath("/World/HiddenProxyGroup/OverrideVisibleChild") != nullptr);
+        REQUIRE(scene.findMeshByPath("/World/HiddenProxyGroup/BlockedInheritChild") != nullptr);
+        REQUIRE(scene.findMeshByPath("/World/NonConstantAncestorGroup/UniformDoesNotInheritChild") != nullptr);
+        REQUIRE(scene.findMeshByPath("/World/ShadowCasterProxy") != nullptr);
+
+        // PointInstancer glimpse visibility + prototype override + protoRoot stopAtPrim isolation
+        REQUIRE(scene.findMeshByPath("/World/MixedGlimpseInstancer[0]/HiddenProtoMesh") == nullptr);
+        const MeshData* piVisible = scene.findMeshByPath("/World/MixedGlimpseInstancer[1]/VisibleProtoMesh");
+        REQUIRE(piVisible != nullptr);
+        REQUIRE(piVisible->visible);
+        REQUIRE(piVisible->materialIndex >= 0);
+        // ProtoLibrary's transparent shadow mode & displayOpacity MUST NOT leak across protoRoot!
+        REQUIRE_FALSE(scene.getMaterials()[static_cast<size_t>(piVisible->materialIndex)].isDielectricGlass);
+
+        REQUIRE(scene.findMeshByPath("/World/FullyHiddenInstancer[0]/HiddenProtoMesh") == nullptr);
+        REQUIRE_FALSE(scene.isPrimVisible("/World/FullyHiddenInstancer"));
+
+        const MeshData* outer = scene.findMeshByPath("/World/EyeOuterShell");
+        const MeshData* inner = scene.findMeshByPath("/World/EyeInnerPart");
+        const MeshData* fullOp = scene.findMeshByPath("/World/OpaqueWithFullDisplayOpacity");
+        const MeshData* unusedPal = scene.findMeshByPath("/World/IndexedUnusedPartialPalette");
+        const MeshData* outlierFace = scene.findMeshByPath("/World/SingleOutlierOpacityFace");
+        const MeshData* semiMetal = scene.findMeshByPath("/World/SemiMetallicShell");
+        const MeshData* roughMatte = scene.findMeshByPath("/World/RoughMatteNotGlass");
+        const MeshData* multiSubset = scene.findMeshByPath("/World/MultiSubsetEye");
+        const MeshData* subsetCornea = scene.findMeshByPath("/World/InheritedTransparentGroup/SubsetCornea");
+        const MeshData* blockedShadowChild =
+            scene.findMeshByPath("/World/InheritedTransparentGroup/BlockedShadowModeChild");
+        const MeshData* subsetLocalOp =
+            scene.findMeshByPath("/World/InheritedTransparentGroup/SubsetLocalUniformOpacity");
+        REQUIRE(outer != nullptr);
+        REQUIRE(inner != nullptr);
+        REQUIRE(fullOp != nullptr);
+        REQUIRE(unusedPal != nullptr);
+        REQUIRE(outlierFace != nullptr);
+        REQUIRE(semiMetal != nullptr);
+        REQUIRE(roughMatte != nullptr);
+        REQUIRE(multiSubset != nullptr);
+        REQUIRE(subsetCornea != nullptr);
+        REQUIRE(blockedShadowChild != nullptr);
+        REQUIRE(subsetLocalOp != nullptr);
+
+        REQUIRE(outer->materialIndex >= 0);
+        REQUIRE(inner->materialIndex >= 0);
+        REQUIRE(outer->materialIndex != inner->materialIndex);
+        REQUIRE(fullOp->materialIndex == inner->materialIndex);
+        REQUIRE(unusedPal->materialIndex == inner->materialIndex);
+        REQUIRE(outlierFace->materialIndex == inner->materialIndex);
+
+        const UsdMaterialData& shellMat = scene.getMaterials()[static_cast<size_t>(outer->materialIndex)];
+        const UsdMaterialData& bodyMat = scene.getMaterials()[static_cast<size_t>(inner->materialIndex)];
+        const UsdMaterialData& semiMat = scene.getMaterials()[static_cast<size_t>(semiMetal->materialIndex)];
+        const UsdMaterialData& roughMat = scene.getMaterials()[static_cast<size_t>(roughMatte->materialIndex)];
+        const UsdMaterialData& corneaMat = scene.getMaterials()[static_cast<size_t>(subsetCornea->materialIndex)];
+
+        // Cloned shellMat MUST carry a unique primPath suffix so findMaterialByPath() never aliases!
+        REQUIRE(shellMat.primPath != bodyMat.primPath);
+        REQUIRE(shellMat.primPath == "/World/Looks/Mat_SharedBody#transparentShell_84");
+        REQUIRE(outer->materialPath == shellMat.primPath);
+        REQUIRE(inner->materialPath == bodyMat.primPath);
+        REQUIRE(scene.findMaterialByPath(bodyMat.primPath) == &bodyMat);
+        REQUIRE(scene.findMaterialByPath(shellMat.primPath) == &shellMat);
+
+        REQUIRE(shellMat.isDielectricGlass);
+        REQUIRE_FALSE(shellMat.geometryThinWalled);
+        REQUIRE(shellMat.transmissionWeight == Approx(1.0f));
+        REQUIRE(shellMat.specularIOR >= 1.48f);
+        REQUIRE(shellMat.fuzzWeight == Approx(0.0f));
+        // Smoked tint derived from flattened partial displayOpacity=0.84: 1.0 - 0.82 * 0.84 = 0.3112
+        REQUIRE(shellMat.transmissionColor.r == Approx(0.3112f).margin(0.01f));
+
+        REQUIRE_FALSE(bodyMat.isDielectricGlass);
+        REQUIRE(bodyMat.transmissionWeight == Approx(0.0f));
+
+        REQUIRE_FALSE(semiMat.isDielectricGlass);
+        REQUIRE(semiMat.transmissionWeight == Approx(0.0f));
+
+        REQUIRE_FALSE(roughMat.isDielectricGlass);
+        REQUIRE(roughMat.transmissionWeight == Approx(0.0f));
+
+        // Multi-subset uniform displayOpacity=[0.25, 1.0]: CorneaSub becomes glass, ScleraSub stays opaque!
+        REQUIRE(multiSubset->subMeshes.size() == 2u);
+        int32_t corneaSubMatIdx = -1;
+        int32_t scleraSubMatIdx = -1;
+        for (const auto& sm : multiSubset->subMeshes) {
+            if (sm.name == "CorneaSub") {
+                corneaSubMatIdx = sm.materialIndex;
+            } else if (sm.name == "ScleraSub") {
+                scleraSubMatIdx = sm.materialIndex;
+            }
+        }
+        REQUIRE(corneaSubMatIdx >= 0);
+        REQUIRE(scleraSubMatIdx >= 0);
+        REQUIRE(corneaSubMatIdx != scleraSubMatIdx);
+        REQUIRE(scene.getMaterials()[static_cast<size_t>(corneaSubMatIdx)].isDielectricGlass);
+        REQUIRE_FALSE(scene.getMaterials()[static_cast<size_t>(scleraSubMatIdx)].isDielectricGlass);
+        REQUIRE(scleraSubMatIdx == inner->materialIndex);
+
+        REQUIRE(corneaMat.isDielectricGlass);
+        REQUIRE(corneaMat.transmissionWeight == Approx(1.0f));
+        REQUIRE(corneaMat.transmissionColor.r == Approx(1.0f - 0.82f * 0.25f).margin(0.01f));
+
+        // Blocked `primvars:glimpse:mode:shadow = None` stops ancestor transparent-shell inheritance
+        REQUIRE(blockedShadowChild->materialIndex == inner->materialIndex);
+        REQUIRE_FALSE(scene.getMaterials()[static_cast<size_t>(blockedShadowChild->materialIndex)].isDielectricGlass);
+
+        // Subset-local uniform displayOpacity=[0.25] on face index [1] must NOT fail out-of-bounds face lookup
+        REQUIRE(subsetLocalOp->subMeshes.size() == 2u);
+        int32_t opaqueFace0MatIdx = -1;
+        int32_t localLensFace1MatIdx = -1;
+        for (const auto& sm : subsetLocalOp->subMeshes) {
+            if (sm.name == "OpaqueFace0") {
+                opaqueFace0MatIdx = sm.materialIndex;
+            } else if (sm.name == "LocalLensFace1") {
+                localLensFace1MatIdx = sm.materialIndex;
+            }
+        }
+        REQUIRE(opaqueFace0MatIdx >= 0);
+        REQUIRE(localLensFace1MatIdx >= 0);
+        REQUIRE_FALSE(scene.getMaterials()[static_cast<size_t>(opaqueFace0MatIdx)].isDielectricGlass);
+        REQUIRE(scene.getMaterials()[static_cast<size_t>(localLensFace1MatIdx)].isDielectricGlass);
+    }
+}

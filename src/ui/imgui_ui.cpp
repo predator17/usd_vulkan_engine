@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -314,8 +315,16 @@ void ImGuiUI::render() {
     if (m_showGpuProfiler) {
         renderGpuProfiler();
     }
+    if (const ImGuiViewport* vp = ImGui::GetMainViewport(); vp != nullptr) {
+        const float dpiScale = (ImGui::GetStyle().FontScaleDpi > 0.1f) ? ImGui::GetStyle().FontScaleDpi : 1.0f;
+        if (!isCompactViewportSize(vp->Size.x, vp->Size.y, dpiScale)) {
+            m_statsExpandedInCompact = false;
+        }
+    }
     if (m_showStats) {
         renderStats();
+    } else {
+        m_statsRenderedCompact = false;
     }
     if (m_showFileLoader) {
         renderFileLoader();
@@ -735,8 +744,19 @@ void ImGuiUI::renderGIControls() {
             }
 
             if (m_telemetry.displayWidth > 0u && m_telemetry.displayHeight > 0u) {
-                ImGui::TextDisabled("Internal: %ux%u -> Display: %ux%u", m_telemetry.renderWidth,
-                                    m_telemetry.renderHeight, m_telemetry.displayWidth, m_telemetry.displayHeight);
+                const float effScale = static_cast<float>(m_telemetry.renderWidth) /
+                                       static_cast<float>(std::max(m_telemetry.displayWidth, 1u));
+                const float expectedEffScale = TemporalUpscaler::computeEffectiveRenderScale(
+                    m_telemetry.displayWidth, m_telemetry.displayHeight, m_upscalerConfig.renderScale);
+                if (m_upscalerConfig.backend != UpscalerBackend::None &&
+                    expectedEffScale > m_upscalerConfig.renderScale + 0.02f && effScale >= expectedEffScale - 0.02f) {
+                    ImGui::TextDisabled("Internal: %ux%u -> Display: %ux%u (floor %.0f%%)", m_telemetry.renderWidth,
+                                        m_telemetry.renderHeight, m_telemetry.displayWidth, m_telemetry.displayHeight,
+                                        effScale * 100.0f);
+                } else {
+                    ImGui::TextDisabled("Internal: %ux%u -> Display: %ux%u", m_telemetry.renderWidth,
+                                        m_telemetry.renderHeight, m_telemetry.displayWidth, m_telemetry.displayHeight);
+                }
             }
 
             ImGui::TextDisabled("Optional Hooks: DLSS=%s | FSR=%s | XeSS=%s",
@@ -1219,22 +1239,58 @@ void ImGuiUI::renderFileLoader() {
 
 void ImGuiUI::renderPlaybackControls() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    if (!viewport) {
+        return;
+    }
+    const float dpiScale = (ImGui::GetStyle().FontScaleDpi > 0.1f) ? ImGui::GetStyle().FontScaleDpi : 1.0f;
+    const bool compactViewport = isCompactViewportSize(viewport->Size.x, viewport->Size.y, dpiScale);
+
+    int pushedStyleVars = 0;
+    if (compactViewport) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f * dpiScale, 4.0f * dpiScale));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * dpiScale, 2.0f * dpiScale));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f * dpiScale, 4.0f * dpiScale));
+        pushedStyleVars = 3;
+    }
+
     const ImGuiStyle& style = ImGui::GetStyle();
-    const float dpiScale = (style.FontScaleDpi > 0.1f) ? style.FontScaleDpi : 1.0f;
+    const float bottomMargin = (compactViewport ? 6.0f : 16.0f) * dpiScale;
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
+                                   viewport->WorkPos.y + viewport->WorkSize.y - bottomMargin),
+                            ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(viewport->WorkSize.x, viewport->WorkSize.y));
+    ImGui::SetNextWindowBgAlpha(compactViewport ? 0.68f : 0.78f);
 
-    ImGui::SetNextWindowPos(
-        ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y - 16.0f),
-        ImGuiCond_Always, ImVec2(0.5f, 1.0f));
-    ImGui::SetNextWindowBgAlpha(0.78f);
-
-    const float maxBarWidth = std::max(260.0f * dpiScale, viewport->WorkSize.x - 16.0f);
-    const float targetBarWidth = std::min(560.0f * dpiScale, maxBarWidth);
-    const ImVec2 buttonSize(38.0f * dpiScale, 28.0f * dpiScale);
-    const float speedWidth = 70.0f * dpiScale;
+    ImVec2 buttonSize =
+        compactViewport ? ImVec2(28.0f * dpiScale, 20.0f * dpiScale) : ImVec2(38.0f * dpiScale, 28.0f * dpiScale);
+    float speedWidth = (compactViewport ? 54.0f : 70.0f) * dpiScale;
     const float loopWidth = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize("Loop").x;
-    const float fixedControlsWidth =
-        3.0f * buttonSize.x + speedWidth + loopWidth + 5.0f * style.ItemSpacing.x + 2.0f * style.WindowPadding.x;
-    const float sliderWidth = std::clamp(targetBarWidth - fixedControlsWidth, 80.0f * dpiScale, 220.0f * dpiScale);
+    const float overheadWidth = 5.0f * style.ItemSpacing.x + 2.0f * style.WindowPadding.x;
+
+    float sliderWidth = 0.0f;
+    if (compactViewport) {
+        const float availableW = std::max(1.0f, viewport->WorkSize.x - 8.0f);
+        const float targetBarWidth = std::min(400.0f * dpiScale, availableW);
+        const float minDesiredSliderW = 48.0f * dpiScale;
+        const float desiredCompressible = 3.0f * buttonSize.x + speedWidth + minDesiredSliderW;
+        const float nonCompressible = loopWidth + overheadWidth;
+        if (desiredCompressible + nonCompressible > availableW && desiredCompressible > 1.0f) {
+            const float budget = std::max(0.0f, availableW - nonCompressible);
+            const float fitScale = std::clamp(budget / desiredCompressible, 0.35f, 1.0f);
+            buttonSize.x = std::max(18.0f, std::floor(buttonSize.x * fitScale));
+            speedWidth = std::max(34.0f, std::floor(speedWidth * fitScale));
+        }
+        const float fixedControlsWidth = 3.0f * buttonSize.x + speedWidth + loopWidth + overheadWidth;
+        const float remainingW = std::max(12.0f, targetBarWidth - fixedControlsWidth);
+        const float minSliderW = std::min(64.0f * dpiScale, remainingW);
+        const float maxSliderW = std::max(minSliderW, 160.0f * dpiScale);
+        sliderWidth = std::clamp(targetBarWidth - fixedControlsWidth, minSliderW, maxSliderW);
+    } else {
+        const float fixedControlsWidth = 3.0f * buttonSize.x + speedWidth + loopWidth + overheadWidth;
+        const float maxBarWidth = std::max(260.0f * dpiScale, viewport->WorkSize.x - 16.0f);
+        const float targetBarWidth = std::min(560.0f * dpiScale, maxBarWidth);
+        sliderWidth = std::clamp(targetBarWidth - fixedControlsWidth, 80.0f * dpiScale, 220.0f * dpiScale);
+    }
 
     const ImGuiWindowFlags windowFlags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -1325,17 +1381,155 @@ void ImGuiUI::renderPlaybackControls() {
         }
     }
     ImGui::End();
+
+    if (pushedStyleVars > 0) {
+        ImGui::PopStyleVar(pushedStyleVars);
+    }
 }
 
 void ImGuiUI::renderStats() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 32.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(320.0f, 280.0f), ImGuiCond_FirstUseEver);
+    if (!viewport) {
+        return;
+    }
+    const float dpiScale = (ImGui::GetStyle().FontScaleDpi > 0.1f) ? ImGui::GetStyle().FontScaleDpi : 1.0f;
+    const bool compactViewport = isCompactViewportSize(viewport->Size.x, viewport->Size.y, dpiScale);
+    if (!compactViewport) {
+        m_statsExpandedInCompact = false;
+    }
 
-    const ImGuiWindowFlags windowFlags =
-        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse;
+    const bool useCompactStats = compactViewport && !m_statsExpandedInCompact;
+    // Preserve persisted imgui.ini placement on Frame 1 in full mode; force layout only on real
+    // compact<->full or collapsed<->expanded transitions, or Frame-1 compact launch.
+    const bool modeTransition = m_statsLayoutInitialized && ((useCompactStats != m_statsLastLayoutCompact) ||
+                                                             (compactViewport != m_statsLastViewportCompact));
+    const bool forceLayout = modeTransition || (!m_statsLayoutInitialized && useCompactStats);
+    m_statsLayoutInitialized = true;
+    m_statsLastLayoutCompact = useCompactStats;
+    m_statsLastViewportCompact = compactViewport;
+    m_statsRenderedCompact = useCompactStats;
+
+    auto clampPosToWorkArea = [&](const ImVec2& pos, const ImVec2& size) -> ImVec2 {
+        const float minX = viewport->WorkPos.x;
+        const float minY = std::max(viewport->WorkPos.y, ImGui::GetFrameHeight());
+        const float maxX = std::max(minX, viewport->WorkPos.x + viewport->WorkSize.x - size.x);
+        const float maxY = std::max(minY, viewport->WorkPos.y + viewport->WorkSize.y - size.y);
+        return ImVec2(std::clamp(pos.x, minX, maxX), std::clamp(pos.y, minY, maxY));
+    };
+
+    auto applyNextStatsPos = [&](const ImVec2& defaultPos, const ImVec2& expectedSize) {
+        if (forceLayout) {
+            ImGui::SetNextWindowPos(clampPosToWorkArea(defaultPos, expectedSize), ImGuiCond_Always);
+            return;
+        }
+        // Pre-Begin clamp using the tracked previous-frame rect eliminates 1-frame off-screen
+        // flash when the viewport shrinks past a previously dragged Stats window.
+        if (m_statsHasLastWindowRect) {
+            const ImVec2 prevPos(m_statsLastPosX, m_statsLastPosY);
+            const ImVec2 clampedPrev = clampPosToWorkArea(prevPos, expectedSize);
+            if (std::abs(clampedPrev.x - prevPos.x) > 0.5f || std::abs(clampedPrev.y - prevPos.y) > 0.5f) {
+                ImGui::SetNextWindowPos(clampedPrev, ImGuiCond_Always);
+                return;
+            }
+        }
+        ImGui::SetNextWindowPos(defaultPos, ImGuiCond_FirstUseEver);
+    };
+
+    auto clampCurrentWindowInsideWorkArea = [&]() {
+        const ImVec2 winPos = ImGui::GetWindowPos();
+        const ImVec2 winSize = ImGui::GetWindowSize();
+        const ImVec2 clampedPos = clampPosToWorkArea(winPos, winSize);
+        if (std::abs(clampedPos.x - winPos.x) > 0.5f || std::abs(clampedPos.y - winPos.y) > 0.5f) {
+            ImGui::SetWindowPos(clampedPos, ImGuiCond_Always);
+            m_statsLastPosX = clampedPos.x;
+            m_statsLastPosY = clampedPos.y;
+        } else {
+            m_statsLastPosX = winPos.x;
+            m_statsLastPosY = winPos.y;
+        }
+        m_statsLastSizeX = winSize.x;
+        m_statsLastSizeY = winSize.y;
+        m_statsHasLastWindowRect = true;
+    };
+
+    if (useCompactStats) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(7.0f * dpiScale, 5.0f * dpiScale));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * dpiScale, 3.0f * dpiScale));
+
+        const float menuBarBottom = std::max(viewport->WorkPos.y, ImGui::GetFrameHeight());
+        const ImVec2 compactExpectedSize =
+            forceLayout ? ImVec2(0.0f, 0.0f) : ImVec2(m_statsLastSizeX, m_statsLastSizeY);
+        applyNextStatsPos(ImVec2(viewport->WorkPos.x + 8.0f, menuBarBottom + 6.0f), compactExpectedSize);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(viewport->WorkSize.x, viewport->WorkSize.y));
+        ImGui::SetNextWindowBgAlpha(0.72f);
+
+        const ImGuiWindowFlags compactFlags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize |
+                                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoCollapse;
+
+        if (ImGui::Begin("Stats", &m_showStats, compactFlags)) {
+            clampCurrentWindowInsideWorkArea();
+            ImGui::Text("%.1f FPS | %.1f ms", ImGui::GetIO().Framerate, m_telemetry.totalGpuMs);
+            if (m_telemetry.renderWidth > 0u && m_telemetry.renderHeight > 0u) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%ux%u", m_telemetry.renderWidth, m_telemetry.renderHeight);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("+##ExpandStats")) {
+                m_statsExpandedInCompact = true;
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Expand full Stats");
+            }
+
+            ImGui::Text("Anim: %.1f/%.0f (%s)", m_currentFrame, m_endFrame, m_playing ? "Play" : "Pause");
+            if (m_giSettings.debugView != DebugView::Final) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("| %s", debugViewName(m_giSettings.debugView));
+            } else if (!m_selection.empty()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("| Sel: %zu", m_selection.size());
+            }
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+        return;
+    }
+
+    if (compactViewport) {
+        const float menuBarBottom = std::max(viewport->WorkPos.y, ImGui::GetFrameHeight());
+        const float maxAvailW = std::max(1.0f, viewport->WorkSize.x - 16.0f);
+        const float maxAvailH =
+            std::max(1.0f, viewport->WorkSize.y - std::min(68.0f * dpiScale, viewport->WorkSize.y * 0.35f));
+        const float expandedW = std::clamp(320.0f * dpiScale, std::min(180.0f, maxAvailW), maxAvailW);
+        const float expandedH = std::clamp(280.0f * dpiScale, std::min(100.0f, maxAvailH), maxAvailH);
+        applyNextStatsPos(ImVec2(viewport->WorkPos.x + 8.0f, menuBarBottom + 6.0f), ImVec2(expandedW, expandedH));
+        ImGui::SetNextWindowSize(ImVec2(expandedW, expandedH), ImGuiCond_Always);
+    } else {
+        const float fullW = std::min(320.0f * dpiScale, std::max(1.0f, viewport->WorkSize.x - 16.0f));
+        const float fullH = std::min(280.0f * dpiScale, std::max(1.0f, viewport->WorkSize.y - 40.0f));
+        applyNextStatsPos(ImVec2(viewport->WorkPos.x + 10.0f, viewport->WorkPos.y + 32.0f), ImVec2(fullW, fullH));
+        // Stats is NoResize, so always enforce fullW x fullH in full mode; a stale compact Size
+        // saved in imgui.ini must never permanently clip the full Stats panel while Pos is preserved.
+        ImGui::SetNextWindowSize(ImVec2(fullW, fullH), ImGuiCond_Always);
+    }
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(viewport->WorkSize.x, viewport->WorkSize.y));
+
+    ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
+    if (!compactViewport) {
+        windowFlags |= ImGuiWindowFlags_NoScrollbar;
+    }
 
     if (ImGui::Begin("Stats", &m_showStats, windowFlags)) {
+        clampCurrentWindowInsideWorkArea();
+        if (compactViewport) {
+            if (ImGui::SmallButton("-##CollapseStats")) {
+                m_statsExpandedInCompact = false;
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Compact Stats HUD");
+            }
+            ImGui::SameLine();
+        }
         if (!m_gpuDeviceName.empty()) {
             ImGui::Text("GPU: %s", m_gpuDeviceName.c_str());
         } else {

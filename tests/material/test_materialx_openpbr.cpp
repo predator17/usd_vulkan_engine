@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -2271,4 +2272,83 @@ TEST_CASE("Issue #5A-2: classifyOpacityRoughnessFromTextures matches identically
     CHECK(skyRes.solidRoughnessFloor == 0.0f);
     REQUIRE(unkRes.classification == OpacityClassification::Unknown);
     CHECK(unkRes.solidRoughnessFloor == 0.0f);
+}
+
+TEST_CASE("Issue #6: TemporalUpscaler adaptive compact-viewport render-resolution floor & boundary invariants",
+          "[material][upscaler][taau][issue6]") {
+    // 1. >= 720p viewports preserve exact requested renderScale without boosting
+    REQUIRE(TemporalUpscaler::computeEffectiveRenderScale(1280u, 720u, 0.67f) == Catch::Approx(0.67f));
+    REQUIRE(TemporalUpscaler::computeEffectiveRenderScale(1280u, 720u, 0.50f) == Catch::Approx(0.50f));
+    REQUIRE(TemporalUpscaler::computeEffectiveRenderScale(1920u, 1080u, 0.67f) == Catch::Approx(0.67f));
+    const vk::Extent2D ext720 = TemporalUpscaler::computeRenderExtent(1280u, 720u, 0.67f);
+    REQUIRE(ext720.width == 858u);
+    REQUIRE(ext720.height == 482u);
+    REQUIRE(ext720.width < 1280u);
+    REQUIRE(ext720.height < 720u);
+    const vk::Extent2D ext1080 = TemporalUpscaler::computeRenderExtent(1920u, 1080u, 0.67f);
+    REQUIRE(ext1080.width == 1286u);
+    REQUIRE(ext1080.height == 724u);
+
+    // 2. Compact 798x448 viewport at 0.67x lifts smoothly to 1.0x Native TAA (798x448), while
+    //    0.50x lifts partially to 641x360 and 960x540 @ 0.67x lifts partially to 858x482.
+    const float eff798_67 = TemporalUpscaler::computeEffectiveRenderScale(798u, 448u, 0.67f);
+    REQUIRE(eff798_67 == Catch::Approx(1.0f));
+    const vk::Extent2D ext798_67 = TemporalUpscaler::computeRenderExtent(798u, 448u, 0.67f);
+    REQUIRE(ext798_67.width == 798u);
+    REQUIRE(ext798_67.height == 448u);
+    REQUIRE(static_cast<uint64_t>(ext798_67.width) * ext798_67.height > 2u * 535ull * 300ull);
+
+    const vk::Extent2D ext798_50 = TemporalUpscaler::computeRenderExtent(798u, 448u, 0.50f);
+    REQUIRE(ext798_50.width == 641u);
+    REQUIRE(ext798_50.height == 360u);
+    REQUIRE(ext798_50.width < ext798_67.width);
+    REQUIRE(ext798_50.height < ext798_67.height);
+
+    const vk::Extent2D ext798_100 = TemporalUpscaler::computeRenderExtent(798u, 448u, 1.00f);
+    REQUIRE(ext798_100.width == 798u);
+    REQUIRE(ext798_100.height == 448u);
+
+    const float eff540_67 = TemporalUpscaler::computeEffectiveRenderScale(960u, 540u, 0.67f);
+    REQUIRE(eff540_67 > 0.67f);
+    REQUIRE(eff540_67 < 1.0f);
+    const vk::Extent2D ext540_67 = TemporalUpscaler::computeRenderExtent(960u, 540u, 0.67f);
+    REQUIRE(ext540_67.width == 858u);
+    REQUIRE(ext540_67.height == 482u);
+
+    // 3. Aspect-ratio diversity (4:3, ultrawide, portrait, 540p) all lift above 0.67x and stay in [0.5x, 1.0x]
+    for (const auto [w, h] :
+         std::array<std::pair<uint32_t, uint32_t>, 4>{{{800u, 600u}, {1152u, 480u}, {500u, 700u}, {960u, 540u}}}) {
+        const vk::Extent2D r = TemporalUpscaler::computeRenderExtent(w, h, 0.67f);
+        REQUIRE(r.width <= w);
+        REQUIRE(r.height <= h);
+        REQUIRE(r.width >= w / 2u);
+        REQUIRE(r.height >= h / 2u);
+        REQUIRE(TemporalUpscaler::computeEffectiveRenderScale(w, h, 0.67f) > 0.67f);
+    }
+
+    // 4. Degenerate, NaN & Infinity boundary values never divide by zero or overflow
+    const vk::Extent2D extZero = TemporalUpscaler::computeRenderExtent(0u, 0u, 0.67f);
+    REQUIRE(extZero.width == 1u);
+    REQUIRE(extZero.height == 1u);
+    const vk::Extent2D extOne = TemporalUpscaler::computeRenderExtent(1u, 1u, 0.67f);
+    REQUIRE(extOne.width == 1u);
+    REQUIRE(extOne.height == 1u);
+    const vk::Extent2D extTwo = TemporalUpscaler::computeRenderExtent(2u, 2u, 0.67f);
+    REQUIRE(extTwo.width == 2u);
+    REQUIRE(extTwo.height == 2u);
+    const vk::Extent2D extNan =
+        TemporalUpscaler::computeRenderExtent(798u, 448u, std::numeric_limits<float>::quiet_NaN());
+    REQUIRE(extNan.width == 798u);
+    REQUIRE(extNan.height == 448u);
+    const float effNegInf =
+        TemporalUpscaler::computeEffectiveRenderScale(1280u, 720u, -std::numeric_limits<float>::infinity());
+    REQUIRE(effNegInf == Catch::Approx(0.50f));
+    const vk::Extent2D extNegInf =
+        TemporalUpscaler::computeRenderExtent(1280u, 720u, -std::numeric_limits<float>::infinity());
+    REQUIRE(extNegInf.width == 640u);
+    REQUIRE(extNegInf.height == 360u);
+    const vk::Extent2D extPosInf =
+        TemporalUpscaler::computeRenderExtent(798u, 448u, std::numeric_limits<float>::infinity());
+    REQUIRE(extPosInf.width == 798u);
+    REQUIRE(extPosInf.height == 448u);
 }

@@ -211,11 +211,16 @@ void main() {
         }
     }
 
-    // Apply Kaplanyan/Toksvig geometric specular anti-aliasing (derivatives pre-computed above discard)
+    // Apply Tokuyoshi & Kaplanyan (I3D 2019) / Vlachos (GDC 2015) geometric specular anti-aliasing for
+    // high-curvature micro-bevels & thin wires (derivatives pre-computed above discard). Smoothly ramp
+    // out macro curvature (nVar <= 0.002 -> 0, full strength by 0.020) so well-sampled curved glossy
+    // spheres/buttons preserve crisp pinpoint catchlights (r < 0.05) without a hard roughness cliff while
+    // sub-Nyquist bevels/coils/ribs still receive full specular AA (capped at aaRough2 = 0.18).
     if (!isCurve && !(isGlass && packedMetalOrTrans < -0.1)) {
         float nVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
         if (!isnan(nVar) && !isinf(nVar)) {
-            float aaRough2 = min(2.0 * nVar, 0.18);
+            float excessVar = nVar * smoothstep(0.002, 0.020, nVar);
+            float aaRough2 = min(2.0 * excessVar, 0.18);
             roughness = sqrt(clamp(roughness * roughness + aaRough2, 0.0004, 1.0));
         }
     }
