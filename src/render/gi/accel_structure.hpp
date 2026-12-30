@@ -66,13 +66,46 @@ public:
                       const std::vector<bool>& dynamicPrototypes = {});
 
     /**
-     * @brief Record an in-place GPU BLAS refit (`eUpdate`) for a dynamic/skinned prototype.
+     * @brief Record an in-place GPU BLAS refit (`eUpdate`) or staggered periodic clean rebuild
+     *        (`eBuild`, preserving `ALLOW_UPDATE_BIT_KHR`) for a dynamic/skinned prototype.
      *
-     * Requires the prototype BLAS to have been built with `allowUpdate` enabled. Uses the
-     * pre-allocated persistent update scratch buffer with zero per-frame allocations and
+     * Uses the pre-allocated persistent update scratch buffer with zero per-frame allocations and
      * emits an acceleration-structure build memory barrier after recording.
      */
-    bool refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t prototypeId, uint32_t frameSlot = 0u);
+    bool refitPrototypeBLAS(vk::CommandBuffer cmd, uint32_t prototypeId, uint32_t frameSlot = 0u,
+                            bool allowPeriodicCleanRebuild = true);
+
+    /**
+     * @brief Configure the periodic clean BLAS rebuild interval for dynamic prototypes (0 = disabled).
+     */
+    void setPeriodicBlasRebuildInterval(uint32_t interval);
+    uint32_t getPeriodicBlasRebuildInterval() const { return m_periodicBlasRebuildInterval; }
+
+    /**
+     * @brief Stage TLAS instance transforms into `frameSlot`'s persistent system-RAM staging buffer
+     *        for zero-allocation in-place GPU TLAS rebuilding on the active frame command buffer.
+     *
+     * Sets `outNeedsColdRebuild = true` if the TLAS does not yet exist, capacity needs to grow,
+     * or the visible RT instance list became empty while a TLAS exists.
+     */
+    bool stageTLASUpdate(VulkanContext& context, const std::vector<TlasInstanceInput>& instances, uint32_t frameSlot,
+                         bool& outNeedsColdRebuild);
+
+    /**
+     * @brief Record the staged host-to-device copy for `frameSlot`'s TLAS instance buffer.
+     */
+    bool recordStagedTLASInstanceCopy(vk::CommandBuffer cmd, uint32_t frameSlot);
+
+    /**
+     * @brief Record an in-place GPU TLAS `MODE_BUILD_KHR` using `frameSlot`'s staged instance count
+     *        and persistent scratch buffer, followed by a post-build visibility barrier.
+     */
+    bool recordStagedTLASBuild(vk::CommandBuffer cmd, uint32_t frameSlot);
+
+    /**
+     * @brief Discard any unsubmitted staged TLAS state for `frameSlot`.
+     */
+    void clearStagedTLAS(uint32_t frameSlot);
 
     /**
      * @brief Record an in-place GPU TLAS rebuild on `cmd` after dynamic BLAS refits so TLAS
@@ -81,7 +114,8 @@ public:
     bool recordTLASUpdate(vk::CommandBuffer cmd, uint32_t frameSlot = 0u);
 
     /**
-     * @brief Build or rebuild the TLAS from the current frame's scene instances.
+     * @brief Build or rebuild the TLAS from the current frame's scene instances (reuses in-place
+     *        when capacity suffices; allocates with capacity headroom only on initial build or growth).
      */
     bool buildTLAS(VulkanContext& context, const std::vector<TlasInstanceInput>& instances);
 
@@ -95,6 +129,12 @@ public:
     bool isPrototypeDynamic(uint32_t prototypeId) const;
     uint64_t getTotalAccelStructureBytes() const;
 
+    // Stability & BVH maintenance telemetry
+    uint64_t getTlasAllocationCount() const { return m_tlasAllocationCount; }
+    uint64_t getTlasInPlaceRebuildCount() const { return m_tlasInPlaceRebuildCount; }
+    uint64_t getBlasRefitCount() const { return m_blasRefitCount; }
+    uint64_t getBlasPeriodicRebuildCount() const { return m_blasPeriodicRebuildCount; }
+
 private:
     struct AccelStructureEntry {
         vk::AccelerationStructureKHR handle;
@@ -103,9 +143,18 @@ private:
         bool valid = false;
         bool allowUpdate = false;
         VkBuildAccelerationStructureFlagsKHR buildFlags = 0;
+        VkDeviceSize buildScratchSize = 0;
         VkDeviceSize updateScratchSize = 0;
+        uint32_t refitCount = 0;
         std::vector<VkAccelerationStructureGeometryKHR> geometries;
         std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
+    };
+
+    struct StagedTlasFrame {
+        uint32_t instanceCount = 0u;
+        vk::DeviceSize copyBytes = 0u;
+        bool hasInstanceCopy = false;
+        bool hasBuild = false;
     };
 
     struct DispatchTable {
@@ -120,15 +169,20 @@ private:
 
     bool loadDispatchTable(vk::Device device);
     void destroyEntry(vk::Device device, AccelStructureEntry& entry);
+    void buildVkInstances(const std::vector<TlasInstanceInput>& instances,
+                          std::vector<VkAccelerationStructureInstanceKHR>& outVkInstances) const;
     bool ensureScratchBuffer(VulkanContext& context, vk::DeviceSize requiredSize, vk::DeviceAddress& outAlignedAddr);
     bool ensureUpdateScratchBuffers(VulkanContext& context, vk::DeviceSize requiredSize);
     bool ensureTlasUpdateScratchBuffers(VulkanContext& context, vk::DeviceSize requiredSize);
+    bool ensureTlasInstanceStagingBuffers(VulkanContext& context, uint32_t requiredInstances);
+    bool recordTLASBuildInternal(vk::CommandBuffer cmd, uint32_t primitiveCount, uint32_t frameSlot);
 
     static constexpr uint32_t kUpdateScratchRingSize = 2u;
 
     vk::Device m_device;
     DispatchTable m_dispatch{};
     uint32_t m_scratchAlignment = 256u;
+    uint32_t m_periodicBlasRebuildInterval = 250u;
 
     std::vector<AccelStructureEntry> m_blases;
     AccelStructureEntry m_tlas;
@@ -136,12 +190,25 @@ private:
     VulkanBuffer m_scratchBuffer;
     VulkanBuffer m_updateScratchBuffers[kUpdateScratchRingSize];
     vk::DeviceAddress m_updateScratchAddrs[kUpdateScratchRingSize] = {0, 0};
+    vk::DeviceSize m_updateScratchCapacity = 0;
+
     VulkanBuffer m_tlasUpdateScratchBuffers[kUpdateScratchRingSize];
     vk::DeviceAddress m_tlasUpdateScratchAddrs[kUpdateScratchRingSize] = {0, 0};
+    VulkanBuffer m_tlasInstanceStagingBuffers[kUpdateScratchRingSize];
+    StagedTlasFrame m_stagedTlas[kUpdateScratchRingSize]{};
+
     uint32_t m_tlasInstanceCount = 0u;
+    uint32_t m_tlasInstanceCapacity = 0u;
     vk::DeviceAddress m_tlasInstanceBDA = 0;
+    vk::DeviceSize m_tlasBufferCapacity = 0;
+    vk::DeviceSize m_tlasScratchCapacity = 0;
     vk::DeviceSize m_tlasBuildScratchSize = 0;
     bool m_hasDynamicBlas = false;
+
+    uint64_t m_tlasAllocationCount = 0u;
+    uint64_t m_tlasInPlaceRebuildCount = 0u;
+    uint64_t m_blasRefitCount = 0u;
+    uint64_t m_blasPeriodicRebuildCount = 0u;
 
     bool m_initialized = false;
     bool m_rtActive = false;

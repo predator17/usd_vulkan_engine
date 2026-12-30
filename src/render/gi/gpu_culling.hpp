@@ -81,13 +81,19 @@ public:
     bool isInitialized() const { return m_initialized; }
 
     /**
-     * @brief Upload candidate draw instances (resizes GPU buffers automatically when needed).
+     * @brief Stage candidate draw instances in CPU mirror for lazy per-slot GPU copy inside
+     *        `recordCull()` (0 waitIdle / 0 single-time submits when within existing capacity).
+     */
+    bool stageInstances(VulkanContext& context, const std::vector<GpuCullInstance>& instances);
+
+    /**
+     * @brief Compatibility wrapper forwarding to `stageInstances()`.
      */
     bool uploadInstances(VulkanContext& context, const std::vector<GpuCullInstance>& instances);
 
     /**
-     * @brief Record count reset, compute culling dispatch, and indirect-draw/transfer memory barrier
-     *        into `frameSlot`'s ring-buffered indirect/count buffers.
+     * @brief Record any pending lazy instance staging copy, count reset, compute culling dispatch,
+     *        and indirect-draw/transfer memory barrier into `frameSlot`'s ring-buffered buffers.
      */
     void recordCull(vk::CommandBuffer cmd, const glm::mat4& viewProj, bool enableCulling = true,
                     uint32_t frameSlot = 0u);
@@ -102,6 +108,10 @@ public:
     uint32_t getInstanceCount() const { return m_instanceCount; }
     uint32_t getCapacity() const { return m_capacity; }
     uint32_t getFramesInFlight() const { return m_framesInFlight; }
+    uint64_t getStagedGeneration() const { return m_stagedGeneration; }
+    uint64_t getSlotUploadedGeneration(uint32_t frameSlot) const {
+        return m_slotUploadedGen.empty() ? 0u : m_slotUploadedGen[frameSlot % m_framesInFlight];
+    }
 
     /**
      * @brief Synchronously read back the visible draw count from GPU for telemetry/testing.
@@ -132,13 +142,18 @@ private:
     void updateDescriptors();
 
     vk::Device m_device;
+    VmaAllocator m_allocator = VK_NULL_HANDLE;
     vk::DescriptorSetLayout m_descriptorSetLayout;
     vk::DescriptorPool m_descriptorPool;
     std::vector<vk::DescriptorSet> m_descriptorSets;
     vk::PipelineLayout m_pipelineLayout;
     vk::Pipeline m_pipeline;
 
-    VulkanBuffer m_instanceBuffer;
+    std::vector<VulkanBuffer> m_instanceBuffers;
+    std::vector<VulkanBuffer> m_instanceStagingBuffers;
+    std::vector<void*> m_instanceStagingMapped;
+    std::vector<uint64_t> m_slotUploadedGen;
+    std::vector<GpuCullInstance> m_stagedInstances;
     std::vector<VulkanBuffer> m_indirectBuffers;
     std::vector<VulkanBuffer> m_countBuffers;
     std::vector<VulkanBuffer> m_scratchBuffers;
@@ -147,6 +162,7 @@ private:
     uint32_t m_framesInFlight = 1u;
     uint32_t m_capacity = 0u;
     uint32_t m_instanceCount = 0u;
+    uint64_t m_stagedGeneration = 0u;
     bool m_initialized = false;
 };
 
