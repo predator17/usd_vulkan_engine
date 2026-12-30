@@ -9,6 +9,15 @@ namespace usd_vk {
 
 class VulkanContext;
 
+/**
+ * @brief Preferred swapchain presentation mode (`--present-mode`).
+ */
+enum class PresentModePreference : uint8_t {
+    Auto = 0,    ///< Default: prefer Mailbox when available, fallback to Fifo
+    Fifo = 1,    ///< Strict VSync (VK_PRESENT_MODE_FIFO_KHR — always supported)
+    Mailbox = 2  ///< Prefer Mailbox when available, fallback to Fifo if unsupported
+};
+
 class VulkanSwapchain {
 public:
     VulkanSwapchain() = default;
@@ -40,6 +49,9 @@ public:
     uint32_t getMinImageCount() const { return m_minImageCount; }
     vk::Image getDepthImage() const { return m_depthImage; }
     vk::ImageView getDepthImageView() const { return m_depthImageView; }
+    void setPresentModePreference(PresentModePreference pref) { m_presentModePreference = pref; }
+    PresentModePreference getPresentModePreference() const { return m_presentModePreference; }
+    vk::PresentModeKHR getActivePresentMode() const { return m_activePresentMode; }
 
     vk::Result acquireNextImage(VulkanContext& context, vk::Semaphore signalSemaphore, uint32_t& outImageIndex,
                                 uint64_t timeout = UINT64_MAX) const;
@@ -69,6 +81,8 @@ private:
     vk::Format m_imageFormat = vk::Format::eUndefined;
     vk::Format m_depthFormat = vk::Format::eUndefined;
     uint32_t m_minImageCount = 0;
+    PresentModePreference m_presentModePreference = PresentModePreference::Auto;
+    vk::PresentModeKHR m_activePresentMode = vk::PresentModeKHR::eFifo;
 
     bool m_initialized = false;
 };

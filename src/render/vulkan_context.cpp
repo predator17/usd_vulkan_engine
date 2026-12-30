@@ -8,6 +8,9 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
@@ -23,6 +26,20 @@ constexpr const char* kValidationLayerName = "VK_LAYER_KHRONOS_validation";
 bool isEnvFlagEnabled(const char* name) {
     const auto value = getEnvVar(name);
     return value.has_value() && *value == "1";
+}
+
+double resolveFenceTimeoutSeconds(bool validationEnabled) {
+    const double defaultSec = validationEnabled ? 120.0 : 90.0;
+    const auto envVal = getEnvVar("USD_VK_FENCE_TIMEOUT_SEC");
+    if (!envVal.has_value()) {
+        return defaultSec;
+    }
+    char* end = nullptr;
+    const double parsed = std::strtod(envVal->c_str(), &end);
+    if (end == envVal->c_str() || (end && *end != '\0') || !std::isfinite(parsed) || parsed <= 0.0) {
+        return defaultSec;
+    }
+    return std::clamp(parsed, 0.1, 3600.0);
 }
 
 VKAPI_ATTR VkBool32 VKAPI_CALL debugUtilsCallback(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
@@ -150,8 +167,8 @@ void VulkanContext::SingleTimeCommandScope::discard() noexcept {
 }
 
 VulkanContext::VulkanContext()
-    : m_debugState(std::make_unique<DebugCallbackState>()), m_singleTimeCmdMutex(std::make_unique<std::mutex>()),
-      m_graphicsQueueMutex(std::make_unique<std::mutex>()) {}
+    : m_debugState(std::make_unique<DebugCallbackState>()), m_runtimeState(std::make_unique<RuntimeState>()),
+      m_singleTimeCmdMutex(std::make_unique<std::mutex>()), m_graphicsQueueMutex(std::make_unique<std::mutex>()) {}
 
 VulkanContext::~VulkanContext() {
     shutdown();
@@ -196,7 +213,8 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
       m_framebufferResized(std::exchange(other.m_framebufferResized, false)),
       m_elapsedTime(std::exchange(other.m_elapsedTime, 0.0f)),
       m_debugMessenger(std::exchange(other.m_debugMessenger, VK_NULL_HANDLE)),
-      m_debugState(std::move(other.m_debugState)), m_singleTimeCmdMutex(std::move(other.m_singleTimeCmdMutex)),
+      m_debugState(std::move(other.m_debugState)), m_runtimeState(std::move(other.m_runtimeState)),
+      m_singleTimeCmdMutex(std::move(other.m_singleTimeCmdMutex)),
       m_graphicsQueueMutex(std::move(other.m_graphicsQueueMutex)) {}
 
 VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
@@ -245,6 +263,7 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_elapsedTime = std::exchange(other.m_elapsedTime, 0.0f);
         m_debugMessenger = std::exchange(other.m_debugMessenger, VK_NULL_HANDLE);
         m_debugState = std::move(other.m_debugState);
+        m_runtimeState = std::move(other.m_runtimeState);
         m_singleTimeCmdMutex = std::move(other.m_singleTimeCmdMutex);
         m_graphicsQueueMutex = std::move(other.m_graphicsQueueMutex);
     }
@@ -261,14 +280,116 @@ void VulkanContext::resetValidationErrorCount() {
     }
 }
 
-void VulkanContext::waitIdle() const {
-    if (m_device) {
-        std::unique_lock<std::mutex> queueLock;
-        if (m_graphicsQueueMutex) {
-            queueLock = std::unique_lock<std::mutex>(*m_graphicsQueueMutex);
+bool VulkanContext::isDeviceLost() const noexcept {
+    return m_runtimeState && m_runtimeState->deviceLost.load(std::memory_order_acquire);
+}
+
+void VulkanContext::markDeviceLost(const char* reason) const noexcept {
+    if (!m_runtimeState) {
+        return;
+    }
+    const bool alreadyLost = m_runtimeState->deviceLost.exchange(true, std::memory_order_acq_rel);
+    if (!alreadyLost) {
+        SPDLOG_CRITICAL("VulkanContext: VK_ERROR_DEVICE_LOST latched at {} — halting GPU work for clean shutdown",
+                        reason ? reason : "<unknown>");
+        if (auto logger = spdlog::default_logger()) {
+            logger->flush();
         }
-        VkResult res = vkDeviceWaitIdle(static_cast<VkDevice>(m_device));
-        if (res != VK_SUCCESS) {
+    }
+}
+
+bool VulkanContext::checkDeviceLost(vk::Result res, const char* site) const noexcept {
+    if (res == vk::Result::eErrorDeviceLost) {
+        markDeviceLost(site);
+        return true;
+    }
+    return false;
+}
+
+bool VulkanContext::checkDeviceLost(VkResult res, const char* site) const noexcept {
+    if (res == VK_ERROR_DEVICE_LOST) {
+        markDeviceLost(site);
+        return true;
+    }
+    return false;
+}
+
+vk::Result VulkanContext::waitForFenceBounded(vk::Fence fence, bool isSingleTime, const char* site) const {
+    if (!m_device || !fence || isDeviceLost()) {
+        return vk::Result::eErrorDeviceLost;
+    }
+
+    const double ceilingSec = resolveFenceTimeoutSeconds(m_validationEnabled);
+    const double sliceSec = std::min(10.0, ceilingSec);
+    const uint64_t sliceNs = std::max<uint64_t>(static_cast<uint64_t>(sliceSec * 1e9), 1'000'000ull);
+    const VkDevice rawDev = static_cast<VkDevice>(m_device);
+    const VkFence rawFence = static_cast<VkFence>(fence);
+    const auto start = std::chrono::steady_clock::now();
+
+    while (true) {
+        const VkResult rawRes = vkWaitForFences(rawDev, 1u, &rawFence, VK_TRUE, sliceNs);
+        if (rawRes == VK_SUCCESS) {
+            return vk::Result::eSuccess;
+        }
+        if (rawRes == VK_ERROR_DEVICE_LOST) {
+            markDeviceLost(site ? site : "waitForFenceBounded");
+            return vk::Result::eErrorDeviceLost;
+        }
+        if (rawRes == VK_TIMEOUT) {
+            const double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            if (elapsedSec >= ceilingSec) {
+                if (m_runtimeState) {
+                    m_runtimeState->fenceTimeoutCount.fetch_add(1u, std::memory_order_relaxed);
+                }
+                SPDLOG_CRITICAL("VulkanContext::waitForFenceBounded: Timed out after {:.1f}s (limit {:.1f}s) at {} "
+                                "(singleTime={}) — latching device lost",
+                                elapsedSec, ceilingSec, site ? site : "<unknown>", isSingleTime);
+                markDeviceLost(site ? site : "waitForFenceBounded timeout");
+                return vk::Result::eTimeout;
+            }
+            SPDLOG_WARN("VulkanContext::waitForFenceBounded: Waiting {:.1f}s / {:.1f}s at {} (singleTime={})",
+                        elapsedSec, ceilingSec, site ? site : "<unknown>", isSingleTime);
+            if (auto logger = spdlog::default_logger()) {
+                logger->flush();
+            }
+            continue;
+        }
+        SPDLOG_ERROR("VulkanContext::waitForFenceBounded: vkWaitForFences failed with VkResult {} at {}",
+                     static_cast<int>(rawRes), site ? site : "<unknown>");
+        return static_cast<vk::Result>(rawRes);
+    }
+}
+
+uint64_t VulkanContext::getWaitIdleCount() const noexcept {
+    return m_runtimeState ? m_runtimeState->waitIdleCount.load(std::memory_order_relaxed) : 0ull;
+}
+
+uint64_t VulkanContext::getSingleTimeSubmitCount() const noexcept {
+    return m_runtimeState ? m_runtimeState->singleTimeSubmitCount.load(std::memory_order_relaxed) : 0ull;
+}
+
+uint64_t VulkanContext::getGraphicsSubmitCount() const noexcept {
+    return m_runtimeState ? m_runtimeState->graphicsSubmitCount.load(std::memory_order_relaxed) : 0ull;
+}
+
+uint64_t VulkanContext::getFenceTimeoutCount() const noexcept {
+    return m_runtimeState ? m_runtimeState->fenceTimeoutCount.load(std::memory_order_relaxed) : 0ull;
+}
+
+void VulkanContext::waitIdle() const {
+    if (!m_device || isDeviceLost()) {
+        return;
+    }
+    if (m_runtimeState) {
+        m_runtimeState->waitIdleCount.fetch_add(1u, std::memory_order_relaxed);
+    }
+    std::unique_lock<std::mutex> queueLock;
+    if (m_graphicsQueueMutex) {
+        queueLock = std::unique_lock<std::mutex>(*m_graphicsQueueMutex);
+    }
+    VkResult res = vkDeviceWaitIdle(static_cast<VkDevice>(m_device));
+    if (res != VK_SUCCESS) {
+        if (!checkDeviceLost(res, "VulkanContext::waitIdle")) {
             SPDLOG_WARN("VulkanContext::waitIdle failed with VkResult {}", static_cast<int>(res));
         }
     }
@@ -286,6 +407,15 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
 
     if (!m_debugState) {
         m_debugState = std::make_unique<DebugCallbackState>();
+    }
+    if (!m_runtimeState) {
+        m_runtimeState = std::make_unique<RuntimeState>();
+    } else {
+        m_runtimeState->deviceLost.store(false, std::memory_order_release);
+        m_runtimeState->waitIdleCount.store(0u, std::memory_order_relaxed);
+        m_runtimeState->singleTimeSubmitCount.store(0u, std::memory_order_relaxed);
+        m_runtimeState->graphicsSubmitCount.store(0u, std::memory_order_relaxed);
+        m_runtimeState->fenceTimeoutCount.store(0u, std::memory_order_relaxed);
     }
     if (!m_singleTimeCmdMutex) {
         m_singleTimeCmdMutex = std::make_unique<std::mutex>();
@@ -350,7 +480,11 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
 
 void VulkanContext::shutdown() noexcept {
     if (m_device) {
-        static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
+        // Avoid blocking on a genuinely hung GPU after a bounded fence timeout;
+        // on healthy devices or synthetic device-lost checks vkDeviceWaitIdle returns promptly.
+        if (getFenceTimeoutCount() == 0u) {
+            static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
+        }
 
         // Destroy swapchain before VMA allocator (swapchain depth image uses VMA)
         m_swapchain.cleanup(*this);
@@ -423,6 +557,9 @@ void VulkanContext::shutdown() noexcept {
     m_deviceLocalVramBytes = 0ull;
     m_framebufferResized = false;
     m_initialized = false;
+    if (m_runtimeState) {
+        m_runtimeState->deviceLost.store(false, std::memory_order_release);
+    }
 }
 
 bool VulkanContext::createInstance(bool enableValidationLayers) {
@@ -1152,6 +1289,15 @@ uint64_t VulkanContext::getVmaBlockBytes() const {
     return stats.total.statistics.blockBytes;
 }
 
+uint32_t VulkanContext::getVmaAllocationCount() const {
+    if (m_vmaAllocator == VK_NULL_HANDLE) {
+        return 0u;
+    }
+    VmaTotalStatistics stats{};
+    vmaCalculateStatistics(m_vmaAllocator, &stats);
+    return stats.total.statistics.allocationCount;
+}
+
 uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties) const {
     if (!m_physicalDevice) {
         return UINT32_MAX;
@@ -1168,25 +1314,36 @@ uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFl
 
 vk::Result VulkanContext::submitGraphicsQueue(uint32_t submitCount, const vk::SubmitInfo* submits,
                                               vk::Fence fence) const {
-    if (!m_graphicsQueue) {
+    if (!m_graphicsQueue || isDeviceLost()) {
         return vk::Result::eErrorDeviceLost;
     }
     std::unique_lock<std::mutex> queueLock;
     if (m_graphicsQueueMutex) {
         queueLock = std::unique_lock<std::mutex>(*m_graphicsQueueMutex);
     }
-    return m_graphicsQueue.submit(submitCount, submits, fence);
+    const VkResult rawRes =
+        vkQueueSubmit(static_cast<VkQueue>(m_graphicsQueue), submitCount,
+                      reinterpret_cast<const VkSubmitInfo*>(submits), static_cast<VkFence>(fence));
+    if (rawRes == VK_SUCCESS && m_runtimeState) {
+        m_runtimeState->graphicsSubmitCount.fetch_add(1u, std::memory_order_relaxed);
+    }
+    (void)checkDeviceLost(rawRes, "VulkanContext::submitGraphicsQueue");
+    return static_cast<vk::Result>(rawRes);
 }
 
 bool VulkanContext::submitAndFreeSingleTimeCommandLocked(vk::CommandBuffer commandBuffer) const {
     if (!m_device || !m_singleTimeCommandPool || !commandBuffer) {
         return false;
     }
+    if (isDeviceLost()) {
+        m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &commandBuffer);
+        return false;
+    }
 
-    try {
-        commandBuffer.end();
-    } catch (const vk::SystemError& e) {
-        SPDLOG_ERROR("VulkanContext: commandBuffer.end failed: {}", e.what());
+    const VkResult endRes = vkEndCommandBuffer(static_cast<VkCommandBuffer>(commandBuffer));
+    if (endRes != VK_SUCCESS) {
+        (void)checkDeviceLost(endRes, "VulkanContext::endSingleTimeCommand");
+        SPDLOG_ERROR("VulkanContext: vkEndCommandBuffer failed: {}", static_cast<int>(endRes));
         m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &commandBuffer);
         return false;
     }
@@ -1195,6 +1352,7 @@ bool VulkanContext::submitAndFreeSingleTimeCommandLocked(vk::CommandBuffer comma
     vk::FenceCreateInfo fenceInfo{};
     vk::Result res = m_device.createFence(&fenceInfo, nullptr, &fence);
     if (res != vk::Result::eSuccess) {
+        (void)checkDeviceLost(res, "VulkanContext::createFence");
         SPDLOG_ERROR("VulkanContext: createFence failed: {}", vk::to_string(res));
         m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &commandBuffer);
         return false;
@@ -1204,6 +1362,10 @@ bool VulkanContext::submitAndFreeSingleTimeCommandLocked(vk::CommandBuffer comma
     submitInfo.setCommandBufferCount(1u);
     submitInfo.setPCommandBuffers(&commandBuffer);
 
+    if (m_runtimeState) {
+        m_runtimeState->singleTimeSubmitCount.fetch_add(1u, std::memory_order_relaxed);
+    }
+
     res = submitGraphicsQueue(1u, &submitInfo, fence);
     if (res != vk::Result::eSuccess) {
         SPDLOG_ERROR("VulkanContext: graphicsQueue.submit failed: {}", vk::to_string(res));
@@ -1212,12 +1374,19 @@ bool VulkanContext::submitAndFreeSingleTimeCommandLocked(vk::CommandBuffer comma
         return false;
     }
 
-    res = m_device.waitForFences(1u, &fence, VK_TRUE, UINT64_MAX);
+    res = waitForFenceBounded(fence, /*isSingleTime=*/true, "VulkanContext::singleTimeCommands");
+    if (res == vk::Result::eTimeout) {
+        // VUID-vkDestroyFence-fence-01120 / VUID-vkFreeCommandBuffers-pCommandBuffers-00047:
+        // NEVER destroy a fence or free a command buffer whose GPU execution may still be in flight!
+        SPDLOG_ERROR("VulkanContext: Single-time command fence timed out; leaving handle intact to satisfy VUID-01120");
+        return false;
+    }
+
     m_device.destroyFence(fence);
     m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &commandBuffer);
 
     if (res != vk::Result::eSuccess) {
-        SPDLOG_ERROR("VulkanContext: waitForFences failed: {}", vk::to_string(res));
+        SPDLOG_ERROR("VulkanContext: waitForFenceBounded failed: {}", vk::to_string(res));
         return false;
     }
 
@@ -1225,7 +1394,7 @@ bool VulkanContext::submitAndFreeSingleTimeCommandLocked(vk::CommandBuffer comma
 }
 
 VulkanContext::SingleTimeCommandScope VulkanContext::acquireSingleTimeCommands() const {
-    if (!m_device || !m_singleTimeCommandPool || !m_singleTimeCmdMutex) {
+    if (!m_device || !m_singleTimeCommandPool || !m_singleTimeCmdMutex || isDeviceLost()) {
         return {};
     }
 
@@ -1239,6 +1408,7 @@ VulkanContext::SingleTimeCommandScope VulkanContext::acquireSingleTimeCommands()
     vk::CommandBuffer cmdBuffer;
     vk::Result res = m_device.allocateCommandBuffers(&allocInfo, &cmdBuffer);
     if (res != vk::Result::eSuccess) {
+        (void)checkDeviceLost(res, "VulkanContext::allocateSingleTimeCommands");
         SPDLOG_ERROR("VulkanContext: allocateCommandBuffers failed: {}", vk::to_string(res));
         return {};
     }
@@ -1247,6 +1417,7 @@ VulkanContext::SingleTimeCommandScope VulkanContext::acquireSingleTimeCommands()
     beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
     res = cmdBuffer.begin(&beginInfo);
     if (res != vk::Result::eSuccess) {
+        (void)checkDeviceLost(res, "VulkanContext::beginSingleTimeCommands");
         SPDLOG_ERROR("VulkanContext: commandBuffer.begin failed: {}", vk::to_string(res));
         m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &cmdBuffer);
         return {};
@@ -1256,7 +1427,7 @@ VulkanContext::SingleTimeCommandScope VulkanContext::acquireSingleTimeCommands()
 }
 
 vk::CommandBuffer VulkanContext::beginSingleTimeCommands() const {
-    if (!m_device || !m_singleTimeCommandPool || !m_singleTimeCmdMutex) {
+    if (!m_device || !m_singleTimeCommandPool || !m_singleTimeCmdMutex || isDeviceLost()) {
         return vk::CommandBuffer();
     }
 

@@ -321,7 +321,7 @@ bool VolumetricPass::createAndUploadTexture3D(VulkanContext& context, uint32_t d
     }
 
     VulkanBuffer staging;
-    if (!staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO,
+    if (!staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                            vk::MemoryPropertyFlagBits::eHostVisible)) {
         SPDLOG_ERROR("VolumetricPass: Failed to allocate 3D texture staging buffer");

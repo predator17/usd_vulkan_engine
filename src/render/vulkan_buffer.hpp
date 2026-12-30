@@ -40,6 +40,7 @@ public:
     vk::DeviceMemory getMemory() const { return vk::DeviceMemory(m_allocInfo.deviceMemory); }
     VmaAllocation getAllocation() const { return m_allocation; }
     vk::DeviceSize getSize() const { return m_size; }
+    void* getMappedData() const { return m_mapped; }
     vk::DeviceAddress getDeviceAddress(const VulkanContext& context) const;
     bool isInitialized() const { return m_initialized; }
 

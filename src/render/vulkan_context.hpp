@@ -99,10 +99,26 @@ public:
     uint64_t getDeviceLocalVramBytes() const { return m_deviceLocalVramBytes; }
     uint64_t getVmaAllocatedBytes() const;
     uint64_t getVmaBlockBytes() const;
+    uint32_t getVmaAllocationCount() const;
     bool isValidationEnabled() const { return m_validationEnabled; }
 
     uint32_t getValidationErrorCount() const;
     void resetValidationErrorCount();
+
+    // Runtime GPU stability state, bounded waits, and submission/sync telemetry (move-safe)
+    [[nodiscard]] bool isDeviceLost() const noexcept;
+    void markDeviceLost(const char* reason) const noexcept;
+    bool checkDeviceLost(vk::Result res, const char* site) const noexcept;
+    bool checkDeviceLost(VkResult res, const char* site) const noexcept;
+    [[nodiscard]] vk::Result waitForFenceBounded(vk::Fence fence, bool isSingleTime, const char* site) const;
+
+    [[nodiscard]] uint64_t getWaitIdleCount() const noexcept;
+    [[nodiscard]] uint64_t getSingleTimeSubmitCount() const noexcept;
+    [[nodiscard]] uint64_t getGraphicsSubmitCount() const noexcept;
+    [[nodiscard]] uint64_t getFenceTimeoutCount() const noexcept;
+
+    void setPreferredPresentMode(PresentModePreference pref) { m_swapchain.setPresentModePreference(pref); }
+    PresentModePreference getPreferredPresentMode() const { return m_swapchain.getPresentModePreference(); }
 
     VmaAllocator getVmaAllocator() const { return m_vmaAllocator; }
     void waitIdle() const;
@@ -171,6 +187,14 @@ private:
         std::atomic<uint32_t> errorCount{0};
     };
 
+    struct RuntimeState {
+        std::atomic<bool> deviceLost{false};
+        std::atomic<uint64_t> waitIdleCount{0};
+        std::atomic<uint64_t> singleTimeSubmitCount{0};
+        std::atomic<uint64_t> graphicsSubmitCount{0};
+        std::atomic<uint64_t> fenceTimeoutCount{0};
+    };
+
     static constexpr std::array<const char*, 1> s_requiredDeviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 
     bool createInstance(bool enableValidationLayers);
@@ -227,6 +251,7 @@ private:
 
     VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
     std::unique_ptr<DebugCallbackState> m_debugState;
+    std::unique_ptr<RuntimeState> m_runtimeState;
     mutable std::unique_ptr<std::mutex> m_singleTimeCmdMutex;
     mutable std::unique_ptr<std::mutex> m_graphicsQueueMutex;
 };

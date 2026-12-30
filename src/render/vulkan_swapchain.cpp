@@ -29,6 +29,8 @@ VulkanSwapchain::VulkanSwapchain(VulkanSwapchain&& other) noexcept
       m_imageFormat(std::exchange(other.m_imageFormat, vk::Format::eUndefined)),
       m_depthFormat(std::exchange(other.m_depthFormat, vk::Format::eUndefined)),
       m_minImageCount(std::exchange(other.m_minImageCount, 0u)),
+      m_presentModePreference(std::exchange(other.m_presentModePreference, PresentModePreference::Auto)),
+      m_activePresentMode(std::exchange(other.m_activePresentMode, vk::PresentModeKHR::eFifo)),
       m_initialized(std::exchange(other.m_initialized, false)) {
     other.m_images.clear();
     other.m_imageViews.clear();
@@ -55,6 +57,8 @@ VulkanSwapchain& VulkanSwapchain::operator=(VulkanSwapchain&& other) noexcept {
         m_imageFormat = std::exchange(other.m_imageFormat, vk::Format::eUndefined);
         m_depthFormat = std::exchange(other.m_depthFormat, vk::Format::eUndefined);
         m_minImageCount = std::exchange(other.m_minImageCount, 0u);
+        m_presentModePreference = std::exchange(other.m_presentModePreference, PresentModePreference::Auto);
+        m_activePresentMode = std::exchange(other.m_activePresentMode, vk::PresentModeKHR::eFifo);
         m_initialized = std::exchange(other.m_initialized, false);
 
         other.m_images.clear();
@@ -76,11 +80,14 @@ bool VulkanSwapchain::recreate(VulkanContext& context, uint32_t width, uint32_t 
 }
 
 bool VulkanSwapchain::recreate(VulkanContext& context, vk::Extent2D extent) {
-    if (extent.width == 0 || extent.height == 0) {
+    if (extent.width == 0 || extent.height == 0 || context.isDeviceLost()) {
         return false;
     }
 
     context.waitIdle();
+    if (context.isDeviceLost()) {
+        return false;
+    }
 
     vk::Device device = context.getDevice();
     VmaAllocator allocator = context.getVmaAllocator();
@@ -146,12 +153,15 @@ bool VulkanSwapchain::createInternal(VulkanContext& context, vk::Extent2D extent
     }
 
     vk::PresentModeKHR presentMode = vk::PresentModeKHR::eFifo;
-    for (const auto& mode : presentModes) {
-        if (mode == vk::PresentModeKHR::eMailbox) {
-            presentMode = mode;
-            break;
+    if (m_presentModePreference != PresentModePreference::Fifo) {
+        for (const auto& mode : presentModes) {
+            if (mode == vk::PresentModeKHR::eMailbox) {
+                presentMode = mode;
+                break;
+            }
         }
     }
+    m_activePresentMode = presentMode;
 
     // Query surface capabilities & choose extent
     vk::SurfaceCapabilitiesKHR capabilities{};
@@ -224,6 +234,7 @@ bool VulkanSwapchain::createInternal(VulkanContext& context, vk::Extent2D extent
 
     vk::Result result = device.createSwapchainKHR(&createInfo, nullptr, &m_swapchain);
     if (result != vk::Result::eSuccess) {
+        (void)context.checkDeviceLost(result, "VulkanSwapchain::createSwapchainKHR");
         SPDLOG_ERROR("VulkanSwapchain: createSwapchainKHR failed: {}", vk::to_string(result));
         return false;
     }
@@ -541,11 +552,18 @@ void VulkanSwapchain::cleanup(VulkanContext& context) {
 
 vk::Result VulkanSwapchain::acquireNextImage(VulkanContext& context, vk::Semaphore signalSemaphore,
                                              uint32_t& outImageIndex, uint64_t timeout) const {
-    if (!m_initialized || !m_swapchain) {
+    if (context.isDeviceLost()) {
+        return vk::Result::eErrorDeviceLost;
+    }
+    if (!m_initialized || !m_swapchain || !context.getDevice()) {
         return vk::Result::eErrorInitializationFailed;
     }
 
-    return context.getDevice().acquireNextImageKHR(m_swapchain, timeout, signalSemaphore, vk::Fence(), &outImageIndex);
+    const VkResult rawRes =
+        vkAcquireNextImageKHR(static_cast<VkDevice>(context.getDevice()), static_cast<VkSwapchainKHR>(m_swapchain),
+                              timeout, static_cast<VkSemaphore>(signalSemaphore), VK_NULL_HANDLE, &outImageIndex);
+    (void)context.checkDeviceLost(rawRes, "VulkanSwapchain::acquireNextImage");
+    return static_cast<vk::Result>(rawRes);
 }
 
 } // namespace usd_vk
