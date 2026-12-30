@@ -217,6 +217,8 @@ All engine targets link the `usd_vk_compiler_options` `INTERFACE` library, enfor
 | `USD_VK_ALLOW_CPU_RT` | Set to `1` to opt into experimental ray tracing on CPU Vulkan devices (e.g., Mesa `llvmpipe`); disabled by default so `eCpu` devices use the non-RT fallback path. |
 | `PXR_PLUGINPATH_NAME` | OpenUSD runtime plugin discovery path. |
 
+> For runtime diagnostic and host-safety environment variables (`USD_VK_HEARTBEAT_SEC`, `USD_VK_FRAME_SLEEP_MS`, `USD_VK_FENCE_TIMEOUT_SEC`), see [`docs/cli.md`](cli.md).
+
 ### `[TO-DO]` Planned Optional Build Flags & Dependencies
 
 > [!NOTE]
@@ -251,8 +253,8 @@ Runtime shaders (`--mtlx-live-shaders` and `--shader-hot-reload`) compile in-pro
 
 This offline asset-prep toolchain is **strictly optional** and is not required to build or test `usd_vulkan_engine`:
 
-- **Zero-dependency C++20 DDS DX10 block compressor ([`tools/alab_tailor/bc_encode.cpp`](../tools/alab_tailor/bc_encode.cpp)):** Compiled automatically once into `/tmp/usd_vk_bc_encode_<hash>.so` (`g++ -O3 -march=native -std=c++20 -Wall -Wextra -shared -fPIC`) and loaded via `ctypes` by `tailor_alab.py`. Encodes `BC7_UNORM_SRGB`, `BC7_UNORM` (with UV-gutter repair and unit-renormalized mipchains), `BC4_UNORM`, and `BC6H_UF16`.
-- **Python tailoring driver ([`tools/alab_tailor/tailor_alab.py`](../tools/alab_tailor/tailor_alab.py)):** Requires Python 3 with OpenUSD (`pxr`), `OpenImageIO`, and `numpy` (or a DCC Python environment such as Houdini's `hython` on `PATH` / `$HFS/bin/hython`).
+- **Zero-dependency C++20 DDS DX10 block compressor ([`tools/alab_tailor/bc_encode.cpp`](../tools/alab_tailor/bc_encode.cpp)):** Compiled automatically once into `tempfile.gettempdir()` (`usd_vk_bc_encode_<hash>.so` via `g++ -O3 -march=native -std=c++20 -Wall -Wextra -shared -fPIC` on Linux, or `usd_vk_bc_encode_<hash>.dll` via `vswhere.exe`/`vcvars64.bat` MSVC `cl.exe` on Windows) and loaded via `ctypes` by `tailor_alab.py`. Encodes `BC7_UNORM_SRGB`, `BC7_UNORM` (with UV-gutter repair and unit-renormalized mipchains), `BC4_UNORM`, and `BC6H_UF16`.
+- **Python tailoring driver ([`tools/alab_tailor/tailor_alab.py`](../tools/alab_tailor/tailor_alab.py)):** Requires Python 3 with OpenUSD (`pxr`), `OpenImageIO`, and `numpy` (auto-discovers Houdini's `hython` on Linux or `hython.exe` on Windows via `PATH` / `$HFS/bin` / SideFX install dirs).
 - See [`docs/usd_test_datasets.md`](usd_test_datasets.md#6-production-stress-test-aswf-alab-tailoring-pipeline) for full CLI options and verified outputs.
 
 ---
@@ -294,11 +296,19 @@ All companion workflows enforce 100% 40-char SHA-pinned remote Actions and least
 - **Security & Supply Chain:** [`.github/workflows/codeql.yml`](../.github/workflows/codeql.yml) (C/C++ `security-extended` on core targets), [`.github/workflows/scorecard.yml`](../.github/workflows/scorecard.yml) (OpenSSF Scorecard), and [`.github/workflows/release.yml`](../.github/workflows/release.yml) (tagged `v*.*.*` archive, SPDX 2.3 JSON SBOM, and SLSA Build Provenance attestations).
 - **Doxygen API Docs:** [`.github/workflows/docs.yml`](../.github/workflows/docs.yml) builds [`Doxyfile`](../Doxyfile) (`mkdir -p build/doxygen && doxygen Doxyfile` locally -> `build/doxygen/html/index.html`) and publishes `main` live to [GitHub Pages](https://predator17.github.io/usd_vulkan_engine/).
 
-### Windows 11 (MSVC 2022+ / Ninja)
+### Windows 11 (MSVC 2022+ / Ninja / CLion)
 
-From an **x64 Native Tools Command Prompt for VS 2022**:
+From an **x64 Native Tools Command Prompt for VS 2022** (or CLion with the MSVC x64 toolchain):
+
+- **Full Native Windows 11 Build with Local OpenUSD (`77bf1f0`, PR [`#40`](https://github.com/predator17/usd_vulkan_engine/pull/40)):** Once the local Windows `third_party/openusd/` stack (oneTBB + MaterialX + OpenUSD `v26.11.1`) is built, configure `msvc-release` / `msvc-debug` with OpenUSD enabled (`-DUSD_VK_REQUIRE_USD=ON`, default). `cmake/UsdConfig.cmake` provides `usd_vk_stage_windows_runtime` (`src/app/CMakeLists.txt`) and serialized shared-directory `usd_vk_create_windows_runtime_stage_target` (`tests/CMakeLists.txt`), automatically colocating `TARGET_RUNTIME_DLLS` and OpenUSD `usd/` plugin metadata next to executables and tests without manual `PATH` or `PXR_PLUGINPATH_NAME` edits. `src/app/main.cpp` also exports `NvOptimusEnablement` and `AmdPowerXpressRequestHighPerformance` so hybrid/Optimus laptops select the discrete GPU automatically.
 
 ```powershell
+# Full native Windows 11 build (requires local third_party/openusd/ stack)
+cmake --preset msvc-release
+cmake --build --preset msvc-release --parallel
+ctest --preset msvc-release --output-on-failure
+
+# Core-only CI build (no OpenUSD required)
 cmake --preset msvc-release -DUSD_VK_REQUIRE_USD=OFF
 cmake --build --preset msvc-release --parallel
 ctest --preset msvc-release -R "^usd_vk_core_tests$" --output-on-failure

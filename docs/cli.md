@@ -12,7 +12,7 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 
 - When no scene argument is supplied, `resolveAssetPath()` searches the current working directory and up to 5 ancestor directories of the executable for `data/scenes/01_cornell_box_gi.usda` (falling back to `data/scenes/spinning_cube.usda`).
 - Relative paths passed via `[path/to/scene.usda]` or `--scene <path>` also search the current working directory and executable ancestors, so launching directly from the repository root resolves both assets and compiled SPIR-V shaders cleanly without changing directory.
-- Passing `-h` or `--help` prints usage and exits with status `0`. Passing an unknown flag, out-of-range numeric value, malformed flag argument, or failing to load an explicit `--scene` / `--headless` target exits with status `1`. If Vulkan reports `VK_ERROR_DEVICE_LOST` or exceeds a bounded GPU fence wait, the engine halts GPU work cleanly and exits with status `2`.
+- Passing `-h` or `--help` prints usage and exits with status `0`. Passing an unknown flag, out-of-range numeric value, malformed flag argument, or failing to load an explicit `--scene` / `--headless` target exits with status `1`. If Vulkan reports `VK_ERROR_DEVICE_LOST` or exceeds a bounded GPU fence or timeline-semaphore wait timeout, the engine halts GPU work cleanly and exits with status `2`.
 
 ---
 
@@ -75,13 +75,20 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 | `--ui-panels <csv>` | comma-separated subset of `none`, `stats`, `gi`, `outliner`, `skeleton`, `profiler`, `all` *(default: `stats`)* | Override initial visibility of floating Dear ImGui panels (aliases: `lumen`/`lumen_gi`/`lumen-gi` for `gi`, `hierarchy` for `outliner`, `skel` for `skeleton`, `telemetry` for `profiler`). Including `outliner` auto-expands the root hierarchy two levels. |
 | `--select-prim <path>` | USD prim path | Pre-select a USD prim via `selection.set` on startup (highlighting it in the viewport, auto-expanding its ancestor tree, and scrolling to it in the **Scene Outliner**, e.g., `/World/Geometry/TallBox`). |
 
-### Runtime Environment Variables (Opt-In Diagnostics & Host-Safety Controls)
+### Runtime Environment Variables (Opt-In Diagnostics, Host-Safety & Overrides)
 
 | Variable | Values / Default | Description |
 | --- | --- | --- |
-| `USD_VK_HEARTBEAT_SEC` | positive float seconds *(unset = disabled)* | Periodically log and flush `[Heartbeat]` stability telemetry (frame count, VMA bytes/allocations, RSS, `waitIdle`, single-time submits, TLAS allocs/in-place rebuilds, BLAS clean rebuilds, light uploads) during long playback runs. |
-| `USD_VK_FRAME_SLEEP_MS` | float milliseconds in `[0.5, 5000]` *(unset = disabled)* | Sleep between rendered frames to reduce GPU duty cycle while running background captures or interactive sessions alongside other desktop applications. |
-| `USD_VK_FENCE_TIMEOUT_SEC` | float seconds in `[0.1, 3600]` *(default `90` Release / `120` Validation)* | Override the bounded GPU fence wait ceiling (`waitForFenceBounded`); warns every 10 s and latches `VK_ERROR_DEVICE_LOST` cleanly (exit code `2`) if exceeded. |
+| `USD_VK_HEARTBEAT_SEC` | float seconds in `[0.5, 3600]` *(unset = disabled)* | Periodically log and flush `[Heartbeat]` stability telemetry during long playback runs (`application.cpp`). |
+| `USD_VK_FRAME_SLEEP_MS` | float milliseconds in `[0.5, 5000]` *(rounded via `std::llround`; unset = disabled)* | Sleep between rendered frames to reduce GPU duty cycle while running background captures or interactive sessions alongside other desktop applications. |
+| `USD_VK_FENCE_TIMEOUT_SEC` | float seconds in `[0.1, 3600]` *(default `90` Release / `120` Validation)* | Override the bounded GPU wait ceiling governing both `waitForFenceBounded` and `waitForTimelineSemaphoreBounded`; warns every 10 s and latches `VK_ERROR_DEVICE_LOST` cleanly (exit code `2`) if exceeded. |
+| `USD_VK_ALLOW_CPU_RT` | `1` *(unset / `0` = disabled)* | Opt into experimental hardware-RT extensions on `eCpu` physical devices (e.g., Mesa `llvmpipe`); disabled by default so CPU Vulkan devices use the non-RT fallback path (see also [`docs/building.md`](building.md)). |
+| `MATERIALX_SEARCH_PATH` | directory path *(unset = auto-discover)* | Runtime override for the MaterialX `v1.39.6` standard library search directory (see also [`docs/usd_and_materials.md`](usd_and_materials.md)). |
+
+### `[Diagnostics]` & `[Heartbeat]` Output Format
+
+- **`[Diagnostics]` (logged on shutdown):** Emits `prototypes`, `instances`, `triangles` (`protoTris`), `textures` (`udimSets`, `udimTiles`, `droppedMips`), `texVRAM`, `geo+BLAS`, `totalVMA`, `vmaAllocs`, `peakRSS`, `avgFrame` (`firstFrame`), optional `gpuTotal [pass=ms, ...]`, `frames`, `waitIdle`, `singleTimeSubmits`, `graphicsSubmits`, `fenceTimeouts`, `tlasAllocs`, `tlasInPlace`, `blasRefits`, `blasCleanRebuilds`, `lightUploads`, `deviceLost`, and `validationErrors`.
+- **`[Heartbeat]` (logged periodically when `USD_VK_HEARTBEAT_SEC` is set):** Emits `frame`, `vmaMB`, `vmaAllocs`, `rssMB`, `waitIdle`, `singleTimeSubmits`, `tlasAllocs`, `tlasInPlace`, `blasCleanRebuilds`, and `lightUploads`.
 
 ---
 
@@ -172,10 +179,10 @@ Dear ImGui `v1.93.1` is configured with **floating** panels (non-docking release
 
 | Window Title | `--ui-panels` Token | Purpose |
 | --- | --- | --- |
-| **`Stats`** | `stats` | Live FPS, frame time, swapchain/internal resolution, active render/tonemap/RT/upscaler status, active selection summary, scene prototype/instance/triangle counts, and VMA VRAM summary. |
+| **`Stats`** | `stats` | Active GPU device name (`GPU: <deviceName>`), live FPS, frame time, swapchain/internal resolution, active render/tonemap/RT/upscaler status, active selection summary, scene prototype/instance/triangle counts, and VMA VRAM summary. |
 | **`Scene Outliner`** | `outliner` | Collapsible USD prim hierarchy tree with prim type tags, bidirectional multi-select highlights (primary orange / secondary cyan) with `LMB`/`Shift+LMB`/`Ctrl+LMB`, auto-expand & scroll-to-prim reveal on viewport picks, inline `[#idx]` / `[#idx +N]` `PointInstancer` badges, selection header summary with `Frame (F)` & `Clear` buttons, double-click select+frame, and per-prim cascading `##vis` visibility toggles. |
 | **`Lumen GI Controls`** | `gi` | Interactive GI intensity, ray count, bounce/surface-cache controls, denoiser tuning, exposure, upscaler backend & render scale, RCAS sharpness, GPU culling/skinning, live MaterialX shaders, async compute, MT recording, and Shader Hot-Reload (`Reload Shaders Now`). |
-| **`GPU Profiler & Telemetry`** | `profiler` | Per-pass Vulkan hardware timestamp bars across the 11 baseline GPU passes (+5 on-demand selection/picking scopes: `SelectionMaskTAAU`, `SelectionHighlight`, `PickCopy`, `MarqueePick`, `RayPick`), GPU culling draw counts, and `TextureManager` VRAM residency stats. |
+| **`GPU Profiler & Telemetry`** | `profiler` | Active GPU device name (`GPU: <deviceName>`), per-pass Vulkan hardware timestamp bars across the 11 baseline GPU passes (starting with Pass 0a `SceneSync`, followed by `Culling`, `GBuffer`, `HiZ`, `SurfaceCache`, `LumenGather`, `Denoise`, `Volumetrics`, `Upscale`, `Tonemap`, `ImGui`, plus 5 on-demand selection/picking scopes: `SelectionMaskTAAU`, `SelectionHighlight`, `PickCopy`, `MarqueePick`, `RayPick`), GPU culling draw counts, and `TextureManager` VRAM residency stats. |
 | **`Skeleton Inspector`** | `skeleton` | `UsdSkel` joint hierarchy tree, animated joint world transforms, and CPU/GPU compute skinning toggle. |
 | **`PlaybackControls`** | *(always shown when animated or paused)* | Play/Pause, step previous/next, frame slider, speed control (`-10×..10×`), and Loop toggle anchored at bottom-center. |
 | **`Open USD / MaterialX File`** | *(opened via `Ctrl+O`)* | Direct path entry, recent files list, and `ImGuiFileDialog v0.6.8` browser. |
