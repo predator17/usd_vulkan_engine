@@ -122,6 +122,17 @@ public:
 
     VmaAllocator getVmaAllocator() const { return m_vmaAllocator; }
     void waitIdle() const;
+    /**
+     * @brief Drain in-flight GPU work before destroying Vulkan resources during shutdown.
+     *
+     * Unlike `waitIdle()` (which short-circuits once `deviceLost` is latched to avoid
+     * spurious runtime stalls), shutdown still invokes `vkDeviceWaitIdle` whenever no
+     * bounded fence timeout occurred: per Vulkan §5.2.3 a truly lost device returns
+     * `VK_ERROR_DEVICE_LOST` promptly while retiring pending submissions, and a live
+     * device (e.g. synthetic device-lost test) finishes in-flight command buffers so
+     * resource destruction emits zero VUID errors.
+     */
+    void waitIdleForShutdown() const noexcept;
 
     vk::Instance getInstance() const { return m_instance; }
     vk::PhysicalDevice getPhysicalDevice() const { return m_physicalDevice; }

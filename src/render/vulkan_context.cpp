@@ -395,6 +395,28 @@ void VulkanContext::waitIdle() const {
     }
 }
 
+void VulkanContext::waitIdleForShutdown() const noexcept {
+    if (!m_device) {
+        return;
+    }
+    if (getFenceTimeoutCount() > 0u) {
+        SPDLOG_WARN("VulkanContext::waitIdleForShutdown: Skipping vkDeviceWaitIdle after bounded fence timeout");
+        return;
+    }
+    const bool alreadyLost = isDeviceLost();
+    if (!alreadyLost && m_runtimeState) {
+        m_runtimeState->waitIdleCount.fetch_add(1u, std::memory_order_relaxed);
+    }
+    std::unique_lock<std::mutex> queueLock;
+    if (m_graphicsQueueMutex) {
+        queueLock = std::unique_lock<std::mutex>(*m_graphicsQueueMutex);
+    }
+    const VkResult res = vkDeviceWaitIdle(static_cast<VkDevice>(m_device));
+    if (res != VK_SUCCESS && res != VK_ERROR_DEVICE_LOST) {
+        SPDLOG_WARN("VulkanContext::waitIdleForShutdown failed with VkResult {}", static_cast<int>(res));
+    }
+}
+
 bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) {
     if (m_initialized) {
         return false;
@@ -480,11 +502,7 @@ bool VulkanContext::initialize(GLFWwindow* window, bool enableValidationLayers) 
 
 void VulkanContext::shutdown() noexcept {
     if (m_device) {
-        // Avoid blocking on a genuinely hung GPU after a bounded fence timeout;
-        // on healthy devices or synthetic device-lost checks vkDeviceWaitIdle returns promptly.
-        if (getFenceTimeoutCount() == 0u) {
-            static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
-        }
+        waitIdleForShutdown();
 
         // Destroy swapchain before VMA allocator (swapchain depth image uses VMA)
         m_swapchain.cleanup(*this);

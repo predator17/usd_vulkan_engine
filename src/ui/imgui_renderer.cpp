@@ -241,7 +241,7 @@ void ImGuiRenderer::shutdown() {
     }
 
     if (m_context) {
-        m_context->waitIdle();
+        m_context->waitIdleForShutdown();
     } else if (m_device) {
         static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
     }

@@ -440,7 +440,7 @@ void Application::shutdown() {
     m_running.store(false, std::memory_order_relaxed);
 
     if (m_context && m_context->isInitialized()) {
-        m_context->waitIdle();
+        m_context->waitIdleForShutdown();
     }
 
     m_imguiUI.reset();

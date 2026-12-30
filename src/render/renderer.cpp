@@ -2416,7 +2416,7 @@ void Renderer::cleanup(VulkanContext& context) {
     }
 
     vk::Device device = context.getDevice();
-    context.waitIdle();
+    context.waitIdleForShutdown();
 
     if (m_asyncCompute) {
         m_asyncCompute->cleanup(context);
