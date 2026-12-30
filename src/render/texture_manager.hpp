@@ -274,6 +274,7 @@ public:
 
     const GpuTexture* getTexture(uint32_t slot) const;
     size_t getTextureCount() const { return m_textures.size(); }
+    uint64_t getMutationRevision() const { return m_mutationRevision; }
 
     /**
      * @brief Export `vk::DescriptorImageInfo` array for Phase 3C bindless descriptor set updates.
@@ -374,6 +375,7 @@ private:
     uint32_t m_droppedMipLevels = 0;
     uint32_t m_maxTextureDimension = 16384u;
     uint32_t m_maxBindlessSlots = 8192u;
+    uint64_t m_mutationRevision = 0u;
     bool m_vramBudgetExplicitlySet = false;
     bool m_convertExrAcesCgToLinearSrgb = false;
 };

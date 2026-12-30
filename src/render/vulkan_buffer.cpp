@@ -126,7 +126,13 @@ bool VulkanBuffer::createBuffer(VulkanContext& context, vk::DeviceSize size, vk:
 
     const bool wantsHost = static_cast<bool>(properties & vk::MemoryPropertyFlagBits::eHostVisible);
     if (wantsHost) {
-        memUsage = VMA_MEMORY_USAGE_AUTO;
+        const bool isTransferOnly =
+            static_cast<bool>(usage & (vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst)) &&
+            !static_cast<bool>(usage & (vk::BufferUsageFlagBits::eUniformBuffer |
+                                        vk::BufferUsageFlagBits::eStorageBuffer |
+                                        vk::BufferUsageFlagBits::eVertexBuffer |
+                                        vk::BufferUsageFlagBits::eIndexBuffer));
+        memUsage = isTransferOnly ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO;
         const bool isReadback = static_cast<bool>(properties & vk::MemoryPropertyFlagBits::eHostCached) ||
                                 (static_cast<bool>(usage & vk::BufferUsageFlagBits::eTransferDst) &&
                                  !static_cast<bool>(usage & vk::BufferUsageFlagBits::eTransferSrc));

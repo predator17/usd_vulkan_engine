@@ -2353,6 +2353,15 @@ void LumenGIPipeline::recordAsyncComputeCull(vk::CommandBuffer computeCmd, const
     m_frustumCuller.recordCull(computeCmd, unjitteredViewProj, /*enableCulling=*/true, slot);
 }
 
+void LumenGIPipeline::invalidateCullSlot(uint32_t frameSlot) {
+    if (!m_initialized || !m_frustumCuller.isInitialized()) {
+        return;
+    }
+    const uint32_t slot = frameSlot % kMaxFramesInFlight;
+    m_frustumCuller.invalidateSlotUpload(slot);
+    m_cullSlotRecorded[slot] = false;
+}
+
 void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge,
                                              bool forceUpdateBindless) {
     if (!m_initialized || !bridge.isInitialized() || context.isDeviceLost()) {

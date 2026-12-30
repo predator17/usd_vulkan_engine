@@ -449,13 +449,20 @@ uint64_t AsyncComputeSync::submitCompute(uint32_t frameIdx, uint64_t waitValue, 
         submitInfo.setPWaitDstStageMask(&waitStage);
     }
 
-    const VkResult rawRes = vkQueueSubmit(static_cast<VkQueue>(m_computeQueue), 1u,
-                                          reinterpret_cast<const VkSubmitInfo*>(&submitInfo), VK_NULL_HANDLE);
-    if (rawRes != VK_SUCCESS) {
-        if (m_context) {
+    vk::Result submitRes = vk::Result::eErrorDeviceLost;
+    if (!m_dedicatedCompute && m_context != nullptr) {
+        // Shared graphics/compute queue: route through VulkanContext's externally synchronized mutex
+        submitRes = m_context->submitGraphicsQueue(1u, &submitInfo, vk::Fence());
+    } else {
+        const VkResult rawRes = vkQueueSubmit(static_cast<VkQueue>(m_computeQueue), 1u,
+                                              reinterpret_cast<const VkSubmitInfo*>(&submitInfo), VK_NULL_HANDLE);
+        if (rawRes != VK_SUCCESS && m_context) {
             (void)m_context->checkDeviceLost(rawRes, "AsyncComputeSync::submitCompute");
         }
-        SPDLOG_ERROR("AsyncComputeSync::submitCompute: queue submit failed: {}", static_cast<int>(rawRes));
+        submitRes = static_cast<vk::Result>(rawRes);
+    }
+    if (submitRes != vk::Result::eSuccess) {
+        SPDLOG_ERROR("AsyncComputeSync::submitCompute: queue submit failed: {}", vk::to_string(submitRes));
         return 0ull;
     }
 
@@ -518,6 +525,11 @@ bool AsyncComputeSync::submitGraphicsWaitCompute(vk::CommandBuffer graphicsCmd, 
 bool AsyncComputeSync::waitHost(uint64_t value, uint64_t timeoutNs) const {
     if (!m_initialized || !m_device || !m_timelineSemaphore || (m_context && m_context->isDeviceLost())) {
         return false;
+    }
+
+    if (timeoutNs == UINT64_MAX && m_context != nullptr) {
+        return m_context->waitForTimelineSemaphoreBounded(m_timelineSemaphore, value, "AsyncComputeSync::waitHost") ==
+               vk::Result::eSuccess;
     }
 
     VkSemaphore rawSem = static_cast<VkSemaphore>(m_timelineSemaphore);

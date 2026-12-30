@@ -2039,21 +2039,6 @@ bool Renderer::render(VulkanContext& context, float time) {
         (void)m_giPipeline->ensureMarqueeCapacity(context, m_sceneBridge->getInstanceCount());
     }
 
-    if (imageIndex < m_imagesInFlight.size()) {
-        m_imagesInFlight[imageIndex] = m_inFlightFences[m_currentFrame];
-    }
-
-    const VkFence rawInFlightFence = static_cast<VkFence>(m_inFlightFences[m_currentFrame]);
-    const VkResult resetFenceRes = vkResetFences(static_cast<VkDevice>(device), 1u, &rawInFlightFence);
-    if (resetFenceRes != VK_SUCCESS) {
-        (void)context.checkDeviceLost(resetFenceRes, "Renderer::resetFences");
-        if (m_sceneBridge) {
-            m_sceneBridge->discardPendingFrameUpdates();
-        }
-        SPDLOG_ERROR("Renderer: vkResetFences failed: {}", static_cast<int>(resetFenceRes));
-        return false;
-    }
-
     vk::Extent2D extent = swapchain.getExtent();
 
     if (m_wireframeMode) {
@@ -2079,6 +2064,9 @@ bool Renderer::render(VulkanContext& context, float time) {
                                                                   vk::PipelineStageFlagBits::eTransfer |
                                                                       vk::PipelineStageFlagBits::eComputeShader);
             asyncCullSubmitted = (asyncComputeSignalVal > 0ull);
+            if (!asyncCullSubmitted) {
+                m_giPipeline->invalidateCullSlot(m_currentFrame);
+            }
         }
         if (context.isDeviceLost()) {
             if (m_sceneBridge) {
@@ -2277,8 +2265,30 @@ bool Renderer::render(VulkanContext& context, float time) {
         if (m_sceneBridge) {
             m_sceneBridge->discardPendingFrameUpdates();
         }
+        if (m_giPipeline && !asyncCullSubmitted) {
+            m_giPipeline->invalidateCullSlot(m_currentFrame);
+        }
         m_inFlightPicks[m_currentFrame] = InFlightPickSlot{};
         SPDLOG_ERROR("Renderer: vkEndCommandBuffer failed: {}", static_cast<int>(endCmdRes));
+        return false;
+    }
+
+    // Reset the frame-in-flight fence strictly AFTER recording succeeded so any prior failure leaves it signaled
+    const VkFence rawInFlightFence = static_cast<VkFence>(m_inFlightFences[m_currentFrame]);
+    const VkResult resetFenceRes = vkResetFences(static_cast<VkDevice>(device), 1u, &rawInFlightFence);
+    if (resetFenceRes != VK_SUCCESS) {
+        (void)context.checkDeviceLost(resetFenceRes, "Renderer::resetFences");
+        if (m_gpuProfiler) {
+            m_gpuProfiler->cancelFrame(m_currentFrame);
+        }
+        if (m_sceneBridge) {
+            m_sceneBridge->discardPendingFrameUpdates();
+        }
+        if (m_giPipeline && !asyncCullSubmitted) {
+            m_giPipeline->invalidateCullSlot(m_currentFrame);
+        }
+        m_inFlightPicks[m_currentFrame] = InFlightPickSlot{};
+        SPDLOG_ERROR("Renderer: vkResetFences failed: {}", static_cast<int>(resetFenceRes));
         return false;
     }
 
@@ -2348,8 +2358,15 @@ bool Renderer::render(VulkanContext& context, float time) {
         if (m_sceneBridge) {
             m_sceneBridge->discardPendingFrameUpdates();
         }
+        if (m_giPipeline && !asyncCullSubmitted) {
+            m_giPipeline->invalidateCullSlot(m_currentFrame);
+        }
         SPDLOG_ERROR("Renderer: graphicsQueue.submit failed: {}", vk::to_string(submitRes));
         return false;
+    }
+
+    if (imageIndex < m_imagesInFlight.size()) {
+        m_imagesInFlight[imageIndex] = m_inFlightFences[m_currentFrame];
     }
 
     // Commit staged scene CPU mirrors & revision watermarks strictly AFTER GPU submission succeeded!
@@ -2780,6 +2797,9 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
     context.waitIdle();
     if (context.isDeviceLost()) {
         return false;
+    }
+    if (m_sceneBridge) {
+        m_sceneBridge->discardPendingFrameUpdates();
     }
     m_lastGraphicsTimelineVal = 0ull;
 

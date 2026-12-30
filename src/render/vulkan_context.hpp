@@ -111,6 +111,8 @@ public:
     bool checkDeviceLost(vk::Result res, const char* site) const noexcept;
     bool checkDeviceLost(VkResult res, const char* site) const noexcept;
     [[nodiscard]] vk::Result waitForFenceBounded(vk::Fence fence, bool isSingleTime, const char* site) const;
+    [[nodiscard]] vk::Result waitForTimelineSemaphoreBounded(vk::Semaphore semaphore, uint64_t value,
+                                                             const char* site) const;
 
     [[nodiscard]] uint64_t getWaitIdleCount() const noexcept;
     [[nodiscard]] uint64_t getSingleTimeSubmitCount() const noexcept;

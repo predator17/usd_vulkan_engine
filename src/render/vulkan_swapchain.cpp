@@ -160,6 +160,9 @@ bool VulkanSwapchain::createInternal(VulkanContext& context, vk::Extent2D extent
                 break;
             }
         }
+        if (m_presentModePreference == PresentModePreference::Mailbox && presentMode != vk::PresentModeKHR::eMailbox) {
+            SPDLOG_WARN("VulkanSwapchain: Requested Mailbox present mode is unsupported on this surface; falling back to FIFO");
+        }
     }
     m_activePresentMode = presentMode;
 

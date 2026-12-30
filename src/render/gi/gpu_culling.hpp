@@ -98,6 +98,12 @@ public:
     void recordCull(vk::CommandBuffer cmd, const glm::mat4& viewProj, bool enableCulling = true,
                     uint32_t frameSlot = 0u);
 
+    /**
+     * @brief Mark `frameSlot`'s staged instance copy as unsubmitted (e.g. if queue submission failed),
+     *        ensuring the next `recordCull()` on `frameSlot` re-uploads the latest staged instances.
+     */
+    void invalidateSlotUpload(uint32_t frameSlot);
+
     vk::Buffer getIndirectBuffer(uint32_t frameSlot = 0u) const {
         return m_indirectBuffers.empty() ? vk::Buffer() : m_indirectBuffers[frameSlot % m_framesInFlight].getBuffer();
     }

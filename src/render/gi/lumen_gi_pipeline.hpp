@@ -128,6 +128,11 @@ public:
                                 const glm::mat4& unjitteredViewProj, uint32_t frameSlot = 0u);
 
     /**
+     * @brief Mark `frameSlot`'s cull instance upload as unsubmitted when a recorded frame fails submission.
+     */
+    void invalidateCullSlot(uint32_t frameSlot);
+
+    /**
      * @brief Update descriptor sets when scene buffers, textures, or TLAS changed.
      */
     void updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge, bool forceUpdateBindless = true);

@@ -320,13 +320,17 @@ vk::Result VulkanContext::waitForFenceBounded(vk::Fence fence, bool isSingleTime
     }
 
     const double ceilingSec = resolveFenceTimeoutSeconds(m_validationEnabled);
-    const double sliceSec = std::min(10.0, ceilingSec);
-    const uint64_t sliceNs = std::max<uint64_t>(static_cast<uint64_t>(sliceSec * 1e9), 1'000'000ull);
     const VkDevice rawDev = static_cast<VkDevice>(m_device);
     const VkFence rawFence = static_cast<VkFence>(fence);
     const auto start = std::chrono::steady_clock::now();
 
     while (true) {
+        const double elapsedBefore =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double remainingSec = std::max(0.0, ceilingSec - elapsedBefore);
+        const double sliceSec = std::min(10.0, std::max(remainingSec, 0.001));
+        const uint64_t sliceNs = std::max<uint64_t>(static_cast<uint64_t>(sliceSec * 1e9), 1'000'000ull);
+
         const VkResult rawRes = vkWaitForFences(rawDev, 1u, &rawFence, VK_TRUE, sliceNs);
         if (rawRes == VK_SUCCESS) {
             return vk::Result::eSuccess;
@@ -355,6 +359,63 @@ vk::Result VulkanContext::waitForFenceBounded(vk::Fence fence, bool isSingleTime
             continue;
         }
         SPDLOG_ERROR("VulkanContext::waitForFenceBounded: vkWaitForFences failed with VkResult {} at {}",
+                     static_cast<int>(rawRes), site ? site : "<unknown>");
+        return static_cast<vk::Result>(rawRes);
+    }
+}
+
+vk::Result VulkanContext::waitForTimelineSemaphoreBounded(vk::Semaphore semaphore, uint64_t value,
+                                                          const char* site) const {
+    if (!m_device || !semaphore || isDeviceLost()) {
+        return vk::Result::eErrorDeviceLost;
+    }
+
+    const double ceilingSec = resolveFenceTimeoutSeconds(m_validationEnabled);
+    const VkDevice rawDev = static_cast<VkDevice>(m_device);
+    const VkSemaphore rawSem = static_cast<VkSemaphore>(semaphore);
+    const auto start = std::chrono::steady_clock::now();
+
+    VkSemaphoreWaitInfo waitInfo{};
+    waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+    waitInfo.semaphoreCount = 1u;
+    waitInfo.pSemaphores = &rawSem;
+    waitInfo.pValues = &value;
+
+    while (true) {
+        const double elapsedBefore =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double remainingSec = std::max(0.0, ceilingSec - elapsedBefore);
+        const double sliceSec = std::min(10.0, std::max(remainingSec, 0.001));
+        const uint64_t sliceNs = std::max<uint64_t>(static_cast<uint64_t>(sliceSec * 1e9), 1'000'000ull);
+
+        const VkResult rawRes = vkWaitSemaphores(rawDev, &waitInfo, sliceNs);
+        if (rawRes == VK_SUCCESS) {
+            return vk::Result::eSuccess;
+        }
+        if (rawRes == VK_ERROR_DEVICE_LOST) {
+            markDeviceLost(site ? site : "waitForTimelineSemaphoreBounded");
+            return vk::Result::eErrorDeviceLost;
+        }
+        if (rawRes == VK_TIMEOUT) {
+            const double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            if (elapsedSec >= ceilingSec) {
+                if (m_runtimeState) {
+                    m_runtimeState->fenceTimeoutCount.fetch_add(1u, std::memory_order_relaxed);
+                }
+                SPDLOG_CRITICAL("VulkanContext::waitForTimelineSemaphoreBounded: Timed out after {:.1f}s (limit "
+                                "{:.1f}s) at {} (value={}) — latching device lost",
+                                elapsedSec, ceilingSec, site ? site : "<unknown>", value);
+                markDeviceLost(site ? site : "waitForTimelineSemaphoreBounded timeout");
+                return vk::Result::eTimeout;
+            }
+            SPDLOG_WARN("VulkanContext::waitForTimelineSemaphoreBounded: Waiting {:.1f}s / {:.1f}s at {} (value={})",
+                        elapsedSec, ceilingSec, site ? site : "<unknown>", value);
+            if (auto logger = spdlog::default_logger()) {
+                logger->flush();
+            }
+            continue;
+        }
+        SPDLOG_ERROR("VulkanContext::waitForTimelineSemaphoreBounded: vkWaitSemaphores failed with VkResult {} at {}",
                      static_cast<int>(rawRes), site ? site : "<unknown>");
         return static_cast<vk::Result>(rawRes);
     }
@@ -1461,6 +1522,7 @@ vk::CommandBuffer VulkanContext::beginSingleTimeCommands() const {
     vk::CommandBuffer cmdBuffer;
     vk::Result res = m_device.allocateCommandBuffers(&allocInfo, &cmdBuffer);
     if (res != vk::Result::eSuccess) {
+        (void)checkDeviceLost(res, "VulkanContext::beginSingleTimeCommands::allocate");
         m_singleTimeCmdMutex->unlock();
         SPDLOG_ERROR("VulkanContext: allocateCommandBuffers failed: {}", vk::to_string(res));
         return vk::CommandBuffer();
@@ -1470,6 +1532,7 @@ vk::CommandBuffer VulkanContext::beginSingleTimeCommands() const {
     beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
     res = cmdBuffer.begin(&beginInfo);
     if (res != vk::Result::eSuccess) {
+        (void)checkDeviceLost(res, "VulkanContext::beginSingleTimeCommands::begin");
         m_device.freeCommandBuffers(m_singleTimeCommandPool, 1u, &cmdBuffer);
         m_singleTimeCmdMutex->unlock();
         SPDLOG_ERROR("VulkanContext: commandBuffer.begin failed: {}", vk::to_string(res));

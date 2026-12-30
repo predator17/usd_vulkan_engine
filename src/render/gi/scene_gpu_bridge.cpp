@@ -344,6 +344,7 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
 
     m_drawCommands.clear();
     m_gpuToSceneInstanceIdx.clear();
+    m_committedGpuToSceneInstanceIdx.clear();
     m_sceneToGpuInstanceIdx.clear();
     m_gpuInstancesCpu.clear();
     m_stagedGpuInstancesCpu.clear();
@@ -376,6 +377,7 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_totalTriangleCount = 0;
     m_prototypeTriangleCount = 0;
     m_pendingGpuSkinning = false;
+    m_recordedGpuSkinningThisFrame = false;
     m_lastEffectiveGpuSkinning = false;
     m_initialized = false;
 }
@@ -607,7 +609,8 @@ bool SceneGpuBridge::ensureDeviceStorageBufferCapacity(VulkanContext& context, V
     const vk::DeviceSize allocBytes = std::max<vk::DeviceSize>(minBytes, buf.getSize() * 2u);
     buf.cleanup(context);
     if (!buf.createVma(context, allocBytes,
-                       vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                       vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst |
+                           vk::BufferUsageFlagBits::eTransferSrc,
                        VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
         SPDLOG_ERROR("SceneGpuBridge: Failed to allocate device storage buffer '{}' ({} bytes)",
                      debugLabel ? debugLabel : "", static_cast<uint64_t>(allocBytes));
@@ -866,6 +869,7 @@ SceneSyncFlags SceneGpuBridge::syncSceneCold(VulkanContext& context, const Scene
 
             m_drawCommands.clear();
             m_gpuToSceneInstanceIdx.clear();
+            m_committedGpuToSceneInstanceIdx.clear();
             m_sceneToGpuInstanceIdx.clear();
             m_gpuInstancesCpu.clear();
             m_stagedGpuInstancesCpu.clear();
@@ -888,6 +892,7 @@ SceneSyncFlags SceneGpuBridge::syncSceneCold(VulkanContext& context, const Scene
             m_prototypeTriangleCount = 0;
             m_domeEnvTexSlot = -1;
             m_pendingGpuSkinning = false;
+            m_recordedGpuSkinningThisFrame = false;
             m_lastScenePtr = nullptr;
             m_lastGeometryRevision = UINT64_MAX;
             m_lastDynamicVertexRevision = UINT64_MAX;
@@ -1173,17 +1178,19 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
         return syncSceneCold(context, scene);
     }
 
+    // Standalone synchronous path: drain GPU before mutating slot 0 staging buffers
+    context.waitIdle();
     SceneSyncFlags flags = syncSceneForFrame(context, scene, /*frameSlot=*/0u);
     if (m_pendingUpdate.active) {
-        const bool preserveSkinning = m_pendingUpdate.runGpuSkinning;
+        const bool preserveSkinning = m_pendingUpdate.runGpuSkinning || m_pendingGpuSkinning;
         m_pendingUpdate.runGpuSkinning = false;
+        m_pendingGpuSkinning = false;
 
         const bool hasGpuWork = !m_pendingUpdate.dynVertCopies.empty() || !m_pendingUpdate.dynPrevPosCopies.empty() ||
                                 m_pendingUpdate.instanceCopyBytes > 0u || m_pendingUpdate.subMeshRefCopyBytes > 0u ||
                                 m_pendingUpdate.lightCopyBytes > 0u || m_pendingUpdate.hasTlasInstanceCopy ||
                                 m_pendingUpdate.needsTlasBuild || !m_pendingUpdate.dirtyDynamicBlasProtos.empty();
         if (hasGpuWork) {
-            context.waitIdle();
             auto cmdScope = context.acquireSingleTimeCommands();
             if (cmdScope) {
                 recordPendingFrameUpdates(cmdScope.get(), context, /*frameSlot=*/0u);
@@ -1350,10 +1357,11 @@ void SceneGpuBridge::recordPendingFrameUpdates(vk::CommandBuffer cmd, VulkanCont
                                     {}, 1u, &postMirror, 0u, nullptr, 0u, nullptr);
             }
         }
-        m_pendingGpuSkinning = false;
+        // Defer clearing m_pendingGpuSkinning until commitPendingFrameUpdates() after queue submit succeeds
+        m_recordedGpuSkinningThisFrame = true;
     }
 
-    // 5. Dynamic BLAS Refits / Staggered Periodic Clean Rebuilds (capped to 2 clean rebuilds/frame)
+    // 5. Dynamic BLAS Refits / Staggered Periodic Clean Rebuilds (capped to 2 clean rebuilds/frame, most-overdue first)
     bool anyBlasUpdated = false;
     if (useRT && (hasDirtyDynBlas || !skinnedIds.empty())) {
         std::vector<uint32_t> dirtyBlasProtos;
@@ -1381,16 +1389,43 @@ void SceneGpuBridge::recordPendingFrameUpdates(vk::CommandBuffer cmd, VulkanCont
                                 nullptr, 0u, nullptr);
 
             constexpr uint32_t kMaxCleanBlasRebuildsPerFrame = 2u;
-            uint32_t cleanRebuildsRemaining = kMaxCleanBlasRebuildsPerFrame;
+            const uint32_t cleanInterval = m_accelStructures.getPeriodicBlasRebuildInterval();
+            std::array<uint32_t, kMaxCleanBlasRebuildsPerFrame> selectedCleanProtos{};
+            uint32_t selectedCleanCount = 0u;
+            if (cleanInterval > 0u) {
+                std::vector<std::pair<uint32_t, uint32_t>> overdue;
+                overdue.reserve(dirtyBlasProtos.size());
+                for (uint32_t protoId : dirtyBlasProtos) {
+                    if (m_accelStructures.isPrototypeDynamic(protoId)) {
+                        const uint32_t rc = m_accelStructures.getPrototypeBlasRefitCount(protoId);
+                        if (rc >= cleanInterval) {
+                            overdue.emplace_back(rc, protoId);
+                        }
+                    }
+                }
+                if (!overdue.empty()) {
+                    const size_t pickCount = std::min<size_t>(overdue.size(), kMaxCleanBlasRebuildsPerFrame);
+                    std::partial_sort(overdue.begin(), overdue.begin() + static_cast<std::ptrdiff_t>(pickCount),
+                                      overdue.end(), [](const auto& a, const auto& b) {
+                                          return (a.first != b.first) ? (a.first > b.first) : (a.second < b.second);
+                                      });
+                    for (size_t i = 0; i < pickCount; ++i) {
+                        selectedCleanProtos[i] = overdue[i].second;
+                    }
+                    selectedCleanCount = static_cast<uint32_t>(pickCount);
+                }
+            }
             for (uint32_t protoId : dirtyBlasProtos) {
                 if (m_accelStructures.isPrototypeDynamic(protoId)) {
-                    const uint64_t cleanBefore = m_accelStructures.getBlasPeriodicRebuildCount();
-                    if (m_accelStructures.refitPrototypeBLAS(cmd, protoId, slot, cleanRebuildsRemaining > 0u)) {
-                        anyBlasUpdated = true;
-                        if (m_accelStructures.getBlasPeriodicRebuildCount() > cleanBefore &&
-                            cleanRebuildsRemaining > 0u) {
-                            --cleanRebuildsRemaining;
+                    bool allowClean = false;
+                    for (uint32_t i = 0u; i < selectedCleanCount; ++i) {
+                        if (selectedCleanProtos[i] == protoId) {
+                            allowClean = true;
+                            break;
                         }
+                    }
+                    if (m_accelStructures.refitPrototypeBLAS(cmd, protoId, slot, allowClean)) {
+                        anyBlasUpdated = true;
                     }
                 }
             }
@@ -1422,6 +1457,10 @@ void SceneGpuBridge::recordPendingFrameUpdates(vk::CommandBuffer cmd, VulkanCont
 }
 
 void SceneGpuBridge::commitPendingFrameUpdates() {
+    if (m_recordedGpuSkinningThisFrame) {
+        m_pendingGpuSkinning = false;
+        m_recordedGpuSkinningThisFrame = false;
+    }
     if (!m_pendingUpdate.active) {
         return;
     }
@@ -1463,6 +1502,9 @@ void SceneGpuBridge::commitPendingFrameUpdates() {
     if (m_pendingUpdate.subMeshRefCopyBytes > 0u) {
         m_lastUploadedSubMeshRefCount = m_pendingUpdate.subMeshRefCountToCommit;
     }
+    if (m_pendingUpdate.hasInstanceMappingUpdate) {
+        m_committedGpuToSceneInstanceIdx = m_gpuToSceneInstanceIdx;
+    }
 
     if (m_pendingUpdate.incrementBridgeTlasBuildCount) {
         ++m_tlasBuildCount;
@@ -1490,6 +1532,7 @@ void SceneGpuBridge::commitPendingFrameUpdates() {
 }
 
 void SceneGpuBridge::discardPendingFrameUpdates() {
+    m_recordedGpuSkinningThisFrame = false;
     if (m_pendingUpdate.active) {
         m_accelStructures.clearStagedTLAS(m_pendingUpdate.frameSlot);
         m_pendingUpdate = PendingFrameUpdate{};
@@ -2070,7 +2113,7 @@ bool SceneGpuBridge::buildAndUploadLights(VulkanContext& context, const Scene& s
     m_domeEnvTexSlot = -1;
     m_activeLightTexSlots.clear();
 
-    const size_t texCountBefore = m_textureManager.getTextureCount();
+    const uint64_t texMutRevBefore = m_textureManager.getMutationRevision();
     bool foundDistantLight = false;
     float bestAreaLum = -1.0f;
     m_primaryLightToDir = glm::normalize(glm::vec3(0.55f, 0.78f, 0.42f));
@@ -2165,7 +2208,7 @@ bool SceneGpuBridge::buildAndUploadLights(VulkanContext& context, const Scene& s
         gpuLights.push_back(gl);
     }
 
-    outBindlessTextureAdded = (m_textureManager.getTextureCount() != texCountBefore);
+    outBindlessTextureAdded = (m_textureManager.getMutationRevision() != texMutRevBefore);
 
     if (gpuLights.empty()) {
         bool hasEmissive = false;
@@ -2929,6 +2972,7 @@ bool SceneGpuBridge::buildAndUploadInstancesAndTLAS(VulkanContext& context, cons
     }
 
     const bool instanceMappingChanged = (newGpuToSceneInstanceIdx != m_gpuToSceneInstanceIdx);
+    const bool instanceMappingDiffersFromGpu = (newGpuToSceneInstanceIdx != m_committedGpuToSceneInstanceIdx);
     m_gpuToSceneInstanceIdx = std::move(newGpuToSceneInstanceIdx);
     if (instanceMappingChanged || coldUpload) {
         ++m_instanceMappingRevision;
@@ -2947,7 +2991,7 @@ bool SceneGpuBridge::buildAndUploadInstancesAndTLAS(VulkanContext& context, cons
         gpuSubMeshRefs.empty() ? sizeof(GpuSubMeshRef)
                                : (sizeof(GpuSubMeshRef) * static_cast<vk::DeviceSize>(gpuSubMeshRefs.size()));
 
-    const bool needSubMeshRefUpload = coldUpload || fallbackGeomRebuilt || instanceMappingChanged ||
+    const bool needSubMeshRefUpload = coldUpload || fallbackGeomRebuilt || instanceMappingDiffersFromGpu ||
                                       (gpuSubMeshRefs.size() != m_lastUploadedSubMeshRefCount) ||
                                       !m_subMeshRefBuffer.isInitialized();
 
@@ -2955,6 +2999,7 @@ bool SceneGpuBridge::buildAndUploadInstancesAndTLAS(VulkanContext& context, cons
         m_hasTransformMotion = anyTransformMotion;
         m_gpuInstancesCpu = gpuInstances;
         m_stagedGpuInstancesCpu = gpuInstances;
+        m_committedGpuToSceneInstanceIdx = m_gpuToSceneInstanceIdx;
 
         bool instRecreated = false;
         bool subRecreated = false;
@@ -3011,6 +3056,7 @@ bool SceneGpuBridge::buildAndUploadInstancesAndTLAS(VulkanContext& context, cons
     const uint32_t slot = frameSlot % kStagingRingSize;
     m_stagedGpuInstancesCpu = std::move(gpuInstances);
     m_pendingUpdate.nextHasTransformMotion = anyTransformMotion;
+    m_pendingUpdate.hasInstanceMappingUpdate = true;
 
     if (!m_stagedGpuInstancesCpu.empty()) {
         bool instRecreated = false;

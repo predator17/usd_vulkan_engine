@@ -437,6 +437,16 @@ bool GpuFrustumCuller::isAabbVisible(const std::array<glm::vec4, 6>& planes, con
     return true;
 }
 
+void GpuFrustumCuller::invalidateSlotUpload(uint32_t frameSlot) {
+    if (m_slotUploadedGen.empty()) {
+        return;
+    }
+    const uint32_t slot = frameSlot % m_framesInFlight;
+    if (slot < m_slotUploadedGen.size()) {
+        m_slotUploadedGen[slot] = 0u;
+    }
+}
+
 void GpuFrustumCuller::recordCull(vk::CommandBuffer cmd, const glm::mat4& viewProj, bool enableCulling,
                                   uint32_t frameSlot) {
     if (!m_initialized || !cmd || m_countBuffers.empty() || m_indirectBuffers.empty() || m_scratchBuffers.empty() ||

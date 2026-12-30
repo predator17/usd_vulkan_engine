@@ -264,6 +264,7 @@ private:
         vk::DeviceSize instanceCopyBytes = 0u;
         vk::DeviceSize subMeshRefCopyBytes = 0u;
         uint32_t subMeshRefCountToCommit = 0u;
+        bool hasInstanceMappingUpdate = false;
         vk::DeviceSize lightCopyBytes = 0u;
         bool hasLightUpload = false;
         std::vector<GpuLight> pendingUploadedLights;
@@ -325,6 +326,7 @@ private:
     std::vector<GpuPrototypeMesh> m_prototypes;
     std::vector<DrawSubMeshCommand> m_drawCommands;
     std::vector<uint32_t> m_gpuToSceneInstanceIdx;
+    std::vector<uint32_t> m_committedGpuToSceneInstanceIdx;
     std::vector<uint32_t> m_sceneToGpuInstanceIdx;
     uint64_t m_instanceMappingRevision = 0u;
     uint32_t m_lastUploadedSubMeshRefCount = 0u;
@@ -399,6 +401,7 @@ private:
     bool m_gpuSkinningEnabled = false;
     bool m_lastEffectiveGpuSkinning = false;
     bool m_pendingGpuSkinning = false;
+    bool m_recordedGpuSkinningThisFrame = false;
     bool m_materialXLiveShadersEnabled = false;
     bool m_materialXLiveShadersDirty = false;
     bool m_forceFullRebuild = true;

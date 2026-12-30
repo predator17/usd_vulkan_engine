@@ -872,6 +872,7 @@ uint32_t TextureManager::commitTextureSlot(GpuTexture&& tex) {
         m_vramUsageBytes += tex.vramBytes;
         m_droppedMipLevels += tex.firstResidentMip;
         m_textures[slot] = std::move(tex);
+        ++m_mutationRevision;
         return slot;
     }
     if (m_textures.size() >= static_cast<size_t>(m_maxBindlessSlots)) {
@@ -883,6 +884,7 @@ uint32_t TextureManager::commitTextureSlot(GpuTexture&& tex) {
     m_vramUsageBytes += tex.vramBytes;
     m_droppedMipLevels += tex.firstResidentMip;
     m_textures.push_back(std::move(tex));
+    ++m_mutationRevision;
     return slot;
 }
 
@@ -920,6 +922,7 @@ void TextureManager::resetToDefaults(VulkanContext& context) {
             m_droppedMipLevels += tex.firstResidentMip;
         }
     }
+    ++m_mutationRevision;
 }
 
 uint32_t TextureManager::evictUnreferenced(VulkanContext& context, const std::unordered_set<uint32_t>& usedSlots) {
@@ -990,6 +993,7 @@ uint32_t TextureManager::evictUnreferenced(VulkanContext& context, const std::un
     }
 
     if (evictedCount > 0u) {
+        ++m_mutationRevision;
         SPDLOG_INFO("TextureManager: Evicted {} unreferenced textures (freed {:.1f} MiB, resident={} / {:.1f} MiB)",
                     evictedCount, static_cast<double>(freedBytes) / (1024.0 * 1024.0), getResidentTextureCount(),
                     static_cast<double>(m_vramUsageBytes) / (1024.0 * 1024.0));

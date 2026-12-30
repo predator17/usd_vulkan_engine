@@ -318,6 +318,10 @@ bool AccelStructureManager::isPrototypeDynamic(uint32_t prototypeId) const {
     return hasValidBLAS(prototypeId) && m_blases[prototypeId].allowUpdate;
 }
 
+uint32_t AccelStructureManager::getPrototypeBlasRefitCount(uint32_t prototypeId) const {
+    return isPrototypeDynamic(prototypeId) ? m_blases[prototypeId].refitCount : 0u;
+}
+
 uint64_t AccelStructureManager::getTotalAccelStructureBytes() const {
     uint64_t total = 0ull;
     for (const auto& blas : m_blases) {
