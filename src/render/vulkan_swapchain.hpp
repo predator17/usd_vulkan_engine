@@ -13,9 +13,9 @@ class VulkanContext;
  * @brief Preferred swapchain presentation mode (`--present-mode`).
  */
 enum class PresentModePreference : uint8_t {
-    Auto = 0,    ///< Default: prefer Mailbox when available, fallback to Fifo
-    Fifo = 1,    ///< Strict VSync (VK_PRESENT_MODE_FIFO_KHR — always supported)
-    Mailbox = 2  ///< Prefer Mailbox when available, fallback to Fifo if unsupported
+    Auto = 0,   ///< Default: prefer Mailbox when available, fallback to Fifo
+    Fifo = 1,   ///< Strict VSync (VK_PRESENT_MODE_FIFO_KHR — always supported)
+    Mailbox = 2 ///< Prefer Mailbox when available, fallback to Fifo if unsupported
 };
 
 class VulkanSwapchain {

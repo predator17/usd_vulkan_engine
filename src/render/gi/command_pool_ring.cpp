@@ -505,9 +505,9 @@ bool AsyncComputeSync::submitGraphicsWaitCompute(vk::CommandBuffer graphicsCmd, 
     if (m_context) {
         res = m_context->submitGraphicsQueue(1u, &submitInfo, fence);
     } else {
-        const VkResult rawRes = vkQueueSubmit(static_cast<VkQueue>(m_graphicsQueue), 1u,
-                                              reinterpret_cast<const VkSubmitInfo*>(&submitInfo),
-                                              static_cast<VkFence>(fence));
+        const VkResult rawRes =
+            vkQueueSubmit(static_cast<VkQueue>(m_graphicsQueue), 1u, reinterpret_cast<const VkSubmitInfo*>(&submitInfo),
+                          static_cast<VkFence>(fence));
         res = static_cast<vk::Result>(rawRes);
     }
     if (res != vk::Result::eSuccess) {

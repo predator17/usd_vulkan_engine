@@ -94,7 +94,9 @@ public:
     bool hasGpuSkinnedMeshes() const { return m_gpuSkinner.getRegisteredMeshCount() > 0u; }
     bool hasPendingGpuSkinning() const { return m_pendingGpuSkinning && m_gpuSkinner.getRegisteredMeshCount() > 0u; }
     void recordGpuSkinningAndRefit(vk::CommandBuffer cmd, uint32_t frameSlot = 0u);
-    void setPeriodicBlasRebuildInterval(uint32_t interval) { m_accelStructures.setPeriodicBlasRebuildInterval(interval); }
+    void setPeriodicBlasRebuildInterval(uint32_t interval) {
+        m_accelStructures.setPeriodicBlasRebuildInterval(interval);
+    }
 
     // MaterialX Custom Procedural G-Buffer Shader Specialization controls
     void setMaterialXLiveShadersEnabled(bool enabled);
@@ -350,7 +352,8 @@ private:
     uint32_t m_prevDynamicPosCount = 0;
     bool m_hasDynamicMotion =
         false; // True when >=1 dynamic prototype emitted non-zero prevVertMeta.xy on previous committed sync
-    bool m_hasTransformMotion = false; // True when >=1 GPU instance emitted prevModel != model on previous committed sync
+    bool m_hasTransformMotion =
+        false; // True when >=1 GPU instance emitted prevModel != model on previous committed sync
     std::vector<GpuInstanceData> m_gpuInstancesCpu;
     std::vector<GpuInstanceData> m_stagedGpuInstancesCpu;
     std::vector<GpuLight> m_lastUploadedLights;

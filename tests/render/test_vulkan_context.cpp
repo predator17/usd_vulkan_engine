@@ -1210,7 +1210,8 @@ TEST_CASE("GpuFrustumCuller (Issue #2): Alternating-slot lazy staging with zero 
     usd_vk::GpuFrustumCuller culler;
     REQUIRE(culler.initialize(fx.context, 64u, /*framesInFlight=*/2u));
 
-    const glm::mat4 view = glm::lookAt(glm::vec3(0.0f, 0.0f, 5.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 view =
+        glm::lookAt(glm::vec3(0.0f, 0.0f, 5.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
     glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 640.0f / 480.0f, 0.1f, 50.0f);
     proj[1][1] *= -1.0f;
     const glm::mat4 viewProj = proj * view;
@@ -1375,9 +1376,9 @@ TEST_CASE("VulkanContext (Issue #2): Zero-BAR1 host staging, bounded VK_TIMEOUT 
 
         // Legacy VulkanBuffer::create() with pure TransferSrc + HostVisible must also avoid BAR1
         usd_vk::VulkanBuffer legacyStaging;
-        REQUIRE(legacyStaging.create(fx.context, 64u * 1024u, vk::BufferUsageFlagBits::eTransferSrc,
-                                     vk::MemoryPropertyFlagBits::eHostVisible |
-                                         vk::MemoryPropertyFlagBits::eHostCoherent));
+        REQUIRE(
+            legacyStaging.create(fx.context, 64u * 1024u, vk::BufferUsageFlagBits::eTransferSrc,
+                                 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent));
         VkMemoryPropertyFlags legacyProps = 0u;
         vmaGetAllocationMemoryProperties(fx.context.getVmaAllocator(), legacyStaging.getAllocation(), &legacyProps);
         REQUIRE((legacyProps & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0u);

@@ -1545,11 +1545,10 @@ uint32_t TextureManager::uploadImageInternal(VulkanContext& context, uint32_t wi
             totalBytes += cpuMips.back().size() * sizeof(float);
         }
 
-        if (!staging.createVma(context, totalBytes, vk::BufferUsageFlagBits::eTransferSrc,
-                               VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                               VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                   VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                               vk::MemoryPropertyFlagBits::eHostVisible)) {
+        if (!staging.createVma(
+                context, totalBytes, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                vk::MemoryPropertyFlagBits::eHostVisible)) {
             SPDLOG_ERROR("TextureManager: Failed to create float32 mip staging buffer");
             return kInvalidSlot;
         }
@@ -1576,11 +1575,10 @@ uint32_t TextureManager::uploadImageInternal(VulkanContext& context, uint32_t wi
         }
         (void)vmaFlushAllocation(m_allocator, staging.getAllocation(), 0, totalBytes);
     } else {
-        if (!staging.createVma(context, activeByteSize, vk::BufferUsageFlagBits::eTransferSrc,
-                               VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                               VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                   VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                               vk::MemoryPropertyFlagBits::eHostVisible)) {
+        if (!staging.createVma(
+                context, activeByteSize, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                vk::MemoryPropertyFlagBits::eHostVisible)) {
             SPDLOG_ERROR("TextureManager: Failed to create staging buffer ({} bytes)",
                          static_cast<uint64_t>(activeByteSize));
             return kInvalidSlot;

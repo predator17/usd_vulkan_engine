@@ -761,13 +761,14 @@ bool AccelStructureManager::stageTLASUpdate(VulkanContext& context, const std::v
     const uint32_t primitiveCount = static_cast<uint32_t>(vkInstances.size());
     const vk::DeviceSize instBytes = sizeof(VkAccelerationStructureInstanceKHR) * vkInstances.size();
 
-    const bool canReuseInPlace =
-        m_tlas.valid && static_cast<bool>(m_tlas.handle) && m_instanceBuffer.isInitialized() &&
-        m_tlasInstanceBDA != 0 && primitiveCount <= m_tlasInstanceCapacity && m_instanceBuffer.getSize() >= instBytes &&
-        m_tlasInstanceStagingBuffers[slot].isInitialized() && m_tlasInstanceStagingBuffers[slot].getSize() >= instBytes &&
-        m_tlasInstanceStagingBuffers[slot].getMappedData() != nullptr &&
-        m_tlasUpdateScratchBuffers[slot].isInitialized() && m_tlasUpdateScratchAddrs[slot] != 0 &&
-        m_tlasScratchCapacity >= m_tlasBuildScratchSize;
+    const bool canReuseInPlace = m_tlas.valid && static_cast<bool>(m_tlas.handle) && m_instanceBuffer.isInitialized() &&
+                                 m_tlasInstanceBDA != 0 && primitiveCount <= m_tlasInstanceCapacity &&
+                                 m_instanceBuffer.getSize() >= instBytes &&
+                                 m_tlasInstanceStagingBuffers[slot].isInitialized() &&
+                                 m_tlasInstanceStagingBuffers[slot].getSize() >= instBytes &&
+                                 m_tlasInstanceStagingBuffers[slot].getMappedData() != nullptr &&
+                                 m_tlasUpdateScratchBuffers[slot].isInitialized() &&
+                                 m_tlasUpdateScratchAddrs[slot] != 0 && m_tlasScratchCapacity >= m_tlasBuildScratchSize;
 
     if (!canReuseInPlace) {
         outNeedsColdRebuild = true;
@@ -849,7 +850,8 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context, const std::vector<
 
     if (canReuseInPlace) {
         context.waitIdle();
-        std::memcpy(m_tlasInstanceStagingBuffers[0].getMappedData(), vkInstances.data(), static_cast<size_t>(instBytes));
+        std::memcpy(m_tlasInstanceStagingBuffers[0].getMappedData(), vkInstances.data(),
+                    static_cast<size_t>(instBytes));
         (void)vmaFlushAllocation(context.getVmaAllocator(), m_tlasInstanceStagingBuffers[0].getAllocation(), 0,
                                  instBytes);
 
@@ -995,9 +997,8 @@ bool AccelStructureManager::buildTLAS(VulkanContext& context, const std::vector<
     vk::MemoryBarrier copyBarrier{};
     copyBarrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
     copyBarrier.setDstAccessMask(vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eAccelerationStructureReadKHR);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                        vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR, {}, 1u, &copyBarrier, 0u, nullptr,
-                        0u, nullptr);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                        {}, 1u, &copyBarrier, 0u, nullptr, 0u, nullptr);
 
     m_dispatch.cmdBuildAS(static_cast<VkCommandBuffer>(cmd), 1, &buildInfo, &pRange);
 

@@ -232,11 +232,10 @@ bool GpuFrustumCuller::createPipeline(VulkanContext& context) {
 }
 
 bool GpuFrustumCuller::ensureBufferCapacity(VulkanContext& context, uint32_t requiredCount) {
-    bool allSlotBuffersReady = (m_instanceBuffers.size() == m_framesInFlight) &&
-                               (m_instanceStagingBuffers.size() == m_framesInFlight) &&
-                               (m_instanceStagingMapped.size() == m_framesInFlight) &&
-                               (m_indirectBuffers.size() == m_framesInFlight) &&
-                               (m_scratchBuffers.size() == m_framesInFlight);
+    bool allSlotBuffersReady =
+        (m_instanceBuffers.size() == m_framesInFlight) && (m_instanceStagingBuffers.size() == m_framesInFlight) &&
+        (m_instanceStagingMapped.size() == m_framesInFlight) && (m_indirectBuffers.size() == m_framesInFlight) &&
+        (m_scratchBuffers.size() == m_framesInFlight);
     if (allSlotBuffersReady) {
         for (uint32_t i = 0u; i < m_framesInFlight; ++i) {
             if (!m_instanceBuffers[i].isInitialized() || !m_instanceStagingBuffers[i].isInitialized() ||
@@ -293,7 +292,8 @@ bool GpuFrustumCuller::ensureBufferCapacity(VulkanContext& context, uint32_t req
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible, {}, m_concurrentQueueFamilies) ||
             m_instanceStagingBuffers[i].getMappedData() == nullptr) {
-            SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate cull instance staging buffer {} ({} entries)", i, newCap);
+            SPDLOG_ERROR("GpuFrustumCuller: Failed to allocate cull instance staging buffer {} ({} entries)", i,
+                         newCap);
             m_capacity = 0u;
             return false;
         }

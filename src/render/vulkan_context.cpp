@@ -325,8 +325,7 @@ vk::Result VulkanContext::waitForFenceBounded(vk::Fence fence, bool isSingleTime
     const auto start = std::chrono::steady_clock::now();
 
     while (true) {
-        const double elapsedBefore =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double elapsedBefore = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         const double remainingSec = std::max(0.0, ceilingSec - elapsedBefore);
         const double sliceSec = std::min(10.0, std::max(remainingSec, 0.001));
         const uint64_t sliceNs = std::max<uint64_t>(static_cast<uint64_t>(sliceSec * 1e9), 1'000'000ull);
@@ -382,8 +381,7 @@ vk::Result VulkanContext::waitForTimelineSemaphoreBounded(vk::Semaphore semaphor
     waitInfo.pValues = &value;
 
     while (true) {
-        const double elapsedBefore =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        const double elapsedBefore = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         const double remainingSec = std::max(0.0, ceilingSec - elapsedBefore);
         const double sliceSec = std::min(10.0, std::max(remainingSec, 0.001));
         const uint64_t sliceNs = std::max<uint64_t>(static_cast<uint64_t>(sliceSec * 1e9), 1'000'000ull);
@@ -1400,9 +1398,8 @@ vk::Result VulkanContext::submitGraphicsQueue(uint32_t submitCount, const vk::Su
     if (m_graphicsQueueMutex) {
         queueLock = std::unique_lock<std::mutex>(*m_graphicsQueueMutex);
     }
-    const VkResult rawRes =
-        vkQueueSubmit(static_cast<VkQueue>(m_graphicsQueue), submitCount,
-                      reinterpret_cast<const VkSubmitInfo*>(submits), static_cast<VkFence>(fence));
+    const VkResult rawRes = vkQueueSubmit(static_cast<VkQueue>(m_graphicsQueue), submitCount,
+                                          reinterpret_cast<const VkSubmitInfo*>(submits), static_cast<VkFence>(fence));
     if (rawRes == VK_SUCCESS && m_runtimeState) {
         m_runtimeState->graphicsSubmitCount.fetch_add(1u, std::memory_order_relaxed);
     }

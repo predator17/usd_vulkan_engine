@@ -1950,8 +1950,8 @@ bool Renderer::render(VulkanContext& context, float time) {
     }
 
     // Wait for the previous frame using this frame-in-flight slot (bounded wait; prevents host lockup)
-    const vk::Result waitRes =
-        context.waitForFenceBounded(m_inFlightFences[m_currentFrame], /*isSingleTime=*/false, "Renderer::inFlightFence");
+    const vk::Result waitRes = context.waitForFenceBounded(m_inFlightFences[m_currentFrame], /*isSingleTime=*/false,
+                                                           "Renderer::inFlightFence");
     if (waitRes != vk::Result::eSuccess) {
         SPDLOG_ERROR("Renderer: waitForFenceBounded failed: {}", vk::to_string(waitRes));
         return false;
@@ -2390,8 +2390,7 @@ bool Renderer::render(VulkanContext& context, float time) {
     rawPresentInfo.pSwapchains = &rawSwapchain;
     rawPresentInfo.pImageIndices = &imageIndex;
 
-    const VkResult rawPresentRes =
-        vkQueuePresentKHR(static_cast<VkQueue>(context.getPresentQueue()), &rawPresentInfo);
+    const VkResult rawPresentRes = vkQueuePresentKHR(static_cast<VkQueue>(context.getPresentQueue()), &rawPresentInfo);
     const vk::Result presentRes = static_cast<vk::Result>(rawPresentRes);
     if (context.checkDeviceLost(rawPresentRes, "Renderer::presentKHR")) {
         return false;

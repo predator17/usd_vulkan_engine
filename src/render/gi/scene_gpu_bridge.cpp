@@ -745,11 +745,10 @@ void SceneGpuBridge::updateSceneBoundsMetrics(const Scene& scene) {
     }
 
     if (coreCount > 0u && rawSpan > coreSpan * 1.5f) {
-        const bool boundsChanged = !m_hasLoggedCoreBounds ||
-                                   glm::length(m_sceneCenter - m_lastLoggedCoreCenter) > 1e-3f ||
-                                   std::abs(coreSpan - m_lastLoggedCoreSpan) > 1e-3f ||
-                                   std::abs(rawSpan - m_lastLoggedRawSpan) > 1e-3f ||
-                                   std::abs(m_surfaceCacheCellSize - m_lastLoggedCellSize) > 1e-3f;
+        const bool boundsChanged =
+            !m_hasLoggedCoreBounds || glm::length(m_sceneCenter - m_lastLoggedCoreCenter) > 1e-3f ||
+            std::abs(coreSpan - m_lastLoggedCoreSpan) > 1e-3f || std::abs(rawSpan - m_lastLoggedRawSpan) > 1e-3f ||
+            std::abs(m_surfaceCacheCellSize - m_lastLoggedCellSize) > 1e-3f;
         if (boundsChanged) {
             SPDLOG_INFO("SceneGpuBridge: Core scene bounds center=({:.2f},{:.2f},{:.2f}) coreSpan={:.2f}m "
                         "(rawSpan={:.2f}m excl. sky/backdrop) cellSize={:.4f}m",
@@ -1257,11 +1256,11 @@ void SceneGpuBridge::recordPendingFrameUpdates(vk::CommandBuffer cmd, VulkanCont
         vk::AccessFlags dstAccess = vk::AccessFlagBits::eTransferWrite | vk::AccessFlagBits::eShaderWrite;
         if (useRT) {
             srcStage |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
-            srcAccess |= vk::AccessFlagBits::eAccelerationStructureReadKHR |
-                         vk::AccessFlagBits::eAccelerationStructureWriteKHR;
+            srcAccess |=
+                vk::AccessFlagBits::eAccelerationStructureReadKHR | vk::AccessFlagBits::eAccelerationStructureWriteKHR;
             dstStage |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
-            dstAccess |= vk::AccessFlagBits::eAccelerationStructureReadKHR |
-                         vk::AccessFlagBits::eAccelerationStructureWriteKHR;
+            dstAccess |=
+                vk::AccessFlagBits::eAccelerationStructureReadKHR | vk::AccessFlagBits::eAccelerationStructureWriteKHR;
         }
 
         vk::MemoryBarrier warBarrier{};
@@ -2102,8 +2101,7 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
 }
 
 bool SceneGpuBridge::buildAndUploadLights(VulkanContext& context, const Scene& scene, bool coldUpload,
-                                          uint32_t frameSlot, bool& outBufferRecreated,
-                                          bool& outBindlessTextureAdded) {
+                                          uint32_t frameSlot, bool& outBufferRecreated, bool& outBindlessTextureAdded) {
     outBufferRecreated = false;
     outBindlessTextureAdded = false;
 
@@ -2253,8 +2251,8 @@ bool SceneGpuBridge::buildAndUploadLights(VulkanContext& context, const Scene& s
 
     const vk::DeviceSize copyBytes =
         gpuLights.empty() ? sizeof(GpuLight) : (sizeof(GpuLight) * static_cast<vk::DeviceSize>(gpuLights.size()));
-    const vk::DeviceSize allocCapBytes =
-        std::max<vk::DeviceSize>(copyBytes, static_cast<vk::DeviceSize>(std::max<size_t>(gpuLights.size(), 16u)) * sizeof(GpuLight));
+    const vk::DeviceSize allocCapBytes = std::max<vk::DeviceSize>(
+        copyBytes, static_cast<vk::DeviceSize>(std::max<size_t>(gpuLights.size(), 16u)) * sizeof(GpuLight));
 
     if (!ensureDeviceStorageBufferCapacity(context, m_lightBuffer, coldUpload ? allocCapBytes : copyBytes,
                                            outBufferRecreated, "lightBuffer")) {
@@ -3003,10 +3001,12 @@ bool SceneGpuBridge::buildAndUploadInstancesAndTLAS(VulkanContext& context, cons
 
         bool instRecreated = false;
         bool subRecreated = false;
-        const vk::DeviceSize instCap =
-            std::max<vk::DeviceSize>(instCopyBytes, static_cast<vk::DeviceSize>(std::max<size_t>(gpuInstances.size(), 64u)) * sizeof(GpuInstanceData));
-        const vk::DeviceSize subCap =
-            std::max<vk::DeviceSize>(subRefCopyBytes, static_cast<vk::DeviceSize>(std::max<size_t>(gpuSubMeshRefs.size(), 64u)) * sizeof(GpuSubMeshRef));
+        const vk::DeviceSize instCap = std::max<vk::DeviceSize>(
+            instCopyBytes,
+            static_cast<vk::DeviceSize>(std::max<size_t>(gpuInstances.size(), 64u)) * sizeof(GpuInstanceData));
+        const vk::DeviceSize subCap = std::max<vk::DeviceSize>(
+            subRefCopyBytes,
+            static_cast<vk::DeviceSize>(std::max<size_t>(gpuSubMeshRefs.size(), 64u)) * sizeof(GpuSubMeshRef));
         if (!ensureDeviceStorageBufferCapacity(context, m_instanceBuffer, instCap, instRecreated, "instanceBuffer") ||
             !ensureDeviceStorageBufferCapacity(context, m_subMeshRefBuffer, subCap, subRecreated, "subMeshRefBuffer")) {
             return false;
