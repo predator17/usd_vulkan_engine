@@ -2316,7 +2316,7 @@ TEST_CASE("Issue #6: TemporalUpscaler adaptive compact-viewport render-resolutio
     REQUIRE(ext540_67.height == 482u);
 
     // 3. Aspect-ratio diversity (4:3, ultrawide, portrait, 540p) all lift above 0.67x and stay in [0.5x, 1.0x]
-    for (const auto [w, h] :
+    for (const auto& [w, h] :
          std::array<std::pair<uint32_t, uint32_t>, 4>{{{800u, 600u}, {1152u, 480u}, {500u, 700u}, {960u, 540u}}}) {
         const vk::Extent2D r = TemporalUpscaler::computeRenderExtent(w, h, 0.67f);
         REQUIRE(r.width <= w);

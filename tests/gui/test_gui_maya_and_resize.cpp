@@ -625,7 +625,7 @@ TEST_CASE(
     driver.clickWidget("Stats", "+##ExpandStats");
     driver.step(2);
     REQUIRE(ui->isStatsExpandedInCompact());
-    for (const auto [tw, th] : std::array<std::pair<uint32_t, uint32_t>, 2>{{{400u, 240u}, {160u, 140u}}}) {
+    for (const auto& [tw, th] : std::array<std::pair<uint32_t, uint32_t>, 2>{{{400u, 240u}, {160u, 140u}}}) {
         app.simulateFramebufferResize(tw, th);
         driver.step(3);
         const ImGuiViewport* vpTiny = ImGui::GetMainViewport();
@@ -654,7 +654,7 @@ TEST_CASE(
 
     // 2d. Extreme aspect ratios (wide-short 1100x400, tall-narrow 500x800, narrow 360x300)
     //     all engage compact Stats HUD and keep PlaybackControls inside viewport width.
-    for (const auto [w, h] :
+    for (const auto& [w, h] :
          std::array<std::pair<uint32_t, uint32_t>, 3>{{{1100u, 400u}, {500u, 800u}, {360u, 300u}}}) {
         app.simulateFramebufferResize(w, h);
         driver.step(3);
