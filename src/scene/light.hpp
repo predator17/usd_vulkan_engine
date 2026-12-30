@@ -36,6 +36,7 @@ struct SceneLight {
     bool treatAsPoint = false;       ///< UsdLuxSphereLight inputs:treatAsPoint
     bool treatAsLine = false;        ///< UsdLuxCylinderLight inputs:treatAsLine
     bool visibleInPrimaryRay = true; ///< UsdLuxLightAPI inputs:visibleInPrimaryRay
+    bool visible = true;             ///< Effective USD hierarchy visibility (UsdGeomImageable::visibility)
     float diffuseScale = 1.0f;       ///< UsdLuxLightAPI inputs:diffuse multiplier
     float specularScale = 1.0f;      ///< UsdLuxLightAPI inputs:specular multiplier
     float normalizeAreaScale =

@@ -440,6 +440,7 @@ public:
     uint64_t getGeometryRevision() const { return m_geometryRevision; }
     uint64_t getDynamicVertexRevision() const { return m_dynamicVertexRevision; }
     uint64_t getTransformRevision() const { return m_transformRevision; }
+    uint64_t getLightRevision() const { return m_lightRevision; }
 
 private:
     struct Impl;
@@ -448,7 +449,7 @@ private:
 
     bool extractSceneAtTimeCode(double timeCode);
     void recomputeSceneBounds();
-    bool refreshHierarchyVisibility();
+    bool refreshHierarchyVisibility(bool* outAnyLightVisChanged = nullptr, bool* outAnyNonLightVisChanged = nullptr);
     void applyCpuSkinningAtTimeCode(double timeCode);
     void restoreRestPoseForSkinnedMeshes();
 
@@ -493,6 +494,7 @@ private:
     uint64_t m_geometryRevision = 0;
     uint64_t m_dynamicVertexRevision = 0;
     uint64_t m_transformRevision = 0;
+    uint64_t m_lightRevision = 0;
 };
 
 } // namespace usd_vk

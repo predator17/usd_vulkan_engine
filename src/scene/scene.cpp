@@ -1037,6 +1037,7 @@ void Scene::clear() {
     ++m_geometryRevision;
     ++m_dynamicVertexRevision;
     ++m_transformRevision;
+    ++m_lightRevision;
     ++m_revision;
 }
 
@@ -1078,6 +1079,7 @@ bool Scene::load(const std::string& filePath, const SceneLoadOptions& options) {
     m_loaded = true;
     ++m_geometryRevision;
     ++m_transformRevision;
+    ++m_lightRevision;
     ++m_revision;
 
     usd_vk::Logger::info("Scene loaded '{}': {} meshes ({} prototypes, {} instances), {} materials, {} lights, {} "
@@ -1102,12 +1104,14 @@ bool Scene::setVariantSelection(const std::string& primPath, const std::string& 
         ++m_geometryRevision;
         ++m_dynamicVertexRevision;
         ++m_transformRevision;
+        ++m_lightRevision;
         ++m_revision;
         return false;
     }
 
     ++m_geometryRevision;
     ++m_transformRevision;
+    ++m_lightRevision;
     ++m_revision;
     return true;
 }
@@ -1127,12 +1131,14 @@ bool Scene::setPayloadsLoaded(bool loaded) {
         ++m_geometryRevision;
         ++m_dynamicVertexRevision;
         ++m_transformRevision;
+        ++m_lightRevision;
         ++m_revision;
         return false;
     }
 
     ++m_geometryRevision;
     ++m_transformRevision;
+    ++m_lightRevision;
     ++m_revision;
     return true;
 }
@@ -1240,13 +1246,20 @@ bool Scene::setPrimVisible(const std::string& primPath, bool visible) {
     m_impl->hierarchyLocalVisible[idx] = visible;
     m_impl->primVisibilityOverrides[primPath] = visible;
 
-    if (refreshHierarchyVisibility()) {
-        // Flush stale resting prevTransform BEFORE bumping m_transformRevision so toggling
-        // visibility on a paused frame never resurrects pre-pause motion vectors on GPU,
-        // without suppressing live dynamic vertex motion during active playback.
-        (void)clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/false);
-        recomputeSceneBounds();
-        ++m_transformRevision;
+    bool anyLightVisChanged = false;
+    bool anyNonLightVisChanged = false;
+    if (refreshHierarchyVisibility(&anyLightVisChanged, &anyNonLightVisChanged)) {
+        if (anyNonLightVisChanged) {
+            // Flush stale resting prevTransform BEFORE bumping m_transformRevision so toggling
+            // visibility on a paused frame never resurrects pre-pause motion vectors on GPU,
+            // without suppressing live dynamic vertex motion during active playback.
+            (void)clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/false);
+            recomputeSceneBounds();
+            ++m_transformRevision;
+        }
+        if (anyLightVisChanged) {
+            ++m_lightRevision;
+        }
         ++m_revision;
     }
     return true;
@@ -1282,12 +1295,20 @@ bool Scene::isPrimVisible(const std::string& primPath) const {
     return (idx < m_hierarchy.size()) ? m_hierarchy[idx].visible : false;
 }
 
-bool Scene::refreshHierarchyVisibility() {
+bool Scene::refreshHierarchyVisibility(bool* outAnyLightVisChanged, bool* outAnyNonLightVisChanged) {
+    if (outAnyLightVisChanged) {
+        *outAnyLightVisChanged = false;
+    }
+    if (outAnyNonLightVisChanged) {
+        *outAnyNonLightVisChanged = false;
+    }
     if (!m_impl) {
         return false;
     }
 
     bool anyChanged = false;
+    bool anyMeshOrVolVisChanged = false;
+    bool anyLightVisChanged = false;
     for (size_t i = 0; i < m_hierarchy.size() && i < m_impl->hierarchyLocalVisible.size(); ++i) {
         SceneHierarchyNode& node = m_hierarchy[i];
         const bool parentVis = (node.parentIndex >= 0 && static_cast<size_t>(node.parentIndex) < m_hierarchy.size())
@@ -1303,10 +1324,12 @@ bool Scene::refreshHierarchyVisibility() {
             if (mIdx < m_meshes.size() && m_meshes[mIdx].visible != effectiveVis) {
                 m_meshes[mIdx].visible = effectiveVis;
                 anyChanged = true;
+                anyMeshOrVolVisChanged = true;
             }
             if (mIdx < m_instances.size() && m_instances[mIdx].visible != effectiveVis) {
                 m_instances[mIdx].visible = effectiveVis;
                 anyChanged = true;
+                anyMeshOrVolVisChanged = true;
             }
         }
     }
@@ -1318,8 +1341,28 @@ bool Scene::refreshHierarchyVisibility() {
             if (idx < m_hierarchy.size() && vol.visible != m_hierarchy[idx].visible) {
                 vol.visible = m_hierarchy[idx].visible;
                 anyChanged = true;
+                anyMeshOrVolVisChanged = true;
             }
         }
+    }
+
+    for (auto& light : m_lights) {
+        const auto it = m_impl->hierarchyPathToIndex.find(light.primPath);
+        if (it != m_impl->hierarchyPathToIndex.end()) {
+            const size_t idx = static_cast<size_t>(it->second);
+            if (idx < m_hierarchy.size() && light.visible != m_hierarchy[idx].visible) {
+                light.visible = m_hierarchy[idx].visible;
+                anyChanged = true;
+                anyLightVisChanged = true;
+            }
+        }
+    }
+
+    if (outAnyLightVisChanged) {
+        *outAnyLightVisChanged = anyLightVisChanged;
+    }
+    if (outAnyNonLightVisChanged) {
+        *outAnyNonLightVisChanged = anyMeshOrVolVisChanged || (anyChanged && !anyLightVisChanged);
     }
 
     return anyChanged;
@@ -2924,6 +2967,7 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
     bool anyInstanceMovedThisStep = false;
     bool anyDynamicVertexChanged = false;
     bool anyGeometryChanged = false;
+    bool anyLightChanged = false;
 
     auto preserveInstanceSubMeshMaterials = [](const std::vector<SubMesh>& oldSubs,
                                                const std::vector<SubMesh>& newProtoSubs, int32_t fallbackMatIdx,
@@ -2973,8 +3017,17 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
                 anyLocalVisChanged = true;
             }
         }
-        if (anyLocalVisChanged && refreshHierarchyVisibility()) {
-            anyTransformChanged = true;
+        if (anyLocalVisChanged) {
+            bool anyLightVisChanged = false;
+            bool anyNonLightVisChanged = false;
+            if (refreshHierarchyVisibility(&anyLightVisChanged, &anyNonLightVisChanged)) {
+                if (anyNonLightVisChanged) {
+                    anyTransformChanged = true;
+                }
+                if (anyLightVisChanged) {
+                    anyLightChanged = true;
+                }
+            }
         }
     }
 
@@ -3058,6 +3111,7 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             if (needStructuralReextract) {
                 if (extractSceneAtTimeCode(timeCode)) {
                     ++m_geometryRevision;
+                    ++m_lightRevision;
                     ++m_transformRevision;
                     ++m_revision;
                     return true;
@@ -3679,20 +3733,29 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
         applyLightWorldTransform(updated, newWorldXf, rawWidth, rawHeight, rawRadius, m_impl->metersPerUnit,
                                  m_impl->stageUpIsZ);
         updated.shadowExcludeMask = light.shadowExcludeMask;
+        if (const auto hIt = m_impl->hierarchyPathToIndex.find(light.primPath);
+            hIt != m_impl->hierarchyPathToIndex.end() && static_cast<size_t>(hIt->second) < m_hierarchy.size()) {
+            updated.visible = m_hierarchy[static_cast<size_t>(hIt->second)].visible;
+        } else if (prim.IsA<pxr::UsdGeomImageable>()) {
+            updated.visible = (pxr::UsdGeomImageable(prim).ComputeVisibility(tc) != pxr::UsdGeomTokens->invisible);
+        }
 
         const bool lightChanged =
             matricesDiffer(light.transform, updated.transform) || glm::length(light.color - updated.color) > 1e-5f ||
             std::abs(light.intensity - updated.intensity) > 1e-5f ||
             std::abs(light.exposure - updated.exposure) > 1e-5f || light.normalize != updated.normalize ||
-            light.visibleInPrimaryRay != updated.visibleInPrimaryRay ||
-            std::abs(light.diffuseScale - updated.diffuseScale) > 1e-5f ||
+            light.twoSided != updated.twoSided || light.isCylinder != updated.isCylinder ||
+            light.type != updated.type || light.treatAsPoint != updated.treatAsPoint ||
+            light.treatAsLine != updated.treatAsLine || light.visibleInPrimaryRay != updated.visibleInPrimaryRay ||
+            light.visible != updated.visible || std::abs(light.diffuseScale - updated.diffuseScale) > 1e-5f ||
             std::abs(light.specularScale - updated.specularScale) > 1e-5f ||
             std::abs(light.width - updated.width) > 1e-5f || std::abs(light.height - updated.height) > 1e-5f ||
             std::abs(light.radius - updated.radius) > 1e-5f || std::abs(light.angle - updated.angle) > 1e-5f ||
             std::abs(light.shapingConeAngle - updated.shapingConeAngle) > 1e-5f ||
             std::abs(light.shapingConeSoftness - updated.shapingConeSoftness) > 1e-5f ||
             std::abs(light.shapingFocus - updated.shapingFocus) > 1e-5f || light.texturePath != updated.texturePath ||
-            light.shapingIesFile != updated.shapingIesFile;
+            light.shapingIesFile != updated.shapingIesFile || light.domePoleAxis != updated.domePoleAxis ||
+            light.domeTextureFormat != updated.domeTextureFormat;
 
         if (lightChanged) {
             cacheEmbeddedAssetIfNeeded(updated.texturePath, m_embeddedAssets);
@@ -3701,7 +3764,7 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
             lb.rawWidth = rawWidth;
             lb.rawHeight = rawHeight;
             lb.rawRadius = rawRadius;
-            anyTransformChanged = true;
+            anyLightChanged = true;
         }
     }
 
@@ -3805,8 +3868,14 @@ bool Scene::updateAnimationAtTimeCode(double timeCode) {
         }
     }
 
-    if (anyTransformChanged || anyDynamicVertexChanged || anyGeometryChanged) {
-        recomputeSceneBounds();
+    if (anyLightChanged) {
+        ++m_lightRevision;
+    }
+
+    if (anyTransformChanged || anyDynamicVertexChanged || anyGeometryChanged || anyLightChanged) {
+        if (anyTransformChanged || anyDynamicVertexChanged || anyGeometryChanged) {
+            recomputeSceneBounds();
+        }
         if (anyTransformChanged || anyDynamicVertexChanged) {
             ++m_transformRevision;
         }
