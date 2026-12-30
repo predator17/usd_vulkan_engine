@@ -1,6 +1,7 @@
 #pragma once
 
 #include "material/materialx_compiler.hpp"
+#include "material/opacity_classifier.hpp"
 #include "material/openpbr_material.hpp"
 
 #include <cstdint>

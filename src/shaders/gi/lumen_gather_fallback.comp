@@ -31,7 +31,7 @@ layout(set = 1, binding = 13, rgba16f) writeonly uniform image2D outIndirectSpec
 
 #include "gi/gi_rt_helpers.glsl"
 
-bool traceScreenSpaceFallback(vec3 worldOrigin, vec3 rayDir, out vec3 outRadiance) {
+bool traceScreenSpaceFallback(vec3 worldOrigin, vec3 rayDir, float lumKnee, out vec3 outRadiance) {
     outRadiance = vec3(0.0);
     if ((ubo.flags.z & FRAME_FLAG_SSGI_ENABLED) == 0u ||
         (ubo.flags.z & FRAME_FLAG_RESET_HISTORY) != 0u ||
@@ -62,7 +62,8 @@ bool traceScreenSpaceFallback(vec3 worldOrigin, vec3 rayDir, out vec3 outRadianc
                 return false;
             }
             vec4 gWp = texelFetch(gWorldPosDepth, hitPx, 0);
-            if (gWp.w > 0.0 && length(gWp.xyz - sampleP) < 0.12) {
+            vec3 surfN = octDecodeNormal(texelFetch(gMotionGeoNorm, hitPx, 0).zw);
+            if (gWp.w > 0.0 && length(gWp.xyz - sampleP) < 0.12 && dot(surfN, -rayDir) > 0.15) {
                 vec4 prevClip = ubo.prevViewProj * vec4(gWp.xyz, 1.0);
                 if (prevClip.w <= 1e-4) {
                     return false;
@@ -73,8 +74,8 @@ bool traceScreenSpaceFallback(vec3 worldOrigin, vec3 rayDir, out vec3 outRadianc
                 }
                 vec3 hitRad = sanitizeColor(textureLod(prevLitHdr, prevUv, 0.0).rgb);
                 float lum = openpbrLuminance(hitRad);
-                if (lum > 10.0) {
-                    hitRad *= (10.0 + log(1.0 + lum - 10.0)) / lum;
+                if (lum > lumKnee) {
+                    hitRad *= (lumKnee + log(1.0 + lum - lumKnee)) / lum;
                 }
                 outRadiance = hitRad;
                 return true;
@@ -117,10 +118,13 @@ void main() {
     uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
 
     GpuOpenPBRMaterial mat = materials[matIdx];
+    bool isBacklit = (mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
     float localMetal = clamp(albMet.a, 0.0, 1.0);
-    float localTrans = (albMet.a < 0.0)
-                           ? clamp(-albMet.a, 0.0, 1.0)
-                           : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    float localTrans = isBacklit
+                           ? 0.0
+                           : ((albMet.a < 0.0)
+                                  ? clamp(-albMet.a, 0.0, 1.0)
+                                  : clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0));
     mat.baseColorWeight.rgb           = albMet.rgb;
     mat.baseRoughMetalSpecWeightIor.y = localMetal;
     mat.specularColorRoughness.a      = nRough.w;
@@ -156,10 +160,19 @@ void main() {
         return;
     }
 
-    // Analytical OpenPBR direct lighting (unshadowed in non-RT fallback); crisp emissive added in lumen_atrous.comp
-    vec3 directEmissive = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, isCurve, rng));
+    // Analytical OpenPBR direct lighting (unshadowed in non-RT fallback); crisp emissive & matte albedo
+    // re-modulation happen after denoising in lumen_atrous.comp.
+    vec3 directRaw = sanitizeColor(evalDirectOpenPBR(mat, P, geoN, N, T, B, V, false, isCurve, rng));
+    if (ubo.counts.x > 4u) {
+        float dirLum = openpbrLuminance(directRaw);
+        if (dirLum > 60.0) {
+            directRaw *= (60.0 + log(1.0 + dirLum - 60.0)) / dirLum;
+        }
+    }
+    vec3 directDemod    = computeDirectDemodFactor(albMet.rgb, nRough.w, localMetal, localTrans, isCurve);
+    vec3 directEmissive = sanitizeColor(directRaw / directDemod);
 
-    // Screen-Space SSGI diffuse bounce + analytical hemisphere/Dome sky fallback
+    // Screen-Space SSGI diffuse bounce (4 stratified 2x2 QMC rays) + analytical hemisphere/Dome sky fallback
     vec3 ssgiIrrad = vec3(0.0);
     float bias = max(ubo.giParams0.w, 1e-5);
     vec3 rayOrig;
@@ -171,11 +184,13 @@ void main() {
     } else {
         rayOrig = P + geoN * bias;
     }
-    const int kRays = 2;
+    const int kRays = 4;
     for (int r = 0; r < kRays; ++r) {
-        vec3 L = sampleCosineHemisphere(nextFloat2(rng), N);
+        vec2 strata = vec2(float(r & 1), float((r >> 1) & 1));
+        vec2 xi = (strata + lowDiscrepancyXi(73u + uint(r) * 13u)) * 0.5;
+        vec3 L = sampleCosineHemisphere(xi, N);
         vec3 rad = vec3(0.0);
-        if (isCurve || !traceScreenSpaceFallback(rayOrig, L, rad)) {
+        if (isCurve || !traceScreenSpaceFallback(rayOrig, L, 6.0, rad)) {
             rad = evalEnvironmentRadiance(L);
             if (length(rad) < 1e-4) {
                 rad = vec3(0.04, 0.042, 0.045) * (0.5 + 0.5 * L.y);
@@ -203,11 +218,14 @@ void main() {
     vec3 reflRad = vec3(0.0);
     if (isCurve && specRough >= 0.70 && metalness < 0.1) {
         reflRad = ssgiIrrad * OPENPBR_INV_PI;
-    } else if (isCurve || !traceScreenSpaceFallback(rayOrig, R, reflRad)) {
+    } else if (isCurve || !traceScreenSpaceFallback(rayOrig, R, 10.0, reflRad)) {
         reflRad = evalEnvironmentRadiance(R);
         if (length(reflRad) < 1e-4) {
             reflRad = vec3(0.06, 0.065, 0.075);
         }
+    } else {
+        // Dampen prevLitHdr specular-on-specular feedback loop (prevents ping-pong boiling in --no-rt!)
+        reflRad *= 0.85;
     }
 
     float etaS = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);

@@ -73,6 +73,7 @@ public:
     bool isInitialized() const { return m_initialized; }
 
     void resetTemporalHistory();
+    void notifySceneDynamic(bool lightsChanged);
     void requestClearSurfaceCache() { m_pendingClearSurfaceCache = true; }
 
     // ========================================================================
@@ -151,6 +152,9 @@ public:
      */
     void updateSelectionMask(VulkanContext& context, const std::vector<uint32_t>& words, uint32_t instanceCount,
                              bool hasAnySelected);
+
+    void setSelectionOutlineEnabled(bool enabled) { m_selectionOutlineEnabled = enabled; }
+    bool isSelectionOutlineEnabled() const { return m_selectionOutlineEnabled; }
 
     /**
      * @brief Record Pass 6b (Post-Tonemap Jitter-Compensated Selection Outline & Fill Overlay)
@@ -299,6 +303,7 @@ private:
     std::array<GpuImage, 2> m_atrousDiff;
     std::array<GpuImage, 2> m_atrousSpec;
     std::array<GpuImage, 2> m_hdrDisplay;
+    std::array<GpuImage, 2> m_selectionMaskResolved; // Display-res rg8 temporal selection coverage (Issue #35)
 
     // Persistent World-Space Surface / Radiance Cache SSBOs
     VulkanBuffer m_cacheCells;
@@ -319,9 +324,14 @@ private:
     std::array<uint64_t, kMaxFramesInFlight> m_selectionMaskSlotRev{};
     std::vector<uint32_t> m_selectionMaskCpuWords;
     uint64_t m_selectionMaskCpuRev = 0u;
+    uint64_t m_selectionMaskLastResolvedRev = 0u;
     uint32_t m_selectionMaskWordCapacity = 0u;
     uint32_t m_selectionMaskInstanceCount = 0u;
+    uint32_t m_selectionMaskParity = 0u;
     bool m_selectionHasAny = false;
+    bool m_selectionOutlineEnabled = true;
+    bool m_selectionMaskHistoryValid = false;
+    bool m_lastFrameUsedSelectionMaskTaau = false;
 
     std::array<VulkanBuffer, kMaxFramesInFlight> m_pointPickReadback;
     std::array<void*, kMaxFramesInFlight> m_pointPickMapped{};
@@ -356,6 +366,7 @@ private:
     vk::DescriptorSetLayout m_atrousSetLayout;
     vk::DescriptorSetLayout m_tonemapSetLayout;
     vk::DescriptorSetLayout m_selectionHighlightSetLayout;
+    vk::DescriptorSetLayout m_selectionMaskTaauSetLayout;
     vk::DescriptorSetLayout m_marqueeSetLayout;
     vk::DescriptorSetLayout m_rayPickSetLayout;
 
@@ -369,7 +380,8 @@ private:
     std::array<std::array<vk::DescriptorSet, 4>, 2> m_atrousSets;
     std::array<vk::DescriptorSet, 2> m_tonemapSets;
     std::array<vk::DescriptorSet, kMaxFramesInFlight> m_tonemapUpscaledSets;
-    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_selectionHighlightSets;
+    std::array<std::array<vk::DescriptorSet, 2>, kMaxFramesInFlight> m_selectionHighlightSets;
+    std::array<std::array<vk::DescriptorSet, 2>, kMaxFramesInFlight> m_selectionMaskTaauSets;
     std::array<vk::DescriptorSet, kMaxFramesInFlight> m_marqueeSets;
     std::array<vk::DescriptorSet, kMaxFramesInFlight> m_rayPickSets;
 
@@ -401,6 +413,9 @@ private:
     vk::PipelineLayout m_selectionHighlightPipelineLayout;
     vk::Pipeline m_selectionHighlightPipeline;
 
+    vk::PipelineLayout m_selectionMaskTaauPipelineLayout;
+    vk::Pipeline m_selectionMaskTaauPipeline;
+
     vk::PipelineLayout m_marqueePipelineLayout;
     vk::Pipeline m_marqueePipeline;
 
@@ -409,12 +424,21 @@ private:
 
     // State
     glm::vec2 m_lastJitterUV{0.0f, 0.0f};
+    glm::mat4 m_lastUnjitteredViewProj{0.0f};
+    bool m_hasLastUnjitteredViewProj = false;
+    glm::vec4 m_lastGiParams0{0.0f};
+    float m_lastBounceGain = 0.0f;
+    uint32_t m_lastGiFlagsMask = 0u;
+    uint32_t m_sceneDynamicCooldown = 0u;
+    uint32_t m_surfaceCacheAge = 0u;
+    bool m_lightsChangedThisFrame = false;
     uint32_t m_lastInstanceCount = 0u;
     uint32_t m_maxBindlessTextures = kMaxBindlessTextures;
     uint32_t m_lastWrittenBindlessCount = 0u;
     uint32_t m_frameCounter = 0u;
     uint32_t m_lastWrittenParity = 0u;
     uint32_t m_lastTonemapSlot = 0u;
+    DebugView m_lastDebugView = DebugView::Final;
     bool m_lastFrameUsedUpscaler = false;
     bool m_gpuCullingEnabled = true;
     bool m_gpuCullingUserOverridden = false;

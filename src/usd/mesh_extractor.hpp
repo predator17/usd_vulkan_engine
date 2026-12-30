@@ -19,6 +19,7 @@
 #include <functional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace usd_vk {
 
@@ -37,6 +38,11 @@ namespace usd_vk {
  */
 class MeshExtractor {
 public:
+    /// World-space micro-stubble culling thresholds (in meters) suppressing sub-pixel fuzz
+    /// strands (< 2.8 mm long AND < 0.16 mm wide) that alias to solid speckles at 1 spp.
+    static constexpr float kMicroStubbleMaxWorldLengthMeters = 0.0028f;
+    static constexpr float kMicroStubbleMaxWorldWidthMeters = 0.00016f;
+
     /**
      * @brief Callback resolving a USD prim (mesh, curves, points, or GeomSubset) into (materialIndex, materialPath).
      */
@@ -77,20 +83,27 @@ public:
      * @param radialSegments Radial segments around each strand cross-section (clamped >= 4).
      * @param subdivisionsPerSegment Evaluation steps per cubic curve segment (clamped >= 1).
      * @param preferredUvPrimvar Optional preferred UV primvar name (e.g. from bound material).
+     * @param localToWorldScale Effective linear local-to-world meters scale (stage metersPerUnit * prim scale)
+     *                          for unit-invariant world-space micro-stubble culling (<= 0 disables culling).
+     * @param lockedKeepMask Optional per-strand mask locked at timeCode0 to guarantee constant topology across animation.
+     * @param outKeepMask Optional output per-strand mask populated with 1 for emitted strands and 0 for culled/skipped.
      * @return true if valid non-empty triangle geometry was produced.
      */
     static bool extractBasisCurves(const pxr::UsdGeomBasisCurves& usdCurves, Mesh& outMesh,
                                    pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
                                    const MaterialResolver& materialResolver = nullptr,
                                    const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(), uint32_t radialSegments = 6,
-                                   uint32_t subdivisionsPerSegment = 4, const std::string& preferredUvPrimvar = {});
+                                   uint32_t subdivisionsPerSegment = 4, const std::string& preferredUvPrimvar = {},
+                                   float localToWorldScale = 1.0f, const std::vector<uint8_t>* lockedKeepMask = nullptr,
+                                   std::vector<uint8_t>* outKeepMask = nullptr);
 
     /**
      * @brief Tessellate a UsdGeomBasisCurves prim into ultra-lean flat (or cross) ribbon strips
      *        (2 triangles per segment step for flat ribbons, 4 for cross ribbons).
      *
      * Supports strand striding (`strandStride >= 1`) with automatic `width * sqrt(strandStride)`
-     * volume compensation and an optional hard `maxVertices` safety cap (0 = unlimited).
+     * volume compensation, an optional hard `maxVertices` safety cap (0 = unlimited), and
+     * unit-scaled topology-locked world-space micro-stubble culling.
      */
     static bool extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdCurves, Mesh& outMesh,
                                          pxr::UsdTimeCode timeCode = pxr::UsdTimeCode::Default(),
@@ -98,7 +111,9 @@ public:
                                          const pxr::UsdPrim& bindingPrim = pxr::UsdPrim(),
                                          uint32_t subdivisionsPerSegment = 1, uint32_t strandStride = 1,
                                          bool crossRibbon = false, uint64_t maxVertices = 0,
-                                         const std::string& preferredUvPrimvar = {});
+                                         const std::string& preferredUvPrimvar = {}, float localToWorldScale = 1.0f,
+                                         const std::vector<uint8_t>* lockedKeepMask = nullptr,
+                                         std::vector<uint8_t>* outKeepMask = nullptr);
 
     /**
      * @brief Tessellate a UsdGeomPoints point cloud into per-point unit icosahedron splats

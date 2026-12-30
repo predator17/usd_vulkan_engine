@@ -31,6 +31,15 @@ struct SelectionHighlightPush {
 };
 static_assert(sizeof(SelectionHighlightPush) == 32);
 
+struct SelectionMaskTaauPush {
+    glm::uvec2 renderSize;
+    glm::uvec2 displaySize;
+    glm::vec2 jitterUV;
+    uint32_t instanceCount;
+    uint32_t flags;
+};
+static_assert(sizeof(SelectionMaskTaauPush) == 32);
+
 struct MarqueePush {
     glm::uvec2 rectMin;
     glm::uvec2 rectMax;
@@ -198,6 +207,10 @@ bool LumenGIPipeline::initialize(VulkanContext& context, vk::RenderPass swapchai
     m_lastWrittenParity = 0u;
     m_lastTonemapSlot = 0u;
     m_lastFrameUsedUpscaler = false;
+    m_selectionMaskParity = 0u;
+    m_selectionMaskLastResolvedRev = 0u;
+    m_selectionMaskHistoryValid = false;
+    m_lastFrameUsedSelectionMaskTaau = false;
     m_cullDataUploaded = false;
     m_pendingClearSurfaceCache = true;
     m_resetHistoryRequested = true;
@@ -214,8 +227,19 @@ bool LumenGIPipeline::initialize(VulkanContext& context, vk::RenderPass swapchai
 
 void LumenGIPipeline::resetTemporalHistory() {
     m_resetHistoryRequested = true;
+    m_selectionMaskHistoryValid = false;
+    m_sceneDynamicCooldown = 0u;
+    m_lightsChangedThisFrame = false;
+    m_hasLastUnjitteredViewProj = false;
     if (m_temporalUpscaler.isInitialized()) {
         m_temporalUpscaler.resetHistory();
+    }
+}
+
+void LumenGIPipeline::notifySceneDynamic(bool lightsChanged) {
+    m_sceneDynamicCooldown = std::max(m_sceneDynamicCooldown, 24u);
+    if (lightsChanged) {
+        m_lightsChangedThisFrame = true;
     }
 }
 
@@ -261,8 +285,12 @@ bool LumenGIPipeline::setUpscalerConfig(VulkanContext& context, const UpscalerCo
         m_resetHistoryRequested = true;
         m_hasValidCaptureFrame = false;
         m_lastFrameUsedUpscaler = false;
+        m_selectionMaskParity = 0u;
+        m_selectionMaskHistoryValid = false;
+        m_lastFrameUsedSelectionMaskTaau = false;
     } else if (backendChanged) {
         resetTemporalHistory();
+        m_lastFrameUsedSelectionMaskTaau = false;
     }
     return true;
 }
@@ -314,6 +342,9 @@ bool LumenGIPipeline::resize(VulkanContext& context, vk::RenderPass swapchainRen
     m_resetHistoryRequested = true;
     m_hasValidCaptureFrame = false;
     m_lastFrameUsedUpscaler = false;
+    m_selectionMaskParity = 0u;
+    m_selectionMaskHistoryValid = false;
+    m_lastFrameUsedSelectionMaskTaau = false;
     return true;
 }
 
@@ -351,6 +382,8 @@ void LumenGIPipeline::destroyOwnedResources(vk::Device dev, VmaAllocator alloc) 
             dev.destroyDescriptorSetLayout(m_tonemapSetLayout);
         if (m_selectionHighlightSetLayout)
             dev.destroyDescriptorSetLayout(m_selectionHighlightSetLayout);
+        if (m_selectionMaskTaauSetLayout)
+            dev.destroyDescriptorSetLayout(m_selectionMaskTaauSetLayout);
         if (m_marqueeSetLayout)
             dev.destroyDescriptorSetLayout(m_marqueeSetLayout);
         if (m_rayPickSetLayout)
@@ -371,6 +404,7 @@ void LumenGIPipeline::destroyOwnedResources(vk::Device dev, VmaAllocator alloc) 
     m_atrousSetLayout = vk::DescriptorSetLayout();
     m_tonemapSetLayout = vk::DescriptorSetLayout();
     m_selectionHighlightSetLayout = vk::DescriptorSetLayout();
+    m_selectionMaskTaauSetLayout = vk::DescriptorSetLayout();
     m_marqueeSetLayout = vk::DescriptorSetLayout();
     m_rayPickSetLayout = vk::DescriptorSetLayout();
     m_nearestSampler = vk::Sampler();
@@ -422,9 +456,13 @@ void LumenGIPipeline::cleanup(VulkanContext& context) {
     m_selectionMaskSlotRev.fill(0u);
     m_selectionMaskCpuWords.clear();
     m_selectionMaskCpuRev = 0u;
+    m_selectionMaskLastResolvedRev = 0u;
     m_selectionMaskWordCapacity = 0u;
     m_selectionMaskInstanceCount = 0u;
+    m_selectionMaskParity = 0u;
     m_selectionHasAny = false;
+    m_selectionMaskHistoryValid = false;
+    m_lastFrameUsedSelectionMaskTaau = false;
 
     for (auto& b : m_pointPickReadback)
         b.cleanup(context);
@@ -820,13 +858,28 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
             return false;
     }
 
-    // Pass 6b: Post-Tonemap Selection Highlight Overlay (gObjectId + 2-bit selectionMaskWords SSBO)
+    // Pass 6b: Post-Tonemap Selection Highlight Overlay (gObjectId + selectionMaskWords + resolvedSelectionMask)
     {
         std::vector<vk::DescriptorSetLayoutBinding> b = {
             {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
             {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment},
+            {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
         };
         if (!makeLayout(b, m_selectionHighlightSetLayout))
+            return false;
+    }
+
+    // Pass 5e: Display-Resolution Temporal Selection Mask Resolver (Issue #35)
+    {
+        std::vector<vk::DescriptorSetLayoutBinding> b = {
+            {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+            {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {5, vk::DescriptorType::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute},
+        };
+        if (!makeLayout(b, m_selectionMaskTaauSetLayout))
             return false;
     }
 
@@ -884,8 +937,12 @@ bool LumenGIPipeline::createDescriptorLayoutsAndPool(VulkanContext& context) {
             return false;
         if (!allocSet(m_tonemapSetLayout, m_tonemapUpscaledSets[i]))
             return false;
-        if (!allocSet(m_selectionHighlightSetLayout, m_selectionHighlightSets[i]))
-            return false;
+        for (uint32_t p = 0; p < 2; ++p) {
+            if (!allocSet(m_selectionHighlightSetLayout, m_selectionHighlightSets[i][p]))
+                return false;
+            if (!allocSet(m_selectionMaskTaauSetLayout, m_selectionMaskTaauSets[i][p]))
+                return false;
+        }
         if (!allocSet(m_marqueeSetLayout, m_marqueeSets[i]))
             return false;
         if (hwRT) {
@@ -1026,11 +1083,11 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
     }
 
     for (uint32_t i = 0; i < 2; ++i) {
-        if (!createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+        if (!createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, compUsage,
                            vk::ImageAspectFlagBits::eColor, m_accumDirect[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+            !createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, compUsage,
                            vk::ImageAspectFlagBits::eColor, m_accumDiff[i]) ||
-            !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
+            !createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, compUsage,
                            vk::ImageAspectFlagBits::eColor, m_accumSpec[i]) ||
             !createImage2D(context, w, h, 1, vk::Format::eR32G32B32A32Sfloat, compUsage,
                            vk::ImageAspectFlagBits::eColor, m_historyGeo[i]) ||
@@ -1041,7 +1098,9 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
             !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, compUsage,
                            vk::ImageAspectFlagBits::eColor, m_atrousSpec[i]) ||
             !createImage2D(context, w, h, 1, vk::Format::eR16G16B16A16Sfloat, hdrUsage, vk::ImageAspectFlagBits::eColor,
-                           m_hdrDisplay[i])) {
+                           m_hdrDisplay[i]) ||
+            !createImage2D(context, m_displayExtent.width, m_displayExtent.height, 1, vk::Format::eR16G16B16A16Sfloat,
+                           compUsage, vk::ImageAspectFlagBits::eColor, m_selectionMaskResolved[i])) {
             return false;
         }
     }
@@ -1083,6 +1142,7 @@ bool LumenGIPipeline::createScreenSizedResources(VulkanContext& context, vk::Ext
         clearToReadOnly(m_atrousDiff[i]);
         clearToReadOnly(m_atrousSpec[i]);
         clearToReadOnly(m_hdrDisplay[i]);
+        clearToReadOnly(m_selectionMaskResolved[i]);
     }
 
     return cmdScope.submitAndWait();
@@ -1125,6 +1185,7 @@ void LumenGIPipeline::destroyScreenSizedResources(vk::Device device, VmaAllocato
         destroyImage(device, allocator, m_atrousDiff[i]);
         destroyImage(device, allocator, m_atrousSpec[i]);
         destroyImage(device, allocator, m_hdrDisplay[i]);
+        destroyImage(device, allocator, m_selectionMaskResolved[i]);
     }
 }
 
@@ -1540,6 +1601,12 @@ bool LumenGIPipeline::createPipelines(VulkanContext& context, vk::RenderPass swa
         return false;
     }
 
+    if (!makeCompute({m_selectionMaskTaauSetLayout}, sizeof(SelectionMaskTaauPush),
+                     "src/shaders/gi/selection_mask_taau.comp", "shaders/gi/selection_mask_taau.comp.spv",
+                     m_selectionMaskTaauPipelineLayout, m_selectionMaskTaauPipeline)) {
+        return false;
+    }
+
     if (!makeCompute({m_sceneSetLayout, m_gatherFallbackSetLayout}, 0, "src/shaders/gi/lumen_gather_fallback.comp",
                      "shaders/gi/lumen_gather_fallback.comp.spv", m_gatherFallbackPipelineLayout,
                      m_gatherFallbackPipeline)) {
@@ -1581,7 +1648,7 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context, const std:
 
     // Compile EVERY stage first BEFORE touching any live Vulkan pipeline (atomic error recovery!)
     std::vector<uint32_t> gbVert, gbFrag, hizComp, cacheComp, gatherRtComp, gatherFbComp, denoiseComp, atrousComp,
-        tmVert, tmFrag, selHlFrag, marqueeComp, rayPickComp;
+        tmVert, tmFrag, selHlFrag, selMaskTaauComp, marqueeComp, rayPickComp;
     if (!compile("gbuffer.vert", Shader::Stage::Vertex, gbVert) ||
         !compile("gbuffer.frag", Shader::Stage::Fragment, gbFrag) ||
         !compile("gi/hiz_build.comp", Shader::Stage::Compute, hizComp) ||
@@ -1591,6 +1658,7 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context, const std:
         !compile("tonemap.vert", Shader::Stage::Vertex, tmVert) ||
         !compile("tonemap.frag", Shader::Stage::Fragment, tmFrag) ||
         !compile("selection_highlight.frag", Shader::Stage::Fragment, selHlFrag) ||
+        !compile("gi/selection_mask_taau.comp", Shader::Stage::Compute, selMaskTaauComp) ||
         !compile("gi/selection_marquee.comp", Shader::Stage::Compute, marqueeComp)) {
         return false;
     }
@@ -1631,7 +1699,7 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context, const std:
     };
 
     vk::Pipeline newGbuf, newHiz, newCache, newGatherRt, newGatherFb, newDenoise, newAtrous, newTonemap, newSelHl,
-        newMarquee, newRayPick;
+        newSelMaskTaau, newMarquee, newRayPick;
 
     // G-Buffer
     {
@@ -1709,6 +1777,7 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context, const std:
         !rebuildCompute(m_gatherFallbackPipelineLayout, gatherFbComp, newGatherFb) ||
         !rebuildCompute(m_denoisePipelineLayout, denoiseComp, newDenoise) ||
         !rebuildCompute(m_atrousPipelineLayout, atrousComp, newAtrous) ||
+        !rebuildCompute(m_selectionMaskTaauPipelineLayout, selMaskTaauComp, newSelMaskTaau) ||
         !rebuildCompute(m_marqueePipelineLayout, marqueeComp, newMarquee)) {
         destroyNew();
         outError = "Failed to rebuild GI compute pipelines";
@@ -1868,6 +1937,7 @@ bool LumenGIPipeline::reloadShadersFromSource(VulkanContext& context, const std:
     swapPipe(m_atrousPipeline, newAtrous);
     swapPipe(m_tonemapPipeline, newTonemap);
     swapPipe(m_selectionHighlightPipeline, newSelHl);
+    swapPipe(m_selectionMaskTaauPipeline, newSelMaskTaau);
     swapPipe(m_marqueePipeline, newMarquee);
     if (m_rtPipelinesCreated) {
         swapPipe(m_cachePipeline, newCache);
@@ -1915,6 +1985,8 @@ void LumenGIPipeline::destroyPipelines(vk::Device device) {
     dpl(m_tonemapPipelineLayout);
     dp(m_selectionHighlightPipeline);
     dpl(m_selectionHighlightPipelineLayout);
+    dp(m_selectionMaskTaauPipeline);
+    dpl(m_selectionMaskTaauPipelineLayout);
     dp(m_marqueePipeline);
     dpl(m_marqueePipelineLayout);
     dp(m_rayPickPipeline);
@@ -2140,22 +2212,56 @@ void LumenGIPipeline::updateScreenDescriptorSets(vk::Device device) {
 }
 
 void LumenGIPipeline::updateSelectionMaskDescriptors(vk::Device device) {
-    if (!device || !m_gObjectId.valid()) {
+    if (!device || !m_gObjectId.valid() || !m_gDepth.valid() || !m_gMotionGeoNorm.valid() ||
+        !m_selectionMaskResolved[0].valid() || !m_selectionMaskResolved[1].valid()) {
         return;
     }
     vk::DescriptorImageInfo objIdInfo{m_nearestSampler, m_gObjectId.view, vk::ImageLayout::eShaderReadOnlyOptimal};
+    vk::DescriptorImageInfo depthInfo{m_nearestSampler, m_gDepth.view, vk::ImageLayout::eShaderReadOnlyOptimal};
+    vk::DescriptorImageInfo motionInfo{m_nearestSampler, m_gMotionGeoNorm.view,
+                                       vk::ImageLayout::eShaderReadOnlyOptimal};
     for (uint32_t f = 0; f < kMaxFramesInFlight; ++f) {
-        if (!m_selectionHighlightSets[f] || !m_selectionMaskBuffers[f].isInitialized()) {
+        if (!m_selectionMaskBuffers[f].isInitialized()) {
             continue;
         }
         vk::DescriptorBufferInfo maskBuf{m_selectionMaskBuffers[f].getBuffer(), 0, VK_WHOLE_SIZE};
-        std::array<vk::WriteDescriptorSet, 2> w = {
-            vk::WriteDescriptorSet{m_selectionHighlightSets[f], 0, 0, 1, vk::DescriptorType::eCombinedImageSampler,
-                                   &objIdInfo},
-            vk::WriteDescriptorSet{m_selectionHighlightSets[f], 1, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr,
-                                   &maskBuf},
-        };
-        device.updateDescriptorSets(static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+        for (uint32_t p = 0; p < 2; ++p) {
+            const uint32_t prev = 1u - p;
+            vk::DescriptorImageInfo resolvedReadInfo{m_linearSampler, m_selectionMaskResolved[p].view,
+                                                     vk::ImageLayout::eShaderReadOnlyOptimal};
+            vk::DescriptorImageInfo prevMaskInfo{m_linearSampler, m_selectionMaskResolved[prev].view,
+                                                 vk::ImageLayout::eShaderReadOnlyOptimal};
+            vk::DescriptorImageInfo currMaskWriteInfo{vk::Sampler(), m_selectionMaskResolved[p].view,
+                                                      vk::ImageLayout::eGeneral};
+            if (m_selectionHighlightSets[f][p]) {
+                std::array<vk::WriteDescriptorSet, 3> wh = {
+                    vk::WriteDescriptorSet{m_selectionHighlightSets[f][p], 0, 0, 1,
+                                           vk::DescriptorType::eCombinedImageSampler, &objIdInfo},
+                    vk::WriteDescriptorSet{m_selectionHighlightSets[f][p], 1, 0, 1, vk::DescriptorType::eStorageBuffer,
+                                           nullptr, &maskBuf},
+                    vk::WriteDescriptorSet{m_selectionHighlightSets[f][p], 2, 0, 1,
+                                           vk::DescriptorType::eCombinedImageSampler, &resolvedReadInfo},
+                };
+                device.updateDescriptorSets(static_cast<uint32_t>(wh.size()), wh.data(), 0, nullptr);
+            }
+            if (m_selectionMaskTaauSets[f][p]) {
+                std::array<vk::WriteDescriptorSet, 6> wt = {
+                    vk::WriteDescriptorSet{m_selectionMaskTaauSets[f][p], 0, 0, 1,
+                                           vk::DescriptorType::eCombinedImageSampler, &objIdInfo},
+                    vk::WriteDescriptorSet{m_selectionMaskTaauSets[f][p], 1, 0, 1, vk::DescriptorType::eStorageBuffer,
+                                           nullptr, &maskBuf},
+                    vk::WriteDescriptorSet{m_selectionMaskTaauSets[f][p], 2, 0, 1,
+                                           vk::DescriptorType::eCombinedImageSampler, &depthInfo},
+                    vk::WriteDescriptorSet{m_selectionMaskTaauSets[f][p], 3, 0, 1,
+                                           vk::DescriptorType::eCombinedImageSampler, &motionInfo},
+                    vk::WriteDescriptorSet{m_selectionMaskTaauSets[f][p], 4, 0, 1,
+                                           vk::DescriptorType::eCombinedImageSampler, &prevMaskInfo},
+                    vk::WriteDescriptorSet{m_selectionMaskTaauSets[f][p], 5, 0, 1, vk::DescriptorType::eStorageImage,
+                                           &currMaskWriteInfo},
+                };
+                device.updateDescriptorSets(static_cast<uint32_t>(wt.size()), wt.data(), 0, nullptr);
+            }
+        }
     }
 }
 
@@ -2352,6 +2458,32 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     const bool useRT = m_rtPipelinesCreated && !settings.forceDisableRT && bridge.isRayTracingActive() &&
                        bridge.getAccelStructures().hasValidTLAS();
 
+    // Detect unjittered camera motion or GI parameter changes cleanly (immune to TAAU Halton jitter!)
+    bool cameraOrGiChanged = false;
+    const uint32_t curGiFlagsMask =
+        (useRT ? kFrameFlagRTActive : 0u) |
+        (frameUniforms.flags.z & (kFrameFlagSSGIEnabled | kFrameFlagCacheEnabled | kFrameFlagDenoiseEnabled));
+    if (m_hasLastUnjitteredViewProj && !m_resetHistoryRequested) {
+        float maxMatDiff = 0.0f;
+        for (int col = 0; col < 4; ++col) {
+            const glm::vec4 d = glm::abs(unjitteredViewProj[col] - m_lastUnjitteredViewProj[col]);
+            maxMatDiff = std::max(maxMatDiff, std::max(std::max(d.x, d.y), std::max(d.z, d.w)));
+        }
+        const bool giParamsChanged = (glm::length(frameUniforms.giParams0 - m_lastGiParams0) > 1e-5f) ||
+                                     (std::abs(frameUniforms.giParams1.y - m_lastBounceGain) > 1e-5f) ||
+                                     (curGiFlagsMask != m_lastGiFlagsMask);
+        if (maxMatDiff > 1e-5f || giParamsChanged) {
+            cameraOrGiChanged = true;
+            m_sceneDynamicCooldown = std::max(m_sceneDynamicCooldown, 24u);
+        }
+    }
+    if (m_resetHistoryRequested) {
+        m_sceneDynamicCooldown = 0u;
+        m_lightsChangedThisFrame = false;
+    }
+    const bool sceneDynamic = (m_sceneDynamicCooldown > 0u) || cameraOrGiChanged;
+    const bool lightsChangedNow = m_lightsChangedThisFrame;
+
     GpuFrameUniforms ubo = frameUniforms;
     ubo.counts.w = m_frameCounter;
     if (m_resetHistoryRequested) {
@@ -2361,6 +2493,16 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         ubo.flags.z |= kFrameFlagRTActive;
     } else {
         ubo.flags.z &= ~kFrameFlagRTActive;
+    }
+    if (sceneDynamic) {
+        ubo.flags.z |= kFrameFlagSceneDynamic;
+    } else {
+        ubo.flags.z &= ~kFrameFlagSceneDynamic;
+    }
+    if (lightsChangedNow) {
+        ubo.flags.z |= kFrameFlagLightsChanged;
+    } else {
+        ubo.flags.z &= ~kFrameFlagLightsChanged;
     }
     m_frameUBOs[slot].setData(context, &ubo, sizeof(GpuFrameUniforms));
 
@@ -2702,6 +2844,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
                                 vk::AccessFlagBits::eTransferWrite,
                                 vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
         m_pendingClearSurfaceCache = false;
+        m_surfaceCacheAge = 0u;
     }
 
     if (useRT && settings.enableSurfaceCache && settings.renderMode == RenderMode::LumenGI) {
@@ -2711,14 +2854,48 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         std::array<vk::DescriptorSet, 2> sets = {m_sceneSets[slot], m_cacheSets[parity]};
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_cachePipelineLayout, 0, 2, sets.data(), 0, nullptr);
 
-        constexpr uint32_t kSeedStride = 4u;
+        // Stride=2 deterministic 4-phase scan guarantees 100% G-Buffer pixel coverage every 4 frames
+        // (zero frame-40 late pops or visible cell evictions). Split Pass 3a into deterministic
+        // claim (0) -> atomicMin voxel-center rank (2) -> unique-winner payload write (3) ->
+        // barriered 1/4 sub-grid off-screen discovery rays (4) to eliminate warp races (RC-33.2b)!
+        constexpr uint32_t kSeedStride = 2u;
         const uint32_t gridW = divUp(m_renderExtent.width, kSeedStride);
         const uint32_t gridH = divUp(m_renderExtent.height, kSeedStride);
-        const std::array<uint32_t, 4> pcSeed = {0u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
-        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcSeed), pcSeed.data());
-        cmd.dispatch(divUp(gridW * gridH, 64u), 1u, 1u);
+        const uint32_t gridGroups = divUp(gridW * gridH, 64u);
+        const uint32_t subW = divUp(gridW, 2u);
+        const uint32_t subH = divUp(gridH, 2u);
+        const uint32_t subGroups = divUp(subW * subH, 64u);
 
+        const std::array<uint32_t, 4> pcClaim = {0u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
+        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcClaim), pcClaim.data());
+        // On initial 4-phase seeding (age < 4), run 4 lightweight claim passes so up to 4-way simultaneous
+        // linear-probe bucket collisions all settle on the exact same frame -> 100% deterministic SurfaceCache!
+        const uint32_t claimPasses = (m_surfaceCacheAge < 4u) ? 4u : 1u;
+        for (uint32_t cp = 0u; cp < claimPasses; ++cp) {
+            cmd.dispatch(gridGroups, 1u, 1u);
+            cmdComputeMemoryBarrier(cmd);
+        }
+
+        const std::array<uint32_t, 4> pcElect = {2u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
+        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcElect), pcElect.data());
+        cmd.dispatch(gridGroups, 1u, 1u);
         cmdComputeMemoryBarrier(cmd);
+
+        const std::array<uint32_t, 4> pcWrite = {3u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
+        cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcWrite), pcWrite.data());
+        cmd.dispatch(gridGroups, 1u, 1u);
+        cmdComputeMemoryBarrier(cmd);
+
+        // Wait until all 4 deterministic stride=2 G-Buffer phases (frames 0..3) have seeded 100% of
+        // visible pixels before shooting off-screen discovery rays so discovery rays never race against
+        // not-yet-scanned visible G-Buffer voxels (RC-33.2b)!
+        if (m_surfaceCacheAge >= 4u) {
+            const std::array<uint32_t, 4> pcDiscover = {4u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
+            cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcDiscover),
+                              pcDiscover.data());
+            cmd.dispatch(subGroups, 1u, 1u);
+            cmdComputeMemoryBarrier(cmd);
+        }
 
         const std::array<uint32_t, 4> pcUpdate = {1u, kSeedStride, m_renderExtent.width, m_renderExtent.height};
         cmd.pushConstants(m_cachePipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pcUpdate),
@@ -2726,6 +2903,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         cmd.dispatch(divUp(kSurfaceCacheCapacity, 64u), 1u, 1u);
 
         cmdComputeMemoryBarrier(cmd);
+        ++m_surfaceCacheAge;
         endScope("SurfaceCache");
     }
 
@@ -2887,8 +3065,15 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     // ========================================================================
     if (isUpscalerActive()) {
         beginScope("Upscale");
+        if (settings.debugView != m_lastDebugView) {
+            m_temporalUpscaler.resetHistory();
+        }
+        // Instantaneous MotionVectors diagnostic view MUST bypass temporal accumulation & RCAS
+        // so pausing animation drops velocity to exact 0.000000 on frame 1 with zero TAAU ghosts (RC-NEW-2).
+        const bool bypassTemporal = (settings.debugView == DebugView::MotionVectors);
         m_temporalUpscaler.recordUpscale(cmd, m_hdrDisplay[parity].view, m_gDepth.view, m_gMotionGeoNorm.view,
-                                         m_frameCounter, m_upscalerConfig.sharpness, m_gEmissiveMatId.view);
+                                         m_frameCounter, m_upscalerConfig.sharpness, m_gEmissiveMatId.view,
+                                         bypassTemporal, sceneDynamic, lightsChangedNow);
 
         vk::DescriptorImageInfo upInfo{m_linearSampler, m_temporalUpscaler.getOutputImageView(),
                                        vk::ImageLayout::eShaderReadOnlyOptimal};
@@ -2903,6 +3088,65 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
         m_lastFrameUsedUpscaler = false;
     }
 
+    // ========================================================================
+    // Pass 5e: Display-Resolution Temporal Selection Mask Resolver (Issue #35)
+    //          Runs ONLY when TAAU is active AND a selection outline is enabled (0.00 ms idle/Native!)
+    // ========================================================================
+    const bool runSelectionMaskTaau = isUpscalerActive() && m_selectionMaskTaauPipeline && m_selectionOutlineEnabled &&
+                                      m_selectionHasAny && m_selectionMaskInstanceCount > 0u &&
+                                      m_selectionMaskResolved[0].valid() && m_selectionMaskResolved[1].valid();
+    if (runSelectionMaskTaau) {
+        syncSelectionMaskForSlot(context, slot);
+        const uint32_t writeParity = 1u - m_selectionMaskParity;
+        const bool resetMaskHistory = m_resetHistoryRequested || !m_selectionMaskHistoryValid ||
+                                      (m_selectionMaskLastResolvedRev != m_selectionMaskCpuRev);
+
+        beginScope("SelectionMaskTAAU");
+        cmdImageBarrier(cmd, m_selectionMaskResolved[writeParity].image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                        vk::ImageLayout::eGeneral,
+                        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
+                        vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
+                        vk::AccessFlagBits::eShaderWrite);
+
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_selectionMaskTaauPipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_selectionMaskTaauPipelineLayout, 0, 1,
+                               &m_selectionMaskTaauSets[slot][writeParity], 0, nullptr);
+
+        SelectionMaskTaauPush maskPc{};
+        maskPc.renderSize = glm::uvec2(m_renderExtent.width, m_renderExtent.height);
+        maskPc.displaySize = glm::uvec2(m_displayExtent.width, m_displayExtent.height);
+        maskPc.jitterUV = glm::vec2(frameUniforms.jitterParams.x, frameUniforms.jitterParams.y);
+        maskPc.instanceCount = m_selectionMaskInstanceCount;
+        maskPc.flags = (resetMaskHistory ? 1u : 0u) | (sceneDynamic ? 2u : 0u);
+        cmd.pushConstants(m_selectionMaskTaauPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(maskPc),
+                          &maskPc);
+        cmd.dispatch(divUp(m_displayExtent.width, 8u), divUp(m_displayExtent.height, 8u), 1u);
+
+        cmdImageBarrier(cmd, m_selectionMaskResolved[writeParity].image, vk::ImageLayout::eGeneral,
+                        vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits::eComputeShader,
+                        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
+                        vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
+        endScope("SelectionMaskTAAU");
+
+        m_selectionMaskParity = writeParity;
+        m_selectionMaskLastResolvedRev = m_selectionMaskCpuRev;
+        m_selectionMaskHistoryValid = true;
+        m_lastFrameUsedSelectionMaskTaau = true;
+    } else {
+        m_selectionMaskHistoryValid = false;
+        m_lastFrameUsedSelectionMaskTaau = false;
+    }
+
+    m_lastDebugView = settings.debugView;
+    m_lastUnjitteredViewProj = unjitteredViewProj;
+    m_hasLastUnjitteredViewProj = true;
+    m_lastGiParams0 = frameUniforms.giParams0;
+    m_lastBounceGain = frameUniforms.giParams1.y;
+    m_lastGiFlagsMask = curGiFlagsMask;
+    if (m_sceneDynamicCooldown > 0u) {
+        --m_sceneDynamicCooldown;
+    }
+    m_lightsChangedThisFrame = false;
     m_lastJitterUV = glm::vec2(frameUniforms.jitterParams.x, frameUniforms.jitterParams.y);
     m_lastInstanceCount = bridge.getInstanceCount();
     m_lastWrittenParity = parity;
@@ -3030,7 +3274,10 @@ void LumenGIPipeline::recordSelectionHighlightPass(vk::CommandBuffer cmd, Vulkan
     cmd.setScissor(0, 1, &scissor);
 
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, m_selectionHighlightPipelineLayout, 0, 1,
-                           &m_selectionHighlightSets[slot], 0, nullptr);
+                           &m_selectionHighlightSets[slot][m_selectionMaskParity], 0, nullptr);
+
+    const bool useResolvedMask = m_lastFrameUsedSelectionMaskTaau && m_selectionMaskHistoryValid &&
+                                 (m_selectionMaskLastResolvedRev == m_selectionMaskCpuRev);
 
     SelectionHighlightPush pc{};
     pc.jitterUV = m_lastJitterUV;
@@ -3038,7 +3285,7 @@ void LumenGIPipeline::recordSelectionHighlightPass(vk::CommandBuffer cmd, Vulkan
         glm::vec2(1.0f / static_cast<float>(swapchainExtent.width), 1.0f / static_cast<float>(swapchainExtent.height));
     pc.renderSize = glm::uvec2(m_renderExtent.width, m_renderExtent.height);
     pc.instanceCount = m_selectionMaskInstanceCount;
-    pc.flags = 1u; // Subtle ~10% translucent interior fill tint enabled
+    pc.flags = 1u | (useResolvedMask ? 2u : 0u); // bit 0 = fill tint, bit 1 = display-res TAAU resolved mask
 
     cmd.pushConstants(m_selectionHighlightPipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(pc), &pc);
     cmd.draw(3, 1, 0, 0);

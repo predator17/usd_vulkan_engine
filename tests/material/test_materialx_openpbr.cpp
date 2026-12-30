@@ -2049,3 +2049,226 @@ TEST_CASE("TemporalUpscaler Halton jitter distribution, backend discovery, 640x3
     REQUIRE(!upscaler.isInitialized());
     REQUIRE(vkFixture.context.getValidationErrorCount() == 0);
 }
+
+// ============================================================================
+// Unified 3-Way Opacity Classifier Parity Across DDS (BC4), EXR, PNG & UDIM
+// ============================================================================
+
+TEST_CASE("Issue #5A-2: classifyOpacityRoughnessFromTextures matches identically across DDS (BC4), EXR, PNG, and UDIM",
+          "[material][opacity][classifier]") {
+    TempDirGuard tmpDir("usd_vk_opacity_classifier_parity");
+
+    auto writeBc4Dds = [&](const fs::path& p, uint32_t w, uint32_t h,
+                           const std::function<void(uint32_t bx, uint32_t by, uint8_t block[8])>& fillBlock) {
+        const uint32_t bw = std::max(1u, (w + 3u) / 4u);
+        const uint32_t bh = std::max(1u, (h + 3u) / 4u);
+        const uint32_t linSize = bw * bh * 8u;
+        uint8_t hdr[148]{};
+        auto put32 = [&](size_t off, uint32_t v) { std::memcpy(hdr + off, &v, sizeof(uint32_t)); };
+        put32(0, 0x20534444u); // "DDS "
+        put32(4, 124u);
+        put32(8, 0x00081007u);
+        put32(12, h);
+        put32(16, w);
+        put32(20, linSize);
+        put32(28, 1u);
+        put32(76, 32u);
+        put32(80, 0x4u);
+        put32(84, 0x30315844u); // "DX10"
+        put32(108, 0x1000u);
+        put32(128, 80u); // DXGI_FORMAT_BC4_UNORM
+        put32(132, 3u);
+        put32(140, 1u);
+
+        std::vector<uint8_t> data(static_cast<size_t>(linSize), 0u);
+        for (uint32_t by = 0; by < bh; ++by) {
+            for (uint32_t bx = 0; bx < bw; ++bx) {
+                fillBlock(bx, by, data.data() + static_cast<size_t>((by * bw + bx) * 8u));
+            }
+        }
+        std::ofstream ofs(p, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+        ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    };
+
+    auto writePngAndExr = [&](const fs::path& pngPath, const fs::path& exrPath, int w, int h,
+                              const std::function<float(int x, int y)>& evalVal) {
+        std::vector<uint8_t> pngData(static_cast<size_t>(w) * h);
+        std::vector<float> exrRgba(static_cast<size_t>(w) * h * 4u);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const float v = std::clamp(evalVal(x, y), 0.0f, 1.0f);
+                const size_t idx = static_cast<size_t>(y) * w + x;
+                pngData[idx] = static_cast<uint8_t>(std::lround(v * 255.0f));
+                exrRgba[idx * 4u + 0u] = v;
+                exrRgba[idx * 4u + 1u] = v;
+                exrRgba[idx * 4u + 2u] = v;
+                exrRgba[idx * 4u + 3u] = 1.0f;
+            }
+        }
+        REQUIRE(stbi_write_png(pngPath.string().c_str(), w, h, 1, pngData.data(), w) != 0);
+        const char* err = nullptr;
+        const int ret = SaveEXR(exrRgba.data(), w, h, 4, 0, exrPath.string().c_str(), &err);
+        if (err) {
+            FreeEXRErrorMessage(err);
+        }
+        REQUIRE(ret == TINYEXR_SUCCESS);
+    };
+
+    constexpr int kDim = 96; // 24x24 exact 4x4 blocks
+
+    // 1. OpaqueFabric: high-variance knit weave (12 yarn pixels = 1.0, 4 gap pixels = 0.12 -> mean=0.78, spread=0.88)
+    //    paired with rough matte wool (roughness = 0.80)
+    const fs::path fabOpDds = tmpDir.path / "fab_op.1001.dds";
+    const fs::path fabRgDds = tmpDir.path / "fab_rg.1001.dds";
+    writeBc4Dds(fabOpDds, kDim, kDim, [](uint32_t, uint32_t, uint8_t b[8]) {
+        b[0] = 255;
+        b[1] = 30;
+        uint64_t bits = 0u;
+        for (int k = 12; k < 16; ++k) {
+            bits |= (1ull << (3u * static_cast<uint32_t>(k)));
+        }
+        for (int i = 0; i < 6; ++i) {
+            b[2 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xFFu);
+        }
+    });
+    writeBc4Dds(fabRgDds, kDim, kDim, [](uint32_t, uint32_t, uint8_t b[8]) {
+        b[0] = 208;
+        b[1] = 200;
+        std::memset(b + 2, 0, 6);
+    });
+    const fs::path fabOpPng = tmpDir.path / "fab_op.png";
+    const fs::path fabOpExr = tmpDir.path / "fab_op.exr";
+    const fs::path fabRgPng = tmpDir.path / "fab_rg.png";
+    const fs::path fabRgExr = tmpDir.path / "fab_rg.exr";
+    writePngAndExr(fabOpPng, fabOpExr, kDim, kDim, [](int, int y) { return ((y % 4) == 3) ? 0.12f : 1.0f; });
+    writePngAndExr(fabRgPng, fabRgExr, kDim, kDim, [](int, int) { return 0.80f; });
+
+    REQUIRE(classifyOpacityRoughnessFromTextures((tmpDir.path / "fab_op.<UDIM>.dds").string(),
+                                                 (tmpDir.path / "fab_rg.<UDIM>.dds").string()) ==
+            OpacityClassification::OpaqueFabric);
+    REQUIRE(classifyOpacityRoughnessFromTextures(fabOpExr.string(), fabRgExr.string()) ==
+            OpacityClassification::OpaqueFabric);
+    REQUIRE(classifyOpacityRoughnessFromTextures(fabOpPng.string(), fabRgPng.string()) ==
+            OpacityClassification::OpaqueFabric);
+    // Scalar roughness fallback when roughnessTexturePath is empty
+    REQUIRE(classifyOpacityRoughnessFromTextures(fabOpPng.string(), "", 0.80f) == OpacityClassification::OpaqueFabric);
+
+    // 2. SolidGlass: smooth clear glass (opacity = 0.12, roughness = 0.06) with 50% UV black gutter
+    const fs::path glsOpDds = tmpDir.path / "gls_op.dds";
+    const fs::path glsRgDds = tmpDir.path / "gls_rg.dds";
+    writeBc4Dds(glsOpDds, kDim, kDim, [](uint32_t bx, uint32_t, uint8_t b[8]) {
+        b[0] = (bx < 12) ? 0 : 32;
+        b[1] = (bx < 12) ? 0 : 28;
+        std::memset(b + 2, 0, 6);
+    });
+    writeBc4Dds(glsRgDds, kDim, kDim, [](uint32_t bx, uint32_t, uint8_t b[8]) {
+        b[0] = (bx < 12) ? 0 : 16;
+        b[1] = (bx < 12) ? 0 : 14;
+        std::memset(b + 2, 0, 6);
+    });
+    const fs::path glsOpPng = tmpDir.path / "gls_op.png";
+    const fs::path glsOpExr = tmpDir.path / "gls_op.exr";
+    const fs::path glsRgPng = tmpDir.path / "gls_rg.png";
+    const fs::path glsRgExr = tmpDir.path / "gls_rg.exr";
+    writePngAndExr(glsOpPng, glsOpExr, kDim, kDim, [](int x, int) { return (x < 48) ? 0.0f : 0.12f; });
+    writePngAndExr(glsRgPng, glsRgExr, kDim, kDim, [](int x, int) { return (x < 48) ? 0.0f : 0.06f; });
+
+    REQUIRE(classifyOpacityRoughnessFromTextures(glsOpDds.string(), glsRgDds.string()) ==
+            OpacityClassification::SolidGlass);
+    REQUIRE(classifyOpacityRoughnessFromTextures(glsOpExr.string(), glsRgExr.string()) ==
+            OpacityClassification::SolidGlass);
+    REQUIRE(classifyOpacityRoughnessFromTextures(glsOpPng.string(), glsRgPng.string()) ==
+            OpacityClassification::SolidGlass);
+
+    // 3. BacklitTranslucent: smooth satin translucent skylight (opacity = 0.85, roughness = 0.45)
+    const fs::path skyOpDds = tmpDir.path / "sky_op.dds";
+    const fs::path skyRgDds = tmpDir.path / "sky_rg.dds";
+    writeBc4Dds(skyOpDds, kDim, kDim, [](uint32_t, uint32_t, uint8_t b[8]) {
+        b[0] = 220;
+        b[1] = 214;
+        std::memset(b + 2, 0, 6);
+    });
+    writeBc4Dds(skyRgDds, kDim, kDim, [](uint32_t, uint32_t, uint8_t b[8]) {
+        b[0] = 118;
+        b[1] = 112;
+        std::memset(b + 2, 0, 6);
+    });
+    const fs::path skyOpPng = tmpDir.path / "sky_op.png";
+    const fs::path skyOpExr = tmpDir.path / "sky_op.exr";
+    const fs::path skyRgPng = tmpDir.path / "sky_rg.png";
+    const fs::path skyRgExr = tmpDir.path / "sky_rg.exr";
+    writePngAndExr(skyOpPng, skyOpExr, kDim, kDim, [](int, int) { return 0.85f; });
+    writePngAndExr(skyRgPng, skyRgExr, kDim, kDim, [](int, int) { return 0.45f; });
+
+    REQUIRE(classifyOpacityRoughnessFromTextures(skyOpDds.string(), skyRgDds.string()) ==
+            OpacityClassification::BacklitTranslucent);
+    REQUIRE(classifyOpacityRoughnessFromTextures(skyOpExr.string(), skyRgExr.string()) ==
+            OpacityClassification::BacklitTranslucent);
+    REQUIRE(classifyOpacityRoughnessFromTextures(skyOpPng.string(), skyRgPng.string()) ==
+            OpacityClassification::BacklitTranslucent);
+
+    // 4. Unknown: missing files / empty paths
+    REQUIRE(classifyOpacityRoughnessFromTextures("", "") == OpacityClassification::Unknown);
+    REQUIRE(classifyOpacityRoughnessFromTextures((tmpDir.path / "missing_op.dds").string(),
+                                                 (tmpDir.path / "missing_rg.dds").string()) ==
+            OpacityClassification::Unknown);
+
+    // 5. Issue #5A-2 regression: knit-pore zeroed roughness (opacity=0 <-> roughness=0 inside 4x4 weave blocks)
+    //    must still classify as OpaqueFabric and derive a matte yarn roughness floor >= 0.50 across DDS/EXR/PNG,
+    //    while SolidGlass / BacklitTranslucent / Unknown MUST keep solidRoughnessFloor == 0.0f!
+    const fs::path poreOpDds = tmpDir.path / "pore_op.1001.dds";
+    const fs::path poreRgDds = tmpDir.path / "pore_rg.1001.dds";
+    writeBc4Dds(poreOpDds, kDim, kDim, [](uint32_t, uint32_t, uint8_t b[8]) {
+        b[0] = 255; // solid yarn
+        b[1] = 0;   // knit pore gap (opacity == 0)
+        uint64_t bits = 0u;
+        for (int k = 12; k < 16; ++k) {
+            bits |= (1ull << (3u * static_cast<uint32_t>(k)));
+        }
+        for (int i = 0; i < 6; ++i) {
+            b[2 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xFFu);
+        }
+    });
+    writeBc4Dds(poreRgDds, kDim, kDim, [](uint32_t, uint32_t, uint8_t b[8]) {
+        b[0] = 186; // matte wool yarn (~0.73)
+        b[1] = 0;   // baked zero roughness in knit pores (0.00 -> causes glossy mirror pinpricks if unfloored!)
+        uint64_t bits = 0u;
+        for (int k = 12; k < 16; ++k) {
+            bits |= (1ull << (3u * static_cast<uint32_t>(k)));
+        }
+        for (int i = 0; i < 6; ++i) {
+            b[2 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xFFu);
+        }
+    });
+    const fs::path poreOpPng = tmpDir.path / "pore_op.png";
+    const fs::path poreOpExr = tmpDir.path / "pore_op.exr";
+    const fs::path poreRgPng = tmpDir.path / "pore_rg.png";
+    const fs::path poreRgExr = tmpDir.path / "pore_rg.exr";
+    writePngAndExr(poreOpPng, poreOpExr, kDim, kDim, [](int, int y) { return ((y % 4) == 3) ? 0.0f : 1.0f; });
+    writePngAndExr(poreRgPng, poreRgExr, kDim, kDim, [](int, int y) { return ((y % 4) == 3) ? 0.0f : 0.73f; });
+
+    const auto poreDdsRes = classifyOpacityRoughnessDetailed((tmpDir.path / "pore_op.<UDIM>.dds").string(),
+                                                             (tmpDir.path / "pore_rg.<UDIM>.dds").string());
+    const auto poreExrRes = classifyOpacityRoughnessDetailed(poreOpExr.string(), poreRgExr.string());
+    const auto porePngRes = classifyOpacityRoughnessDetailed(poreOpPng.string(), poreRgPng.string());
+    REQUIRE(poreDdsRes.classification == OpacityClassification::OpaqueFabric);
+    REQUIRE(poreExrRes.classification == OpacityClassification::OpaqueFabric);
+    REQUIRE(porePngRes.classification == OpacityClassification::OpaqueFabric);
+    CHECK(poreDdsRes.solidRoughnessFloor >= 0.50f);
+    CHECK(poreDdsRes.solidRoughnessFloor <= 0.85f);
+    CHECK(poreExrRes.solidRoughnessFloor >= 0.50f);
+    CHECK(poreExrRes.solidRoughnessFloor <= 0.85f);
+    CHECK(porePngRes.solidRoughnessFloor >= 0.50f);
+    CHECK(porePngRes.solidRoughnessFloor <= 0.85f);
+
+    const auto glassRes = classifyOpacityRoughnessDetailed(glsOpDds.string(), glsRgDds.string());
+    const auto skyRes = classifyOpacityRoughnessDetailed(skyOpDds.string(), skyRgDds.string());
+    const auto unkRes = classifyOpacityRoughnessDetailed("", "");
+    REQUIRE(glassRes.classification == OpacityClassification::SolidGlass);
+    CHECK(glassRes.solidRoughnessFloor == 0.0f);
+    REQUIRE(skyRes.classification == OpacityClassification::BacklitTranslucent);
+    CHECK(skyRes.solidRoughnessFloor == 0.0f);
+    REQUIRE(unkRes.classification == OpacityClassification::Unknown);
+    CHECK(unkRes.solidRoughnessFloor == 0.0f);
+}

@@ -36,6 +36,8 @@ static_assert(sizeof(RcasPushConstants) == 16);
 constexpr uint32_t kUpscaleFlagResetHistory = 1u << 0;
 constexpr uint32_t kUpscaleFlagBypassTemporal = 1u << 1;
 constexpr uint32_t kUpscaleFlagHasCurveMask = 1u << 2;
+constexpr uint32_t kUpscaleFlagSceneDynamic = 1u << 3;
+constexpr uint32_t kUpscaleFlagLightsChanged = 1u << 4;
 
 float haltonSequence(uint32_t index, uint32_t base) {
     float f = 1.0f;
@@ -522,7 +524,8 @@ void TemporalUpscaler::updateRcasDescriptorSets() {
 
 void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd, vk::ImageView inputColorHDR, vk::ImageView depthView,
                                      vk::ImageView motionVectorsView, uint32_t frameIndex, float sharpness,
-                                     vk::ImageView emissiveMatIdView) {
+                                     vk::ImageView emissiveMatIdView, bool bypassTemporal, bool sceneDynamic,
+                                     bool lightsChanged) {
     if (!m_initialized || !cmd || !inputColorHDR || !depthView || !motionVectorsView) {
         return;
     }
@@ -567,11 +570,17 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd, vk::ImageView inputC
     if (m_historyResetPending || frameIndex == 0u) {
         flags |= kUpscaleFlagResetHistory;
     }
-    if (m_activeBackend == UpscalerBackend::None) {
+    if (m_activeBackend == UpscalerBackend::None || bypassTemporal) {
         flags |= kUpscaleFlagBypassTemporal;
     }
     if (hasCurveMask) {
         flags |= kUpscaleFlagHasCurveMask;
+    }
+    if (sceneDynamic) {
+        flags |= kUpscaleFlagSceneDynamic;
+    }
+    if (lightsChanged) {
+        flags |= kUpscaleFlagLightsChanged;
     }
 
     const UpscalePushConstants upPush{m_renderExtent.width,
@@ -601,8 +610,8 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd, vk::ImageView inputC
                     vk::AccessFlagBits::eShaderWrite,
                     vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead);
 
-    // 4. Optional FidelityFX-style RCAS sharpening pass
-    if (m_config.enableRCAS) {
+    // 4. Optional FidelityFX-style RCAS sharpening pass (skipped for instantaneous diagnostic bypass)
+    if (m_config.enableRCAS && !bypassTemporal) {
         cmdImageBarrier(cmd, m_rcasOutput.image, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral,
                         vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
                             vk::PipelineStageFlagBits::eTransfer,
@@ -635,7 +644,7 @@ void TemporalUpscaler::recordUpscale(vk::CommandBuffer cmd, vk::ImageView inputC
     }
 
     m_historyParity = currIdx;
-    m_historyResetPending = false;
+    m_historyResetPending = bypassTemporal;
 }
 
 void TemporalUpscaler::destroyAllInternal() {

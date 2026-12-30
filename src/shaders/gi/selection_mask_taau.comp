@@ -1,0 +1,172 @@
+#version 460
+
+// ============================================================================
+// Display-Resolution Temporal Selection Coverage Resolver (Issue #35)
+//  - Runs ONLY when TemporalUpscaler is active AND a selection is visible
+//  - Compensates sub-pixel Halton (2,3) jitter with 2x2 bilinear coverage fetch
+//  - Reprojects display-res rg8 coverage (r = primary, g = secondary) using
+//    dilated closest-depth 3x3 motion vectors
+//  - Static alpha = 0.08 eliminates +/-1 px outline crawl across 16 Halton phases;
+//    motion boost + instant resetHistory on selection changes keep zero ghosting
+// ============================================================================
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform usampler2D gObjectId;
+layout(std430, set = 0, binding = 1) readonly buffer SelectionMaskBuffer {
+    uint selectionMaskWords[];
+};
+layout(set = 0, binding = 2) uniform sampler2D gDepth;
+layout(set = 0, binding = 3) uniform sampler2D gMotionGeoNorm;
+layout(set = 0, binding = 4) uniform sampler2D prevResolvedMask;
+layout(set = 0, binding = 5, rgba16f) writeonly uniform image2D currResolvedMask;
+
+layout(push_constant) uniform SelectionMaskTaauPush {
+    uvec2 renderSize;
+    uvec2 displaySize;
+    vec2  jitterUV;      // Render-res Halton jitter UV offset (same sign as SelectionHighlightPush)
+    uint  instanceCount;
+    uint  flags;         // bit 0 = resetHistory, bit 1 = sceneDynamic
+} pc;
+
+const uint FLAG_RESET_HISTORY = 1u << 0;
+const uint FLAG_SCENE_DYNAMIC = 1u << 1;
+
+uint getSelectionState(uint objIdPlusOne) {
+    if (objIdPlusOne == 0u) {
+        return 0u;
+    }
+    uint instId = objIdPlusOne - 1u;
+    if (instId >= pc.instanceCount) {
+        return 0u;
+    }
+    uint wordIdx = instId >> 4u;
+    if (wordIdx >= uint(selectionMaskWords.length())) {
+        return 0u;
+    }
+    uint bitShift = (instId & 15u) * 2u;
+    return (selectionMaskWords[wordIdx] >> bitShift) & 3u;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(pc.displaySize.x) || px.y >= int(pc.displaySize.y)) {
+        return;
+    }
+    if (pc.instanceCount == 0u || pc.renderSize.x == 0u || pc.renderSize.y == 0u) {
+        imageStore(currResolvedMask, px, vec4(0.0));
+        return;
+    }
+
+    vec2 displaySizeF = vec2(pc.displaySize);
+    vec2 renderSizeF  = vec2(pc.renderSize);
+    ivec2 maxRenderPx = max(ivec2(pc.renderSize) - ivec2(1), ivec2(0));
+
+    vec2 displayUV = (vec2(px) + 0.5) / displaySizeF;
+
+    // 1. Jitter-compensated manual 2x2 bilinear coverage fetch from integer gObjectId
+    vec2 compUV    = clamp(displayUV - pc.jitterUV, vec2(0.0), vec2(1.0));
+    vec2 renderPos = compUV * renderSizeF - vec2(0.5);
+    ivec2 p00      = ivec2(floor(renderPos));
+    vec2  frac     = clamp(renderPos - vec2(p00), vec2(0.0), vec2(1.0));
+
+    float bilinW[4] = float[4](
+        (1.0 - frac.x) * (1.0 - frac.y),
+        frac.x         * (1.0 - frac.y),
+        (1.0 - frac.x) * frac.y,
+        frac.x         * frac.y
+    );
+    ivec2 offsets[4] = ivec2[4](
+        ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1)
+    );
+
+    float currPrim = 0.0;
+    float currSec  = 0.0;
+    for (int t = 0; t < 4; ++t) {
+        ivec2 rc = clamp(p00 + offsets[t], ivec2(0), maxRenderPx);
+        uint st  = getSelectionState(texelFetch(gObjectId, rc, 0).r);
+        if (st == 2u) {
+            currPrim += bilinW[t];
+        } else if (st == 1u) {
+            currSec += bilinW[t];
+        }
+    }
+    vec2 currCov = clamp(vec2(currPrim, currSec), vec2(0.0), vec2(1.0));
+
+    // 2. Dilated closest-depth 3x3 motion vector lookup + 3x3 selection unanimity & max-motion check
+    //    (prevents static foreground occluders from locking stale outlines of moving/deforming background selections!)
+    ivec2 baseRenderPx = clamp(ivec2(floor(displayUV * renderSizeF)), ivec2(0), maxRenderPx);
+    float closestDepth = 1e9;
+    ivec2 closestPx    = baseRenderPx;
+    float maxNbMotPx   = 0.0;
+    bool  anyPrim3x3   = false;
+    bool  allPrim3x3   = true;
+    bool  anySec3x3    = false;
+    bool  allSec3x3    = true;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            ivec2 sp = clamp(baseRenderPx + ivec2(dx, dy), ivec2(0), maxRenderPx);
+            float d  = texelFetch(gDepth, sp, 0).r;
+            if (!isnan(d) && !isinf(d) && d < closestDepth) {
+                closestDepth = d;
+                closestPx    = sp;
+            }
+            vec2 sm = texelFetch(gMotionGeoNorm, sp, 0).xy;
+            if (!any(isnan(sm)) && !any(isinf(sm))) {
+                maxNbMotPx = max(maxNbMotPx, length(sm * displaySizeF));
+            }
+            uint st3 = getSelectionState(texelFetch(gObjectId, sp, 0).r);
+            anyPrim3x3 = anyPrim3x3 || (st3 == 2u);
+            allPrim3x3 = allPrim3x3 && (st3 == 2u);
+            anySec3x3  = anySec3x3  || (st3 == 1u);
+            allSec3x3  = allSec3x3  && (st3 == 1u);
+        }
+    }
+
+    vec2 motion = texelFetch(gMotionGeoNorm, closestPx, 0).xy;
+    if (isnan(motion.x) || isinf(motion.x) || isnan(motion.y) || isinf(motion.y)) {
+        motion = vec2(0.0);
+    }
+
+    vec2 prevUV = displayUV - motion;
+    bool resetHistory = ((pc.flags & FLAG_RESET_HISTORY) != 0u) ||
+                        any(lessThan(prevUV, vec2(0.0))) ||
+                        any(greaterThan(prevUV, vec2(1.0)));
+
+    if (resetHistory) {
+        imageStore(currResolvedMask, px, vec4(currCov, 1.0, 1.0));
+        return;
+    }
+
+    // 3. Reproject display-resolution coverage history (.rg = prim/sec cov, .b = accumulated frame count):
+    //    - Static pixels (maxNbMotPx < 0.08 and no solid 3x3 unanimity contradiction):
+    //      exact 1/N average over all 16 unique Halton (2,3) phases (frames 1..16), then lock bit-exact
+    //      (alpha = 0.0) once prevCount >= 16 -> 0 core flips, 0.000 sRGB outline crawl at 0.67x & 0.50x!
+    //    - Moving pixels OR deforming/vacated selections behind static foreground occluders:
+    //      immediate unlock & motion boost up to 0.65 prevent trailing outline ghosting!
+    //    - Selection changes: FLAG_RESET_HISTORY handled above for 0-frame instant switch.
+    bool  sceneDynamic = (pc.flags & FLAG_SCENE_DYNAMIC) != 0u;
+    float motionPx     = length(motion * displaySizeF);
+    float effMotPx     = max(motionPx, maxNbMotPx);
+    vec4  prevSample   = (motionPx < 0.08) ? texelFetch(prevResolvedMask, px, 0)
+                                           : textureLod(prevResolvedMask, prevUV, 0.0);
+    vec2  prevCov      = clamp(prevSample.rg, vec2(0.0), vec2(1.0));
+    float prevCount    = clamp(isnan(prevSample.b) || isinf(prevSample.b) ? 0.0 : prevSample.b, 0.0, 16.0);
+
+    bool dynamicMismatch = sceneDynamic &&
+                           ((!anyPrim3x3 && prevCov.r > 0.05) || (allPrim3x3 && prevCov.r < 0.95) ||
+                            (!anySec3x3  && prevCov.g > 0.05) || (allSec3x3  && prevCov.g < 0.95));
+
+    if (!sceneDynamic && effMotPx < 0.08 && prevCount >= 16.0) {
+        imageStore(currResolvedMask, px, vec4(prevCov, 16.0, 1.0));
+        return;
+    }
+
+    float motionT     = dynamicMismatch ? 1.0 : smoothstep(0.08, 1.5, effMotPx);
+    float nextCount   = mix(min(prevCount + 1.0, 16.0), 1.0, motionT);
+    float staticAlpha = 1.0 / max(nextCount, 1.0);
+    float alpha       = clamp(mix(staticAlpha, 0.65, motionT), 0.0, 0.65);
+
+    vec2 outCov = clamp(mix(prevCov, currCov, alpha), vec2(0.0), vec2(1.0));
+    imageStore(currResolvedMask, px, vec4(outCov, nextCount, 1.0));
+}

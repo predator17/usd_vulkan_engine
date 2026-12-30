@@ -153,6 +153,7 @@ struct UsdMaterialData {
     bool isAlphaCutout = false; ///< True for binary alpha-cutout surfaces (opacityThreshold > 0 or OpenPBR presence)
     bool isBacklitTranslucent = false; ///< True for matte/satin thin-walled backlit translucent panels (e.g. skylights)
     bool useVertexColor = false;       ///< True when mesh primvars:displayColor should modulate baseColor
+    float opaqueFabricRoughnessFloor = 0.0f; ///< >0 for OpaqueFabric: matte roughness floor repairing 0.00 knit pores
 
     // -------------------------------------------------------------------------
     // Resolved Texture File Paths (empty if unbound) & Detailed Metadata

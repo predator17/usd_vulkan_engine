@@ -123,8 +123,11 @@ void main() {
     int numSteps = clamp(int(ubo.volumeMinSteps.w + 0.5), 1, 128);
     float dt = (tExit - tEnter) / float(numSteps);
 
+    // Use frame-invariant spatial IGN (frameIndex = 0) because volumetrics execute post-denoiser
+    // (Pass 5c): breaks raymarch slicing bands cleanly while guaranteeing 0.0 temporal boiling
+    // in both Native 1.0x and TAAU modes (RC-NEW-3).
     float jitter = mix(0.5,
-                       interleavedGradientNoise(vec2(pix), ubo.dimsFrameFlags.z),
+                       interleavedGradientNoise(vec2(pix), 0u),
                        clamp(ubo.cameraPosFrame.w, 0.0, 1.0));
 
     vec3 toLight = normalize(ubo.lightDirAnisotropy.xyz);

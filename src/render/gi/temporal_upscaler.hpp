@@ -85,10 +85,22 @@ public:
 
     /**
      * @brief Record the TAAU temporal super-resolution + optional RCAS sharpening compute passes.
+     * @param cmd Active command buffer.
+     * @param inputColorHDR Render-resolution HDR color input image view.
+     * @param depthView Render-resolution depth buffer view.
+     * @param motionVectorsView Render-resolution motion-vector + geometric-normal buffer view.
+     * @param frameIndex Monotonic frame index used for Halton jitter & history ping-pong.
+     * @param sharpness Optional RCAS sharpening strength in `[0, 1]`.
+     * @param emissiveMatIdView Optional render-resolution emissive/material-ID view carrying curve flags.
+     * @param bypassTemporal When true (e.g. instantaneous `DebugView::MotionVectors`), perform
+     *        render->display reconstruction without temporal blending or RCAS sharpening.
+     * @param sceneDynamic When true, keep temporal accumulation responsive for moving cameras/animation/lights.
+     * @param lightsChanged When true, immediately clamp accumulated confidence so lighting edits converge cleanly.
      */
     void recordUpscale(vk::CommandBuffer cmd, vk::ImageView inputColorHDR, vk::ImageView depthView,
                        vk::ImageView motionVectorsView, uint32_t frameIndex, float sharpness = 0.25f,
-                       vk::ImageView emissiveMatIdView = vk::ImageView());
+                       vk::ImageView emissiveMatIdView = vk::ImageView(), bool bypassTemporal = false,
+                       bool sceneDynamic = false, bool lightsChanged = false);
 
     vk::Image getOutputImage() const { return m_lastOutputImage; }
     vk::ImageView getOutputImageView() const { return m_lastOutputView; }

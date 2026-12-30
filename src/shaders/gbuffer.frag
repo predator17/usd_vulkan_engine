@@ -40,10 +40,12 @@ void main() {
     // alpha-cutout discard, or UDIM fract(uv) so mip selection stays artifact-free at UDIM seams.
     // Scale gradients by renderScale when TemporalUpscaler renders below display resolution
     // (shifts hardware mip LOD by log2(renderScale) so TAAU resolves razor-sharp fine text!).
+    // Disable negative mip bias on BasisCurves so sub-pixel fur strands do not texture-alias at 0.67x.
     uint rsFixed = (ubo.flags.w >> 8u) & 0xFFFFu;
     float uvGradScale = (rsFixed > 0u) ? clamp(float(rsFixed) * (1.0 / 1024.0), 0.5, 1.0) : 1.0;
-    vec2 uvDdx = dFdx(inUV) * uvGradScale;
-    vec2 uvDdy = dFdy(inUV) * uvGradScale;
+    float effUvGradScale = (inIsCurve != 0u) ? 1.0 : uvGradScale;
+    vec2 uvDdx = dFdx(inUV) * effUvGradScale;
+    vec2 uvDdy = dFdy(inUV) * effUvGradScale;
 
     uint matCount = max(ubo.counts.y, 1u);
     uint matIdx   = min(inMaterialId, matCount - 1u);
@@ -164,6 +166,9 @@ void main() {
             mat.flags.x, GI_MAT_CHAN_SHIFT_ROUGHNESS), 0.0, 1.0);
         roughness = clamp(roughness * rSample, 0.02, 1.0);
     }
+    if ((mat.flags.x & GI_MAT_FLAG_OPAQUE_FABRIC) != 0u && metalness < 0.1) {
+        roughness = max(roughness, clamp(mat.subsurfaceColorPad.a, 0.45, 1.0));
+    }
 
     // Optional coatRoughnessTex modulation (when specular roughness is untextured and clearcoat dominates)
     if (mat.coatColorWeight.a > 0.25 && hasSceneTexture(mat.texIndices1.y) && !hasSceneTexture(mat.texIndices0.z)) {
@@ -185,12 +190,17 @@ void main() {
 
     // Encode per-texel dielectric glass / backlit skylight transmission into signed RGBA16F outAlbedoMetal.a (< 0)
     // so mixed UDIM glass+mullion/beaker-label and roof-skylight+opaque-beam materials shade cleanly per texel!
+    // Defense-in-depth guard: opacity-derived glass never encodes refractive transmission on rough matte texels.
     float packedMetalOrTrans = metalness;
     if (isGlass && metalness < 0.1) {
-        float effTrans = max(transTexWeight,
-                             hasOpTex ? (1.0 - effAlpha) : (1.0 - clamp(mat.transmissionColorOpacity.a, 0.0, 1.0)));
-        if (effTrans > 0.02) {
-            packedMetalOrTrans = -clamp(effTrans, 0.0, 1.0);
+        bool opacityDerivedGlass = !hasSceneTexture(mat.texIndices1.z) && (transTexWeight <= 0.02);
+        bool roughMatteTexel = opacityDerivedGlass && (roughness >= 0.45) && (effAlpha >= 0.45);
+        if (!roughMatteTexel) {
+            float effTrans = max(transTexWeight,
+                                 hasOpTex ? (1.0 - effAlpha) : (1.0 - clamp(mat.transmissionColorOpacity.a, 0.0, 1.0)));
+            if (effTrans > 0.02) {
+                packedMetalOrTrans = -clamp(effTrans, 0.0, 1.0);
+            }
         }
     } else if (isBacklit && metalness < 0.1) {
         // For corrugated translucent skylight panels (e.g. bigPlasticPanels_M_geo opacity ~ 0.938..0.953 vs opaque roof 1.0),

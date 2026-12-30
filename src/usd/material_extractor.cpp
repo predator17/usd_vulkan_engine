@@ -1,6 +1,7 @@
 #include "material_extractor.hpp"
 
 #include "core/logger.hpp"
+#include "material/opacity_classifier.hpp"
 
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4d.h>
@@ -23,11 +24,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <map>
-#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -426,200 +423,6 @@ bool readVec4Input(const pxr::UsdShadeShader& shader, const char* inputName, pxr
     }
 
     return readVec4FromAttr(input.GetAttr(), timeCode, defaultW, outValue);
-}
-
-// Fast zero-dependency BC4 DDS interior-block inspector for ALab textured opacity/roughness
-// maps so MaterialExtractor distinguishes matte backlit translucent panels (e.g. roof skylights)
-// from closed solid smooth refractive glass (e.g. chemistry flasks/beakers) right at extraction time.
-bool inspectBc4DdsOpacityRoughness(const std::string& opacityPattern, const std::string& roughnessPattern,
-                                   bool& outThinWalled, bool& outBacklitTranslucent) {
-    if (opacityPattern.empty() || roughnessPattern.empty() || !endsWithIgnoreCase(opacityPattern, ".dds") ||
-        !endsWithIgnoreCase(roughnessPattern, ".dds")) {
-        return false;
-    }
-
-    struct Bc4CacheEntry {
-        bool valid = false;
-        bool thinWalled = false;
-        bool backlitTranslucent = false;
-    };
-    const std::string cacheKey = opacityPattern + "|" + roughnessPattern;
-    static std::mutex s_bc4CacheMutex;
-    static std::unordered_map<std::string, Bc4CacheEntry> s_bc4Cache;
-    {
-        std::scoped_lock lock(s_bc4CacheMutex);
-        if (auto it = s_bc4Cache.find(cacheKey); it != s_bc4Cache.end()) {
-            if (!it->second.valid) {
-                return false;
-            }
-            outThinWalled = it->second.thinWalled;
-            outBacklitTranslucent = it->second.backlitTranslucent;
-            return true;
-        }
-    }
-
-    auto resolveDdsTiles = [](const std::string& pat) -> std::map<uint32_t, std::filesystem::path> {
-        std::map<uint32_t, std::filesystem::path> tiles;
-        const std::string low = toLowerAscii(pat);
-        if (low.find("<udim>") == std::string::npos) {
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(pat, ec) && !ec) {
-                tiles.emplace(1001u, std::filesystem::path(pat));
-            }
-            return tiles;
-        }
-        const std::filesystem::path fullP(pat);
-        const std::filesystem::path parent = fullP.parent_path();
-        const std::string fnamePat = fullP.filename().string();
-        const size_t tokPos = toLowerAscii(fnamePat).find("<udim>");
-        if (tokPos == std::string::npos || parent.empty()) {
-            return tiles;
-        }
-        const std::string prefix = fnamePat.substr(0, tokPos);
-        const std::string suffix = fnamePat.substr(tokPos + 6);
-        std::error_code ec;
-        if (!std::filesystem::is_directory(parent, ec) || ec) {
-            return tiles;
-        }
-        for (const auto& entry : std::filesystem::directory_iterator(parent, ec)) {
-            if (ec || !entry.is_regular_file()) {
-                continue;
-            }
-            const std::string fn = entry.path().filename().string();
-            if (fn.size() != prefix.size() + 4u + suffix.size()) {
-                continue;
-            }
-            if (fn.compare(0, prefix.size(), prefix) != 0 ||
-                fn.compare(prefix.size() + 4u, suffix.size(), suffix) != 0) {
-                continue;
-            }
-            const std::string digits = fn.substr(prefix.size(), 4u);
-            if (!std::isdigit(static_cast<unsigned char>(digits[0])) ||
-                !std::isdigit(static_cast<unsigned char>(digits[1])) ||
-                !std::isdigit(static_cast<unsigned char>(digits[2])) ||
-                !std::isdigit(static_cast<unsigned char>(digits[3]))) {
-                continue;
-            }
-            const uint32_t tid = static_cast<uint32_t>(std::stoul(digits));
-            if (tid >= 1001u && tid <= 1999u) {
-                tiles.emplace(tid, entry.path());
-            }
-        }
-        return tiles;
-    };
-
-    auto readBc4Interior = [](const std::filesystem::path& p, std::vector<float>& outVals) -> bool {
-        outVals.clear();
-        std::ifstream ifs(p, std::ios::binary);
-        if (!ifs.is_open()) {
-            return false;
-        }
-        uint8_t hdr[148]{};
-        ifs.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-        if (ifs.gcount() < 148 || std::memcmp(hdr, "DDS ", 4) != 0 || std::memcmp(hdr + 84, "DX10", 4) != 0) {
-            return false;
-        }
-        uint32_t h = 0, w = 0, dxgi = 0;
-        std::memcpy(&h, hdr + 12, sizeof(uint32_t));
-        std::memcpy(&w, hdr + 16, sizeof(uint32_t));
-        std::memcpy(&dxgi, hdr + 128, sizeof(uint32_t));
-        if (dxgi != 80u || w == 0u || h == 0u) {
-            return false;
-        }
-        const uint64_t bw = std::max<uint64_t>(1u, (static_cast<uint64_t>(w) + 3u) / 4u);
-        const uint64_t bh = std::max<uint64_t>(1u, (static_cast<uint64_t>(h) + 3u) / 4u);
-        const uint64_t totalBlocks = bw * bh;
-        const uint64_t mip0Bytes = totalBlocks * 8u;
-        if (mip0Bytes > 64ull * 1024ull * 1024ull) {
-            return false;
-        }
-        std::vector<uint8_t> mip0(static_cast<size_t>(mip0Bytes));
-        ifs.read(reinterpret_cast<char*>(mip0.data()), static_cast<std::streamsize>(mip0Bytes));
-        if (ifs.gcount() < static_cast<std::streamsize>(mip0Bytes)) {
-            return false;
-        }
-        constexpr uint64_t kGrid = 24u;
-        outVals.reserve(static_cast<size_t>(kGrid * kGrid));
-        for (uint64_t gy = 0; gy < kGrid; ++gy) {
-            const uint64_t by = std::min(bh - 1u, ((2u * gy + 1u) * bh) / (2u * kGrid));
-            for (uint64_t gx = 0; gx < kGrid; ++gx) {
-                const uint64_t bx = std::min(bw - 1u, ((2u * gx + 1u) * bw) / (2u * kGrid));
-                const uint64_t bi = by * bw + bx;
-                const uint8_t r0 = mip0[static_cast<size_t>(bi * 8u)];
-                const uint8_t r1 = mip0[static_cast<size_t>(bi * 8u + 1u)];
-                if (std::abs(static_cast<int>(r0) - static_cast<int>(r1)) > 24) {
-                    outVals.push_back(-1.0f);
-                } else {
-                    outVals.push_back(0.5f * static_cast<float>(static_cast<int>(r0) + static_cast<int>(r1)) / 255.0f);
-                }
-            }
-        }
-        return !outVals.empty();
-    };
-
-    const auto opTiles = resolveDdsTiles(opacityPattern);
-    const auto rgTiles = resolveDdsTiles(roughnessPattern);
-    size_t clearCount = 0u;
-    size_t backlitCount = 0u;
-    size_t pairs = 0u;
-    std::vector<float> opVals;
-    std::vector<float> rgVals;
-    for (const auto& [tid, opPath] : opTiles) {
-        if (pairs >= 32u) {
-            break;
-        }
-        auto it = rgTiles.find(tid);
-        if (it == rgTiles.end()) {
-            continue;
-        }
-        if (!readBc4Interior(opPath, opVals) || !readBc4Interior(it->second, rgVals)) {
-            continue;
-        }
-        ++pairs;
-        const size_t n = std::min(opVals.size(), rgVals.size());
-        for (size_t i = 0; i < n; ++i) {
-            const float o = opVals[i];
-            const float r = rgVals[i];
-            if (o < 0.0f || r < 0.0f || (o <= 0.004f && r <= 0.004f)) {
-                continue;
-            }
-            if (o < 0.45f && r < 0.25f) {
-                ++clearCount;
-            } else if (o >= 0.50f && o <= 0.985f && r >= 0.30f) {
-                ++backlitCount;
-            }
-        }
-    }
-
-    Bc4CacheEntry entry{};
-    if (pairs > 0u && (clearCount > 0u || backlitCount > 0u)) {
-        entry.valid = true;
-        if (backlitCount >= 32u && backlitCount >= 3u * clearCount) {
-            entry.backlitTranslucent = true;
-            entry.thinWalled = true;
-        } else if (clearCount > 0u) {
-            entry.backlitTranslucent = false;
-            entry.thinWalled = false;
-        } else {
-            entry.backlitTranslucent = (backlitCount > 0u);
-            entry.thinWalled = entry.backlitTranslucent;
-        }
-    }
-
-    {
-        constexpr size_t kMaxBc4CacheEntries = 2048u;
-        std::scoped_lock lock(s_bc4CacheMutex);
-        if (s_bc4Cache.size() >= kMaxBc4CacheEntries) {
-            s_bc4Cache.clear();
-        }
-        s_bc4Cache.emplace(cacheKey, entry);
-    }
-    if (!entry.valid) {
-        return false;
-    }
-    outThinWalled = entry.thinWalled;
-    outBacklitTranslucent = entry.backlitTranslucent;
-    return true;
 }
 
 std::string getShaderIdString(const pxr::UsdShadeShader& shader) {
@@ -1464,21 +1267,43 @@ void extractUsdPreviewSurfaceFallback(const pxr::UsdShadeShader& shader, pxr::Us
                 data.transmissionColor = glm::vec3(1.0f);
                 // Do NOT blindly force geometryThinWalled = true on solid textured glass meshes!
                 data.geometryThinWalled = false;
-                if (data.roughnessTexture.empty()) {
-                    if (data.specularRoughness >= 0.30f) {
-                        data.isBacklitTranslucent = true;
-                        data.geometryThinWalled = true;
-                    } else if (data.specularRoughness >= 0.25f) {
-                        data.geometryThinWalled = true;
+                const OpacityClassificationResult opRes =
+                    classifyOpacityRoughnessDetailed(data.opacityTexture, data.roughnessTexture,
+                                                     data.roughnessTexture.empty() ? data.specularRoughness : -1.0f);
+                switch (opRes.classification) {
+                case OpacityClassification::OpaqueFabric:
+                    // High-variance rough matte knit/fabric opacity: keep opaque so G-Buffer and RT
+                    // agree 100% with zero refractive glass sequins or knit-hole pinholes, and carry
+                    // the derived solid yarn roughness floor so baked 0.00-roughness knit pores never
+                    // produce glossy sheen bands or 0.02 mirror specular pinpricks (Issue #5A-2).
+                    data.isDielectricGlass = false;
+                    data.isBacklitTranslucent = false;
+                    data.isAlphaCutout = false;
+                    data.geometryThinWalled = false;
+                    data.transmissionWeight = 0.0f;
+                    data.geometryOpacity = 1.0f;
+                    data.opaqueFabricRoughnessFloor = opRes.solidRoughnessFloor;
+                    data.opacityTexture.clear();
+                    data.opacityTextureInfo = UsdTextureInfo{};
+                    break;
+                case OpacityClassification::BacklitTranslucent:
+                    data.geometryThinWalled = true;
+                    data.isBacklitTranslucent = true;
+                    break;
+                case OpacityClassification::SolidGlass:
+                    data.geometryThinWalled = false;
+                    data.isBacklitTranslucent = false;
+                    break;
+                case OpacityClassification::Unknown:
+                    if (data.roughnessTexture.empty()) {
+                        if (data.specularRoughness >= 0.30f) {
+                            data.isBacklitTranslucent = true;
+                            data.geometryThinWalled = true;
+                        } else if (data.specularRoughness >= 0.25f) {
+                            data.geometryThinWalled = true;
+                        }
                     }
-                } else {
-                    bool thinWalled = false;
-                    bool backlitTranslucent = false;
-                    if (inspectBc4DdsOpacityRoughness(data.opacityTexture, data.roughnessTexture, thinWalled,
-                                                      backlitTranslucent)) {
-                        data.geometryThinWalled = thinWalled;
-                        data.isBacklitTranslucent = backlitTranslucent;
-                    }
+                    break;
                 }
             }
         } else {

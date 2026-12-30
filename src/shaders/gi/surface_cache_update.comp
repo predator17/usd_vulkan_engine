@@ -33,14 +33,92 @@ layout(std430, set = 1, binding = 9) readonly buffer CacheIndPrev    { vec4 cach
 layout(std430, set = 1, binding = 10) writeonly buffer CacheIndCurr  { vec4 cacheIndirectCurr[]; };
 
 layout(push_constant) uniform CachePush {
-    uvec4 pc; // x = mode (0=seed from G-Buffer + 1-bounce off-screen discovery, 1=update all active cells), y = stride, z = width, w = height
+    uvec4 pc; // x = mode (0=G-Buffer claim, 1=Pass 3b update, 2=G-Buffer atomicMin rank, 3=G-Buffer winner write, 4=off-screen discovery), y = stride, z = width, w = height
 } push;
 
 #include "gi/gi_rt_helpers.glsl"
 
-// Lock-free atomic insert or refresh of a world-space surface card into the spatial hash table.
-// Strictly invoked ONLY in Pass 3a (never concurrently with Pass 3b eviction -> zero data race!).
-// Preserves linear-probe chains across SURFACE_CACHE_TOMBSTONE (0xFFFFFFFEu) slots.
+// Deterministic read-only probe for an already-claimed key (safe across Modes 2 & 3 with zero concurrent inserts)
+uint findSurfaceCellSlot(uint key) {
+    if (key == 0u || key == SURFACE_CACHE_TOMBSTONE || key == 0xFFFFFFFFu) {
+        return 0xFFFFFFFFu;
+    }
+    uint bucket = surfaceCacheBucket(key);
+    for (uint probe = 0u; probe < 8u; ++probe) {
+        uint slot = (bucket + probe) & SURFACE_CACHE_MASK;
+        uint existing = cacheCells[slot].keyAndMeta.x;
+        if (existing == key) {
+            return slot;
+        }
+        if (existing == 0u) {
+            break;
+        }
+    }
+    return 0xFFFFFFFFu;
+}
+
+// Deterministic pixel-unique rank preferring the sample closest to the 5cm voxel center.
+// Upper byte is clamped to [0..254] (< 0xFF) so rank is strictly disjoint from both 0xFFFFFFFFu
+// (unclaimed sentinel) and packUnorm4x8(vec4(rgb, 1.0)) (which ALWAYS has upper byte 0xFF)!
+uint computeDeterministicCellRank(vec3 worldPos, ivec2 px) {
+    vec3  rel   = (worldPos - ubo.sceneCenterCell.xyz) / max(ubo.sceneCenterCell.w, 1e-4);
+    vec3  dCell = fract(rel) - vec3(0.5);
+    float dist2 = dot(dCell, dCell); // [0.0, 0.75]
+    uint  dist8 = uint(clamp(floor(dist2 * 338.0), 0.0, 254.0));
+    return (dist8 << 24u) | ((uint(px.y) & 0xFFFu) << 12u) | (uint(px.x) & 0xFFFu);
+}
+
+// Mode 0: Lock-free key claim (or frameStamp refresh) with sentinel rank 0xFFFFFFFFu in keyAndMeta.w.
+// Payload is NEVER written here -> eliminates Pass 3a warp race (RC-33.2b)!
+void claimSurfaceCellKey(uint key, uint frameIdx) {
+    if (key == 0u || key == SURFACE_CACHE_TOMBSTONE || key == 0xFFFFFFFFu) {
+        return;
+    }
+    uint bucket = surfaceCacheBucket(key);
+    for (uint attempt = 0u; attempt < 2u; ++attempt) {
+        uint reclaimSlot     = 0xFFFFFFFFu;
+        uint reclaimExpected = 0u;
+        for (uint probe = 0u; probe < 8u; ++probe) {
+            uint slot = (bucket + probe) & SURFACE_CACHE_MASK;
+            uint existing = cacheCells[slot].keyAndMeta.x;
+            if (existing == key) {
+                atomicMax(cacheCells[slot].keyAndMeta.y, frameIdx);
+                return;
+            }
+            if (existing == 0xFFFFFFFFu) {
+                return;
+            }
+            if (existing == SURFACE_CACHE_TOMBSTONE && reclaimSlot == 0xFFFFFFFFu) {
+                reclaimSlot = slot;
+                reclaimExpected = SURFACE_CACHE_TOMBSTONE;
+            }
+            if (existing == 0u) {
+                if (reclaimSlot == 0xFFFFFFFFu) {
+                    reclaimSlot = slot;
+                    reclaimExpected = 0u;
+                }
+                break;
+            }
+        }
+        if (reclaimSlot == 0xFFFFFFFFu) {
+            return;
+        }
+        uint prev = atomicCompSwap(cacheCells[reclaimSlot].keyAndMeta.x, reclaimExpected, 0xFFFFFFFFu);
+        if (prev == reclaimExpected) {
+            cacheCells[reclaimSlot].keyAndMeta.y = frameIdx;
+            cacheCells[reclaimSlot].keyAndMeta.z = 0u;          // brand-new slot; elected in Mode 2, written in Mode 3
+            cacheCells[reclaimSlot].keyAndMeta.w = 0xFFFFFFFFu; // max sentinel for deterministic atomicMin election
+            cacheCells[reclaimSlot].worldPosMat  = vec4(0.0);
+            cacheCells[reclaimSlot].normalRough  = vec4(0.0);
+            cacheCells[reclaimSlot].emissivePad  = vec4(0.0);
+            memoryBarrierBuffer();
+            atomicExchange(cacheCells[reclaimSlot].keyAndMeta.x, key);
+            return;
+        }
+    }
+}
+
+// Mode 4: Lock-free insert/refresh for off-screen 1-bounce discovery hits (strictly after Modes 0/2/3!)
 void registerSurfaceCell(vec3 worldPos, vec3 geoN, vec3 albedo, vec3 emissive, float rough, uint matIdx, uint frameIdx) {
     uint key = packSurfaceCacheKey(worldPos, geoN, ubo.sceneCenterCell);
     if (key == 0u || key == SURFACE_CACHE_TOMBSTONE || key == 0xFFFFFFFFu) {
@@ -50,17 +128,14 @@ void registerSurfaceCell(vec3 worldPos, vec3 geoN, vec3 albedo, vec3 emissive, f
     uint reclaimSlot = 0xFFFFFFFFu;
     uint reclaimExpected = 0u;
 
-    // Pass 1: probe entire chain to avoid duplicate entries across tombstones or in-flight writes
     for (uint probe = 0u; probe < 8u; ++probe) {
         uint slot = (bucket + probe) & SURFACE_CACHE_MASK;
         uint existing = cacheCells[slot].keyAndMeta.x;
         if (existing == key) {
-            // Refresh frame stamp so active cells stay resident
-            cacheCells[slot].keyAndMeta.y = frameIdx;
+            atomicMax(cacheCells[slot].keyAndMeta.y, frameIdx);
             return;
         }
         if (existing == 0xFFFFFFFFu) {
-            // Another thread in this dispatch is actively writing this probe chain; skip to prevent duplicates
             return;
         }
         if (existing == SURFACE_CACHE_TOMBSTONE && reclaimSlot == 0xFFFFFFFFu) {
@@ -77,11 +152,10 @@ void registerSurfaceCell(vec3 worldPos, vec3 geoN, vec3 albedo, vec3 emissive, f
     }
 
     if (reclaimSlot != 0xFFFFFFFFu) {
-        // Claim empty/tombstone slot exclusively with transient sentinel 0xFFFFFFFFu
         uint prev = atomicCompSwap(cacheCells[reclaimSlot].keyAndMeta.x, reclaimExpected, 0xFFFFFFFFu);
         if (prev == reclaimExpected) {
             cacheCells[reclaimSlot].keyAndMeta.y  = frameIdx;
-            cacheCells[reclaimSlot].keyAndMeta.z  = 0u; // 0 = brand-new slot; Pass 3b ignores stale ping-pong prev buffer
+            cacheCells[reclaimSlot].keyAndMeta.z  = 0u;
             cacheCells[reclaimSlot].keyAndMeta.w  = packUnorm4x8(vec4(clamp(albedo, vec3(0.0), vec3(1.0)), 1.0));
             cacheCells[reclaimSlot].worldPosMat   = vec4(worldPos, uintBitsToFloat(matIdx));
             cacheCells[reclaimSlot].normalRough   = vec4(geoN, rough);
@@ -119,65 +193,101 @@ vec4 lookupPrevCacheTotal(vec3 worldPos, vec3 geoN) {
 void main() {
     uint frameIdx = ubo.counts.w;
 
-    if (push.pc.x == 0u) {
+    if (push.pc.x == 0u || push.pc.x == 2u || push.pc.x == 3u || push.pc.x == 4u) {
         // --------------------------------------------------------------------
-        // Pass 3a: Seed Surface Cache from strided G-Buffer + 1-bounce off-screen discovery
+        // Pass 3a: Deterministic 3-stage G-Buffer seeding (Modes 0, 2, 3) +
+        //          barriered 1/4 sub-grid off-screen discovery rays (Mode 4)
         // --------------------------------------------------------------------
         uint stride = max(push.pc.y, 1u);
         uint gridW  = (push.pc.z + stride - 1u) / stride;
         uint gridH  = (push.pc.w + stride - 1u) / stride;
         uint gid    = gl_GlobalInvocationID.x;
-        if (gid >= gridW * gridH) {
-            return;
+
+        uvec2 cellXY;
+        if (push.pc.x == 4u && stride == 2u) {
+            uint subW = (gridW + 1u) >> 1u;
+            uint subH = (gridH + 1u) >> 1u;
+            if (gid >= subW * subH) {
+                return;
+            }
+            cellXY = uvec2((gid % subW) << 1u, (gid / subW) << 1u);
+        } else {
+            if (gid >= gridW * gridH) {
+                return;
+            }
+            cellXY = uvec2(gid % gridW, gid / gridW);
         }
 
-        uvec2 cellXY = uvec2(gid % gridW, gid / gridW);
-        uint rng = initRng(cellXY, frameIdx, 13u);
-        uvec2 jitter = uvec2(uint(nextFloat(rng) * float(stride)), uint(nextFloat(rng) * float(stride)));
+        // Deterministic 4-phase scan for stride=2 (covers 100% of every G-Buffer pixel in 4 frames!)
+        uvec2 jitter = (stride == 2u)
+                           ? uvec2(frameIdx & 1u, (frameIdx >> 1u) & 1u)
+                           : uvec2((frameIdx) % stride, (frameIdx / stride) % stride);
         ivec2 px = min(ivec2(cellXY * stride + jitter), ivec2(push.pc.z - 1u, push.pc.w - 1u));
 
         vec4 wpDepth = texelFetch(gWorldPosDepth, px, 0);
         if (wpDepth.w <= 0.0) {
             return;
         }
-        vec4 nRough = texelFetch(gNormalRough, px, 0);
         vec4 albMet = texelFetch(gAlbedoMetal, px, 0);
         vec4 emMat  = texelFetch(gEmissiveMatId, px, 0);
         vec4 motGeo = texelFetch(gMotionGeoNorm, px, 0);
 
         uint matIdRaw = unpackMatIdRaw(emMat.a);
         bool isCurve  = unpackIsCurvePixel(emMat.a);
-        if (matIdRaw == 0u) {
+        if (matIdRaw == 0u || albMet.a < 0.0 || isCurve) {
             return;
         }
-        // P0-2 / Wave-2: Never seed transparent dielectric glass (albMet.a < 0) or sub-mm BasisCurves
-        // into 5cm world-space Surface Cache voxels (prevents fur/sweater voxel race & aliasing!)
-        if (albMet.a < 0.0 || isCurve) {
-            return;
-        }
-        uint matIdx  = matIdRaw - 1u;
-        vec3 geoN    = octDecodeNormal(motGeo.zw);
-        float metal  = clamp(albMet.a, 0.0, 1.0);
-        vec3 diffAlb = albMet.rgb * (1.0 - metal);
+        vec3 geoN = octDecodeNormal(motGeo.zw);
 
-        registerSurfaceCell(wpDepth.xyz, geoN, diffAlb, emMat.rgb, nRough.w, matIdx, frameIdx);
-
-        // Shoot 2 world-space discovery rays in Pass 3a (strictly barriered before Pass 3b!)
-        // to register off-screen geometry (e.g. sunlit entry floors/walls) with zero Pass 3b races.
-        float bias = max(ubo.giParams0.w, 1e-5);
-        float tMin = max(bias * 0.5, 1e-5);
-        vec3 rayOrig = wpDepth.xyz + geoN * bias;
-        uint domeExMask = getDomeShadowExcludeMask();
-        [[dont_unroll]]
-        for (int dRay = 0; dRay < 2; ++dRay) {
-            vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
-            HitSurface hit;
-            if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, domeExMask, hit)) {
-                if (hit.transWeight < 0.15 && !hit.isBacklit && !hit.isCurve) {
-                    vec3 hitDiffAlb = hit.albedo * (1.0 - clamp(hit.metalness, 0.0, 1.0));
-                    registerSurfaceCell(hit.worldPos, hit.geoNormal, hitDiffAlb, hit.emissive, hit.roughness, hit.materialIndex, frameIdx);
+        if (push.pc.x == 4u) {
+            // Mode 4: Off-screen 1-bounce discovery rays (strictly after Modes 0/2/3 G-Buffer writes!)
+            uint  rng        = initRng(cellXY, frameIdx, 13u);
+            float bias       = max(ubo.giParams0.w, 1e-5);
+            float tMin       = max(bias * 0.5, 1e-5);
+            vec3  rayOrig    = wpDepth.xyz + geoN * bias;
+            uint  domeExMask = getDomeShadowExcludeMask();
+            [[dont_unroll]]
+            for (int dRay = 0; dRay < 2; ++dRay) {
+                vec3 rayDir = sampleCosineHemisphere(nextFloat2(rng), geoN);
+                HitSurface hit;
+                if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, domeExMask, hit)) {
+                    if (hit.transWeight < 0.15 && !hit.isBacklit && !hit.isCurve) {
+                        vec3 hitDiffAlb = hit.albedo * (1.0 - clamp(hit.metalness, 0.0, 1.0));
+                        registerSurfaceCell(hit.worldPos, hit.geoNormal, hitDiffAlb, hit.emissive, hit.roughness,
+                                            hit.materialIndex, frameIdx);
+                    }
                 }
             }
+            return;
+        }
+
+        uint key = packSurfaceCacheKey(wpDepth.xyz, geoN, ubo.sceneCenterCell);
+        if (push.pc.x == 0u) {
+            claimSurfaceCellKey(key, frameIdx);
+            return;
+        }
+
+        uint slot = findSurfaceCellSlot(key);
+        if (slot == 0xFFFFFFFFu || cacheCells[slot].keyAndMeta.z != 0u) {
+            return;
+        }
+
+        uint rank = computeDeterministicCellRank(wpDepth.xyz, px);
+        if (push.pc.x == 2u) {
+            atomicMin(cacheCells[slot].keyAndMeta.w, rank);
+            return;
+        }
+
+        // Mode 3: Exact unique winner writes canonical voxel payload (0% warp-order dependence!)
+        if (cacheCells[slot].keyAndMeta.w == rank) {
+            vec4  nRough  = texelFetch(gNormalRough, px, 0);
+            uint  matIdx  = matIdRaw - 1u;
+            float metal   = clamp(albMet.a, 0.0, 1.0);
+            vec3  diffAlb = albMet.rgb * (1.0 - metal);
+            cacheCells[slot].worldPosMat = vec4(wpDepth.xyz, uintBitsToFloat(matIdx));
+            cacheCells[slot].normalRough = vec4(geoN, nRough.w);
+            cacheCells[slot].emissivePad = vec4(emMat.rgb, 0.0);
+            cacheCells[slot].keyAndMeta.w = packUnorm4x8(vec4(clamp(diffAlb, vec3(0.0), vec3(1.0)), 1.0));
         }
         return;
     }
@@ -199,8 +309,9 @@ void main() {
     }
 
     uint lastStamp = cacheCells[slot].keyAndMeta.y;
-    if (frameIdx > lastStamp + 64u) {
-        // Evict stale cell using TOMBSTONE sentinel (0xFFFFFFFEu) so linear-probe chains stay intact!
+    if (frameIdx > lastStamp + 512u) {
+        // Evict truly stale off-screen cells (512-frame TTL + deterministic 4-frame G-Buffer refresh
+        // guarantees 0 visible cell evictions / frame-64 pops while reclaiming off-screen slots cleanly!)
         atomicExchange(cacheCells[slot].keyAndMeta.x, SURFACE_CACHE_TOMBSTONE);
         cacheTotalCurr[slot]        = vec4(0.0);
         cacheIndirectCurr[slot]     = vec4(0.0);
@@ -219,32 +330,40 @@ void main() {
     vec3 albedo   = unpackUnorm4x8(cacheCells[slot].keyAndMeta.w).rgb;
     vec3 emissive = cacheCells[slot].emissivePad.rgb;
 
-    uint rng = initRng(uvec2(slot & 1023u, slot >> 10u), frameIdx, 71u);
+    // Seed all Pass 3b PRNG & QMC sequences from deterministic world-space voxel KEY (not hash-table slot!)
+    // so linear-probe collision ordering can NEVER alter radiance across runs (RC-33.2b)!
+    uvec2 keySeed = uvec2(key & 0xFFFFu, key >> 16u);
+    uint  rng     = initRng(keySeed, frameIdx, 71u);
 
-    // 1. Direct lighting at this world-space surface card (full-sweep RIS -> 0% candidate miss!)
-    vec3 directIrrad = evalDirectDiffuseIrradiance(worldPos, geoN, geoN, rng);
-    vec3 directLo    = emissive + (albedo * OPENPBR_INV_PI) * directIrrad;
+    // 1. Direct lighting at this world-space surface card (key-seeded QMC CDF -> 100% slot-independent!)
+    float bias       = max(ubo.giParams0.w, 1e-5);
+    float tMin       = max(bias * 0.5, 1e-5);
+    vec3  rayOrig    = worldPos + geoN * bias;
+    vec3  directIrrad = evalDirectDiffuseIrradianceKeyed(worldPos, rayOrig, geoN, tMin, false, keySeed, rng);
+    vec3  directLo    = emissive + (albedo * OPENPBR_INV_PI) * directIrrad;
 
-    // 2. Multi-bounce indirect lighting (4 stratified 2x2 cosine-weighted hemisphere RT rays!)
+    // 2. Multi-bounce indirect lighting (4 key-seeded Cranley-Patterson R2 QMC stratified 2x2 cosine hemisphere RT rays!)
     const int kBounceRays = 4;
     vec3 bounceAccum = vec3(0.0);
-    float bias = max(ubo.giParams0.w, 1e-5);
-    float tMin = max(bias * 0.5, 1e-5);
-    vec3 rayOrig = worldPos + geoN * bias;
     uint domeExMask = getDomeShadowExcludeMask();
 
     [[dont_unroll]]
     for (int r = 0; r < kBounceRays; ++r) {
         vec2 strata = vec2(float(r & 1), float((r >> 1) & 1));
-        vec2 xi = (strata + nextFloat2(rng)) * 0.5;
+        uint ch1 = pcgHash(key * 1973u + uint(r) * 26699u + 91u);
+        uint ch2 = pcgHash(ch1 ^ 0x9E3779B9u);
+        vec2 r2Base = vec2(float(ch1 & 0x00FFFFFFu), float(ch2 & 0x00FFFFFFu)) * (1.0 / 16777216.0);
+        vec2 r2Xi   = fract(r2Base + vec2(0.7548776662, 0.5698402910) * float(frameIdx & 4095u));
+        vec2 xi     = (strata + r2Xi) * 0.5;
         vec3 rayDir = sampleCosineHemisphere(xi, geoN);
+        vec3 rayRad = vec3(0.0);
         HitSurface hit;
         if (traceClosestHit(rayOrig, rayDir, tMin, ubo.giParams0.y, true, true, domeExMask, hit)) {
             bool hitBacklit = hit.isBacklit && (hit.transWeight > 0.02);
             vec4 prevHitCache = (hitBacklit || hit.isCurve) ? vec4(0.0) : lookupPrevCacheTotal(hit.worldPos, hit.geoNormal);
             vec3 hitDiffAlb = hit.albedo * (1.0 - clamp(hit.metalness, 0.0, 1.0));
             if (prevHitCache.a > 0.5) {
-                bounceAccum += prevHitCache.rgb;
+                rayRad = prevHitCache.rgb;
             } else {
                 // Single consolidated evalDirectDiffuseIrradianceEx call site (fast NVVM compile!)
                 vec3 evalPos = hitBacklit ? (hit.worldPos - hit.geoNormal * max(bias * 2.0, 0.002)) : hit.worldPos;
@@ -265,20 +384,28 @@ void main() {
                     evalRayOrig     = evalPos + evalGeo * bias;
                     evalTMin        = tMin;
                 }
-                vec3 hDirect = evalDirectDiffuseIrradianceEx(evalPos, evalRayOrig, evalShd, evalTMin, detCurveHit, rng);
+                vec3 hDirect = evalDirectDiffuseIrradianceKeyed(
+                    evalPos, evalRayOrig, evalShd, evalTMin, detCurveHit,
+                    uvec2(key & 0xFFFFu, (key >> 16u) ^ (uint(r + 1) * 4099u)), rng);
                 if (hitBacklit) {
                     hDirect = (hDirect + evalEnvironmentRadiance(evalGeo) * OPENPBR_PI) * vec3(0.76, 0.67, 0.50);
-                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
+                    rayRad  = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
                 } else if (detCurveHit) {
                     vec3 curveAmbient = min(evalEnvironmentRadiance(evalGeo), vec3(1.5)) * 0.15 * hitDiffAlb;
-                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect * 0.75 + curveAmbient;
+                    rayRad = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect * 0.75 + curveAmbient;
                 } else {
-                    bounceAccum += hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
+                    rayRad = hit.emissive + (hitDiffAlb * OPENPBR_INV_PI) * hDirect;
                 }
             }
         } else {
-            bounceAccum += evalEnvironmentRadiance(rayDir);
+            rayRad = evalEnvironmentRadiance(rayDir);
         }
+        // Soft-knee firefly suppression on secondary cache bounce rays (prevents single-cell pumping)
+        float rayLum = openpbrLuminance(rayRad);
+        if (rayLum > 24.0) {
+            rayRad *= (24.0 + log(1.0 + rayLum - 24.0)) / rayLum;
+        }
+        bounceAccum += rayRad;
     }
 
     // Cosine-weighted hemisphere estimator: (albedo / PI) * (PI * avg(L_in)) = albedo * avg(L_in)
@@ -288,16 +415,69 @@ void main() {
 
     vec3 totalLo = min(sanitizeColor(directLo + indirectLo), vec3(250.0));
 
+    bool sceneDynamic  = (ubo.flags.z & FRAME_FLAG_SCENE_DYNAMIC) != 0u;
+    bool lightsChanged = (ubo.flags.z & FRAME_FLAG_LIGHTS_CHANGED) != 0u;
+
     uint sampleCount = cacheCells[slot].keyAndMeta.z;
     bool isBrandNew  = (sampleCount == 0u);
-    uint nextCount   = min(sampleCount + 1u, 1000000u);
-    cacheCells[slot].keyAndMeta.z = nextCount;
+    if (!isBrandNew && lightsChanged) {
+        sampleCount = min(sampleCount, 5u);
+    }
+    uint nextCount   = min(sampleCount + 1u, sceneDynamic ? 32u : 2048u);
 
     vec4 prevTotal = isBrandNew ? vec4(0.0) : cacheTotalPrev[slot];
     vec4 prevInd   = isBrandNew ? vec4(0.0) : cacheIndirectPrev[slot];
 
-    // P0-2: Smooth adaptive EMA (1/N fast warmup -> 0.05 steady-state eliminates 20% whole-room GI pumping!)
-    float alpha = (isBrandNew || prevTotal.a < 0.5) ? 1.0 : max(1.0 / float(nextCount), 0.05);
+    // Fast-EMA (~6-frame) vs Slow-EMA shift detector packed into emissivePad.a via packHalf2x16:
+    //  - Active ONLY when scene/camera/lights/materials are dynamic (zero false resets on stationary scenes!)
+    //  - Genuine sustained lighting changes (Test 23 moving spot / Scene 05 cyan beacon / moving shadows)
+    //    shift fastLum away from prevLum within 4-5 frames and boost alpha=0.28 for rapid convergence!
+    float currTotLum = openpbrLuminance(totalLo);
+    float prevLum    = isBrandNew ? currTotLum : openpbrLuminance(prevTotal.rgb);
+    vec2  packedMeta = isBrandNew ? vec2(currTotLum, 0.0) : unpackHalf2x16(floatBitsToUint(cacheCells[slot].emissivePad.a));
+    float fastLum    = (isBrandNew || isnan(packedMeta.x) || isinf(packedMeta.x)) ? currTotLum : clamp(packedMeta.x, 0.0, 65000.0);
+    float streak     = (isBrandNew || isnan(packedMeta.y) || isinf(packedMeta.y)) ? 0.0        : clamp(packedMeta.y, -16.0, 16.0);
+
+    if (!isBrandNew && prevTotal.a >= 0.5 && sceneDynamic) {
+        fastLum = mix(fastLum, min(currTotLum, max(prevLum * 3.0 + 1.5, 6.0)), 0.16);
+        if (fastLum > prevLum * 1.60 + 0.14 && currTotLum > prevLum * 1.45 + 0.10) {
+            streak = (streak > 0.0) ? min(streak + 1.0, 12.0) : 1.0;
+        } else if (fastLum < prevLum * 0.50 - 0.08 && currTotLum < prevLum * 0.60 - 0.04) {
+            streak = (streak < 0.0) ? max(streak - 1.0, -12.0) : -1.0;
+        } else {
+            streak *= 0.5;
+        }
+    } else if (!sceneDynamic) {
+        fastLum = prevLum;
+        streak  = 0.0;
+    }
+    cacheCells[slot].emissivePad.a = uintBitsToFloat(packHalf2x16(vec2(clamp(fastLum, 0.0, 65000.0), clamp(streak, -16.0, 16.0))));
+
+    // Suppress isolated single-frame RIS outliers on converged static cells (skipped during genuine upward shift!)
+    if (!isBrandNew && prevTotal.a >= 0.5 && sampleCount >= 8u && streak < 2.0) {
+        float fireflyCap = max(prevLum * 5.0 + 3.0, 16.0);
+        if (currTotLum > fireflyCap && currTotLum > 1e-5) {
+            float softLum = fireflyCap + log(1.0 + currTotLum - fireflyCap);
+            float scale   = softLum / currTotLum;
+            totalLo    *= scale;
+            indirectLo *= scale;
+        }
+    }
+
+    // Pure unbiased 1/N convergence over frames 1..24, followed by smooth quadratic QMC lock
+    // down to 1/2048 (0.0005) on stationary cells paired with dynamic shift boost for moving lights/beacons!
+    float effN = float(nextCount);
+    if (!sceneDynamic && nextCount >= 24u) {
+        float post = float(nextCount - 23u);
+        effN = min(24.0 + post * post * 1.5, 2048.0);
+    }
+    float alpha = (isBrandNew || prevTotal.a < 0.5) ? 1.0 : (1.0 / effN);
+    if (!isBrandNew && prevTotal.a >= 0.5 && sceneDynamic && sampleCount >= 12u && abs(streak) >= 5.0) {
+        alpha     = max(alpha, 0.28);
+        nextCount = min(nextCount, 4u);
+    }
+    cacheCells[slot].keyAndMeta.z = nextCount;
+
     vec3 blendedTotal = mix(prevTotal.rgb, totalLo, alpha);
     vec3 blendedInd   = mix(prevInd.rgb, indirectLo, alpha);
 

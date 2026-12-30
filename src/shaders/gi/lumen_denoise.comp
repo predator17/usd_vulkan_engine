@@ -16,12 +16,129 @@ layout(set = 1, binding = 4) uniform sampler2D rawIndirectSpec;
 layout(set = 1, binding = 5) uniform sampler2D prevAccumDiff;
 layout(set = 1, binding = 6) uniform sampler2D prevAccumSpec;
 layout(set = 1, binding = 7) uniform sampler2D prevHistoryGeo; // xy=octGeoN, z=linearDepth, w=matIdRaw
-layout(set = 1, binding = 8,  rgba16f) writeonly uniform image2D outAccumDiff;
-layout(set = 1, binding = 9,  rgba16f) writeonly uniform image2D outAccumSpec;
+layout(set = 1, binding = 8,  rgba32f) writeonly uniform image2D outAccumDiff;
+layout(set = 1, binding = 9,  rgba32f) writeonly uniform image2D outAccumSpec;
 layout(set = 1, binding = 10, rgba32f) writeonly uniform image2D outHistoryGeo;
 layout(set = 1, binding = 11) uniform sampler2D rawDirect;
 layout(set = 1, binding = 12) uniform sampler2D prevAccumDirect;
-layout(set = 1, binding = 13, rgba16f) writeonly uniform image2D outAccumDirect;
+layout(set = 1, binding = 13, rgba32f) writeonly uniform image2D outAccumDirect;
+
+// Suppresses isolated single-pixel Monte Carlo fireflies using NEIGHBOR-ONLY stats (excluding center pixel!)
+// so Samuelson's inequality cannot hide a 1-px spike while real multi-pixel highlights (high nbMaxLum) stay intact.
+// When nbCount < 4 (high-curvature thin metals like copper coils / wires), falls back cleanly to a temporal
+// soft-knee against the pixel's own converged history (disabled during coherent lighting shifts!).
+vec3 suppressIsolatedFirefly(vec3 curr, vec3 hist, float histLen, bool shift, bool stationary,
+                             vec3 nbM1, vec3 nbSigma, float nbMaxLum, float nbCount, float baseEps) {
+    float currLum = openpbrLuminance(curr);
+    if (currLum <= 1e-5) {
+        return curr;
+    }
+    if (stationary && histLen >= 24.0 && !shift) {
+        // Provably stationary converged pixel: guard against multi-pixel QMC Dirac-GGX spikes
+        // (e.g. r=0.02 specular peak hitting a cluster of neighbors on the same QMC phase).
+        float statHistCap = openpbrLuminance(hist) * 4.0 + max(baseEps * 2.0, 0.8);
+        if (currLum > statHistCap) {
+            float softLum = statHistCap + log(1.0 + currLum - statHistCap);
+            return curr * (softLum / currLum);
+        }
+    }
+    if (nbCount < 4.0) {
+        if (histLen >= 4.0 && !shift) {
+            float histLum = openpbrLuminance(hist);
+            float capLum  = max(histLum * 3.5 + baseEps, nbMaxLum * 1.80 + baseEps);
+            if (currLum > capLum) {
+                float softLum = capLum + log(1.0 + currLum - capLum);
+                return curr * (softLum / currLum);
+            }
+        }
+        return curr;
+    }
+    float statCap = openpbrLuminance(nbM1) + openpbrLuminance(nbSigma) * 3.5 + baseEps;
+    float peakCap = nbMaxLum * 1.80 + baseEps;
+    float capLum  = max(statCap, peakCap);
+    if (histLen >= 8.0 && !shift) {
+        float histCap = openpbrLuminance(hist) * 6.0 + max(baseEps * 3.0, 1.2);
+        capLum = min(capLum, max(histCap, peakCap));
+    }
+    if (currLum > capLum) {
+        float softLum = capLum + log(1.0 + currLum - capLum);
+        return curr * (softLum / currLum);
+    }
+    return curr;
+}
+
+// Bit-exact RGBA32F metadata packing: integer histLen [1..512] + signed 5x5-mean shift streak [-15..+15]
+// (fractional offset in 1/32 steps preserves >= 1.0 validity checks across bilinear taps).
+void unpackHistMeta(float packedA, bool exactStatic, out float histLen, out int streak) {
+    float safeA = (isnan(packedA) || isinf(packedA)) ? 1.0 : clamp(packedA, 1.0, 512.96875);
+    uint q = uint(floor(safeA * 32.0 + 0.5));
+    histLen = max(float(q >> 5u), 1.0);
+    uint rawSt = q & 31u;
+    streak = (exactStatic && rawSt != 0u) ? (int(rawSt) - 16) : 0;
+}
+
+float packHistMeta(float histLen, int streak, bool exactStatic) {
+    uint hl = uint(clamp(floor(histLen + 0.5), 1.0, 512.0));
+    uint stU = (exactStatic && streak != 0) ? uint(clamp(streak + 16, 1, 31)) : 0u;
+    return float(hl) + float(stU) * 0.03125;
+}
+
+// Unbiased 3D-RGB 5x5-mean persistent signed-streak shift detector:
+//  - Compares 5x5 spatial MEAN (not pixelwise median/sign!) so zero-inflated multi-light RIS
+//    (75-85% occluded lights where median=0 != mean=0.2) oscillates around 0 and NEVER false-fires!
+//  - Evaluates full 3D RGB vector delta (dominant R/G/B axis + 3D t-stat), catching 30% dimming,
+//    slow continuous fades, Test 23 moving lights, AND isoluminant color swaps (Green<->Magenta)!
+bool evalVectorShiftDetector(vec3 currMean, vec3 histMean, vec3 currM2, vec3 pairM2Vec,
+                             float pCount, int prevStreak, bool multiLight,
+                             out int nextStreak, out bool isCleanShift) {
+    nextStreak   = 0;
+    isCleanShift = false;
+    if (pCount < 4.0) {
+        return false;
+    }
+
+    vec3  dMean  = currMean - histMean;
+    float dLen   = length(dMean);
+    float hLen   = length(histMean);
+    float cLen   = length(currMean);
+    float relRgb = dLen / max(max(cLen, hLen), 0.06);
+
+    if (dLen <= max(hLen * 0.12, 0.035) || relRgb <= 0.12) {
+        return false;
+    }
+
+    // Deterministic dominant RGB component sign (consistent for dimming, brightening & isoluminant chroma swaps)
+    float absR = abs(dMean.r), absG = abs(dMean.g), absB = abs(dMean.b);
+    float domD = (absG >= absR && absG >= absB) ? dMean.g
+               : ((absR >= absB) ? dMean.r : dMean.b);
+    int dirS = (domD >= 0.0) ? 1 : -1;
+    nextStreak = ((prevStreak * dirS) >= 0) ? clamp(prevStreak + dirS, -15, 15) : dirS;
+
+    vec3  currVar = max(currM2 - currMean * currMean, vec3(0.0));
+    float currCV  = length(sqrt(currVar)) / max(cLen, 0.04);
+    vec3  pairVar = max(pairM2Vec - dMean * dMean, vec3(0.0));
+    vec3  pairSe  = sqrt(pairVar) * inversesqrt(pCount);
+    float tRgb    = length(dMean / max(pairSe * 2.2 + vec3(0.03), vec3(0.03)));
+
+    // Clean coherent shift (30% dim, slow fade, Test 23 moving spot, isoluminant Green<->Magenta):
+    // low spatial CV across non-zero neighborhood -> adapts cleanly in 3 frames!
+    isCleanShift = ((pCount >= 9.0 && currCV < 0.42) || (pCount >= 4.0 && currCV < 0.22)) &&
+                   (cLen > 0.025) && (tRgb > 2.6);
+    if (isCleanShift && abs(nextStreak) >= 3) {
+        return true;
+    }
+
+    // Noisy or dark-to-zero shift (light turned completely OFF, occluded multi-light shadow move):
+    // require longer monotonic streak in multi-light occluded scenes so random 1-3 frame all-miss
+    // runs on 75-85%-occluded static RIS patches NEVER cause false history resets!
+    int neededStreak = 5;
+    if (multiLight && (cLen < hLen * 0.35)) {
+        neededStreak = (pCount >= 14.0) ? 9 : 12;
+    } else if (multiLight) {
+        neededStreak = 7;
+    }
+    return (abs(nextStreak) >= neededStreak) && (tRgb > 2.4);
+}
 
 void main() {
     ivec2 px  = ivec2(gl_GlobalInvocationID.xy);
@@ -66,12 +183,48 @@ void main() {
     vec4 histDiff   = vec4(0.0);
     vec4 histSpec   = vec4(0.0);
     bool validHistory = false;
+    bool usedCurveMeshFallback = false;
 
-    uint currMatRaw = unpackMatIdRaw(emMat.a);
-    bool isCurve    = unpackIsCurvePixel(emMat.a);
-    vec3 currGeoN   = octDecodeNormal(motGeo.zw);
+    uint  currMatRaw   = unpackMatIdRaw(emMat.a);
+    bool  isCurve      = unpackIsCurvePixel(emMat.a);
+    vec3  currGeoN     = octDecodeNormal(motGeo.zw);
+    float motionPx     = length(motGeo.xy * ubo.viewportParams.xy);
+    float staticWeight = 1.0 - smoothstep(0.15, 0.75, motionPx);
 
-    if (inBounds) {
+    ivec2 prevCenterPx = clamp(ivec2(floor(prevUV * ubo.viewportParams.xy)), ivec2(0), res - ivec2(1));
+    bool exactStaticMatch = false;
+
+    // Zero-diffusion static fetch (motionPx < 0.08):
+    // Prevents repeated 2x2 bilinear jitter resampling from solving the heat equation over 256 frames
+    // (eliminates 6-px specular smudging, 250-frame monotonic brightness drift, and curved-bezel history flips).
+    // Falls through automatically to jitter-compensated 2x2 bilateral + cross fallback on silhouette pixels!
+    if (motionPx < 0.08) {
+        vec4 prevGeo = texelFetch(prevHistoryGeo, px, 0);
+        float prevDepth = prevGeo.z;
+        if (prevDepth > 0.0) {
+            uint prevMatRaw  = unpackMatIdRaw(prevGeo.w);
+            bool prevIsCurve = unpackIsCurvePixel(prevGeo.w);
+            float maxRelDepth = isCurve ? 0.12 : 0.06;
+            float minNormDot  = isCurve ? 0.35 : 0.85;
+            float relDepthDiff = abs(wpDepth.w - prevDepth) / max(wpDepth.w, 0.05);
+            if ((prevIsCurve == isCurve) && (prevMatRaw == currMatRaw) &&
+                (relDepthDiff <= maxRelDepth) &&
+                (dot(currGeoN, octDecodeNormal(prevGeo.xy)) >= minNormDot)) {
+                vec4 sDiff = texelFetch(prevAccumDiff, px, 0);
+                if (sDiff.a >= 0.5) {
+                    vec4 sDir  = texelFetch(prevAccumDirect, px, 0);
+                    vec4 sSpec = texelFetch(prevAccumSpec, px, 0);
+                    histDirect       = vec4(sanitizeColor(sDir.rgb),  sDir.a);
+                    histDiff         = vec4(sanitizeColor(sDiff.rgb), sDiff.a);
+                    histSpec         = vec4(sanitizeColor(sSpec.rgb), sSpec.a);
+                    validHistory     = true;
+                    exactStaticMatch = true;
+                }
+            }
+        }
+    }
+
+    if (!exactStaticMatch && inBounds) {
         // 2x2 bilateral disocclusion-checked bilinear tap (eliminates silhouette sky bleed AND
         // sub-pixel TAAU edge oscillation resets!)
         vec2 prevTexelPos = prevUV * ubo.viewportParams.xy - vec2(0.5);
@@ -130,16 +283,17 @@ void main() {
             wSum    += w;
         }
 
-        // For sub-pixel curve strands, run a 4-tap 1-px cross fallback around the reprojected
-        // pixel before resetting historyLen=1 (recovers history across Halton jitter flips
-        // while keeping strict material/curve-class/depth boundaries).
-        if (isCurve && (wSum < 1e-4)) {
-            ivec2 prevCenter = clamp(ivec2(floor(prevUV * ubo.viewportParams.xy)), ivec2(0), res - ivec2(1));
+        // 4-tap 1-px cross fallback before resetting historyLen=1:
+        //  - For sub-pixel curve strands: recovers history across Halton jitter flips
+        //  - For high-curvature non-curve bezels/rims: recovers history when 2x2 normal threshold misses
+        if (wSum < 1e-4) {
             ivec2 crossOffsets[4] = ivec2[4](
                 ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1)
             );
+            float crossRelD    = isCurve ? 0.12 : 0.08;
+            float crossNormDot = isCurve ? 0.30 : 0.70;
             for (int c = 0; c < 4; ++c) {
-                ivec2 tp = clamp(prevCenter + crossOffsets[c], ivec2(0), res - ivec2(1));
+                ivec2 tp = clamp(prevCenterPx + crossOffsets[c], ivec2(0), res - ivec2(1));
                 vec4 prevGeo = texelFetch(prevHistoryGeo, tp, 0);
                 float prevDepth = prevGeo.z;
                 if (prevDepth <= 0.0) {
@@ -147,16 +301,16 @@ void main() {
                 }
                 uint prevMatRaw  = unpackMatIdRaw(prevGeo.w);
                 bool prevIsCurve = unpackIsCurvePixel(prevGeo.w);
-                if (!prevIsCurve || (prevMatRaw != currMatRaw)) {
+                if ((prevIsCurve != isCurve) || (prevMatRaw != currMatRaw)) {
                     continue;
                 }
                 float relDepthDiff = abs(wpDepth.w - prevDepth) / max(wpDepth.w, 0.05);
-                if (relDepthDiff > 0.12) {
+                if (relDepthDiff > crossRelD) {
                     continue;
                 }
                 vec3 prevGeoN = octDecodeNormal(prevGeo.xy);
                 float ndot = dot(currGeoN, prevGeoN);
-                if (ndot < 0.30) {
+                if (ndot < crossNormDot) {
                     continue;
                 }
                 vec4 sDiff = texelFetch(prevAccumDiff, tp, 0);
@@ -171,6 +325,46 @@ void main() {
                 accDiff += vec4(sanitizeColor(sDiff.rgb), sDiff.a) * w;
                 accSpec += vec4(sanitizeColor(sSpec.rgb), sSpec.a) * w;
                 wSum    += w;
+            }
+        }
+
+        // Static-only (< 0.25 px motion) tightly gated curve<->underlying-mesh fallback:
+        // prevents Halton jitter flipping between sub-pixel fur strands and skin/fabric directly beneath
+        // (< 1.5 cm depth gap!) from resetting history every frame while blocking distant-wall bleed!
+        if (isCurve && (wSum < 1e-4) && (motionPx < 0.25)) {
+            ivec2 meshOffsets[5] = ivec2[5](
+                ivec2(0, 0), ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1)
+            );
+            for (int c = 0; c < 5; ++c) {
+                ivec2 tp = clamp(prevCenterPx + meshOffsets[c], ivec2(0), res - ivec2(1));
+                vec4 prevGeo = texelFetch(prevHistoryGeo, tp, 0);
+                float prevDepth = prevGeo.z;
+                if (prevDepth <= 0.0) {
+                    continue;
+                }
+                // Strict 1.5 cm absolute world-depth gate blocks foreground fur over background walls
+                if (abs(wpDepth.w - prevDepth) > 0.015) {
+                    continue;
+                }
+                vec3 prevGeoN = octDecodeNormal(prevGeo.xy);
+                float ndot = dot(currGeoN, prevGeoN);
+                if (ndot < 0.55) {
+                    continue;
+                }
+                vec4 sDiff = texelFetch(prevAccumDiff, tp, 0);
+                if (sDiff.a < 0.5) {
+                    continue;
+                }
+                vec4 sDir  = texelFetch(prevAccumDirect, tp, 0);
+                vec4 sSpec = texelFetch(prevAccumSpec, tp, 0);
+                float w = max(ndot, 0.1) * exp(-abs(wpDepth.w - prevDepth) * 60.0);
+                accDir  += vec4(sanitizeColor(sDir.rgb),  sDir.a)  * w;
+                accDiff += vec4(sanitizeColor(sDiff.rgb), sDiff.a) * w;
+                accSpec += vec4(sanitizeColor(sSpec.rgb), sSpec.a) * w;
+                wSum    += w;
+            }
+            if (wSum > 5e-5) {
+                usedCurveMeshFallback = true;
             }
         }
 
@@ -191,21 +385,50 @@ void main() {
         return;
     }
 
-    // 5x5 neighborhood statistics (averages out Monte Carlo variance cleanly)
-    vec3 m1Dir  = vec3(0.0), m2Dir  = vec3(0.0);
-    vec3 m1Diff = vec3(0.0), m2Diff = vec3(0.0);
-    vec3 m1Spec = vec3(0.0), m2Spec = vec3(0.0);
+    // For static curve<->mesh fallback, gate Direct & Spec reuse by luminance consistency [0.4, 2.5]
+    // so mismatched skin vs fur specular never bleeds while smooth Indirect GI still stabilizes!
+    if (usedCurveMeshFallback) {
+        float cDirL = max(openpbrLuminance(currDirect), 0.02);
+        float hDirL = max(openpbrLuminance(histDirect.rgb), 0.02);
+        float rDir  = cDirL / hDirL;
+        if (rDir < 0.4 || rDir > 2.5) {
+            histDirect = vec4(currDirect, 1.0);
+        }
+        float cSpcL = max(openpbrLuminance(currSpec), 0.02);
+        float hSpcL = max(openpbrLuminance(histSpec.rgb), 0.02);
+        float rSpc  = cSpcL / hSpcL;
+        if (rSpc < 0.4 || rSpc > 2.5) {
+            histSpec = vec4(currSpec, 1.0);
+        }
+    }
+
+    // 5x5 neighborhood statistics (full + neighbor-only for Samuelson-free firefly detection)
+    // plus paired 3x3 current-vs-history mean comparison to detect genuine moving lights/shadows
+    // with ZERO false positives on static curved specular highlights!
+    vec3  m1Dir  = vec3(0.0), m2Dir  = vec3(0.0);
+    vec3  m1Diff = vec3(0.0), m2Diff = vec3(0.0);
+    vec3  m1Spec = vec3(0.0), m2Spec = vec3(0.0);
     float nDiffCount = 0.0;
     float nSpecCount = 0.0;
 
-    float motionPx      = length(motGeo.xy * ubo.viewportParams.xy);
-    float staticWeight  = 1.0 - smoothstep(0.15, 0.75, motionPx);
-    // On static/slow non-curve surfaces (e.g. glossy workbench reflecting stochastic fur),
-    // sample the full 5x5 neighborhood for specular stats so 1-spp lobe dropout never chops
-    // converged 64-frame reflection history; fall back to 3x3 during motion for zero lag.
-    bool  wideSpecStats = (!isCurve && (staticWeight > 0.5));
+    vec3  nbM1Dir  = vec3(0.0), nbM2Dir  = vec3(0.0);
+    vec3  nbM1Diff = vec3(0.0), nbM2Diff = vec3(0.0);
+    vec3  nbM1Spec = vec3(0.0), nbM2Spec = vec3(0.0);
+    float nbMaxDirLum  = 0.0;
+    float nbMaxDiffLum = 0.0;
+    float nbMaxSpecLum = 0.0;
+    float nbDirCount   = 0.0;
+    float nbSpecCount  = 0.0;
 
+    vec3  currMeanDir  = vec3(0.0), histMeanDir  = vec3(0.0), currM2Dir  = vec3(0.0), pairM2Dir  = vec3(0.0);
+    vec3  currMeanDiff = vec3(0.0), histMeanDiff = vec3(0.0), currM2Diff = vec3(0.0), pairM2Diff = vec3(0.0);
+    vec3  currMeanSpec = vec3(0.0), histMeanSpec = vec3(0.0), currM2Spec = vec3(0.0), pairM2Spec = vec3(0.0);
+    float pairCount     = 0.0;
+    float pairSpecCount = 0.0;
+
+    bool  wideSpecStats  = (!isCurve && (staticWeight > 0.5));
     float minStatNormDot = isCurve ? 0.30 : 0.85;
+    ivec2 prevShift      = exactStaticMatch ? ivec2(0) : (prevCenterPx - px);
 
     for (int dy = -2; dy <= 2; ++dy) {
         for (int dx = -2; dx <= 2; ++dx) {
@@ -215,35 +438,85 @@ void main() {
                 continue;
             }
             float sEmMatA = texelFetch(gEmissiveMatId, sp, 0).a;
-            uint sMatRaw  = unpackMatIdRaw(sEmMatA);
-            bool sIsCurve = unpackIsCurvePixel(sEmMatA);
+            uint  sMatRaw  = unpackMatIdRaw(sEmMatA);
+            bool  sIsCurve = unpackIsCurvePixel(sEmMatA);
             if ((sIsCurve != isCurve) || (sMatRaw != currMatRaw)) {
                 continue;
             }
-            if (isCurve) {
-                float relDepthDiff = abs(wpDepth.w - sWp.w) / max(wpDepth.w, 0.05);
-                if (relDepthDiff > 0.10) {
-                    continue;
-                }
+            float relDepthDiff = abs(wpDepth.w - sWp.w) / max(wpDepth.w, 0.05);
+            if (relDepthDiff > (isCurve ? 0.10 : 0.08)) {
+                continue;
             }
             vec3 sGeoN = octDecodeNormal(texelFetch(gMotionGeoNorm, sp, 0).zw);
             if (dot(currGeoN, sGeoN) < minStatNormDot) {
                 continue;
             }
-            vec3 dirS = sanitizeColor(texelFetch(rawDirect, sp, 0).rgb);
-            m1Dir += dirS; m2Dir += dirS * dirS;
 
-            vec3 dS = sanitizeColor(texelFetch(rawIndirectDiff, sp, 0).rgb);
-            m1Diff += dS; m2Diff += dS * dS;
+            vec3 dirS = sanitizeColor(texelFetch(rawDirect, sp, 0).rgb);
+            vec3 dS   = sanitizeColor(texelFetch(rawIndirectDiff, sp, 0).rgb);
+            m1Dir  += dirS; m2Dir  += dirS * dirS;
+            m1Diff += dS;   m2Diff += dS * dS;
             nDiffCount += 1.0;
 
-            if (wideSpecStats || (abs(dx) <= 1 && abs(dy) <= 1)) {
+            bool isCenter = (dx == 0 && dy == 0);
+            if (!isCenter) {
+                nbM1Dir  += dirS; nbM2Dir  += dirS * dirS;
+                nbM1Diff += dS;   nbM2Diff += dS * dS;
+                nbMaxDirLum  = max(nbMaxDirLum,  openpbrLuminance(dirS));
+                nbMaxDiffLum = max(nbMaxDiffLum, openpbrLuminance(dS));
+                nbDirCount += 1.0;
+            }
+
+            // Paired 5x5 current-vs-history 3D-RGB moments (unbiased spatial mean + vector variance):
+            // eliminates median-vs-mean skew false resets on zero-inflated multi-light RIS while
+            // detecting dimming, brightening, AND isoluminant color swaps cleanly!
+            ivec2 hp = clamp(sp + prevShift, ivec2(0), res - ivec2(1));
+            vec4 pGeo = texelFetch(prevHistoryGeo, hp, 0);
+            bool validPair = (pGeo.z > 0.0) &&
+                             (unpackIsCurvePixel(pGeo.w) == isCurve) &&
+                             (unpackMatIdRaw(pGeo.w) == currMatRaw) &&
+                             ((abs(sWp.w - pGeo.z) / max(sWp.w, 0.05)) < 0.08) &&
+                             (dot(sGeoN, octDecodeNormal(pGeo.xy)) >= minStatNormDot);
+            vec4 hDiffS = validPair ? texelFetch(prevAccumDiff, hp, 0) : vec4(0.0);
+            if (validPair && hDiffS.a >= 0.5) {
+                vec3 hDirS = sanitizeColor(texelFetch(prevAccumDirect, hp, 0).rgb);
+                vec3 hDifV = sanitizeColor(hDiffS.rgb);
+                vec3 ddDir = dirS - hDirS;
+                vec3 ddDif = dS   - hDifV;
+                currMeanDir  += dirS;
+                histMeanDir  += hDirS;
+                currM2Dir    += dirS * dirS;
+                pairM2Dir    += ddDir * ddDir;
+                currMeanDiff += dS;
+                histMeanDiff += hDifV;
+                currM2Diff   += dS * dS;
+                pairM2Diff   += ddDif * ddDif;
+                pairCount    += 1.0;
+            }
+
+            bool in3x3 = (abs(dx) <= 1 && abs(dy) <= 1);
+            if (wideSpecStats || in3x3) {
                 vec3 sS = sanitizeColor(texelFetch(rawIndirectSpec, sp, 0).rgb);
                 m1Spec += sS; m2Spec += sS * sS;
                 nSpecCount += 1.0;
+                if (!isCenter) {
+                    nbM1Spec += sS; nbM2Spec += sS * sS;
+                    nbMaxSpecLum = max(nbMaxSpecLum, openpbrLuminance(sS));
+                    nbSpecCount += 1.0;
+                }
+                if (validPair && hDiffS.a >= 0.5) {
+                    vec3 hSpcS = sanitizeColor(texelFetch(prevAccumSpec, hp, 0).rgb);
+                    vec3 ddSpc = sS - hSpcS;
+                    currMeanSpec  += sS;
+                    histMeanSpec  += hSpcS;
+                    currM2Spec    += sS * sS;
+                    pairM2Spec    += ddSpc * ddSpc;
+                    pairSpecCount += 1.0;
+                }
             }
         }
     }
+
     m1Dir  /= max(nDiffCount, 1.0);
     m2Dir  /= max(nDiffCount, 1.0);
     m1Diff /= max(nDiffCount, 1.0);
@@ -254,53 +527,155 @@ void main() {
     vec3 sigmaDiff = sqrt(max(m2Diff - m1Diff * m1Diff, vec3(0.0)));
     vec3 sigmaSpec = sqrt(max(m2Spec - m1Spec * m1Spec, vec3(0.0)));
 
-    // Global RC-1b fix: when valid 5x5/3x3 support is sparse (< 4 samples), sample std-dev
-    // collapses toward 0 (at N=1, sigma == 0), which would crush 64-frame converged history
-    // straight onto 1-frame raw Monte Carlo noise. Smoothly apply a relative floor when sparse.
-    // On static converged non-curve glossy reflections, also apply a gentle relative variance floor
-    // so occasional 1-spp GGX lobe miss frames do not chop converged reflection history.
-    float sparseDiff = 1.0 - smoothstep(1.0, 4.0, nDiffCount);
-    float sparseSpec = 1.0 - smoothstep(1.0, 4.0, nSpecCount);
-    float convergedStaticSpec = isCurve ? 0.0 : (staticWeight * smoothstep(2.0, 8.0, histSpec.a));
-    vec3 sigmaDirEff  = max(sigmaDir,  max(m1Dir,  histDirect.rgb) * (0.50 * sparseDiff));
-    vec3 sigmaDiffEff = max(sigmaDiff, max(m1Diff, histDiff.rgb)   * (0.50 * sparseDiff));
-    vec3 sigmaSpecEff = max(sigmaSpec, max(m1Spec, histSpec.rgb)   * max(0.50 * sparseSpec, 0.28 * convergedStaticSpec));
+    nbM1Dir  /= max(nbDirCount,  1.0);
+    nbM2Dir  /= max(nbDirCount,  1.0);
+    nbM1Diff /= max(nbDirCount,  1.0);
+    nbM2Diff /= max(nbDirCount,  1.0);
+    nbM1Spec /= max(nbSpecCount, 1.0);
+    nbM2Spec /= max(nbSpecCount, 1.0);
+    vec3 nbSigmaDir  = sqrt(max(nbM2Dir  - nbM1Dir  * nbM1Dir,  vec3(0.0)));
+    vec3 nbSigmaDiff = sqrt(max(nbM2Diff - nbM1Diff * nbM1Diff, vec3(0.0)));
+    vec3 nbSigmaSpec = sqrt(max(nbM2Spec - nbM1Spec * nbM1Spec, vec3(0.0)));
 
-    // Conservative variance-aware history clamping preserves smooth converged static scenes
-    // while pulling stale lighting cleanly during genuine dynamic light motion (no panic resets!)
-    float specClampGamma = mix(5.5, 6.5, convergedStaticSpec);
-    vec3 clampedHistDir  = clamp(histDirect.rgb, max(m1Dir  - sigmaDirEff  * 5.0, vec3(0.0)), m1Dir  + sigmaDirEff  * 5.0 + vec3(0.10));
-    vec3 clampedHistDiff = clamp(histDiff.rgb,   max(m1Diff - sigmaDiffEff * 5.5, vec3(0.0)), m1Diff + sigmaDiffEff * 5.5 + vec3(0.12));
-    vec3 clampedHistSpec = clamp(histSpec.rgb,   max(m1Spec - sigmaSpecEff * specClampGamma, vec3(0.0)), m1Spec + sigmaSpecEff * specClampGamma + vec3(0.18));
+    bool sceneDynamic  = (ubo.flags.z & FRAME_FLAG_SCENE_DYNAMIC) != 0u;
+    bool lightsChanged = (ubo.flags.z & FRAME_FLAG_LIGHTS_CHANGED) != 0u;
 
-    float historyLen = min(histDiff.a + 1.0, 64.0);
-    float minAlpha   = clamp(ubo.giParams0.z, 0.02, 0.5);
-    float alphaDir   = max(1.0 / historyLen, minAlpha);
-    float alphaDiff  = max(1.0 / historyLen, minAlpha);
-    float alphaSpec  = max(1.0 / historyLen, minAlpha);
+    float prevLenDir, prevLenDiff, prevLenSpec;
+    int   prevStreakDir, prevStreakDiff, prevStreakSpec;
+    unpackHistMeta(histDirect.a, exactStaticMatch, prevLenDir,  prevStreakDir);
+    unpackHistMeta(histDiff.a,   exactStaticMatch, prevLenDiff, prevStreakDiff);
+    unpackHistMeta(histSpec.a,   exactStaticMatch, prevLenSpec, prevStreakSpec);
 
-    // P0-1: Only nudge indirect responsiveness when 5x5 neighborhood shift is statistically
-    // far beyond Monte Carlo variance (z-score > 4.0 AND large relative shift — e.g. moving beacon/shutter),
-    // NEVER spiking alpha on single-frame RIS variance!
-    float histLum    = openpbrLuminance(histDiff.rgb);
-    float meanLum    = openpbrLuminance(m1Diff);
-    float sigmaLumD  = openpbrLuminance(sigmaDiff);
-    float relShift   = abs(meanLum - histLum) / max(max(histLum, meanLum), 0.12);
-    float zScoreDiff = abs(meanLum - histLum) / max(sigmaLumD * 1.5 + 0.10, 0.10);
-    if (nDiffCount >= 9.0 && relShift > 0.75 && zScoreDiff > 4.0) {
-        alphaDiff = max(alphaDiff, 0.20);
-        alphaSpec = max(alphaSpec, 0.22);
+    if (lightsChanged) {
+        // Light intensity/color/pose changed this frame: drop stale static lock immediately
+        // without flushing to 1 noisy sample (smooth tracking on slow fades, 30% dim, isoluminant swaps!)
+        prevLenDir  = min(prevLenDir,  3.0);
+        prevLenDiff = min(prevLenDiff, 5.0);
+        prevLenSpec = min(prevLenSpec, 4.0);
     }
 
-    // Gentle outlier suppression on raw single-frame fireflies without biasing converged values
-    vec3 safeCurrDirect = min(currDirect, m1Dir  + sigmaDir  * 4.0 + vec3(0.45));
-    vec3 safeCurrSpec   = min(currSpec,   m1Spec + sigmaSpec * 4.0 + vec3(0.50));
+    bool multiLight = (ubo.counts.x > 6u);
+    int  nextStreakDir  = 0, nextStreakDiff = 0, nextStreakSpec = 0;
+    bool cleanShiftDir  = false, cleanShiftDiff = false, cleanShiftSpec = false;
+    bool shiftDir       = false, shiftDiff      = false, shiftSpec      = false;
+
+    // Only run speculative dynamic shift resets when scene/camera/lights/materials are dynamic!
+    // When provably stationary (sceneDynamic == false), the rendering equation integral is time-invariant,
+    // so speculative shift resets can ONLY be false positives on skewed 48-light occluded RIS or SSR!
+    if (sceneDynamic) {
+        if (pairCount >= 4.0) {
+            float invP = 1.0 / pairCount;
+            currMeanDir  *= invP; histMeanDir  *= invP; currM2Dir  *= invP; pairM2Dir  *= invP;
+            currMeanDiff *= invP; histMeanDiff *= invP; currM2Diff *= invP; pairM2Diff *= invP;
+
+            shiftDir  = evalVectorShiftDetector(currMeanDir,  histMeanDir,  currM2Dir,  pairM2Dir,
+                                                pairCount, prevStreakDir,  multiLight, nextStreakDir,  cleanShiftDir);
+            shiftDiff = evalVectorShiftDetector(currMeanDiff, histMeanDiff, currM2Diff, pairM2Diff,
+                                                pairCount, prevStreakDiff, multiLight, nextStreakDiff, cleanShiftDiff);
+        }
+        if (pairSpecCount >= 4.0) {
+            float invPs = 1.0 / pairSpecCount;
+            currMeanSpec *= invPs; histMeanSpec *= invPs; currM2Spec *= invPs; pairM2Spec *= invPs;
+
+            shiftSpec = evalVectorShiftDetector(currMeanSpec, histMeanSpec, currM2Spec, pairM2Spec,
+                                                pairSpecCount, prevStreakSpec, multiLight, nextStreakSpec, cleanShiftSpec);
+        }
+    }
+
+    // Independent per-channel FP32 progressive accumulation:
+    //  - Frames 1..24 (or while sceneDynamic == true): responsive 1/N accumulation (zero freeze!)
+    //  - Frames 25+ when provably stationary (!sceneDynamic && exactStaticMatch): smooth quadratic QMC
+    //    progressive lock drives alpha -> ~0.00025, eliminating static random-walk boiling across all
+    //    RT & --no-rt scenes while respecting ImGui Temporal Alpha monotonically!
+    float userMinAlpha = clamp(ubo.giParams0.z, 0.02, 0.50);
+    float sliderScale  = clamp(userMinAlpha / 0.05, 0.4, 10.0);
+    float staticFloor  = sceneDynamic ? clamp(0.015 * sliderScale, 0.010, userMinAlpha)
+                                      : clamp(0.00025 * sliderScale, 0.0002, userMinAlpha);
+    float effMinAlpha  = mix(userMinAlpha, staticFloor, staticWeight);
+
+    float maxHistLen  = sceneDynamic ? 32.0 : 512.0;
+    float histLenDir  = min(prevLenDir  + 1.0, maxHistLen);
+    float histLenDiff = min(prevLenDiff + 1.0, maxHistLen);
+    float histLenSpec = min(prevLenSpec + 1.0, maxHistLen);
+
+    float effNDir  = histLenDir;
+    float effNDiff = histLenDiff;
+    float effNSpec = histLenSpec;
+    if (exactStaticMatch && !sceneDynamic) {
+        if (histLenDir >= 24.0) {
+            float post = histLenDir - 23.0;
+            effNDir = min(24.0 + post * post * 4.0, 4096.0) / sliderScale;
+        }
+        if (histLenDiff >= 24.0) {
+            float post = histLenDiff - 23.0;
+            effNDiff = min(24.0 + post * post * 4.0, 4096.0) / sliderScale;
+        }
+        if (histLenSpec >= 24.0) {
+            float post = histLenSpec - 23.0;
+            effNSpec = min(24.0 + post * post * 4.0, 4096.0) / sliderScale;
+        }
+    }
+
+    float alphaDir  = clamp(max(1.0 / max(effNDir,  1.0), effMinAlpha), effMinAlpha, 1.0);
+    float alphaDiff = clamp(max(1.0 / max(effNDiff, 1.0), effMinAlpha), effMinAlpha, 1.0);
+    float alphaSpec = clamp(max(1.0 / max(effNSpec, 1.0), effMinAlpha), effMinAlpha, 1.0);
+
+    if (shiftDir) {
+        histLenDir = min(histLenDir, cleanShiftDir ? 3.0 : 4.0);
+        alphaDir   = max(alphaDir,   cleanShiftDir ? 0.35 : 0.25);
+    }
+    if (shiftDiff) {
+        histLenDiff = min(histLenDiff, cleanShiftDiff ? 3.0 : 4.0);
+        alphaDiff   = max(alphaDiff,   cleanShiftDiff ? 0.32 : 0.25);
+    }
+    if (shiftSpec) {
+        histLenSpec = min(histLenSpec, cleanShiftSpec ? 3.0 : 4.0);
+        alphaSpec   = max(alphaSpec,   cleanShiftSpec ? 0.32 : 0.25);
+    }
+
+    // Variance-aware history clamping:
+    //  - Exact static, non-shifting pixels (exactStaticMatch && !shift): preserve converged FP32 history
+    //    unclamped so noisy 1-spp current-frame 5x5 windows NEVER chop converged specular/metal/curve history!
+    //  - Moving pixels, disocclusions, or coherent dynamic light shifts (!exactStaticMatch || shift):
+    //    apply full variance-aware neighborhood clamping for zero ghosting and instant dynamic response!
+    float sparseDiff = 1.0 - smoothstep(1.0, 4.0, nDiffCount);
+    float sparseSpec = 1.0 - smoothstep(1.0, 4.0, nSpecCount);
+    float convStaticDir  = staticWeight * smoothstep(2.0, 12.0, prevLenDir)  * (shiftDir  ? 0.0 : 1.0);
+    float convStaticSpec = staticWeight * smoothstep(2.0, 12.0, prevLenSpec) * (shiftSpec ? 0.0 : 1.0);
+
+    vec3 sigmaDirEff  = max(sigmaDir,  max(m1Dir,  histDirect.rgb) * max(0.50 * sparseDiff, 0.20 * convStaticDir));
+    vec3 sigmaDiffEff = max(sigmaDiff, max(m1Diff, histDiff.rgb)   * (0.50 * sparseDiff));
+    vec3 sigmaSpecEff = max(sigmaSpec, max(m1Spec, histSpec.rgb)   * max(0.50 * sparseSpec, 0.35 * convStaticSpec));
+
+    float dirGamma  = shiftDir  ? (cleanShiftDir  ? 2.2 : 3.5) : mix(5.0, 6.0, convStaticDir);
+    float diffGamma = shiftDiff ? (cleanShiftDiff ? 2.5 : 3.5) : 5.5;
+    float specGamma = shiftSpec ? (cleanShiftSpec ? 2.5 : 3.8) : mix(5.5, 7.0, convStaticSpec);
+
+    vec3 clampedHistDir  = (exactStaticMatch && !shiftDir)
+                               ? histDirect.rgb
+                               : clamp(histDirect.rgb, max(m1Dir  - sigmaDirEff  * dirGamma,  vec3(0.0)), m1Dir  + sigmaDirEff  * dirGamma  + vec3(0.12));
+    vec3 clampedHistDiff = (exactStaticMatch && !shiftDiff)
+                               ? histDiff.rgb
+                               : clamp(histDiff.rgb,   max(m1Diff - sigmaDiffEff * diffGamma, vec3(0.0)), m1Diff + sigmaDiffEff * diffGamma + vec3(0.12));
+    vec3 clampedHistSpec = (exactStaticMatch && !shiftSpec)
+                               ? histSpec.rgb
+                               : clamp(histSpec.rgb,   max(m1Spec - sigmaSpecEff * specGamma, vec3(0.0)), m1Spec + sigmaSpecEff * specGamma + vec3(0.18));
+
+    // Isolated 1-px firefly suppression using NEIGHBOR-ONLY stats + temporal fallback on curved thin metals
+    // (also suppresses isolated 1-px emissive diffuse GI fireflies while preserving true multi-px color bleed!)
+    bool stationaryPx = exactStaticMatch && !sceneDynamic;
+    vec3 safeCurrDirect = suppressIsolatedFirefly(currDirect, histDirect.rgb, prevLenDir,  shiftDir,  stationaryPx,
+                                                  nbM1Dir,  nbSigmaDir,  nbMaxDirLum,  nbDirCount,  0.35);
+    vec3 safeCurrDiff   = suppressIsolatedFirefly(currDiff,   histDiff.rgb,   prevLenDiff, shiftDiff, stationaryPx,
+                                                  nbM1Diff, nbSigmaDiff, nbMaxDiffLum, nbDirCount,  0.35);
+    vec3 safeCurrSpec   = suppressIsolatedFirefly(currSpec,   histSpec.rgb,   prevLenSpec, shiftSpec, stationaryPx,
+                                                  nbM1Spec, nbSigmaSpec, nbMaxSpecLum, nbSpecCount, 0.40);
 
     vec3 outDirect = mix(clampedHistDir,  safeCurrDirect, alphaDir);
-    vec3 outDiff   = mix(clampedHistDiff, currDiff,       alphaDiff);
+    vec3 outDiff   = mix(clampedHistDiff, safeCurrDiff,   alphaDiff);
     vec3 outSpec   = mix(clampedHistSpec, safeCurrSpec,   alphaSpec);
 
-    imageStore(outAccumDirect, px, vec4(sanitizeColor(outDirect), historyLen));
-    imageStore(outAccumDiff,   px, vec4(sanitizeColor(outDiff),   historyLen));
-    imageStore(outAccumSpec,   px, vec4(sanitizeColor(outSpec),   historyLen));
+    imageStore(outAccumDirect, px, vec4(sanitizeColor(outDirect), packHistMeta(histLenDir,  nextStreakDir,  exactStaticMatch)));
+    imageStore(outAccumDiff,   px, vec4(sanitizeColor(outDiff),   packHistMeta(histLenDiff, nextStreakDiff, exactStaticMatch)));
+    imageStore(outAccumSpec,   px, vec4(sanitizeColor(outSpec),   packHistMeta(histLenSpec, nextStreakSpec, exactStaticMatch)));
 }

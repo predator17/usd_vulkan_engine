@@ -183,6 +183,17 @@ bool hasNonZeroTexBias(const UsdTextureInfo& info) {
            std::abs(info.bias.w) > 1e-5f;
 }
 
+bool gpuMatricesDiffer(const glm::mat4& a, const glm::mat4& b, float eps = 1e-6f) {
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            if (std::abs(a[col][row] - b[col][row]) > eps) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool matchesFurOrKnitHint(const std::string& str) {
     if (str.empty())
         return false;
@@ -333,6 +344,13 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_drawCommands.clear();
     m_gpuToSceneInstanceIdx.clear();
     m_sceneToGpuInstanceIdx.clear();
+    m_gpuInstancesCpu.clear();
+    m_lastUploadedLights.clear();
+    m_lightsChangedThisSync = false;
+    m_hasDynamicMotion = false;
+    m_hasTransformMotion = false;
+    m_tlasBuildCount = 0;
+    m_motionFlushCount = 0;
     ++m_instanceMappingRevision;
     m_materialGBufferShaders.clear();
     m_materialNonOpaque.clear();
@@ -718,6 +736,11 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             m_drawCommands.clear();
             m_gpuToSceneInstanceIdx.clear();
             m_sceneToGpuInstanceIdx.clear();
+            m_gpuInstancesCpu.clear();
+            m_lastUploadedLights.clear();
+            m_lightsChangedThisSync = false;
+            m_hasDynamicMotion = false;
+            m_hasTransformMotion = false;
             ++m_instanceMappingRevision;
             m_materialGBufferShaders.clear();
             m_materialNonOpaque.clear();
@@ -756,19 +779,43 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
     const bool sceneChanged = (scene != m_lastScenePtr) || m_forceFullRebuild;
     const bool geomDirty = sceneChanged || (geomRev != m_lastGeometryRevision);
     const bool dynVtxDirty = !geomDirty && (dynVtxRev != m_lastDynamicVertexRevision);
-    const bool clearDynamicMotion = !geomDirty && !dynVtxDirty && m_hasDynamicMotion;
     const bool xfRevChanged = (xfRev != m_lastTransformRevision);
-    const bool xfDirty = geomDirty || dynVtxDirty || clearDynamicMotion || xfRevChanged;
     const bool mtlxModeDirty = m_materialXLiveShadersDirty;
+    const bool fullTransformUpdate = geomDirty || dynVtxDirty || xfRevChanged;
+    const bool flushRestingMotion = !fullTransformUpdate && (m_hasDynamicMotion || m_hasTransformMotion);
 
-    if (!geomDirty && !dynVtxDirty && !xfDirty && !mtlxModeDirty) {
+    if (!fullTransformUpdate && !flushRestingMotion && !mtlxModeDirty) {
         return flags;
     }
 
     context.waitIdle();
-    updateSceneBoundsMetrics(*scene);
+
+    // Zero-TLAS resting motion-vector flush fast path:
+    // When animation pauses or stops with no scene revision bumps, zero ONLY m_instanceBuffer
+    // (`prevModel = model` and `prevVertMeta.xy = 0`) with zero lights/TLAS/volume/cull churn.
+    if (flushRestingMotion) {
+        bool instanceBufRecreated = false;
+        if (!flushRestingMotionVectors(context, instanceBufRecreated)) {
+            SPDLOG_ERROR("SceneGpuBridge: Failed to flush resting motion vectors");
+        }
+        if (instanceBufRecreated) {
+            flags.descriptorsDirty = true;
+        }
+        if (mtlxModeDirty) {
+            if (m_materialXLiveShadersEnabled) {
+                ensureMaterialXLiveShadersCompiled();
+            }
+            m_materialXLiveShadersDirty = false;
+            flags.cullInstancesDirty = true;
+            flags.resetHistory = true;
+        }
+        return flags;
+    }
 
     if (geomDirty) {
+        // Lock Surface Cache world-space origin & cell size at scene load / full geometry rebuild
+        // so animated prims touching outer bounds never drift the voxel grid mid-playback (RC-NEW-4).
+        updateSceneBoundsMetrics(*scene);
         if (!rebuildMaterials(context, *scene)) {
             SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU materials");
         }
@@ -797,11 +844,16 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             flags.geometryRebuilt = true;
             flags.clearSurfaceCache = true;
         }
+        if (scene->isDynamicVertexMotionSuppressed()) {
+            for (auto& proto : m_prototypes) {
+                proto.hasDynamicMotion = false;
+            }
+            m_hasDynamicMotion = false;
+        }
         flags.descriptorsDirty = true;
         flags.cullInstancesDirty = true;
-    } else if (clearDynamicMotion) {
-        // Pause catch-up guard: zero per-vertex dynamic motion pointers once animation stops
-        // so paused static frames never retain stale previous-frame vertex velocity.
+    } else if (m_hasDynamicMotion) {
+        // Rigid-only transform update after a dynamic geocache frame: clear stale per-vertex motion
         for (auto& proto : m_prototypes) {
             proto.hasDynamicMotion = false;
         }
@@ -817,23 +869,21 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
         flags.resetHistory = true;
     }
 
-    if (xfDirty) {
-        const bool fullTransformUpdate = geomDirty || dynVtxDirty || xfRevChanged;
-        if (fullTransformUpdate) {
-            if (!rebuildLights(context, *scene)) {
-                SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU lights");
-            }
+    if (fullTransformUpdate) {
+        m_lightsChangedThisSync = false;
+        if (!rebuildLights(context, *scene)) {
+            SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU lights");
         }
+        flags.lightsChanged = !geomDirty && m_lightsChangedThisSync;
         if (!rebuildInstancesAndTLAS(context, *scene)) {
             SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU instances/TLAS");
         }
-        if (fullTransformUpdate && !geomDirty) {
+        if (!geomDirty) {
             updateVolumeTransforms(*scene);
         }
 
         // Upload animated skinning palettes into all ring slots (syncScene already waited idle)
-        if (fullTransformUpdate && effectiveGpuSkinning && m_gpuSkinner.isInitialized() &&
-            m_gpuSkinner.getRegisteredMeshCount() > 0u) {
+        if (effectiveGpuSkinning && m_gpuSkinner.isInitialized() && m_gpuSkinner.getRegisteredMeshCount() > 0u) {
             bool anyUploaded = false;
             for (const auto& sm : scene->getGpuSkinnedMeshes()) {
                 if (sm.prototypeId < 0) {
@@ -861,7 +911,7 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
     }
 
     // Evict any GPU textures no longer referenced by active materials or lights (eliminates rebuild/variant VRAM leaks!)
-    if (geomDirty || xfDirty) {
+    if (geomDirty || fullTransformUpdate) {
         std::unordered_set<uint32_t> usedSlots = m_activeMaterialTexSlots;
         usedSlots.insert(m_activeLightTexSlots.begin(), m_activeLightTexSlots.end());
         if (m_textureManager.evictUnreferenced(context, usedSlots) > 0u) {
@@ -1053,8 +1103,10 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         OpenPBRParams params;
         OpenPBRTextureSlots slots;
         uint32_t shaderPipelineId = 0u;
+        bool isDielectricGlass = false;
         bool isBacklit = false;
         bool fuzzTintFromAlbedo = false;
+        float opaqueFabricRoughnessFloor = 0.0f;
     };
     std::vector<StagedMaterial> staged(usdMaterials.size());
 
@@ -1099,11 +1151,35 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
             st.params.specularIOR = sampleRepresentativeDielectricIor(iorTexPath, st.params.specularIOR);
         }
 
-        // Refine matte/satin backlit translucent panels (skylights) vs smooth closed refractive glass from textures
+        // Refine UsdPreviewSurface opacity-derived glass candidates ONLY via the unified 3-way
+        // classifier (NEVER overwrite explicit OpenPBR / MaterialX materials with transmission_weight == 0!)
         st.isBacklit = usdMat.isBacklitTranslucent || st.params.isBacklitTranslucent;
-        if (!st.params.opacityTex.empty()) {
-            (void)refineTranslucentClassificationFromTextures(st.params.opacityTex, st.params.roughnessTex,
-                                                              st.params.thinWalled, st.isBacklit);
+        st.isDielectricGlass = usdMat.isDielectricGlass;
+        st.opaqueFabricRoughnessFloor = usdMat.opaqueFabricRoughnessFloor;
+        const bool isUsdPreviewOpacityGlassCandidate =
+            (st.params.sourceKind == MaterialSourceKind::UsdPreviewSurface) && !st.params.opacityTex.empty() &&
+            !st.params.isAlphaCutout && st.params.opacityThreshold <= 0.0f && (st.isDielectricGlass || st.isBacklit);
+        if (isUsdPreviewOpacityGlassCandidate) {
+            const OpacityClassificationResult opRes =
+                classifyOpacityRoughnessDetailed(st.params.opacityTex, st.params.roughnessTex,
+                                                 st.params.roughnessTex.empty() ? st.params.specularRoughness : -1.0f);
+            if (opRes.classification == OpacityClassification::OpaqueFabric) {
+                st.isDielectricGlass = false;
+                st.isBacklit = false;
+                st.params.isBacklitTranslucent = false;
+                st.params.isAlphaCutout = false;
+                st.params.thinWalled = false;
+                st.params.transmissionWeight = 0.0f;
+                st.params.opacity = 1.0f;
+                st.opaqueFabricRoughnessFloor = opRes.solidRoughnessFloor;
+                st.params.opacityTex.clear();
+            } else if (opRes.classification == OpacityClassification::BacklitTranslucent) {
+                st.isBacklit = true;
+                st.params.thinWalled = true;
+            } else if (opRes.classification == OpacityClassification::SolidGlass) {
+                st.isBacklit = false;
+                st.params.thinWalled = false;
+            }
         }
         st.params.isBacklitTranslucent = st.isBacklit;
 
@@ -1155,7 +1231,7 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         // Tint from sampled G-Buffer albedo in shader (GI_MAT_FLAG_FUZZ_TINT_ALBEDO) so textured
         // knitwear (scalar baseColor=(1,1,1)) keeps rich color instead of washing out.
         if ((matIsBasisCurves[i] != 0u || matHasFurOrKnitHint[i] != 0u) && st.params.fuzzWeight <= 1e-4f &&
-            st.params.baseMetalness < 0.1f && !usdMat.isDielectricGlass && !st.isBacklit) {
+            st.params.baseMetalness < 0.1f && !st.isDielectricGlass && !st.isBacklit) {
             st.params.fuzzWeight = 0.15f;
             st.params.fuzzRoughness = 0.70f;
             st.params.fuzzColor = glm::vec3(1.0f);
@@ -1346,7 +1422,7 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         if (st.isBacklit) {
             gpuMat.flags.x |= kOpenPBRFlagBacklitTranslucent | kOpenPBRFlagThinWalled;
             gpuMat.flags.x &= ~(kOpenPBRFlagTransmissive | kOpenPBRFlagAlphaCutout);
-        } else if (usdMat.isDielectricGlass || st.params.transmissionWeight > 0.05f ||
+        } else if (st.isDielectricGlass || st.params.transmissionWeight > 0.05f ||
                    st.slots.transmissionTex != kUnboundTextureSlot) {
             gpuMat.flags.x |= kOpenPBRFlagTransmissive;
             gpuMat.flags.x &= ~(kOpenPBRFlagAlphaCutout | kOpenPBRFlagBacklitTranslucent);
@@ -1372,6 +1448,10 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         if (matIsBasisCurves[i] != 0u) {
             gpuMat.flags.x |= kGiMatFlagBasisCurves;
         }
+        if (st.opaqueFabricRoughnessFloor > 0.0f && (gpuMat.flags.x & kOpenPBRFlagAlphaCutout) == 0u) {
+            gpuMat.flags.x |= kGiMatFlagOpaqueFabric;
+            gpuMat.subsurfaceColorPad.a = std::clamp(st.opaqueFabricRoughnessFloor, 0.45f, 1.0f);
+        }
 
         // Pack per-slot UsdUVTexture channel swizzles (R=0, G=1, B=2, A=3) into flags.x bits 8..17
         gpuMat.flags.x |= (encodeUsdTexChannel(usdMat.metallicTextureInfo.channel) << kGiMatChanShiftMetallic);
@@ -1382,7 +1462,7 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         gpuMat.flags.x |= (encodeUsdTexChannel(usdMat.transmissionTextureInfo.channel) << kGiMatChanShiftTransmission);
 
         const bool nonOpaque =
-            st.isBacklit || usdMat.isDielectricGlass || usdMat.isAlphaCutout || st.params.isAlphaCutout ||
+            st.isBacklit || st.isDielectricGlass || usdMat.isAlphaCutout || st.params.isAlphaCutout ||
             (gpuMat.specularAnisoTransWeightDepth.z > 0.05f) || (gpuMat.transmissionColorOpacity.a < 0.99f) ||
             (st.slots.opacityTex != kUnboundTextureSlot) || (st.slots.transmissionTex != kUnboundTextureSlot);
         m_materialNonOpaque.push_back(nonOpaque ? 1u : 0u);
@@ -1540,6 +1620,11 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
         }
     }
 
+    const bool lightsDiffer = (gpuLights.size() != m_lastUploadedLights.size()) ||
+                              (!gpuLights.empty() && std::memcmp(gpuLights.data(), m_lastUploadedLights.data(),
+                                                                 gpuLights.size() * sizeof(GpuLight)) != 0);
+    m_lightsChangedThisSync = lightsDiffer;
+    m_lastUploadedLights = gpuLights;
     m_lightCount = static_cast<uint32_t>(gpuLights.size());
     return uploadStorageBuffer(context, m_lightBuffer, gpuLights);
 }
@@ -1853,6 +1938,9 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
         if (useRT) {
             blasInputs[p].reserve(gp.subMeshes.size());
             const bool protoInstNonOpaque = (protoHasNonOpaqueInstanceOverride[p] != 0u);
+            // Mark BasisCurves BLAS geometries non-opaque so rayQueryProceedEXT visits curve candidates
+            // via the zero-texture fast path (< 1.5 cm curve-on-mesh acne skip, Issue #5B-1).
+            const bool isBasisCurvesProto = sceneProtos[p].isBasisCurves();
             for (const auto& sm : gp.subMeshes) {
                 const bool subNonOpaque = protoInstNonOpaque || isMaterialNonOpaque(sm.materialIndex);
                 BlasSubMeshBuildInput bi{};
@@ -1862,7 +1950,7 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
                 bi.vertexStride = sizeof(GpuVertex);
                 bi.indexOffset = sm.indexOffset;
                 bi.indexCount = sm.indexCount;
-                bi.opaque = !subNonOpaque;
+                bi.opaque = !subNonOpaque && !isBasisCurvesProto;
                 bi.allowUpdate = dynamicPrototypes[p];
                 blasInputs[p].push_back(bi);
             }
@@ -2093,6 +2181,8 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         return m_defaultMaterialIndex;
     };
 
+    bool anyTransformMotion = false;
+
     for (size_t i = 0; i < instances.size(); ++i) {
         const SceneInstance& inst = instances[i];
         if (!inst.visible) {
@@ -2125,6 +2215,7 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         const glm::vec3 bMax = validBounds ? inst.worldBounds.getMax() : glm::vec3(0.0f);
 
         uint32_t emittedSubMeshes = 0;
+        bool hasNonOpaqueSubMaterial = false;
         for (size_t s = 0; s < proto.subMeshes.size(); ++s) {
             const SubMesh& pSm = proto.subMeshes[s];
             int32_t rawMat = pSm.materialIndex;
@@ -2134,6 +2225,9 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
                 rawMat = inst.materialIndex;
             }
             const uint32_t matIdx = resolveMatIndex(rawMat);
+            if (matIdx < m_materialNonOpaque.size() && m_materialNonOpaque[matIdx] != 0u) {
+                hasNonOpaqueSubMaterial = true;
+            }
             const uint32_t subRefIndex = static_cast<uint32_t>(gpuSubMeshRefs.size());
 
             GpuSubMeshRef ref{};
@@ -2167,6 +2261,7 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         }
 
         const uint32_t instFlags = (static_cast<uint32_t>(inst.shadowExcludeGroupMask) << 8u) |
+                                   (hasNonOpaqueSubMaterial ? kGpuInstFlagNonOpaqueMaterial : 0u) |
                                    (inst.isBasisCurves ? kGpuInstFlagBasisCurves : 0u) |
                                    (inst.isEmissive ? kGpuInstFlagEmissive : 0u);
         glm::uvec4 prevVertMeta(0u, 0u, proto.mergedVertexOffset, proto.vertexCount);
@@ -2180,6 +2275,9 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         gi.prevModel = inst.prevTransform;
         gi.meta = glm::uvec4(static_cast<uint32_t>(inst.prototypeId), submeshOffset, emittedSubMeshes, instFlags);
         gi.prevVertMeta = prevVertMeta;
+        if (!anyTransformMotion && gpuMatricesDiffer(gi.prevModel, gi.model)) {
+            anyTransformMotion = true;
+        }
         gpuInstances.push_back(gi);
         m_gpuToSceneInstanceIdx.push_back(static_cast<uint32_t>(i));
         m_sceneToGpuInstanceIdx[i] = gpuInstId;
@@ -2199,6 +2297,8 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
     }
 
     m_instanceCount = static_cast<uint32_t>(gpuInstances.size());
+    m_hasTransformMotion = anyTransformMotion;
+    m_gpuInstancesCpu = gpuInstances;
     ++m_instanceMappingRevision;
     m_totalTriangleCount = 0u;
     for (const auto& dc : m_drawCommands) {
@@ -2211,9 +2311,34 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
     }
 
     if (m_accelStructures.isRayTracingActive()) {
+        ++m_tlasBuildCount;
         return m_accelStructures.buildTLAS(context, tlasInputs);
     }
     return true;
+}
+
+bool SceneGpuBridge::flushRestingMotionVectors(VulkanContext& context, bool& outBufferRecreated) {
+    outBufferRecreated = false;
+    for (auto& proto : m_prototypes) {
+        proto.hasDynamicMotion = false;
+    }
+    for (auto& gi : m_gpuInstancesCpu) {
+        gi.prevModel = gi.model;
+        gi.prevVertMeta.x = 0u;
+        gi.prevVertMeta.y = 0u;
+    }
+
+    const vk::Buffer prevBuf = m_instanceBuffer.getBuffer();
+    bool ok = true;
+    if (!m_gpuInstancesCpu.empty()) {
+        ok = uploadStorageBuffer(context, m_instanceBuffer, m_gpuInstancesCpu);
+        outBufferRecreated = (m_instanceBuffer.getBuffer() != prevBuf);
+    }
+
+    m_hasDynamicMotion = false;
+    m_hasTransformMotion = false;
+    ++m_motionFlushCount;
+    return ok;
 }
 
 bool SceneGpuBridge::rebuildVolumes(VulkanContext& context, const Scene& scene) {

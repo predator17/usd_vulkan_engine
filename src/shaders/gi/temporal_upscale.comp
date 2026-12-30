@@ -23,12 +23,14 @@ layout(push_constant) uniform UpscalePush {
     uvec2 displaySize;
     vec2  jitterPixels; // Halton (2,3) jitter in render-resolution pixels [-0.5, +0.5]
     uint  frameIndex;
-    uint  flags;        // bit 0 = resetHistory, bit 1 = bypassTemporal, bit 2 = hasCurveMask
+    uint  flags;        // bit 0 = resetHistory, bit 1 = bypassTemporal, bit 2 = hasCurveMask, bit 3 = sceneDynamic, bit 4 = lightsChanged
 } pc;
 
 const uint FLAG_RESET_HISTORY          = 1u << 0;
 const uint FLAG_BYPASS_TEMPORAL        = 1u << 1;
 const uint UPSCALE_FLAG_HAS_CURVE_MASK = 1u << 2;
+const uint UPSCALE_FLAG_SCENE_DYNAMIC  = 1u << 3;
+const uint UPSCALE_FLAG_LIGHTS_CHANGED = 1u << 4;
 const uint CURVE_MATID_BIT             = 0x00800000u;
 
 vec3 sanitizeHDR(vec3 c) {
@@ -148,9 +150,13 @@ void main() {
     vec2 renderSizeF  = vec2(pc.renderSize);
     ivec2 renderMaxPx = ivec2(pc.renderSize) - ivec2(1);
 
-    vec2 displayUV   = (vec2(px) + 0.5) / displaySizeF;
-    vec2 renderCoord = displayUV * renderSizeF;
-    ivec2 baseRenderPx = clamp(ivec2(floor(renderCoord)), ivec2(0), renderMaxPx);
+    vec2 displayUV       = (vec2(px) + 0.5) / displaySizeF;
+    vec2 renderCoord     = displayUV * renderSizeF;
+    // Keep the 3x3 neighborhood centered on the fixed display->render texel so [boxMin, boxMax]
+    // never teleports by +/-1 render texel across Halton jitter phases; use unjitteredCoord for
+    // exact sub-pixel Gaussian reconstruction weights inside that fixed 3x3 window!
+    vec2 unjitteredCoord = renderCoord - pc.jitterPixels;
+    ivec2 baseRenderPx   = clamp(ivec2(floor(renderCoord)), ivec2(0), renderMaxPx);
 
     // 1. Closest-depth 3x3 velocity dilation + normal-coherence & thin-strand microFreq detection
     float closestDepth = 1e9;
@@ -243,8 +249,6 @@ void main() {
     vec3  reconAccum  = vec3(0.0);
     float reconWeight = 0.0;
 
-    // Sample position in render-pixel coordinates adjusted for current frame's sub-pixel jitter
-    vec2 unjitteredCoord = renderCoord - pc.jitterPixels;
     // Tight Gaussian kernel (3.6) preserves crisp fine text & micro-detail on solid surfaces;
     // widens smoothly toward 1.5 on micro-frequency strands/curves to damp Halton coverage popping.
     float gaussSharpness = mix(3.6, 1.5, effMicroFreq);
@@ -271,6 +275,57 @@ void main() {
         }
     }
 
+    // Issue #34: On static pixels in or adjacent to sub-pixel BasisCurves fur OR non-curve thin
+    // micro-geometry (copper coil, wire gauze, thin rims), a 3x3 render-res window can occasionally
+    // miss a thin strand on 1 Halton phase, collapsing [boxMin, boxMax]. Probe the 4 cardinal +-2
+    // static taps to keep the color bracket intact while keeping flat surfaces strictly on tight 3x3
+    // (so moving shadows/lights/occluders update with 1-px precision and zero ghosting!).
+    float staticMaskPre = 1.0 - smoothstep(0.08, 0.35, motionPx);
+    if (staticMaskPre > 0.5) {
+        ivec2 extOffsets[4] = ivec2[4](ivec2(-2, 0), ivec2(2, 0), ivec2(0, -2), ivec2(0, 2));
+        bool anyExtMicro = (effMicroFreq > 0.15) || (curveMask > 0.0);
+        if (!anyExtMicro) {
+            for (int k = 0; k < 4; ++k) {
+                ivec2 sp2 = clamp(baseRenderPx + extOffsets[k], ivec2(0), renderMaxPx);
+                vec4 m2n2 = texelFetch(uMotionVectors, sp2, 0);
+                if (any(isnan(m2n2.xy)) || any(isinf(m2n2.xy)) || length(m2n2.xy * displaySizeF) >= 0.35) {
+                    continue;
+                }
+                if (hasCurveMask) {
+                    float emA2 = texelFetch(uEmissiveMatId, sp2, 0).a;
+                    if ((floatBitsToUint(emA2) & CURVE_MATID_BIT) != 0u) {
+                        anyExtMicro = true;
+                        curveMask = max(curveMask, 0.55);
+                        break;
+                    }
+                }
+                float rawD2 = texelFetch(uDepth, sp2, 0).r;
+                float sD2   = (isnan(rawD2) || isinf(rawD2)) ? 1.0 : clamp(rawD2, 0.0, 1.0);
+                float sInvZ2 = max(1.0 - sD2, 1e-6);
+                if ((abs(sInvZ2 - cInvZ) / max(cInvZ, 1e-5)) < 0.08) {
+                    vec3 sN2 = octDecodeNormal(m2n2.zw);
+                    if ((1.0 - clamp(dot(cGeoN, sN2), -1.0, 1.0)) > 0.25) {
+                        anyExtMicro = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (anyExtMicro) {
+            for (int k = 0; k < 4; ++k) {
+                ivec2 sp2 = clamp(baseRenderPx + extOffsets[k], ivec2(0), renderMaxPx);
+                vec2 m2v = texelFetch(uMotionVectors, sp2, 0).xy;
+                if (any(isnan(m2v)) || any(isinf(m2v)) || length(m2v * displaySizeF) >= 0.35) {
+                    continue;
+                }
+                vec3 ycocg2 = rgbToYCoCg(tonemapWeight(sanitizeHDR(texelFetch(uInputColor, sp2, 0).rgb)));
+                boxMin = min(boxMin, ycocg2);
+                boxMax = max(boxMax, ycocg2);
+            }
+            effMicroFreq = max(effMicroFreq, max(curveMask, 0.35) * lowMotionMask);
+        }
+    }
+
     vec3 currTwRgb = (reconWeight > 1e-5)
                          ? (reconAccum / reconWeight)
                          : tonemapWeight(sanitizeHDR(textureLod(uInputColor, displayUV, 0.0).rgb));
@@ -287,9 +342,32 @@ void main() {
         return;
     }
 
-    // 3. 5-tap Catmull-Rom bicubic reprojection of full-resolution history buffer
-    vec4 histSample = sampleHistoryCatmullRom(uHistoryColor, prevUV, displaySizeF);
-    float histConf  = clamp(isnan(histSample.a) || isinf(histSample.a) ? 0.0 : histSample.a, 0.0, 32.0);
+    // 3. History reprojection: exact zero-drift texelFetch on strictly static pixels (motionPx < 0.08,
+    //    comfortably above FP32 jitter-cancellation rounding noise ~0.046 px at 1080p and well below
+    //    any camera orbit / animation motion), 5-tap Catmull-Rom on smooth/text moving surfaces,
+    //    blending smoothly to monotone bilinear on micro-frequency curves/strands to prevent ringing.
+    //    RGBA16F .a encodes exact 11-bit FP16 value: outConfU [1..63] + outStreakU [0..31] / 32.0
+    //    (ULP <= 1/32 for values < 64 -> bit-exact signed streak [-15..+15] in FP16!).
+    bool  isStaticPx = (motionPx < 0.08);
+    vec4  histSample;
+    float histConf;
+    int   prevSignedStreak = 0;
+    if (isStaticPx) {
+        histSample    = texelFetch(uHistoryColor, px, 0);
+        float safeA   = (isnan(histSample.a) || isinf(histSample.a)) ? 0.0 : clamp(histSample.a, 0.0, 63.96875);
+        uint packed32 = uint(floor(safeA * 32.0 + 0.5));
+        histConf      = float(packed32 >> 5u);
+        uint rawSt    = packed32 & 31u;
+        prevSignedStreak = (rawSt == 0u) ? 0 : (int(rawSt) - 16);
+    } else {
+        vec4 histCatmull = sampleHistoryCatmullRom(uHistoryColor, prevUV, displaySizeF);
+        histSample = (effMicroFreq > 1e-4)
+                         ? mix(histCatmull, textureLod(uHistoryColor, prevUV, 0.0), effMicroFreq)
+                         : histCatmull;
+        float safeA = (isnan(histSample.a) || isinf(histSample.a)) ? 0.0 : histSample.a;
+        histConf    = clamp(safeA, 0.0, 20.0);
+        prevSignedStreak = 0;
+    }
     if (histConf <= 0.01) {
         imageStore(uOutputColor, px, vec4(currColor, 1.0));
         return;
@@ -298,40 +376,141 @@ void main() {
     vec3 histColor = sanitizeHDR(histSample.rgb);
     vec3 histYCoCg = rgbToYCoCg(tonemapWeight(histColor));
 
-    // 4. YCoCg variance-clipped 3x3 neighborhood clamp
+    // 4. YCoCg variance-clipped 3x3 neighborhood clamp with static high-contrast edge & micro-geometry protection
     const float invN = 1.0 / 9.0;
     m1 *= invN;
     m2 *= invN;
     vec3 sigma = sqrt(max(m2 - m1 * m1, vec3(0.0)));
 
-    float varianceGamma = mix(1.25, 2.8, effMicroFreq);
+    float staticMask   = 1.0 - smoothstep(0.08, 0.35, motionPx);
+    float staticCurve  = curveMask * staticMask;
+    float boxSpan      = length(max(boxMax - boxMin, vec3(0.0)));
+    // High-contrast spatial edge on a static pixel (luma OR chroma: bevels, knobs, knit, wires, text):
+    // stays 0.0 on flat uniform surfaces so moving lights/shadows still trigger instant clipBoost!
+    float staticEdge   = staticMask * smoothstep(0.02, 0.10, boxSpan);
+    float staticDetail = max(effMicroFreq, staticEdge);
+
+    // Luminance/chroma jump rejector: drops to 0 when the entire neighborhood jumps away from history
+    // (moving lights/shadows, dark-after-bright, vacated occluder), preventing ghosting & bright halos!
+    float histJump   = length(histYCoCg - m1);
+    float jumpReject = 1.0 - smoothstep(0.28, 0.45, histJump);
+
+    float varianceGamma = mix(1.25, 2.8, staticDetail);
     vec3 aabbMin = max(boxMin, m1 - varianceGamma * sigma);
     vec3 aabbMax = min(boxMax, m1 + varianceGamma * sigma);
+
+    // Bounded expansion on truly static sub-pixel curves/micro-wires & sharp edges (strictly proportional
+    // to local boxSpan so uniform dark-after-bright neighborhoods NEVER develop a ghosting deadzone!).
+    float expandFrac = max(max(staticCurve, effMicroFreq) * 0.75, staticEdge * 0.35) * jumpReject;
+    if (expandFrac > 1e-4) {
+        vec3 boxHalf = 0.5 * max(boxMax - boxMin, vec3(0.0));
+        aabbMin = min(aabbMin, boxMin - boxHalf * expandFrac);
+        aabbMax = max(aabbMax, boxMax + boxHalf * expandFrac);
+    }
+
     // Ensure aabbMin <= aabbMax even under floating-point rounding
     vec3 tmpMin = min(aabbMin, aabbMax);
     vec3 tmpMax = max(aabbMin, aabbMax);
     aabbMin = tmpMin;
     aabbMax = tmpMax;
 
-    float clipFraction = 0.0;
-    vec3 clippedHistYCoCg = clipToAABB(aabbMin, aabbMax, m1, histYCoCg, clipFraction);
-    vec3 clippedHistTwRgb = yCoCgToRgb(clippedHistYCoCg);
+    float rawClipFrac = 0.0;
+    vec3 hardClippedYCoCg = clipToAABB(aabbMin, aabbMax, m1, histYCoCg, rawClipFrac);
 
-    // 5. Adaptive blend weight (upscaling-ratio aware + motion & disocclusion responsive)
-    float scaleRatio2 = (displaySizeF.x * displaySizeF.y) / max(renderSizeF.x * renderSizeF.y, 1.0);
-    // Ensure static micro-frequency curves accumulate at least a full 16-phase Halton cycle even at 1.0x scale
-    float maxAccumFrames = clamp(max(8.0 * scaleRatio2, mix(8.0, 18.0, effMicroFreq)), 8.0, 24.0);
+    bool  sceneDynamic  = (pc.flags & UPSCALE_FLAG_SCENE_DYNAMIC) != 0u;
+    bool  lightsChanged = (pc.flags & UPSCALE_FLAG_LIGHTS_CHANGED) != 0u;
+    if (isStaticPx && lightsChanged) {
+        // Light intensity/color/pose changed this frame: drop static super-sampling lock immediately
+        // on BOTH flat and textured surfaces (fixes 30% dim, slow fades & isoluminant swaps with 0 flicker!)
+        histConf = min(histConf, 1.0);
+    }
 
-    float minAlpha    = 1.0 / maxAccumFrames;
-    float baseAlpha   = max(1.0 / (histConf + 1.0), minAlpha);
+    // Static signed consecutive-miss streak gate:
+    //  - Moving pixels (isStaticPx == false): 100% hard variance-clipped AABB every frame (zero ghosting!)
+    //  - Stationary scene (isStaticPx && !sceneDynamic): rendering equation is provably time-invariant,
+    //    so disable speculative static clamping -> ZERO Halton-3 false resets on Final, Albedo, Normals & RoughMet!
+    //  - Dynamic scene (isStaticPx && sceneDynamic): full 3-axis (Y, Co, Cg) signed streak unlocks
+    //    moving shadows, vacated occluders & dark-after-bright static fur cleanly!
+    vec3  boxClosest      = clamp(histYCoCg, boxMin, boxMax);
+    float distOutBox      = length(histYCoCg - boxClosest);
+    float marginDenom     = max(boxSpan * 0.65, 0.025);
+    float outsideRatio    = distOutBox / marginDenom;
+    float rawStaticClampW = smoothstep(0.20, 0.75, outsideRatio);
+
+    int   nextSignedStreak = 0;
+    float staticClampW     = 0.0;
+    bool  shiftUnlocked    = false;
+    if (isStaticPx && sceneDynamic) {
+        if (outsideRatio > 0.55) {
+            vec3  dVec  = m1 - histYCoCg;
+            float absX  = abs(dVec.x), absY = abs(dVec.y), absZ = abs(dVec.z);
+            float dAxis = (absX >= absY && absX >= absZ) ? dVec.x : ((absY >= absZ) ? dVec.y : dVec.z);
+            int   dirS  = (dAxis >= 0.0) ? 1 : -1;
+            nextSignedStreak = ((prevSignedStreak * dirS) >= 0)
+                                   ? clamp(prevSignedStreak + dirS, -15, 15)
+                                   : dirS;
+        } else {
+            nextSignedStreak = 0;
+        }
+
+        int neededStreak = 8;
+        if (effMicroFreq > 0.15 || curveMask > 0.0 || boxSpan >= 0.08) {
+            neededStreak = 8;
+        } else if (boxSpan < 0.04) {
+            neededStreak = 3;
+        } else {
+            neededStreak = 5;
+        }
+
+        if (abs(nextSignedStreak) >= neededStreak) {
+            staticClampW  = rawStaticClampW;
+            shiftUnlocked = true;
+        }
+    }
+    float clampWeight = mix(1.0, staticClampW, staticMask);
+
+    vec3  clippedHistYCoCg = mix(histYCoCg, hardClippedYCoCg, clampWeight);
+    float clipFraction     = rawClipFrac * clampWeight;
+    vec3  clippedHistTwRgb = yCoCgToRgb(clippedHistYCoCg);
+
+    // 5. Adaptive super-sampling convergence:
+    //    - Moving pixels: tight 8-20 frame window + full motionBoost/clipBoost (zero ghosting)
+    //    - Dynamic scene on static pixels (sceneDynamic == true): responsive 16-frame window (zero freeze!)
+    //    - Stationary scene on static pixels (frames 1..24): exact 1/(N+1) accumulation across all 16 Halton
+    //      phases AND denoiser convergence frames 1..24 (zero stale frame-10 glints / frame-42 cliff drops!)
+    //    - Stationary scene (frames 25+): smooth quadratic lock drives alpha -> 1/8192 -> 0.00 sRGB static stability!
+    float scaleRatio2    = (displaySizeF.x * displaySizeF.y) / max(renderSizeF.x * renderSizeF.y, 1.0);
+    float movingMaxAccum = clamp(8.0 * scaleRatio2, 8.0, 20.0);
+    float staticMaxConf  = sceneDynamic ? 10.0 : 63.0;
+    float maxConf        = mix(movingMaxAccum, staticMaxConf, staticMask);
+
+    float linearN   = histConf + 1.0;
+    float postCycle = max(histConf - 23.0, 0.0);
+    float lockGain  = mix(5.0, 10.0, staticDetail);
+    float staticN   = (sceneDynamic || histConf < 24.0)
+                          ? min(linearN, staticMaxConf)
+                          : min(24.0 + postCycle * postCycle * lockGain, 8192.0);
+    float lockW     = staticMask * (1.0 - smoothstep(0.02, 0.15, clipFraction));
+    float effN      = mix(min(linearN, movingMaxAccum), staticN, lockW);
+
+    float staticMinA  = sceneDynamic ? (1.0 / 10.0) : (1.0 / 8192.0);
+    float minAlpha    = mix(1.0 / max(movingMaxAccum, 1.0), staticMinA, staticMask);
+    float baseAlpha   = max(1.0 / max(effN, 1.0), minAlpha);
     float motionBoost = clamp(motionPx * 0.04, 0.0, 0.35);
-    float clipBoost   = clipFraction * mix(0.45, 0.04, effMicroFreq);
+    float clipBoost   = clipFraction * 0.45;
     float alpha       = clamp(baseAlpha + motionBoost + clipBoost, minAlpha, 1.0);
 
     vec3 blendedTwRgb = mix(clippedHistTwRgb, currTwRgb, alpha);
     vec3 outColor     = sanitizeHDR(inverseTonemapWeight(blendedTwRgb));
-    float confDecay   = mix(0.50, 0.08, effMicroFreq);
-    float newConf     = min(histConf * (1.0 - confDecay * clipFraction) + 1.0, maxAccumFrames);
 
-    imageStore(uOutputColor, px, vec4(outColor, newConf));
+    float newConfF = shiftUnlocked
+                         ? min(histConf * (1.0 - 0.65 * clipFraction) + 1.0, 4.0)
+                         : clamp(histConf * (1.0 - 0.65 * clipFraction) + 1.0, 1.0, maxConf);
+    uint  outConfU   = uint(clamp(floor(newConfF + 0.5), 1.0, 63.0));
+    uint  outStreakU = (isStaticPx && sceneDynamic && nextSignedStreak != 0)
+                           ? uint(clamp(nextSignedStreak + 16, 1, 31))
+                           : 0u;
+    float packedOutA = isStaticPx ? (float(outConfU) + float(outStreakU) * 0.03125) : floor(newConfF + 0.5);
+
+    imageStore(uOutputColor, px, vec4(outColor, packedOutA));
 }

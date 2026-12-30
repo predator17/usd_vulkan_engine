@@ -30,8 +30,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -4660,5 +4662,3225 @@ TEST_CASE("Issue #9 Selection Outline Visibility, Zero HDR Contamination, GPU Ti
         const uint64_t vmaAfter = fx.context.getVmaAllocatedBytes();
         REQUIRE(vmaAfter <= vmaBefore);
         REQUIRE(fx.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// Issue #3C / #5A-2 / #5B-1 GPU Regression Tests
+// ============================================================================
+
+namespace {
+
+void writeBc4DdsForGpuTest(const std::filesystem::path& path, uint32_t width, uint32_t height,
+                           const std::function<void(uint32_t bx, uint32_t by, uint8_t outBlock[8])>& fillBlock) {
+    const uint32_t bw = (width + 3u) / 4u;
+    const uint32_t bh = (height + 3u) / 4u;
+    std::vector<uint8_t> buf(148u + static_cast<size_t>(bw) * bh * 8u, 0u);
+    std::memcpy(buf.data(), "DDS ", 4u);
+    auto putU32 = [&](size_t off, uint32_t v) { std::memcpy(buf.data() + off, &v, 4u); };
+    putU32(4u, 124u);
+    putU32(8u, 0x000A1007u);
+    putU32(12u, height);
+    putU32(16u, width);
+    putU32(28u, 1u);
+    putU32(76u, 32u);
+    putU32(80u, 0x4u);
+    std::memcpy(buf.data() + 84u, "DX10", 4u);
+    putU32(108u, 0x1000u);
+    putU32(128u, 80u); // DXGI_FORMAT_BC4_UNORM
+    putU32(132u, 3u);
+    putU32(140u, 1u);
+
+    size_t dst = 148u;
+    for (uint32_t by = 0u; by < bh; ++by) {
+        for (uint32_t bx = 0u; bx < bw; ++bx) {
+            fillBlock(bx, by, buf.data() + dst);
+            dst += 8u;
+        }
+    }
+    std::ofstream ofs(path, std::ios::binary);
+    REQUIRE(ofs.good());
+    ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    REQUIRE(ofs.good());
+}
+
+void encodeUniformBc4ForGpuTest(uint8_t value, uint8_t outBlock[8]) {
+    outBlock[0] = value;
+    outBlock[1] = value;
+    std::memset(outBlock + 2, 0, 6u);
+}
+
+void encodeKnitBc4ForGpuTest(uint8_t yarnVal, uint8_t holeVal, uint8_t outBlock[8]) {
+    outBlock[0] = yarnVal;
+    outBlock[1] = holeVal;
+    uint64_t bits = 0ull;
+    for (uint32_t t = 0u; t < 16u; ++t) {
+        bits |= (((t < 12u) ? 0ull : 1ull) << (3u * t));
+    }
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        outBlock[2u + i] = static_cast<uint8_t>((bits >> (8u * i)) & 0xFFu);
+    }
+}
+
+} // namespace
+
+TEST_CASE("Test 20 (Issue #3C): Zero-TLAS resting motion-vector flush & headless play->pause zero motion",
+          "[lumen_gi][motion][issue3][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue3c_gpu_motion");
+    const std::filesystem::path sceneFile = tmp.dir / "moving_rigid_and_curve.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    startTimeCode = 1
+    endTimeCode = 3
+    timeCodesPerSecond = 24
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Box" {
+            token outputs:surface.connect = </World/Looks/Mat_Box/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.7, 0.3, 0.2)
+                float inputs:roughness = 0.6
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Bg" {
+            token outputs:surface.connect = </World/Looks/Mat_Bg/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.2, 0.2, 0.25)
+                float inputs:roughness = 0.8
+                token outputs:surface
+            }
+        }
+    }
+
+    def DistantLight "Sun" {
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float inputs:intensity = 4.0
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-45, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "Backdrop" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Bg>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4, -2, -2), (4, -2, -2), (4, 4, -2), (-4, 4, -2)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "MovingBox" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Box>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.4, -0.4, 0.4), (0.4, -0.4, 0.4), (0.4, 0.4, 0.4), (-0.4, 0.4, 0.4)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        double3 xformOp:translate.timeSamples = {
+            1: (-0.4, 0.4, 0.0),
+            2: (0.2, 0.4, 0.0),
+            3: (0.6, 0.4, 0.0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)usda";
+    }
+
+    // --- Part A: Direct SceneGpuBridge zero-TLAS flush contract ---
+    {
+        usd_vk::test::ScopedVulkanTestContext fx(320, 240, /*enableValidation=*/true, "Issue3CBridgeTest");
+        SKIP_IF_NO_DISPLAY(fx);
+        REQUIRE(fx.ready());
+
+        usd_vk::SceneGpuBridge bridge;
+        REQUIRE(bridge.initialize(fx.context, /*enableRT=*/true));
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.initialTimeCode = 1.0;
+        REQUIRE(scene.load(sceneFile.string(), opts));
+
+        const usd_vk::SceneSyncFlags f0 = bridge.syncScene(fx.context, &scene);
+        REQUIRE(f0.geometryRebuilt);
+        REQUIRE_FALSE(bridge.hasPendingMotion());
+        const uint64_t tlasAfterLoad = bridge.getTlasBuildCount();
+        const uint64_t flushesAfterLoad = bridge.getMotionFlushCount();
+
+        // Advance timeCode 1 -> 2: rigid transform moves -> hasPendingMotion becomes true
+        REQUIRE(scene.setTimeCode(2.0));
+        const usd_vk::SceneSyncFlags f1 = bridge.syncScene(fx.context, &scene);
+        REQUIRE_FALSE(f1.geometryRebuilt);
+        REQUIRE(f1.transformsUpdated);
+        REQUIRE(bridge.hasPendingMotion());
+        const uint64_t tlasAfterStep = bridge.getTlasBuildCount();
+        REQUIRE(bridge.isRayTracingActive());
+        REQUIRE(tlasAfterStep == tlasAfterLoad + 1u);
+
+        // Pause WITHOUT calling scene.clearTransformMotionHistory() (simulates headless Scene+Renderer):
+        // Next syncScene() MUST take the lightweight zero-TLAS resting motion-vector flush fast path!
+        const usd_vk::SceneSyncFlags f2 = bridge.syncScene(fx.context, &scene);
+        REQUIRE_FALSE(f2.geometryRebuilt);
+        REQUIRE_FALSE(f2.transformsUpdated);
+        REQUIRE_FALSE(f2.cullInstancesDirty);
+        REQUIRE(bridge.getTlasBuildCount() == tlasAfterStep); // ZERO TLAS rebuild!
+        REQUIRE(bridge.getMotionFlushCount() == flushesAfterLoad + 1u);
+        REQUIRE_FALSE(bridge.hasPendingMotion());
+
+        // Subsequent static frame is a pure O(1) no-op
+        const usd_vk::SceneSyncFlags f3 = bridge.syncScene(fx.context, &scene);
+        REQUIRE_FALSE(f3.geometryRebuilt);
+        REQUIRE_FALSE(f3.transformsUpdated);
+        REQUIRE(bridge.getTlasBuildCount() == tlasAfterStep);
+        REQUIRE(bridge.getMotionFlushCount() == flushesAfterLoad + 1u);
+
+        bridge.cleanup(fx.context);
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: End-to-end Renderer DebugView::MotionVectors play -> pause zero-motion proof ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.initialTimeCode = 1.0;
+        REQUIRE(scene.load(sceneFile.string(), opts));
+
+        h.renderer.setScene(&scene);
+        h.renderer.setDebugView(usd_vk::DebugView::MotionVectors);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.5f, 3.2f), glm::vec3(0.0f, 0.4f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.activeNear = 0.05f;
+        h.activeFar = 50.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> motHdr;
+
+        // Initial static frame at t=1: zero motion on MovingBox
+        h.renderFrames(2, 0.0f);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats staticBox = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(-0.4f, 0.4f, 0.4f), 20);
+        REQUIRE(staticBox.nonFiniteCount == 0u);
+        REQUIRE(staticBox.maxVal.r < 1e-3f);
+        REQUIRE(staticBox.maxVal.g < 1e-3f);
+
+        // Advance t=1 -> t=2: strong non-zero horizontal motion on MovingBox, zero on Backdrop
+        REQUIRE(scene.setTimeCode(2.0));
+        h.renderFrames(1, 1.0f / 24.0f);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const ImageStats movingBox = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(0.2f, 0.4f, 0.4f), 20);
+        const ImageStats bgDuringMove = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(-1.8f, 1.2f, -2.0f), 16);
+        REQUIRE(movingBox.nonFiniteCount == 0u);
+        REQUIRE(movingBox.mean.r > 0.25f);
+        REQUIRE(bgDuringMove.maxVal.r < 1e-3f);
+
+        // Pause at t=2 WITHOUT calling scene.clearTransformMotionHistory():
+        // GPU zero-TLAS flush MUST zero MovingBox's resting motion vector on the very first paused frame!
+        h.renderFrames(1, 1.0f / 24.0f);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const ImageStats pausedBox1 = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(0.2f, 0.4f, 0.4f), 20);
+        REQUIRE(pausedBox1.nonFiniteCount == 0u);
+        REQUIRE(pausedBox1.maxVal.r < 1e-3f);
+        REQUIRE(pausedBox1.maxVal.g < 1e-3f);
+
+        // Second paused frame remains zero
+        h.renderFrames(1, 1.0f / 24.0f);
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const ImageStats pausedBox2 = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(0.2f, 0.4f, 0.4f), 20);
+        REQUIRE(pausedBox2.nonFiniteCount == 0u);
+        REQUIRE(pausedBox2.maxVal.r < 1e-3f);
+        REQUIRE(pausedBox2.maxVal.g < 1e-3f);
+
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+TEST_CASE("Test 21 (Issue #5A-2 + #5B-1): Knit BC4 sweater vs glass reflections, --no-rt backlit parity & "
+          "BasisCurves <1.5cm shadow acne skip",
+          "[lumen_gi][materials][curves][issue5][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue5_gpu");
+
+    // --- Part A (Issue #5A-2): Knit BC4 sweater stays matte (non-refractive) vs Clear Glass refracts bright backer ---
+    {
+        const std::filesystem::path knitOp = tmp.dir / "knit_op.dds";
+        const std::filesystem::path knitRg = tmp.dir / "knit_rg.dds";
+        const std::filesystem::path glassOp = tmp.dir / "glass_op.dds";
+        const std::filesystem::path glassRg = tmp.dir / "glass_rg.dds";
+        const std::filesystem::path skyOp = tmp.dir / "sky_op.dds";
+        const std::filesystem::path skyRg = tmp.dir / "sky_rg.dds";
+
+        writeBc4DdsForGpuTest(knitOp, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeKnitBc4ForGpuTest(240u, 20u, b); });
+        writeBc4DdsForGpuTest(knitRg, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(190u, b); });
+        writeBc4DdsForGpuTest(glassOp, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(20u, b); });
+        writeBc4DdsForGpuTest(glassRg, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(12u, b); });
+        writeBc4DdsForGpuTest(skyOp, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(140u, b); });
+        writeBc4DdsForGpuTest(skyRg, 32u, 32u,
+                              [](uint32_t, uint32_t, uint8_t b[8]) { encodeUniformBc4ForGpuTest(170u, b); });
+
+        const std::filesystem::path matSceneFile = tmp.dir / "knit_vs_glass.usda";
+        {
+            std::ofstream ofs(matSceneFile);
+            REQUIRE(ofs.good());
+            ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_BrightBacker" {
+            token outputs:surface.connect = </World/Looks/Mat_BrightBacker/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (1.0, 1.0, 1.0)
+                color3f inputs:emissiveColor = (8.0, 8.0, 8.0)
+                float inputs:roughness = 0.9
+                token outputs:surface
+            }
+        }
+        def Material "Mat_SweaterKnit" {
+            token outputs:surface.connect = </World/Looks/Mat_SweaterKnit/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.45, 0.06, 0.06)
+                float inputs:roughness.connect = </World/Looks/Mat_SweaterKnit/Rg.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_SweaterKnit/Op.outputs:r>
+                token outputs:surface
+            }
+            def Shader "Rg" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_rg.dds@
+                float outputs:r
+            }
+            def Shader "Op" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_op.dds@
+                float outputs:r
+            }
+        }
+        def Material "Mat_ClearGlass" {
+            token outputs:surface.connect = </World/Looks/Mat_ClearGlass/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.96, 0.98, 1.0)
+                float inputs:roughness.connect = </World/Looks/Mat_ClearGlass/Rg.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_ClearGlass/Op.outputs:r>
+                token outputs:surface
+            }
+            def Shader "Rg" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./glass_rg.dds@
+                float outputs:r
+            }
+            def Shader "Op" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./glass_op.dds@
+                float outputs:r
+            }
+        }
+        def Material "Mat_BacklitSkylight" {
+            token outputs:surface.connect = </World/Looks/Mat_BacklitSkylight/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.90, 0.93, 0.98)
+                float inputs:roughness.connect = </World/Looks/Mat_BacklitSkylight/Rg.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_BacklitSkylight/Op.outputs:r>
+                token outputs:surface
+            }
+            def Shader "Rg" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./sky_rg.dds@
+                float outputs:r
+            }
+            def Shader "Op" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./sky_op.dds@
+                float outputs:r
+            }
+        }
+    }
+
+    def DistantLight "FrontSun" {
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float inputs:intensity = 3.0
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-20, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "BrightBacker" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_BrightBacker>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4, -2, -1.0), (4, -2, -1.0), (4, 2, -1.0), (-4, 2, -1.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "SweaterPanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SweaterKnit>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.8, -0.7, 0.0), (-0.4, -0.7, 0.0), (-0.4, 0.7, 0.0), (-1.8, 0.7, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "GlassPanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_ClearGlass>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.4, -0.7, 0.0), (1.8, -0.7, 0.0), (1.8, 0.7, 0.0), (0.4, 0.7, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "SkylightPanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_BacklitSkylight>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.3, -0.7, 0.0), (0.3, -0.7, 0.0), (0.3, 0.7, 0.0), (-0.3, 0.7, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+}
+)usda";
+        }
+
+        // RT=ON: Verify SweaterPanel has matte/non-refractive reflections while GlassPanel refracts BrightBacker
+        {
+            HeadlessHarness h;
+            INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+            Scene scene;
+            REQUIRE(scene.load(matSceneFile.string()));
+            h.renderer.setScene(&scene);
+            h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.6f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            h.activeFovY = 45.0f;
+            h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+            h.renderer.setDebugView(usd_vk::DebugView::Reflections);
+            h.renderFrames(12, 0.0f);
+
+            uint32_t w = 0u, hgt = 0u;
+            std::vector<float> reflHdr;
+            REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, reflHdr));
+            const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+            const ImageStats sweaterRefl = sampleWorldROI(reflHdr, w, hgt, vp, glm::vec3(-1.1f, 0.0f, 0.0f), 20);
+            const ImageStats glassRefl = sampleWorldROI(reflHdr, w, hgt, vp, glm::vec3(1.1f, 0.0f, 0.0f), 20);
+            SPDLOG_INFO("Issue #5A-2 Reflections: sweaterMeanLum={:.4f}, glassMeanLum={:.4f} (rtActive={})",
+                        sweaterRefl.meanLuminance, glassRefl.meanLuminance, h.renderer.isRayTracingActive());
+
+            REQUIRE(sweaterRefl.nonFiniteCount == 0u);
+            REQUIRE(glassRefl.nonFiniteCount == 0u);
+            REQUIRE(h.renderer.isRayTracingActive());
+            // Knit sweater MUST NOT refract the 8.0 emissive white backer!
+            REQUIRE(sweaterRefl.meanLuminance < 0.25f);
+            // Smooth clear glass MUST refract/transmit the bright white backer!
+            REQUIRE(glassRefl.meanLuminance > 1.0f);
+            REQUIRE(glassRefl.meanLuminance > sweaterRefl.meanLuminance * 5.0f);
+            REQUIRE(h.context.getValidationErrorCount() == 0u);
+        }
+
+        // --no-rt parity: Backlit translucent skylight must not be mis-treated as refractive glass in fallback shader
+        {
+            HeadlessHarness h;
+            INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/true, 640u, 360u);
+
+            Scene scene;
+            REQUIRE(scene.load(matSceneFile.string()));
+            h.renderer.setScene(&scene);
+            h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.6f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            h.activeFovY = 45.0f;
+            h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+            h.renderer.setDebugView(usd_vk::DebugView::Final);
+            h.renderFrames(8, 0.0f);
+
+            uint32_t w = 0u, hgt = 0u;
+            std::vector<float> fallbackHdr;
+            REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, fallbackHdr));
+            const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+            const ImageStats skylightFb = sampleWorldROI(fallbackHdr, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 14);
+            const ImageStats sweaterFb = sampleWorldROI(fallbackHdr, w, hgt, vp, glm::vec3(-1.1f, 0.0f, 0.0f), 18);
+            REQUIRE(skylightFb.nonFiniteCount == 0u);
+            REQUIRE(sweaterFb.nonFiniteCount == 0u);
+            REQUIRE(skylightFb.meanLuminance > 0.05f);
+            REQUIRE(sweaterFb.mean.r > sweaterFb.mean.g * 2.0f); // Red knit sweater stays matte red in fallback too!
+            REQUIRE(h.context.getValidationErrorCount() == 0u);
+        }
+    }
+
+    // --- Part B (Issue #5B-1): Non-opaque BasisCurves < 1.5 cm acne skip vs >= 1.5 cm macro curve vs 7mm solid mesh ---
+    {
+        const std::filesystem::path shadowSceneFile = tmp.dir / "curve_shadow_threshold.usda";
+        {
+            std::ofstream ofs(shadowSceneFile);
+            REQUIRE(ofs.good());
+            // DistantLight rotateXYZ=(-12, 0, 0) emits along (0, -0.2079, -0.9781), so floor->sun ray is
+            // L = (0, +0.2079, +0.9781). From floor target z = +0.001:
+            //   - Strip 1 (x = -0.06): BasisCurves fence at z = +0.008 -> ray hit t ~= 7.2 mm (< 15 mm -> SKIP!)
+            //   - Strip 2 (x =  0.00): BasisCurves fence at z = +0.060 -> ray hit t ~= 60.3 mm (>= 15 mm -> SHADOW!)
+            //   - Strip 3 (x = +0.06): Solid mesh wall at z = +0.008 -> ray hit t ~= 7.2 mm (solid mesh -> SHADOW!)
+            //   - Control (x = -0.12): Unoccluded sunlit red floor
+            ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_RedFloor" {
+            token outputs:surface.connect = </World/Looks/Mat_RedFloor/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.75, 0.15, 0.12)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+        def Material "Mat_DarkOccluder" {
+            token outputs:surface.connect = </World/Looks/Mat_DarkOccluder/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.15, 0.15, 0.15)
+                float inputs:roughness = 0.90
+                token outputs:surface
+            }
+        }
+    }
+
+    def DistantLight "LowSun" {
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float inputs:intensity = 10.0
+        float inputs:angle = 0.1
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-12, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "Floor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_RedFloor>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.0, 0.0, -1.0), (1.0, 0.0, -1.0), (1.0, 0.0, 1.0), (-1.0, 0.0, 1.0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+
+    def BasisCurves "NearCurvesFence" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_DarkOccluder>
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2, 2, 2, 2, 2, 2]
+        float[] widths = [0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016, 0.0016] (interpolation = "vertex")
+        point3f[] points = [
+            (-0.085, 0.0035, 0.008), (-0.035, 0.0035, 0.008),
+            (-0.085, 0.0047, 0.008), (-0.035, 0.0047, 0.008),
+            (-0.085, 0.0059, 0.008), (-0.035, 0.0059, 0.008),
+            (-0.085, 0.0071, 0.008), (-0.035, 0.0071, 0.008),
+            (-0.085, 0.0083, 0.008), (-0.035, 0.0083, 0.008),
+            (-0.085, 0.0095, 0.008), (-0.035, 0.0095, 0.008)
+        ]
+    }
+
+    def BasisCurves "FarCurvesFence" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_DarkOccluder>
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2, 2, 2, 2, 2, 2, 2, 2]
+        float[] widths = [0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032, 0.0032] (interpolation = "vertex")
+        point3f[] points = [
+            (-0.025, 0.009, 0.060), (0.025, 0.009, 0.060),
+            (-0.025, 0.011, 0.060), (0.025, 0.011, 0.060),
+            (-0.025, 0.013, 0.060), (0.025, 0.013, 0.060),
+            (-0.025, 0.015, 0.060), (0.025, 0.015, 0.060),
+            (-0.025, 0.017, 0.060), (0.025, 0.017, 0.060),
+            (-0.025, 0.019, 0.060), (0.025, 0.019, 0.060),
+            (-0.025, 0.021, 0.060), (0.025, 0.021, 0.060),
+            (-0.025, 0.023, 0.060), (0.025, 0.023, 0.060)
+        ]
+    }
+
+    def Mesh "NearSolidWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_DarkOccluder>
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3, 4, 7, 6, 5]
+        point3f[] points = [
+            (0.035, 0.0030, 0.0075), (0.085, 0.0030, 0.0075), (0.085, 0.0100, 0.0075), (0.035, 0.0100, 0.0075),
+            (0.035, 0.0030, 0.0085), (0.085, 0.0030, 0.0085), (0.085, 0.0100, 0.0085), (0.035, 0.0100, 0.0085)
+        ]
+        normal3f[] normals = [
+            (0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1),
+            (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)
+        ] (interpolation = "vertex")
+    }
+}
+)usda";
+        }
+
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.curveMode = usd_vk::CurveTessellationMode::Ribbon;
+        REQUIRE(scene.load(shadowSceneFile.string(), opts));
+        REQUIRE(scene.findMeshByPath("/World/NearCurvesFence") != nullptr);
+        REQUIRE(scene.findMeshByPath("/World/FarCurvesFence") != nullptr);
+
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(-0.03f, 0.22f, -0.10f), glm::vec3(-0.03f, 0.0f, 0.001f),
+                             glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 35.0f;
+        h.activeNear = 0.005f;
+        h.activeFar = 20.0f;
+        h.renderer.setCameraLens(h.activeFovY, h.activeNear, h.activeFar);
+        h.renderer.setDebugView(usd_vk::DebugView::DirectLighting);
+        h.renderFrames(8, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> directHdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, directHdr));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+        const ImageStats unoccluded = sampleWorldROI(directHdr, w, hgt, vp, glm::vec3(-0.12f, 0.0f, 0.001f), 6);
+        const ImageStats nearCurveFloor = sampleWorldROI(directHdr, w, hgt, vp, glm::vec3(-0.06f, 0.0f, 0.001f), 6);
+        const ImageStats farCurveFloor = sampleWorldROI(directHdr, w, hgt, vp, glm::vec3(0.00f, 0.0f, 0.001f), 6);
+        const ImageStats nearSolidFloor = sampleWorldROI(directHdr, w, hgt, vp, glm::vec3(0.06f, 0.0f, 0.001f), 6);
+
+        SPDLOG_INFO("Issue #5B-1 Shadow Threshold (Direct, rtActive={}): unoccluded={:.4f}, nearCurve(7mm)={:.4f}, "
+                    "farCurve(60mm)={:.4f}, nearSolidMesh(7mm)={:.4f}",
+                    h.renderer.isRayTracingActive(), unoccluded.meanLuminance, nearCurveFloor.meanLuminance,
+                    farCurveFloor.meanLuminance, nearSolidFloor.meanLuminance);
+
+        REQUIRE(unoccluded.nonFiniteCount == 0u);
+        REQUIRE(nearCurveFloor.nonFiniteCount == 0u);
+        REQUIRE(farCurveFloor.nonFiniteCount == 0u);
+        REQUIRE(nearSolidFloor.nonFiniteCount == 0u);
+        REQUIRE(unoccluded.meanLuminance > 0.15f);
+        REQUIRE(h.renderer.isRayTracingActive());
+
+        // Near floating BasisCurves (< 1.5 cm) MUST skip binary self-shadow acne!
+        REQUIRE(nearCurveFloor.meanLuminance > unoccluded.meanLuminance * 0.85f);
+        // Far macro BasisCurves (>= 1.5 cm) MUST cast real shadow!
+        REQUIRE(farCurveFloor.meanLuminance < unoccluded.meanLuminance * 0.25f);
+        // Near solid mesh (7 mm, non-curve) MUST preserve real solid contact shadow!
+        REQUIRE(nearSolidFloor.meanLuminance < unoccluded.meanLuminance * 0.25f);
+
+        // Also check Final view is finite and clean
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderFrames(4, 0.0f);
+        std::vector<float> finalHdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, finalHdr));
+        REQUIRE(analyzeRect(finalHdr, w, hgt, 0, 0, w, hgt).nonFiniteCount == 0u);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// Issue #33 / #34 / #35 Studio-Grade Anti-Gaming GPU Regression Tests (22-25)
+// ============================================================================
+
+namespace {
+
+struct MultiFrameRangeStats {
+    float meanRange = 0.0f;
+    float p95Range = 0.0f;
+    float p99Range = 0.0f;
+    float maxRange = 0.0f;
+    uint32_t sampleCount = 0u;
+};
+
+MultiFrameRangeStats computeRgba8RangeROI(const std::vector<std::vector<uint8_t>>& frames, uint32_t w, uint32_t h,
+                                          const glm::mat4& vp, const glm::vec3& worldPos, int halfRadiusPx) {
+    MultiFrameRangeStats out{};
+    if (frames.size() < 2u || w == 0u || h == 0u) {
+        return out;
+    }
+    const glm::vec4 clip = vp * glm::vec4(worldPos, 1.0f);
+    if (clip.w <= 1e-4f) {
+        return out;
+    }
+    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+    const int cx = static_cast<int>(std::lround((ndc.x * 0.5f + 0.5f) * static_cast<float>(w)));
+    const int cy = static_cast<int>(std::lround((ndc.y * 0.5f + 0.5f) * static_cast<float>(h)));
+    const uint32_t x0 = static_cast<uint32_t>(std::clamp(cx - halfRadiusPx, 0, static_cast<int>(w)));
+    const uint32_t x1 = static_cast<uint32_t>(std::clamp(cx + halfRadiusPx + 1, 0, static_cast<int>(w)));
+    const uint32_t y0 = static_cast<uint32_t>(std::clamp(cy - halfRadiusPx, 0, static_cast<int>(h)));
+    const uint32_t y1 = static_cast<uint32_t>(std::clamp(cy + halfRadiusPx + 1, 0, static_cast<int>(h)));
+    if (x1 <= x0 || y1 <= y0) {
+        return out;
+    }
+
+    std::vector<float> ranges;
+    ranges.reserve(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0));
+    double sum = 0.0;
+    for (uint32_t y = y0; y < y1; ++y) {
+        for (uint32_t x = x0; x < x1; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+            int mnR = 255, mxR = 0, mnG = 255, mxG = 0, mnB = 255, mxB = 0;
+            for (const auto& f : frames) {
+                mnR = std::min<int>(mnR, f[idx + 0u]);
+                mxR = std::max<int>(mxR, f[idx + 0u]);
+                mnG = std::min<int>(mnG, f[idx + 1u]);
+                mxG = std::max<int>(mxG, f[idx + 1u]);
+                mnB = std::min<int>(mnB, f[idx + 2u]);
+                mxB = std::max<int>(mxB, f[idx + 2u]);
+            }
+            const float rng = static_cast<float>((mxR - mnR) + (mxG - mnG) + (mxB - mnB)) / 3.0f;
+            ranges.push_back(rng);
+            sum += rng;
+        }
+    }
+    if (ranges.empty()) {
+        return out;
+    }
+    std::sort(ranges.begin(), ranges.end());
+    auto pct = [&](double p) {
+        return ranges[std::min(ranges.size() - 1u, static_cast<size_t>(static_cast<double>(ranges.size()) * p))];
+    };
+    out.meanRange = static_cast<float>(sum / static_cast<double>(ranges.size()));
+    out.p95Range = pct(0.95);
+    out.p99Range = pct(0.99);
+    out.maxRange = ranges.back();
+    out.sampleCount = static_cast<uint32_t>(ranges.size());
+    return out;
+}
+
+void writeVerticalStripeExr(const std::filesystem::path& outPath, int size = 64, int barWidth = 4) {
+    const size_t dim = static_cast<size_t>(size);
+    const size_t pixelCount = dim * dim;
+    std::vector<float> pR(pixelCount, 0.0f);
+    std::vector<float> pG(pixelCount, 0.0f);
+    std::vector<float> pB(pixelCount, 0.0f);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const float v = (((x / barWidth) & 1) == 0) ? 0.94f : 0.03f;
+            const size_t i = static_cast<size_t>(y) * dim + static_cast<size_t>(x);
+            pR[i] = v;
+            pG[i] = v;
+            pB[i] = v;
+        }
+    }
+
+    EXRHeader header{};
+    InitEXRHeader(&header);
+    EXRImage image{};
+    InitEXRImage(&image);
+    image.num_channels = 3;
+    image.width = size;
+    image.height = size;
+    float* ptrs[3] = {pB.data(), pG.data(), pR.data()};
+    image.images = reinterpret_cast<unsigned char**>(ptrs);
+
+    header.num_channels = 3;
+    header.channels = static_cast<EXRChannelInfo*>(std::calloc(3, sizeof(EXRChannelInfo)));
+    header.pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+    header.requested_pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+    header.compression_type = TINYEXR_COMPRESSIONTYPE_ZIP;
+
+    const char* names[3] = {"rgb.B", "rgb.G", "rgb.R"};
+    for (int i = 0; i < 3; ++i) {
+        std::snprintf(header.channels[i].name, sizeof(header.channels[i].name), "%s", names[i]);
+        header.pixel_types[i] = TINYEXR_PIXELTYPE_FLOAT;
+        header.requested_pixel_types[i] = TINYEXR_PIXELTYPE_HALF;
+    }
+
+    const char* err = nullptr;
+    const int ret = SaveEXRImageToFile(&image, &header, outPath.string().c_str(), &err);
+    if (err) {
+        FreeEXRErrorMessage(err);
+    }
+    std::free(header.channels);
+    std::free(header.pixel_types);
+    std::free(header.requested_pixel_types);
+    REQUIRE(ret == TINYEXR_SUCCESS);
+}
+
+bool isPrimaryOrangePx(const std::vector<uint8_t>& rgba, size_t idx) {
+    return rgba[idx + 0u] > 210u && rgba[idx + 1u] > 85u && rgba[idx + 1u] < 175u && rgba[idx + 2u] < 75u;
+}
+
+bool isSecondaryCyanPx(const std::vector<uint8_t>& rgba, size_t idx) {
+    return rgba[idx + 0u] < 110u && rgba[idx + 1u] > 150u && rgba[idx + 2u] > 210u;
+}
+
+} // namespace
+
+TEST_CASE("Test 22 (Issue #33A): Multi-light (>6) glossy metal, satin non-metal & clearcoat 16-frame stability and "
+          "non-darkening under TAAU 0.67x",
+          "[lumen_gi][stability][issue33][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue33a_multilight");
+    const std::filesystem::path sceneFile = tmp.dir / "multilight_glossy.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        // 10 lights (1 DistantLight + 9 RectLights) trigger the >6 multi-light deterministic+RIS+VNDF-MIS path!
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_GlossyMetal" {
+            token outputs:surface.connect = </World/Looks/Mat_GlossyMetal/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.85, 0.78, 0.70)
+                float inputs:metallic = 0.95
+                float inputs:roughness = 0.22
+                token outputs:surface
+            }
+        }
+        def Material "Mat_SatinNonMetal" {
+            token outputs:surface.connect = </World/Looks/Mat_SatinNonMetal/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.55, 0.58, 0.62)
+                float inputs:metallic = 0.0
+                float inputs:roughness = 0.28
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Clearcoat" {
+            token outputs:surface.connect = </World/Looks/Mat_Clearcoat/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.20, 0.42, 0.75)
+                float inputs:metallic = 0.0
+                float inputs:roughness = 0.45
+                float inputs:clearcoat = 0.85
+                float inputs:clearcoatRoughness = 0.12
+                token outputs:surface
+            }
+        }
+        def Material "Mat_RoomWall" {
+            token outputs:surface.connect = </World/Looks/Mat_RoomWall/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.45, 0.44, 0.42)
+                float inputs:roughness = 0.80
+                token outputs:surface
+            }
+        }
+    }
+
+    def DistantLight "KeySun" {
+        color3f inputs:color = (1.0, 0.96, 0.90)
+        float inputs:intensity = 1.8
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-35, 20, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+)usda";
+        struct LightSpec {
+            float r, g, b, intensity, w, h, x, y, z, rx, ry;
+        };
+        const std::array<LightSpec, 9> kLocalLights = {{
+            {1.0f, 0.92f, 0.82f, 18.0f, 0.8f, 0.8f, -2.2f, 2.0f, 2.2f, -35.0f, -30.0f},
+            {0.85f, 0.94f, 1.0f, 16.0f, 0.9f, 0.7f, 0.0f, 2.4f, 2.4f, -40.0f, 0.0f},
+            {1.0f, 0.86f, 0.76f, 15.0f, 0.8f, 0.8f, 2.2f, 2.0f, 2.2f, -35.0f, 30.0f},
+            {0.95f, 1.0f, 0.90f, 9.0f, 0.6f, 0.6f, -2.6f, 0.6f, 1.8f, -10.0f, -45.0f},
+            {0.90f, 0.92f, 1.0f, 8.0f, 0.6f, 0.6f, 2.6f, 0.6f, 1.8f, -10.0f, 45.0f},
+            {1.0f, 0.95f, 0.88f, 6.0f, 0.5f, 0.5f, -1.1f, 1.6f, 2.8f, -25.0f, -15.0f},
+            {0.88f, 0.96f, 1.0f, 6.0f, 0.5f, 0.5f, 1.1f, 1.6f, 2.8f, -25.0f, 15.0f},
+            {1.0f, 0.90f, 0.85f, 5.0f, 0.5f, 0.5f, -0.6f, 0.4f, 2.5f, 5.0f, -10.0f},
+            {0.92f, 0.95f, 1.0f, 5.0f, 0.5f, 0.5f, 0.6f, 0.4f, 2.5f, 5.0f, 10.0f},
+        }};
+        for (size_t i = 0; i < kLocalLights.size(); ++i) {
+            const auto& l = kLocalLights[i];
+            ofs << "    def RectLight \"L" << i << "\" {\n"
+                << "        color3f inputs:color = (" << l.r << ", " << l.g << ", " << l.b << ")\n"
+                << "        float inputs:intensity = " << l.intensity << "\n"
+                << "        float inputs:width = " << l.w << "\n"
+                << "        float inputs:height = " << l.h << "\n"
+                << "        double3 xformOp:translate = (" << l.x << ", " << l.y << ", " << l.z << ")\n"
+                << "        float3 xformOp:rotateXYZ = (" << l.rx << ", " << l.ry << ", 0)\n"
+                << "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n"
+                << "    }\n";
+        }
+        ofs << R"usda(
+
+    def Mesh "BackWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_RoomWall>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-5, -2, -1.2), (5, -2, -1.2), (5, 3, -1.2), (-5, 3, -1.2)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "MetalPlate" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_GlossyMetal>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.9, -0.55, 0.0), (-0.75, -0.55, 0.0), (-0.75, 0.55, 0.0), (-1.9, 0.55, 0.0)]
+        normal3f[] normals = [(0, 0.15, 0.988), (0, 0.15, 0.988), (0, 0.15, 0.988), (0, 0.15, 0.988)] (interpolation = "vertex")
+    }
+    def Mesh "SatinPlate" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SatinNonMetal>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.55, -0.55, 0.0), (0.55, -0.55, 0.0), (0.55, 0.55, 0.0), (-0.55, 0.55, 0.0)]
+        normal3f[] normals = [(0, 0.15, 0.988), (0, 0.15, 0.988), (0, 0.15, 0.988), (0, 0.15, 0.988)] (interpolation = "vertex")
+    }
+    def Mesh "CoatPlate" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Clearcoat>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.75, -0.55, 0.0), (1.9, -0.55, 0.0), (1.9, 0.55, 0.0), (0.75, 0.55, 0.0)]
+        normal3f[] normals = [(0, 0.15, 0.988), (0, 0.15, 0.988), (0, 0.15, 0.988), (0, 0.15, 0.988)] (interpolation = "vertex")
+    }
+}
+)usda";
+    }
+
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+    Scene scene;
+    REQUIRE(scene.load(sceneFile.string()));
+    REQUIRE(scene.getLights().size() == 10u);
+
+    h.renderer.setScene(&scene);
+    h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.8f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    h.activeFovY = 45.0f;
+    h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
+    h.renderer.setDebugView(usd_vk::DebugView::Final);
+    h.renderer.resetTemporalHistory();
+
+    // Converge over 24 frames, then measure 16 consecutive frames across a full 16-phase Halton cycle
+    h.renderFrames(24, 0.0f);
+
+    uint32_t w = 0u, hgt = 0u;
+    std::vector<float> hdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+    const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+    const ImageStats metalHdr = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-1.32f, 0.0f, 0.0f), 10);
+    const ImageStats satinHdr = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 10);
+    const ImageStats coatHdr = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(1.32f, 0.0f, 0.0f), 10);
+    REQUIRE(metalHdr.nonFiniteCount == 0u);
+    REQUIRE(satinHdr.nonFiniteCount == 0u);
+    REQUIRE(coatHdr.nonFiniteCount == 0u);
+
+    // Anti-gaming non-darkening check: glossy metal, satin non-metal & clearcoat must stay properly lit!
+    REQUIRE(metalHdr.meanLuminance > 0.10f);
+    REQUIRE(satinHdr.meanLuminance > 0.12f);
+    REQUIRE(coatHdr.meanLuminance > 0.08f);
+
+    std::vector<std::vector<uint8_t>> seq;
+    seq.reserve(16u);
+    for (int f = 0; f < 16; ++f) {
+        h.renderer.render(h.context, 0.0f);
+        h.context.waitIdle();
+        std::vector<uint8_t> rgba;
+        REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgba));
+        seq.push_back(std::move(rgba));
+    }
+
+    const MultiFrameRangeStats metalRng = computeRgba8RangeROI(seq, w, hgt, vp, glm::vec3(-1.32f, 0.0f, 0.0f), 10);
+    const MultiFrameRangeStats satinRng = computeRgba8RangeROI(seq, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 10);
+    const MultiFrameRangeStats coatRng = computeRgba8RangeROI(seq, w, hgt, vp, glm::vec3(1.32f, 0.0f, 0.0f), 10);
+    SPDLOG_INFO("Test 22 (Issue #33A 10-light TAAU 0.67x, rtActive={}): metal(mean={:.2f},p95={:.2f},lum={:.3f}) "
+                "satin(mean={:.2f},p95={:.2f},lum={:.3f}) coat(mean={:.2f},p95={:.2f},lum={:.3f})",
+                h.renderer.isRayTracingActive(), metalRng.meanRange, metalRng.p95Range, metalHdr.meanLuminance,
+                satinRng.meanRange, satinRng.p95Range, satinHdr.meanLuminance, coatRng.meanRange, coatRng.p95Range,
+                coatHdr.meanLuminance);
+
+    REQUIRE(metalRng.sampleCount > 100u);
+    REQUIRE(satinRng.sampleCount > 100u);
+    REQUIRE(coatRng.sampleCount > 100u);
+    CHECK(metalRng.meanRange < 2.5f);
+    CHECK(metalRng.p95Range < 6.0f);
+    CHECK(satinRng.meanRange < 2.5f);
+    CHECK(satinRng.p95Range < 6.0f);
+    CHECK(coatRng.meanRange < 2.5f);
+    CHECK(coatRng.p95Range < 6.0f);
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+TEST_CASE("Test 23 (Issue #33B): Zero-reset dynamic light responsiveness on static motionPx==0 receiver (Native & "
+          "TAAU 0.67x)",
+          "[lumen_gi][responsiveness][issue33][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue33b_dynamic_light");
+    const std::filesystem::path sceneFile = tmp.dir / "moving_light_static_wall.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+    startTimeCode = 1
+    endTimeCode = 2
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_StaticWall" {
+            token outputs:surface.connect = </World/Looks/Mat_StaticWall/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.75, 0.75, 0.75)
+                float inputs:roughness = 0.55
+                token outputs:surface
+            }
+        }
+    }
+
+    def RectLight "FillLight" {
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float inputs:intensity = 1.5
+        float inputs:width = 2.0
+        float inputs:height = 2.0
+        double3 xformOp:translate = (0.0, 0.0, 4.0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def RectLight "MovingSpot" {
+        color3f inputs:color = (1.0, 0.85, 0.45)
+        float inputs:intensity = 45.0
+        float inputs:width = 0.6
+        float inputs:height = 0.6
+        double3 xformOp:translate.timeSamples = {
+            1: (-5.5, 0.0, 1.2),
+            2: ( 0.0, 0.0, 1.2),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Mesh "StaticReceiverWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_StaticWall>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3.0, -2.0, 0.0), (3.0, -2.0, 0.0), (3.0, 2.0, 0.0), (-3.0, 2.0, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+}
+)usda";
+    }
+
+    for (bool useTaau : {false, true}) {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+        Scene scene;
+        REQUIRE(scene.load(sceneFile.string()));
+        (void)scene.updateAnimationAtTimeCode(1.0);
+
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.5f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.setUpscalerConfig(
+            useTaau ? usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true}
+                    : usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(32, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> hdrBefore;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrBefore));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats before = sampleWorldROI(hdrBefore, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 16);
+        REQUIRE(before.nonFiniteCount == 0u);
+
+        // Move the bright RectLight directly onto the static wall WITHOUT calling resetTemporalHistory()!
+        REQUIRE(scene.updateAnimationAtTimeCode(2.0));
+        h.renderFrames(16, 0.04f);
+
+        std::vector<float> hdrAfter16;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrAfter16));
+        const ImageStats after16 = sampleWorldROI(hdrAfter16, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 16);
+        REQUIRE(after16.nonFiniteCount == 0u);
+
+        // Ground truth at frame 2 with a clean reset
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(24, 0.04f);
+        std::vector<float> hdrTruth;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrTruth));
+        const ImageStats truth = sampleWorldROI(hdrTruth, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 16);
+        REQUIRE(truth.nonFiniteCount == 0u);
+
+        // Verify the static wall truly had zero motion vectors!
+        h.renderer.setDebugView(usd_vk::DebugView::MotionVectors);
+        h.renderFrames(2, 0.04f);
+        std::vector<float> motHdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, motHdr));
+        const ImageStats mot = sampleWorldROI(motHdr, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 16);
+        REQUIRE(mot.maxVal.r < 1e-3f);
+        REQUIRE(mot.maxVal.g < 1e-3f);
+
+        const float deltaTruth = truth.meanLuminance - before.meanLuminance;
+        const float delta16 = after16.meanLuminance - before.meanLuminance;
+        const float convFrac = (deltaTruth > 1e-4f) ? (delta16 / deltaTruth) : 0.0f;
+        SPDLOG_INFO("Test 23 (Issue #33B useTaau={}): before={:.4f}, after16(no-reset)={:.4f}, truth={:.4f}, "
+                    "convergence={:.1f}%",
+                    useTaau, before.meanLuminance, after16.meanLuminance, truth.meanLuminance, convFrac * 100.0f);
+
+        REQUIRE(deltaTruth > 0.25f);
+        CHECK(convFrac >= 0.75f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+TEST_CASE("Test 24 (Issue #34): Sub-pixel BasisCurves fur stability, flat high-contrast stripe sharpness, Native "
+          "coverage parity & motion recovery under TAAU 0.67x",
+          "[lumen_gi][curves][taau][issue34][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue34_curves_taau");
+    const std::filesystem::path stripeTex = tmp.dir / "stripes.exr";
+    writeVerticalStripeExr(stripeTex, 64, 4);
+
+    const std::filesystem::path sceneFile = tmp.dir / "fur_and_stripes.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+    startTimeCode = 1
+    endTimeCode = 2
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Fur" {
+            token outputs:surface.connect = </World/Looks/Mat_Fur/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.90, 0.88, 0.84)
+                float inputs:roughness = 0.65
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Backer" {
+            token outputs:surface.connect = </World/Looks/Mat_Backer/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.12, 0.14, 0.18)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Stripes" {
+            token outputs:surface.connect = </World/Looks/Mat_Stripes/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Mat_Stripes/Tex.outputs:rgb>
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+            def Shader "Tex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./stripes.exr@
+                float2 inputs:st.connect = </World/Looks/Mat_Stripes/ST.outputs:result>
+                float3 outputs:rgb
+            }
+            def Shader "ST" {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+        def Material "Mat_Mover" {
+            token outputs:surface.connect = </World/Looks/Mat_Mover/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.95, 0.25, 0.10)
+                float inputs:roughness = 0.60
+                token outputs:surface
+            }
+        }
+    }
+
+    def DistantLight "KeySun" {
+        color3f inputs:color = (1.0, 1.0, 1.0)
+        float inputs:intensity = 3.2
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-20, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "DarkBacker" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Backer>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2.5, -1.5, -0.02), (2.5, -1.5, -0.02), (2.5, 1.5, -0.02), (-2.5, 1.5, -0.02)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "StripeQuad" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Stripes>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.35, -0.55, 0.0), (1.45, -0.55, 0.0), (1.45, 0.55, 0.0), (0.35, 0.55, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "MovingOccluder" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Mover>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.22, -0.22, 0.05), (0.22, -0.22, 0.05), (0.22, 0.22, 0.05), (-0.22, 0.22, 0.05)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        double3 xformOp:translate.timeSamples = {
+            1: (0.0, 0.0, 0.0),
+            2: (0.0, 2.2, 0.0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def BasisCurves "SubPixelFurPatch" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Fur>
+        uniform token type = "linear"
+)usda";
+        // Emit 64 dense, organically-phased sub-pixel fur strands across x in [-1.42, -0.38], y in [-0.52, +0.52].
+        // Mean spacing (~1.12 Native px / ~0.75 render px) + deterministic golden-ratio phase offset & slant
+        // avoids integer-grid moire beats at both Native 1.0x and 0.67x while width 0.006 m stays strictly
+        // sub-pixel (~0.41 Native px, ~0.27 render px at 320x180).
+        constexpr int kStrandCount = 64;
+        ofs << "        int[] curveVertexCounts = [";
+        for (int i = 0; i < kStrandCount; ++i) {
+            ofs << (i > 0 ? ", " : "") << "2";
+        }
+        ofs << "]\n        float[] widths = [";
+        for (int i = 0; i < kStrandCount * 2; ++i) {
+            ofs << (i > 0 ? ", " : "") << "0.006";
+        }
+        ofs << "] (interpolation = \"vertex\")\n        point3f[] points = [\n";
+        for (int i = 0; i < kStrandCount; ++i) {
+            const float baseX = -1.42f + static_cast<float>(i) * (1.04f / static_cast<float>(kStrandCount - 1));
+            const float jitter = (std::fmod(static_cast<float>(i) * 0.6180339f, 1.0f) - 0.5f) * 0.007f;
+            const float slant = 0.048f + 0.014f * static_cast<float>((i * 5) % 3 - 1);
+            ofs << "            (" << (baseX + jitter) << ", -0.52, 0.0), (" << (baseX + jitter + slant)
+                << ", 0.52, 0.0)" << (i + 1 < kStrandCount ? ",\n" : "\n");
+        }
+        ofs << "        ]\n    }\n}\n";
+    }
+
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+    Scene scene;
+    usd_vk::SceneLoadOptions opts{};
+    opts.curveMode = usd_vk::CurveTessellationMode::Ribbon;
+    REQUIRE(scene.load(sceneFile.string(), opts));
+    (void)scene.updateAnimationAtTimeCode(1.0);
+
+    h.renderer.setScene(&scene);
+    h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.2f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    h.activeFovY = 45.0f;
+    h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+    h.renderer.setDebugView(usd_vk::DebugView::Final);
+
+    // 1. Measure Native 1.0x fur luminance reference for coverage parity
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+    h.renderer.resetTemporalHistory();
+    h.renderFrames(16, 0.0f);
+
+    uint32_t w = 0u, hgt = 0u;
+    std::vector<float> nativeHdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, nativeHdr));
+    const glm::mat4 vp = h.currentViewProj(w, hgt);
+    const ImageStats nativeFur = sampleWorldROI(nativeHdr, w, hgt, vp, glm::vec3(-0.90f, 0.0f, 0.0f), 14);
+    REQUIRE(nativeFur.nonFiniteCount == 0u);
+    REQUIRE(nativeFur.meanLuminance > 0.08f);
+
+    // 2. Switch to BuiltinTAAU 0.67x, warm up 24 frames, and capture 16 consecutive frames
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
+    h.renderer.resetTemporalHistory();
+    h.renderFrames(24, 0.0f);
+
+    std::vector<float> taauHdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, taauHdr));
+    const ImageStats taauFur = sampleWorldROI(taauHdr, w, hgt, vp, glm::vec3(-0.90f, 0.0f, 0.0f), 14);
+    REQUIRE(taauFur.nonFiniteCount == 0u);
+
+    // Coverage parity: 0.67x must neither vanish nor bloat into a solid opaque slab relative to Native 1.0x
+    const float furParityRatio = taauFur.meanLuminance / std::max(nativeFur.meanLuminance, 1e-4f);
+    CHECK(furParityRatio > 0.65f);
+    CHECK(furParityRatio < 1.55f);
+
+    // Anti-gaming sharpness check: vertical stripes on flat matte quad must stay high-contrast under TAAU 0.67x!
+    const glm::vec4 stripeClip = vp * glm::vec4(0.90f, 0.0f, 0.0f, 1.0f);
+    const int scx =
+        static_cast<int>(std::lround(((stripeClip.x / stripeClip.w) * 0.5f + 0.5f) * static_cast<float>(w)));
+    const int scy =
+        static_cast<int>(std::lround(((stripeClip.y / stripeClip.w) * 0.5f + 0.5f) * static_cast<float>(hgt)));
+    float minStripeL = 1e9f, maxStripeL = 0.0f;
+    for (int dx = -12; dx <= 12; ++dx) {
+        const uint32_t sx = static_cast<uint32_t>(std::clamp(scx + dx, 0, static_cast<int>(w) - 1));
+        const uint32_t sy = static_cast<uint32_t>(std::clamp(scy, 0, static_cast<int>(hgt) - 1));
+        const size_t idx = (static_cast<size_t>(sy) * w + sx) * 4u;
+        const float l = luminance(glm::vec3(taauHdr[idx], taauHdr[idx + 1u], taauHdr[idx + 2u]));
+        minStripeL = std::min(minStripeL, l);
+        maxStripeL = std::max(maxStripeL, l);
+    }
+    const float michelsonContrast = (maxStripeL - minStripeL) / std::max(maxStripeL + minStripeL, 1e-4f);
+    CHECK(michelsonContrast > 0.45f);
+
+    std::vector<std::vector<uint8_t>> seq;
+    seq.reserve(16u);
+    for (int f = 0; f < 16; ++f) {
+        h.renderer.render(h.context, 0.0f);
+        h.context.waitIdle();
+        std::vector<uint8_t> rgba;
+        REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgba));
+        seq.push_back(std::move(rgba));
+    }
+    const MultiFrameRangeStats furRng = computeRgba8RangeROI(seq, w, hgt, vp, glm::vec3(-0.90f, 0.0f, 0.0f), 14);
+    REQUIRE(furRng.sampleCount > 100u);
+    CHECK(furRng.meanRange < 4.5f);
+    CHECK(furRng.p95Range < 12.0f);
+
+    // 3. Motion recovery: move MovingOccluder away from center WITHOUT resetting temporal history!
+    const ImageStats moverBefore = sampleWorldROI(taauHdr, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 6);
+    REQUIRE(moverBefore.mean.r > moverBefore.mean.b * 2.0f); // Red occluder occupies center
+
+    REQUIRE(scene.updateAnimationAtTimeCode(2.0));
+    h.renderFrames(12, 0.04f);
+    std::vector<float> vacatedHdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, vacatedHdr));
+    const ImageStats vacatedCenter = sampleWorldROI(vacatedHdr, w, hgt, vp, glm::vec3(0.0f, 0.0f, 0.0f), 6);
+    REQUIRE(vacatedCenter.nonFiniteCount == 0u);
+    // Red ghost must be completely cleared (vacated DarkBacker is cool grey-blue!)
+    CHECK(vacatedCenter.mean.r < moverBefore.mean.r * 0.45f);
+
+    SPDLOG_INFO("Test 24 (Issue #34): furRng(mean={:.2f},p95={:.2f}), nativeLum={:.3f}, taauLum={:.3f}, "
+                "parity={:.2f}, stripeContrast={:.3f}, moverR={:.3f}->vacatedR={:.3f}",
+                furRng.meanRange, furRng.p95Range, nativeFur.meanLuminance, taauFur.meanLuminance, furParityRatio,
+                michelsonContrast, moverBefore.mean.r, vacatedCenter.mean.r);
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+TEST_CASE("Test 25 (Issue #35): TAAU 0.67x zero-crawl selection outline stability, 1-px thin rod survival, "
+          "primary-over-secondary border, instant reset, 0.0 HDR diff & VMA leak check",
+          "[lumen_gi][selection][highlight][issue35][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue35_selection_taau");
+    const std::filesystem::path sceneFile = tmp.dir / "selection_crawl_scene.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Neutral" {
+            token outputs:surface.connect = </World/Looks/Mat_Neutral/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.18, 0.20, 0.22)
+                float inputs:roughness = 0.80
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Object" {
+            token outputs:surface.connect = </World/Looks/Mat_Object/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.30, 0.32, 0.35)
+                float inputs:roughness = 0.70
+                token outputs:surface
+            }
+        }
+    }
+
+    def Mesh "BackWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Neutral>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-5, -3, -0.5), (5, -3, -0.5), (5, 3, -0.5), (-5, 3, -0.5)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "PrimaryBox" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Object>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.35, -0.55, 0.0), (-0.25, -0.55, 0.0), (-0.25, 0.55, 0.0), (-1.35, 0.55, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "SecondaryBox" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Object>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.25, -0.55, -0.02), (0.85, -0.55, -0.02), (0.85, 0.55, -0.02), (-0.25, 0.55, -0.02)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "ThinRod" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Object>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        // ~1.0-1.2 display px wide at 640x360, camera z=3.4, fov 45 (worldPx ~ 0.0078 m -> width 0.010 m)
+        point3f[] points = [(1.35, -0.60, 0.0), (1.36, -0.60, 0.0), (1.36, 0.60, 0.0), (1.35, 0.60, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+}
+)usda";
+    }
+
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 640u, 360u);
+
+    const uint64_t vmaBefore = h.context.getVmaAllocatedBytes();
+    Scene scene;
+    REQUIRE(scene.load(sceneFile.string()));
+    h.renderer.setScene(&scene);
+    h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.4f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    h.activeFovY = 45.0f;
+    h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+    h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true});
+    h.renderer.resetTemporalHistory();
+    h.renderFrames(16, 0.0f);
+
+    uint32_t w = 0u, hgt = 0u;
+    std::vector<float> hdrUnselected;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrUnselected));
+
+    // 1. PrimaryBox (primary orange) + SecondaryBox (secondary cyan) across 16 Halton frames under TAAU 0.67x
+    //    Reset history after the exact 16-frame multiple so both runs trace identical Halton phases 1..16!
+    usd_vk::SelectionSet sel;
+    sel.add("/World/SecondaryBox");
+    sel.add("/World/PrimaryBox");
+    h.renderer.setSelection(sel);
+    h.renderer.resetTemporalHistory();
+    h.renderFrames(16, 0.0f);
+
+    // Exact 0.0 linear HDR contamination check (even with SelectionMaskTAAU active!)
+    std::vector<float> hdrSelected;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrSelected));
+    REQUIRE(hdrSelected.size() == hdrUnselected.size());
+    float maxHdrDiff = 0.0f;
+    for (size_t i = 0; i < hdrSelected.size(); ++i) {
+        maxHdrDiff = std::max(maxHdrDiff, std::abs(hdrSelected[i] - hdrUnselected[i]));
+    }
+    REQUIRE(maxHdrDiff == 0.0f);
+
+    // Capture 16 consecutive composite frames covering a full 16-phase Halton jitter cycle
+    const size_t pxCount = static_cast<size_t>(w) * hgt;
+    std::vector<uint8_t> everOrange(pxCount, 0u);
+    std::vector<uint8_t> alwaysOrange(pxCount, 1u);
+    uint32_t minOrangeCount = UINT32_MAX;
+    uint32_t minCyanCount = UINT32_MAX;
+    uint32_t seamOrangePx = 0u;
+    uint32_t seamCyanPx = 0u;
+
+    const glm::mat4 vp = h.currentViewProj(w, hgt);
+    const glm::vec4 seamClip = vp * glm::vec4(-0.25f, 0.0f, 0.0f, 1.0f);
+    const int seamX = static_cast<int>(std::lround(((seamClip.x / seamClip.w) * 0.5f + 0.5f) * static_cast<float>(w)));
+    const int seamY =
+        static_cast<int>(std::lround(((seamClip.y / seamClip.w) * 0.5f + 0.5f) * static_cast<float>(hgt)));
+
+    for (int f = 0; f < 16; ++f) {
+        h.renderer.render(h.context, 0.0f);
+        h.context.waitIdle();
+        std::vector<uint8_t> comp;
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, comp));
+
+        uint32_t oCount = 0u, cCount = 0u;
+        for (size_t p = 0; p < pxCount; ++p) {
+            const bool isO = isPrimaryOrangePx(comp, p * 4u);
+            const bool isC = isSecondaryCyanPx(comp, p * 4u);
+            if (isO) {
+                ++oCount;
+                everOrange[p] = 1u;
+            } else {
+                alwaysOrange[p] = 0u;
+            }
+            if (isC) {
+                ++cCount;
+            }
+        }
+        minOrangeCount = std::min(minOrangeCount, oCount);
+        minCyanCount = std::min(minCyanCount, cCount);
+
+        if (f == 0) {
+            for (int y = std::max(0, seamY - 40); y <= std::min(static_cast<int>(hgt) - 1, seamY + 40); ++y) {
+                for (int x = std::max(0, seamX - 4); x <= std::min(static_cast<int>(w) - 1, seamX + 4); ++x) {
+                    const size_t idx = (static_cast<size_t>(y) * w + static_cast<size_t>(x)) * 4u;
+                    if (isPrimaryOrangePx(comp, idx))
+                        ++seamOrangePx;
+                    if (isSecondaryCyanPx(comp, idx))
+                        ++seamCyanPx;
+                }
+            }
+        }
+    }
+
+    uint32_t everCount = 0u, flipCount = 0u;
+    for (size_t p = 0; p < pxCount; ++p) {
+        if (everOrange[p]) {
+            ++everCount;
+            if (!alwaysOrange[p]) {
+                ++flipCount;
+            }
+        }
+    }
+    const float flipFrac = (everCount > 0u) ? (static_cast<float>(flipCount) / static_cast<float>(everCount)) : 1.0f;
+    SPDLOG_INFO("Test 25 (Issue #35 TAAU 0.67x): minOrange={}, minCyan={}, ever={}, flips={} ({:.1f}%), "
+                "seamOrange={}, seamCyan={}",
+                minOrangeCount, minCyanCount, everCount, flipCount, flipFrac * 100.0f, seamOrangePx, seamCyanPx);
+
+    REQUIRE(minOrangeCount > 150u);
+    REQUIRE(minCyanCount > 100u);
+    // Zero-crawl guarantee: < 12% of outline pixels may flip orange ON/OFF across a full 16-phase Halton cycle
+    CHECK(flipFrac < 0.12f);
+    // Primary orange strictly wins over secondary cyan on the shared interior border!
+    CHECK(seamOrangePx > 60u);
+    CHECK(seamOrangePx > seamCyanPx * 3u);
+
+    // 2. Instant selection-change reset (0-frame ghost outline): switch from PrimaryBox -> SecondaryBox!
+    usd_vk::SelectionSet selOnlySec;
+    selOnlySec.setSingle("/World/SecondaryBox");
+    h.renderer.setSelection(selOnlySec);
+    h.renderFrames(1, 0.0f);
+
+    std::vector<uint8_t> compSwitched;
+    REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compSwitched));
+    const glm::vec4 leftEdgeClip = vp * glm::vec4(-1.35f, 0.0f, 0.0f, 1.0f);
+    const int leftEdgeX =
+        static_cast<int>(std::lround(((leftEdgeClip.x / leftEdgeClip.w) * 0.5f + 0.5f) * static_cast<float>(w)));
+    uint32_t ghostOrangeOnOldBox = 0u;
+    for (int y = std::max(0, seamY - 40); y <= std::min(static_cast<int>(hgt) - 1, seamY + 40); ++y) {
+        for (int x = std::max(0, leftEdgeX - 6); x <= std::min(static_cast<int>(w) - 1, leftEdgeX + 6); ++x) {
+            if (isPrimaryOrangePx(compSwitched, (static_cast<size_t>(y) * w + static_cast<size_t>(x)) * 4u)) {
+                ++ghostOrangeOnOldBox;
+            }
+        }
+    }
+    REQUIRE(ghostOrangeOnOldBox == 0u);
+
+    // 3. 1-px thin rod survival across all 16 Halton frames
+    usd_vk::SelectionSet selRod;
+    selRod.setSingle("/World/ThinRod");
+    h.renderer.setSelection(selRod);
+    h.renderFrames(16, 0.0f);
+    uint32_t minRodOrange = UINT32_MAX;
+    for (int f = 0; f < 16; ++f) {
+        h.renderer.render(h.context, 0.0f);
+        h.context.waitIdle();
+        std::vector<uint8_t> compRod;
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compRod));
+        uint32_t rodOrange = 0u;
+        for (size_t p = 0; p < pxCount; ++p) {
+            if (isPrimaryOrangePx(compRod, p * 4u)) {
+                ++rodOrange;
+            }
+        }
+        minRodOrange = std::min(minRodOrange, rodOrange);
+    }
+    SPDLOG_INFO("Test 25 (Issue #35 ThinRod 1-px survival): minOrangeAcross16Frames={}", minRodOrange);
+    REQUIRE(minRodOrange >= 30u);
+
+    // 4. GPU pass timing budget & idle skip (0.00 ms when selection cleared)
+    if (h.renderer.isGpuProfilerSupported()) {
+        double bestMaskMs = 1e9;
+        double bestHlMs = 1e9;
+        bool sawMask = false;
+        bool sawHl = false;
+        for (int iter = 0; iter < 6; ++iter) {
+            h.renderer.render(h.context, 0.0f);
+            for (const auto& t : h.renderer.getGpuPassTimings()) {
+                if (t.name == "SelectionMaskTAAU") {
+                    sawMask = true;
+                    bestMaskMs = std::min(bestMaskMs, t.durationMs);
+                }
+                if (t.name == "SelectionHighlight") {
+                    sawHl = true;
+                    bestHlMs = std::min(bestHlMs, t.durationMs);
+                }
+            }
+        }
+        h.context.waitIdle();
+        SPDLOG_INFO(
+            "Test 25 GPU Timings (640x360 TAAU 0.67x): SelectionMaskTAAU={:.4f} ms, SelectionHighlight={:.4f} ms",
+            bestMaskMs, bestHlMs);
+        REQUIRE(sawMask);
+        REQUIRE(sawHl);
+        CHECK((bestMaskMs + bestHlMs) < 0.25);
+
+        // Clearing selection MUST skip SelectionMaskTAAU completely!
+        h.renderer.setSelection(usd_vk::SelectionSet{});
+        for (int iter = 0; iter < 4; ++iter) {
+            h.renderer.render(h.context, 0.0f);
+        }
+        h.context.waitIdle();
+        bool sawIdleMask = false;
+        for (const auto& t : h.renderer.getGpuPassTimings()) {
+            if (t.name == "SelectionMaskTAAU") {
+                sawIdleMask = true;
+            }
+        }
+        REQUIRE_FALSE(sawIdleMask);
+    } else {
+        CHECK(h.renderer.getGpuPassTimings().empty());
+    }
+
+    // 5. Resize & TAAU toggle cleanup leaves zero VMA leaks and zero validation errors
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.50f, 0.25f, true});
+    h.renderFrames(2, 0.0f);
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+    h.renderFrames(2, 0.0f);
+    h.renderer.setScene(nullptr);
+    h.renderer.cleanup(h.context);
+    h.context.waitIdle();
+    const uint64_t vmaAfter = h.context.getVmaAllocatedBytes();
+    REQUIRE(vmaAfter <= vmaBefore);
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Test 26 (Issue #3 + RC-NEW-1 + RC-NEW-2): Instantaneous Play->Pause Zero
+//   MotionVectors Under Native 1.0x & TAAU 0.67x, Plus Bit-Exact Deterministic
+//   GpuFrustumCuller Coplanar Albedo Stability
+// ============================================================================
+
+TEST_CASE("Test 26 (Issue #3 + RC-NEW-1/2): Instantaneous Play->Pause zero MotionVectors under Native & TAAU 0.67x, "
+          "plus bit-exact GpuCull coplanar Native Albedo",
+          "[lumen_gi][motion][culling][issue3][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue3_rcnew12_motion_cull");
+
+    // --- Part A: Play->Pause MotionVectors hits exact 0.0 on Paused frame 1 under BOTH Native 1.0x & TAAU 0.67x ---
+    const std::filesystem::path animFile = tmp.dir / "play_pause_motion.usda";
+    {
+        std::ofstream ofs(animFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+    startTimeCode = 1
+    endTimeCode = 4
+    timeCodesPerSecond = 24
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Mover" {
+            token outputs:surface.connect = </World/Looks/Mat_Mover/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.82, 0.35, 0.20)
+                float inputs:roughness = 0.60
+                token outputs:surface
+            }
+        }
+    }
+    def Mesh "MovingPanel" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Mover>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.7, -0.7, 0.0), (0.7, -0.7, 0.0), (0.7, 0.7, 0.0), (-0.7, 0.7, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        double3 xformOp:translate.timeSamples = {
+            1: (-0.5, 0.0, 0.0),
+            2: ( 0.0, 0.0, 0.0),
+            3: ( 0.5, 0.0, 0.0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)usda";
+    }
+
+    for (bool useTaau : {false, true}) {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.initialTimeCode = 1.0;
+        REQUIRE(scene.load(animFile.string(), opts));
+
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.8f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.setUpscalerConfig(
+            useTaau ? usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::BuiltinTAAU, 0.67f, 0.25f, true}
+                    : usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::MotionVectors);
+        h.renderer.resetTemporalHistory();
+
+        h.renderFrames(3, 0.0f);
+
+        // Advance playback 1.0 -> 2.0 -> active non-zero motion vectors MUST appear!
+        REQUIRE(scene.updateAnimationAtTimeCode(2.0));
+        h.renderFrames(1, 0.04f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> playMot;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, playMot));
+        uint32_t activePlayPx = 0u;
+        float maxPlayMot = 0.0f;
+        for (size_t i = 0; i + 3u < playMot.size(); i += 4u) {
+            const float m = std::max(std::abs(playMot[i + 0u]), std::abs(playMot[i + 1u]));
+            maxPlayMot = std::max(maxPlayMot, m);
+            if (m > 0.005f) {
+                ++activePlayPx;
+            }
+        }
+        REQUIRE(activePlayPx > 200u);
+        REQUIRE(maxPlayMot > 0.02f);
+
+        // Pause immediately (exact Application::setPlaying(false) path) -> Paused frame 1 MUST have ZERO motion ghosts!
+        scene.clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true);
+        h.renderFrames(1, 0.04f);
+
+        std::vector<float> pauseMot;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, pauseMot));
+        uint32_t activePausePx = 0u;
+        float maxPauseMot = 0.0f;
+        for (size_t i = 0; i + 3u < pauseMot.size(); i += 4u) {
+            const float m = std::max(std::abs(pauseMot[i + 0u]), std::abs(pauseMot[i + 1u]));
+            maxPauseMot = std::max(maxPauseMot, m);
+            if (m > 0.001f) {
+                ++activePausePx;
+            }
+        }
+        SPDLOG_INFO("Test 26A (Play->Pause useTaau={}): play(activePx={}, max={:.4f}) -> pauseF1(activePx={}, "
+                    "max={:.6f})",
+                    useTaau, activePlayPx, maxPlayMot, activePausePx, maxPauseMot);
+        CHECK(activePausePx == 0u);
+        CHECK(maxPauseMot < 0.001f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: RC-NEW-1 Deterministic GPU Culling -> Bit-Exact 0-pixel Albedo stability on 32 coplanar quads ---
+    {
+        const std::filesystem::path coplanarFile = tmp.dir / "coplanar_gpu_cull.usda";
+        {
+            std::ofstream ofs(coplanarFile);
+            REQUIRE(ofs.good());
+            ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Red" {
+            token outputs:surface.connect = </World/Looks/Mat_Red/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.90, 0.12, 0.12)
+                float inputs:roughness = 0.7
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Cyan" {
+            token outputs:surface.connect = </World/Looks/Mat_Cyan/Preview.outputs:surface>
+            def Shader "Preview" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.10, 0.88, 0.90)
+                float inputs:roughness = 0.7
+                token outputs:surface
+            }
+        }
+    }
+)usda";
+            // 32 strictly coplanar (z = 0.0) overlapping red/cyan meshes: any non-deterministic atomicAdd draw-order
+            // scramble produces massive frame-to-frame red<->cyan z-fighting in Native 1.0x Albedo!
+            for (int i = 0; i < 32; ++i) {
+                const float x0 = -1.2f + 0.04f * static_cast<float>(i);
+                const float y0 = -0.8f + 0.02f * static_cast<float>(i);
+                ofs << "    def Mesh \"Coplanar_" << i << "\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                    << "        rel material:binding = </World/Looks/" << ((i & 1) == 0 ? "Mat_Red" : "Mat_Cyan")
+                    << ">\n"
+                    << "        int[] faceVertexCounts = [4]\n"
+                    << "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                    << "        point3f[] points = [(" << x0 << ", " << y0 << ", 0.0), (" << (x0 + 1.1f) << ", " << y0
+                    << ", 0.0), (" << (x0 + 1.1f) << ", " << (y0 + 1.1f) << ", 0.0), (" << x0 << ", " << (y0 + 1.1f)
+                    << ", 0.0)]\n"
+                    << "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "
+                       "\"vertex\")\n"
+                    << "    }\n";
+            }
+            ofs << "}\n";
+        }
+
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+        Scene scene;
+        REQUIRE(scene.load(coplanarFile.string()));
+        h.renderer.setScene(&scene);
+        h.renderer.setGpuCullingEnabled(true);
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.8f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(4, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<uint8_t> refFrame;
+        REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, refFrame));
+        uint32_t nonBlackPx = 0u;
+        for (size_t i = 0; i + 3u < refFrame.size(); i += 4u) {
+            if (refFrame[i] > 20u || refFrame[i + 1u] > 20u || refFrame[i + 2u] > 20u) {
+                ++nonBlackPx;
+            }
+        }
+        REQUIRE(nonBlackPx > 5000u);
+
+        uint32_t changedPx = 0u;
+        for (int f = 0; f < 16; ++f) {
+            h.renderer.render(h.context, 0.0f);
+            h.context.waitIdle();
+            std::vector<uint8_t> cur;
+            REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, cur));
+            REQUIRE(cur.size() == refFrame.size());
+            for (size_t i = 0; i + 3u < cur.size(); i += 4u) {
+                if (cur[i] != refFrame[i] || cur[i + 1u] != refFrame[i + 1u] || cur[i + 2u] != refFrame[i + 2u]) {
+                    ++changedPx;
+                }
+            }
+        }
+        SPDLOG_INFO("Test 26B (RC-NEW-1 GpuCull coplanar Native Albedo 16f): nonBlackPx={}, changedPx={}", nonBlackPx,
+                    changedPx);
+        CHECK(changedPx == 0u);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// Test 27 (Issue #5A-2): GPU Mip-0 Knitwear OpaqueFabric Roughness Floor,
+//   Authored Red Weave Albedo Preservation & Metalness Gloss Preservation
+// ============================================================================
+
+TEST_CASE("Test 27 (Issue #5A-2): GPU mip-0 OpaqueFabric knit-pore roughness floor eliminates mirror pinpricks while "
+          "preserving authored weave contrast and metallic partner roughness",
+          "[lumen_gi][material][fabric][issue5][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue5a2_gpu_fabric_floor");
+
+    auto writeBc4 = [&](const std::filesystem::path& p, uint32_t w, uint32_t h,
+                        const std::function<void(uint32_t bx, uint32_t by, uint8_t b[8])>& fillBlock) {
+        const uint32_t bw = std::max(1u, (w + 3u) / 4u);
+        const uint32_t bh = std::max(1u, (h + 3u) / 4u);
+        const uint32_t linSize = bw * bh * 8u;
+        uint8_t hdr[148]{};
+        auto put32 = [&](size_t off, uint32_t v) { std::memcpy(hdr + off, &v, sizeof(uint32_t)); };
+        put32(0, 0x20534444u);
+        put32(4, 124u);
+        put32(8, 0x00081007u);
+        put32(12, h);
+        put32(16, w);
+        put32(20, linSize);
+        put32(28, 1u);
+        put32(76, 32u);
+        put32(80, 0x4u);
+        put32(84, 0x30315844u);
+        put32(108, 0x1000u);
+        put32(128, 80u); // DXGI_FORMAT_BC4_UNORM
+        put32(132, 3u);
+        put32(140, 1u);
+        std::vector<uint8_t> data(linSize, 0u);
+        for (uint32_t by = 0; by < bh; ++by) {
+            for (uint32_t bx = 0; bx < bw; ++bx) {
+                fillBlock(bx, by, data.data() + static_cast<size_t>((by * bw + bx) * 8u));
+            }
+        }
+        std::ofstream ofs(p, std::ios::binary);
+        REQUIRE(ofs.good());
+        ofs.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+        ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    };
+
+    constexpr uint32_t kDim = 64u;
+    const std::filesystem::path knitOpDds = tmp.dir / "knit_op.dds";
+    const std::filesystem::path knitRgDds = tmp.dir / "knit_rg.dds";
+    const std::filesystem::path knitMetDds = tmp.dir / "knit_met.dds";
+    const std::filesystem::path knitColExr = tmp.dir / "knit_albedo.exr";
+
+    // Single shared OpaqueFabric atlas (like ALab multi-UDIM tool_oxy_torch01):
+    //  - Left 75% (u < 0.75, bx < 12): wool knit weave (25% pores opacity=0/roughness=0, 75% yarn opacity=1/roughness=0.72, metal=0)
+    //  - Right 25% (u >= 0.75, bx >= 12): solid glossy metal trim (opacity=1, roughness=0.14, metal=1.0)
+    writeBc4(knitOpDds, kDim, kDim, [](uint32_t bx, uint32_t, uint8_t b[8]) {
+        if (bx >= 12u) {
+            b[0] = 255u;
+            b[1] = 255u;
+            std::memset(b + 2, 0, 6);
+            return;
+        }
+        b[0] = 255u;
+        b[1] = 0u;
+        uint64_t bits = 0u;
+        for (int k = 12; k < 16; ++k) {
+            bits |= (1ull << (3u * static_cast<uint32_t>(k)));
+        }
+        for (int i = 0; i < 6; ++i) {
+            b[2 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xFFu);
+        }
+    });
+    writeBc4(knitRgDds, kDim, kDim, [](uint32_t bx, uint32_t, uint8_t b[8]) {
+        if (bx >= 12u) {
+            b[0] = 36u; // ~0.14 glossy metal trim
+            b[1] = 32u;
+            std::memset(b + 2, 0, 6);
+            return;
+        }
+        b[0] = 184u; // ~0.72 wool yarn
+        b[1] = 0u;   // 0.00 knit pore
+        uint64_t bits = 0u;
+        for (int k = 12; k < 16; ++k) {
+            bits |= (1ull << (3u * static_cast<uint32_t>(k)));
+        }
+        for (int i = 0; i < 6; ++i) {
+            b[2 + i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xFFu);
+        }
+    });
+    writeBc4(knitMetDds, kDim, kDim, [](uint32_t bx, uint32_t, uint8_t b[8]) {
+        const uint8_t v = (bx >= 12u) ? 255u : 0u;
+        b[0] = v;
+        b[1] = v;
+        std::memset(b + 2, 0, 6);
+    });
+
+    // Authored woven red albedo (alternating bright crimson yarn & dark shadow weave stripes)
+    {
+        const size_t nPx = static_cast<size_t>(kDim) * kDim;
+        std::vector<float> pR(nPx), pG(nPx), pB(nPx);
+        for (uint32_t y = 0; y < kDim; ++y) {
+            for (uint32_t x = 0; x < kDim; ++x) {
+                const bool brightYarn = ((x / 4u + y / 4u) & 1u) == 0u;
+                const size_t i = static_cast<size_t>(y) * kDim + x;
+                pR[i] = brightYarn ? 0.80f : 0.14f;
+                pG[i] = brightYarn ? 0.08f : 0.02f;
+                pB[i] = brightYarn ? 0.07f : 0.02f;
+            }
+        }
+        EXRHeader header{};
+        InitEXRHeader(&header);
+        EXRImage image{};
+        InitEXRImage(&image);
+        image.num_channels = 3;
+        image.width = static_cast<int>(kDim);
+        image.height = static_cast<int>(kDim);
+        float* ptrs[3] = {pB.data(), pG.data(), pR.data()};
+        image.images = reinterpret_cast<unsigned char**>(ptrs);
+        header.num_channels = 3;
+        header.channels = static_cast<EXRChannelInfo*>(std::calloc(3, sizeof(EXRChannelInfo)));
+        header.pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+        header.requested_pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+        const char* names[3] = {"B", "G", "R"};
+        for (int c = 0; c < 3; ++c) {
+            std::snprintf(header.channels[c].name, sizeof(header.channels[c].name), "%s", names[c]);
+            header.pixel_types[c] = TINYEXR_PIXELTYPE_FLOAT;
+            header.requested_pixel_types[c] = TINYEXR_PIXELTYPE_HALF;
+        }
+        const char* err = nullptr;
+        const int ret = SaveEXRImageToFile(&image, &header, knitColExr.string().c_str(), &err);
+        if (err) {
+            FreeEXRErrorMessage(err);
+        }
+        std::free(header.channels);
+        std::free(header.pixel_types);
+        std::free(header.requested_pixel_types);
+        REQUIRE(ret == TINYEXR_SUCCESS);
+    }
+
+    const std::filesystem::path sceneFile = tmp.dir / "knit_floor_gpu.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_RedKnitSweater" {
+            token outputs:surface.connect = </World/Looks/Mat_RedKnitSweater/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Mat_RedKnitSweater/ColTex.outputs:rgb>
+                float inputs:roughness.connect = </World/Looks/Mat_RedKnitSweater/RgTex.outputs:r>
+                float inputs:opacity.connect = </World/Looks/Mat_RedKnitSweater/OpTex.outputs:r>
+                float inputs:metallic.connect = </World/Looks/Mat_RedKnitSweater/MetTex.outputs:r>
+                token outputs:surface
+            }
+            def Shader "ColTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_albedo.exr@
+                float2 inputs:st.connect = </World/Looks/Mat_RedKnitSweater/ST.outputs:result>
+                float3 outputs:rgb
+            }
+            def Shader "RgTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_rg.dds@
+                float2 inputs:st.connect = </World/Looks/Mat_RedKnitSweater/ST.outputs:result>
+                float outputs:r
+            }
+            def Shader "OpTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_op.dds@
+                float2 inputs:st.connect = </World/Looks/Mat_RedKnitSweater/ST.outputs:result>
+                float outputs:r
+            }
+            def Shader "MetTex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./knit_met.dds@
+                float2 inputs:st.connect = </World/Looks/Mat_RedKnitSweater/ST.outputs:result>
+                float outputs:r
+            }
+            def Shader "ST" {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+    }
+    def DistantLight "KeySun" {
+        color3f inputs:color = (1.0, 0.98, 0.95)
+        float inputs:intensity = 4.0
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-30, 20, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def Mesh "SweaterQuad" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_RedKnitSweater>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-1.35, -0.65, 0.0), (-0.05, -0.65, 0.0), (-0.05, 0.65, 0.0), (-1.35, 0.65, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0.05, 0.05), (0.70, 0.05), (0.70, 0.95), (0.05, 0.95)] (interpolation = "vertex")
+    }
+    def Mesh "MetalTrimQuad" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_RedKnitSweater>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.10, -0.65, 0.0), (1.35, -0.65, 0.0), (1.35, 0.65, 0.0), (0.10, 0.65, 0.0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0.78, 0.05), (0.96, 0.05), (0.96, 0.95), (0.78, 0.95)] (interpolation = "vertex")
+    }
+}
+)usda";
+    }
+
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+    Scene scene;
+    REQUIRE(scene.load(sceneFile.string()));
+    const usd_vk::UsdMaterialData* knitMat = scene.findMaterialByPath("/World/Looks/Mat_RedKnitSweater");
+    REQUIRE(knitMat != nullptr);
+    REQUIRE(knitMat->opaqueFabricRoughnessFloor >= 0.50f);
+    REQUIRE_FALSE(knitMat->isDielectricGlass);
+
+    h.renderer.setScene(&scene);
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+    h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 2.2f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    h.activeFovY = 45.0f;
+    h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+
+    // 1. Inspect mip-0 RoughnessMetallic on SweaterQuad & MetalTrimQuad
+    h.renderer.setDebugView(usd_vk::DebugView::RoughnessMetallic);
+    h.renderer.resetTemporalHistory();
+    h.renderFrames(4, 0.0f);
+
+    uint32_t w = 0u, hgt = 0u;
+    std::vector<float> rmHdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, rmHdr));
+    const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+    const glm::vec4 swClip = vp * glm::vec4(-0.70f, 0.0f, 0.0f, 1.0f);
+    const int swCx = static_cast<int>(std::lround(((swClip.x / swClip.w) * 0.5f + 0.5f) * static_cast<float>(w)));
+    const int swCy = static_cast<int>(std::lround(((swClip.y / swClip.w) * 0.5f + 0.5f) * static_cast<float>(hgt)));
+    float swMinRough = 1.0f;
+    uint32_t swPinpricks = 0u;
+    uint32_t swCount = 0u;
+    for (int y = std::max(0, swCy - 24); y <= std::min(static_cast<int>(hgt) - 1, swCy + 24); ++y) {
+        for (int x = std::max(0, swCx - 24); x <= std::min(static_cast<int>(w) - 1, swCx + 24); ++x) {
+            const float rough = rmHdr[(static_cast<size_t>(y) * w + static_cast<size_t>(x)) * 4u + 0u];
+            swMinRough = std::min(swMinRough, rough);
+            if (rough < 0.45f) {
+                ++swPinpricks;
+            }
+            ++swCount;
+        }
+    }
+    REQUIRE(swCount > 1500u);
+    CHECK(swPinpricks == 0u);
+    CHECK(swMinRough >= 0.45f);
+
+    const ImageStats metalRm = sampleWorldROI(rmHdr, w, hgt, vp, glm::vec3(0.72f, 0.0f, 0.0f), 16);
+    REQUIRE(metalRm.sampleCount > 200u);
+    CHECK(metalRm.mean.r < 0.25f); // Glossy metal roughness preserved despite shared opacity texture!
+    CHECK(metalRm.mean.g > 0.85f); // Metalness channel preserved!
+
+    // 2. Verify authored red knit weave albedo contrast is intact (NOT overwritten!)
+    h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+    h.renderFrames(3, 0.0f);
+    std::vector<float> albHdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, albHdr));
+    float minRed = 1e9f, maxRed = 0.0f;
+    for (int y = std::max(0, swCy - 24); y <= std::min(static_cast<int>(hgt) - 1, swCy + 24); ++y) {
+        for (int x = std::max(0, swCx - 24); x <= std::min(static_cast<int>(w) - 1, swCx + 24); ++x) {
+            const float r = albHdr[(static_cast<size_t>(y) * w + static_cast<size_t>(x)) * 4u + 0u];
+            minRed = std::min(minRed, r);
+            maxRed = std::max(maxRed, r);
+        }
+    }
+    SPDLOG_INFO("Test 27 (Issue #5A-2): knitFloor={:.3f} swMinRough={:.3f} pinpricks={} metalRough={:.3f} "
+                "weaveRed=[{:.3f}..{:.3f}]",
+                knitMat->opaqueFabricRoughnessFloor, swMinRough, swPinpricks, metalRm.mean.r, minRed, maxRed);
+    CHECK((maxRed - minRed) > 0.30f);
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Test 28 (Issue #33 Comprehensive): 48 Occluded Lights + Curved Thin Metal +
+//   Clear Refractive Glass + SurfaceCache Stability + --no-rt Fallback
+// ============================================================================
+
+TEST_CASE("Test 28 (Issue #33): 48-light occluded room with curved thin metal, clear refractive glass, SurfaceCache "
+          "in-process stability & --no-rt fallback",
+          "[lumen_gi][stability][glass][surface_cache][issue33][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue33_48lights_metal_glass");
+    const std::filesystem::path sceneFile = tmp.dir / "stress_48lights.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Wall" {
+            token outputs:surface.connect = </World/Looks/Mat_Wall/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.58, 0.56, 0.52)
+                float inputs:roughness = 0.78
+                token outputs:surface
+            }
+        }
+        def Material "Mat_ThinCopper" {
+            token outputs:surface.connect = </World/Looks/Mat_ThinCopper/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.92, 0.58, 0.38)
+                float inputs:metallic = 0.98
+                float inputs:roughness = 0.16
+                token outputs:surface
+            }
+        }
+        def Material "Mat_ClearGlass" {
+            token outputs:surface.connect = </World/Looks/Mat_ClearGlass/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.96, 0.99, 1.0)
+                float inputs:roughness = 0.02
+                float inputs:metallic = 0.0
+                float inputs:ior = 1.5
+                float inputs:opacity = 0.05
+                float inputs:opacityThreshold = 0.0
+                token outputs:surface
+            }
+        }
+    }
+
+    def Mesh "BackWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Wall>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-5.0, -2.0, -1.6), (5.0, -2.0, -1.6), (5.0, 3.5, -1.6), (-5.0, 3.5, -1.6)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "Floor" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Wall>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-5.0, -1.2, -2.0), (5.0, -1.2, -2.0), (5.0, -1.2, 4.0), (-5.0, -1.2, 4.0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (interpolation = "vertex")
+    }
+    def Mesh "LightBaffle" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Wall>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-4.0, 1.4, -1.2), (4.0, 1.4, -1.2), (4.0, 1.4, 0.2), (-4.0, 1.4, 0.2)]
+        normal3f[] normals = [(0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0)] (interpolation = "vertex")
+    }
+    def Mesh "ClearGlassPane" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_ClearGlass>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.35, -0.75, 0.15), (1.55, -0.75, 0.15), (1.55, 0.75, 0.15), (0.35, 0.75, 0.15)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+)usda";
+        // High-curvature thin copper cylinder at x = -0.95 (radius 0.09 m, 16 segments)
+        constexpr int kSegs = 16;
+        constexpr float kRad = 0.09f;
+        constexpr float kCx = -0.95f;
+        ofs << "    def Mesh \"ThinCopperCylinder\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+            << "        rel material:binding = </World/Looks/Mat_ThinCopper>\n"
+            << "        int[] faceVertexCounts = [";
+        for (int s = 0; s < kSegs; ++s) {
+            ofs << (s > 0 ? ", " : "") << "4";
+        }
+        ofs << "]\n        int[] faceVertexIndices = [";
+        for (int s = 0; s < kSegs; ++s) {
+            const int sNext = (s + 1) % kSegs;
+            ofs << (s > 0 ? ", " : "") << (s * 2) << ", " << (sNext * 2) << ", " << (sNext * 2 + 1) << ", "
+                << (s * 2 + 1);
+        }
+        ofs << "]\n        point3f[] points = [";
+        for (int s = 0; s < kSegs; ++s) {
+            const float a = static_cast<float>(s) * (6.28318530718f / static_cast<float>(kSegs));
+            const float px = kCx + kRad * std::cos(a);
+            const float pz = kRad * std::sin(a);
+            ofs << (s > 0 ? ", " : "") << "(" << px << ", -0.75, " << pz << "), (" << px << ", 0.75, " << pz << ")";
+        }
+        ofs << "]\n        normal3f[] normals = [";
+        for (int s = 0; s < kSegs; ++s) {
+            const float a = static_cast<float>(s) * (6.28318530718f / static_cast<float>(kSegs));
+            const float nx = std::cos(a);
+            const float nz = std::sin(a);
+            ofs << (s > 0 ? ", " : "") << "(" << nx << ", 0, " << nz << "), (" << nx << ", 0, " << nz << ")";
+        }
+        ofs << "] (interpolation = \"vertex\")\n    }\n";
+
+        // 48 local lights: 24 visible in front of baffle + 24 occluded behind/above baffle (stresses skewed RIS!)
+        for (int i = 0; i < 48; ++i) {
+            const float x = -3.5f + 7.0f * (static_cast<float>(i % 12) / 11.0f);
+            const int row = i / 12;
+            const float y = (row < 2) ? 2.2f : 1.0f;
+            const float z = (row == 0) ? -0.8f : ((row == 1) ? -0.3f : ((row == 2) ? 1.5f : 2.6f));
+            const float intensity = (i % 6 == 0) ? 36.0f : 8.5f;
+            ofs << "    def SphereLight \"Lamp_" << i << "\" {\n"
+                << "        float inputs:intensity = " << intensity << "\n"
+                << "        float inputs:radius = 0.14\n"
+                << "        color3f inputs:color = (" << (0.80f + 0.04f * static_cast<float>(i % 5)) << ", "
+                << (0.84f + 0.03f * static_cast<float>((i + 2) % 5)) << ", "
+                << (0.96f - 0.04f * static_cast<float>(i % 4)) << ")\n"
+                << "        double3 xformOp:translate = (" << x << ", " << y << ", " << z << ")\n"
+                << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                << "    }\n";
+        }
+        ofs << "}\n";
+    }
+
+    // --- Part A: Hardware RT active (Native 1.0x Final + SurfaceCache) ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+        Scene scene;
+        REQUIRE(scene.load(sceneFile.string()));
+        REQUIRE(scene.getLightCount() == 48u);
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.1f, 3.6f), glm::vec3(0.0f, 0.0f, -0.5f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(32, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> hdrFinal;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrFinal));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+
+        const ImageStats wallHdr = sampleWorldROI(hdrFinal, w, hgt, vp, glm::vec3(-0.15f, 0.0f, -1.6f), 12);
+        const ImageStats cylHdr = sampleWorldROI(hdrFinal, w, hgt, vp, glm::vec3(-0.95f, 0.0f, 0.09f), 6);
+        const ImageStats glassHdr = sampleWorldROI(hdrFinal, w, hgt, vp, glm::vec3(0.95f, 0.0f, 0.15f), 12);
+        REQUIRE(wallHdr.meanLuminance > 0.10f);
+        REQUIRE(cylHdr.meanLuminance > 0.08f);
+        REQUIRE(glassHdr.meanLuminance > 0.08f);
+
+        std::vector<std::vector<uint8_t>> seqFinal;
+        seqFinal.reserve(16u);
+        for (int f = 0; f < 16; ++f) {
+            h.renderer.render(h.context, 0.0f);
+            h.context.waitIdle();
+            std::vector<uint8_t> rgba;
+            REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgba));
+            seqFinal.push_back(std::move(rgba));
+        }
+
+        const MultiFrameRangeStats wallRng =
+            computeRgba8RangeROI(seqFinal, w, hgt, vp, glm::vec3(-0.15f, 0.0f, -1.6f), 12);
+        const MultiFrameRangeStats cylRng =
+            computeRgba8RangeROI(seqFinal, w, hgt, vp, glm::vec3(-0.95f, 0.0f, 0.09f), 6);
+        const MultiFrameRangeStats glassRng =
+            computeRgba8RangeROI(seqFinal, w, hgt, vp, glm::vec3(0.95f, 0.0f, 0.15f), 12);
+
+        CHECK(wallRng.meanRange < 1.5f);
+        CHECK(wallRng.p95Range < 3.5f);
+        CHECK(cylRng.meanRange < 2.0f);
+        CHECK(cylRng.p95Range < 5.0f);
+        CHECK(glassRng.meanRange < 2.0f);
+        CHECK(glassRng.p95Range < 5.0f);
+
+        // SurfaceCache in-process stability (must NOT disco-checkerboard on 48 occluded lights!)
+        h.renderer.setDebugView(usd_vk::DebugView::SurfaceCache);
+        h.renderFrames(4, 0.0f);
+        std::vector<float> scHdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, scHdr));
+        const ImageStats scWallHdr = sampleWorldROI(scHdr, w, hgt, vp, glm::vec3(-0.15f, 0.0f, -1.6f), 16);
+        REQUIRE(scWallHdr.meanLuminance > 0.08f);
+
+        std::vector<std::vector<uint8_t>> seqSc;
+        seqSc.reserve(16u);
+        for (int f = 0; f < 16; ++f) {
+            h.renderer.render(h.context, 0.0f);
+            h.context.waitIdle();
+            std::vector<uint8_t> rgba;
+            REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgba));
+            seqSc.push_back(std::move(rgba));
+        }
+        const MultiFrameRangeStats scRng = computeRgba8RangeROI(seqSc, w, hgt, vp, glm::vec3(-0.15f, 0.0f, -1.6f), 16);
+        SPDLOG_INFO("Test 28A (48-light RT): wall(mean={:.2f},p95={:.2f}) cyl(mean={:.2f},p95={:.2f}) "
+                    "glass(mean={:.2f},p95={:.2f}) SC(mean={:.2f},p95={:.2f},lum={:.3f})",
+                    wallRng.meanRange, wallRng.p95Range, cylRng.meanRange, cylRng.p95Range, glassRng.meanRange,
+                    glassRng.p95Range, scRng.meanRange, scRng.p95Range, scWallHdr.meanLuminance);
+        CHECK(scRng.meanRange < 1.5f);
+        CHECK(scRng.p95Range < 4.0f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+
+    // --- Part B: --no-rt Screen-Space Fallback Stability on 48-light room ---
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/true, 320u, 180u);
+
+        Scene scene;
+        REQUIRE(scene.load(sceneFile.string()));
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.1f, 3.6f), glm::vec3(0.0f, 0.0f, -0.5f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::Final);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(32, 0.0f);
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<float> hdrNoRt;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdrNoRt));
+        const glm::mat4 vp = h.currentViewProj(w, hgt);
+        const ImageStats wallHdr = sampleWorldROI(hdrNoRt, w, hgt, vp, glm::vec3(-0.15f, 0.0f, -1.6f), 12);
+        REQUIRE(wallHdr.meanLuminance > 0.10f);
+
+        std::vector<std::vector<uint8_t>> seqNoRt;
+        seqNoRt.reserve(16u);
+        for (int f = 0; f < 16; ++f) {
+            h.renderer.render(h.context, 0.0f);
+            h.context.waitIdle();
+            std::vector<uint8_t> rgba;
+            REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgba));
+            seqNoRt.push_back(std::move(rgba));
+        }
+        const MultiFrameRangeStats wallRng =
+            computeRgba8RangeROI(seqNoRt, w, hgt, vp, glm::vec3(-0.15f, 0.0f, -1.6f), 12);
+        const MultiFrameRangeStats cylRng =
+            computeRgba8RangeROI(seqNoRt, w, hgt, vp, glm::vec3(-0.95f, 0.0f, 0.09f), 6);
+        SPDLOG_INFO("Test 28B (48-light --no-rt): wall(mean={:.2f},p95={:.2f}) cyl(mean={:.2f},p95={:.2f})",
+                    wallRng.meanRange, wallRng.p95Range, cylRng.meanRange, cylRng.p95Range);
+        CHECK(wallRng.meanRange < 1.5f);
+        CHECK(wallRng.p95Range < 3.5f);
+        CHECK(cylRng.meanRange < 2.0f);
+        CHECK(cylRng.p95Range < 5.0f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// Test 29 (Issues #34 & #35 at TAAU 0.50x & 0.67x): Sub-Pixel Curves +
+//   Non-Curve Micro-Wire Grid Stability in Albedo & Final, Dark-After-Bright
+//   Static-Curve Zero-Ghosting Check, and Selection AA Band Zero-Crawl
+// ============================================================================
+
+TEST_CASE("Test 29 (Issues #34 & #35 at 0.50x/0.67x): Sub-pixel curves & non-curve micro-wires stability, "
+          "dark-after-bright static-curve zero-ghosting & selection AA band range",
+          "[lumen_gi][taau][curves][selection][issue34][issue35][VulkanGPUTests]") {
+    ScopedTempDir tmp("issue34_35_taau050");
+    const std::filesystem::path sceneFile = tmp.dir / "taau050_curves_wires_sel.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+    startTimeCode = 1
+    endTimeCode = 2
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Fur" {
+            token outputs:surface.connect = </World/Looks/Mat_Fur/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.92, 0.88, 0.82)
+                float inputs:roughness = 0.65
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Wire" {
+            token outputs:surface.connect = </World/Looks/Mat_Wire/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.90, 0.72, 0.32)
+                float inputs:metallic = 0.85
+                float inputs:roughness = 0.25
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Back" {
+            token outputs:surface.connect = </World/Looks/Mat_Back/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.08, 0.10, 0.12)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+        def Material "Mat_SelectBox" {
+            token outputs:surface.connect = </World/Looks/Mat_SelectBox/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.35, 0.38, 0.42)
+                float inputs:roughness = 0.65
+                token outputs:surface
+            }
+        }
+    }
+
+    def DistantLight "SwitchableSun" {
+        color3f inputs:color = (1.0, 0.98, 0.94)
+        float inputs:intensity.timeSamples = {
+            1: 4.5,
+            2: 0.0,
+        }
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-20, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "DarkBack" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Back>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3.0, -1.8, -0.05), (3.0, -1.8, -0.05), (3.0, 1.8, -0.05), (-3.0, 1.8, -0.05)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+
+    def Mesh "SelectTarget" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_SelectBox>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.30, -0.45, 0.05), (0.30, -0.45, 0.05), (0.30, 0.45, 0.05), (-0.30, 0.45, 0.05)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+
+    def BasisCurves "SubPixelFur" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Fur>
+        uniform token type = "linear"
+)usda";
+        constexpr int kStrands = 48;
+        ofs << "        int[] curveVertexCounts = [";
+        for (int i = 0; i < kStrands; ++i) {
+            ofs << (i > 0 ? ", " : "") << "2";
+        }
+        ofs << "]\n        float[] widths = [";
+        for (int i = 0; i < kStrands * 2; ++i) {
+            ofs << (i > 0 ? ", " : "") << "0.006";
+        }
+        ofs << "] (interpolation = \"vertex\")\n        point3f[] points = [";
+        for (int i = 0; i < kStrands; ++i) {
+            const float x = -1.55f + static_cast<float>(i) * (0.95f / static_cast<float>(kStrands - 1));
+            ofs << (i > 0 ? ", " : "") << "(" << x << ", -0.55, 0.0), (" << (x + 0.04f) << ", 0.55, 0.0)";
+        }
+        ofs << "]\n    }\n";
+
+        // Non-curve micro-mesh wire grid on right side (CURVE_MATID_BIT == 0! 20 thin 0.009m-wide quads)
+        constexpr int kWires = 20;
+        ofs << "    def Mesh \"NonCurveMicroWireGrid\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+            << "        rel material:binding = </World/Looks/Mat_Wire>\n"
+            << "        int[] faceVertexCounts = [";
+        for (int i = 0; i < kWires; ++i) {
+            ofs << (i > 0 ? ", " : "") << "4";
+        }
+        ofs << "]\n        int[] faceVertexIndices = [";
+        for (int i = 0; i < kWires; ++i) {
+            ofs << (i > 0 ? ", " : "") << (i * 4) << ", " << (i * 4 + 1) << ", " << (i * 4 + 2) << ", " << (i * 4 + 3);
+        }
+        ofs << "]\n        point3f[] points = [";
+        for (int i = 0; i < kWires; ++i) {
+            const float x = 0.60f + static_cast<float>(i) * (0.95f / static_cast<float>(kWires - 1));
+            ofs << (i > 0 ? ", " : "") << "(" << x << ", -0.55, 0.0), (" << (x + 0.009f) << ", -0.55, 0.0), ("
+                << (x + 0.049f) << ", 0.55, 0.0), (" << (x + 0.040f) << ", 0.55, 0.0)";
+        }
+        ofs << "]\n        normal3f[] normals = [";
+        for (int i = 0; i < kWires * 4; ++i) {
+            ofs << (i > 0 ? ", " : "") << "(0, 0, 1)";
+        }
+        ofs << "] (interpolation = \"vertex\")\n    }\n}\n";
+    }
+
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 480u, 270u);
+
+    Scene scene;
+    usd_vk::SceneLoadOptions opts{};
+    opts.initialTimeCode = 1.0;
+    opts.curveMode = usd_vk::CurveTessellationMode::Ribbon;
+    REQUIRE(scene.load(sceneFile.string(), opts));
+
+    h.renderer.setScene(&scene);
+    h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.2f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    h.activeFovY = 45.0f;
+    h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+
+    uint32_t w = 0u, hgt = 0u;
+    const glm::mat4 vp = h.currentViewProj(480u, 270u);
+
+    // 1. Issue #34 at TAAU 0.50x in BOTH Albedo (0 lighting!) AND Final on BOTH curves AND non-curve micro-wires
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.50f, 0.25f, true});
+    for (usd_vk::DebugView view : {usd_vk::DebugView::Albedo, usd_vk::DebugView::Final}) {
+        h.renderer.setDebugView(view);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(32, 0.0f);
+
+        std::vector<float> hdr;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+        const ImageStats furHdr = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(-1.05f, 0.0f, 0.0f), 16);
+        const ImageStats wireHdr = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(1.08f, 0.0f, 0.0f), 16);
+        REQUIRE(furHdr.meanLuminance > 0.10f);
+        REQUIRE(wireHdr.meanLuminance > 0.08f);
+
+        std::vector<std::vector<uint8_t>> seq;
+        seq.reserve(16u);
+        for (int f = 0; f < 16; ++f) {
+            h.renderer.render(h.context, 0.0f);
+            h.context.waitIdle();
+            std::vector<uint8_t> rgba;
+            REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgba));
+            seq.push_back(std::move(rgba));
+        }
+        const MultiFrameRangeStats furRng = computeRgba8RangeROI(seq, w, hgt, vp, glm::vec3(-1.05f, 0.0f, 0.0f), 16);
+        const MultiFrameRangeStats wireRng = computeRgba8RangeROI(seq, w, hgt, vp, glm::vec3(1.08f, 0.0f, 0.0f), 16);
+        SPDLOG_INFO("Test 29A (Issue #34 TAAU 0.50x view={}): fur(mean={:.2f},p95={:.2f},lum={:.3f}) "
+                    "wire(mean={:.2f},p95={:.2f},lum={:.3f})",
+                    static_cast<int>(view), furRng.meanRange, furRng.p95Range, furHdr.meanLuminance, wireRng.meanRange,
+                    wireRng.p95Range, wireHdr.meanLuminance);
+        CHECK(furRng.meanRange < 1.5f);
+        CHECK(furRng.p95Range < 3.5f);
+        CHECK(wireRng.meanRange < 1.5f);
+        CHECK(wireRng.p95Range < 3.5f);
+    }
+
+    // 2. Dark-after-bright static-curve zero-ghosting check (light OFF, ZERO resetTemporalHistory!)
+    std::vector<float> furLitHdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, furLitHdr));
+    const ImageStats furLit = sampleWorldROI(furLitHdr, w, hgt, vp, glm::vec3(-1.05f, 0.0f, 0.0f), 16);
+    REQUIRE(furLit.meanLuminance > 0.15f);
+
+    REQUIRE(scene.updateAnimationAtTimeCode(2.0)); // SwitchableSun intensity -> 0.0, camera & fur stay 100% static!
+    h.renderFrames(18, 0.04f);
+
+    std::vector<float> furDarkHdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, furDarkHdr));
+    const ImageStats furDark = sampleWorldROI(furDarkHdr, w, hgt, vp, glm::vec3(-1.05f, 0.0f, 0.0f), 16);
+    SPDLOG_INFO("Test 29B (Dark-after-bright static fur TAAU 0.50x): litLum={:.3f} -> after18f(no-reset)={:.3f}",
+                furLit.meanLuminance, furDark.meanLuminance);
+    CHECK(furDark.meanLuminance < furLit.meanLuminance * 0.35f);
+
+    // 3. Issue #35 at BOTH 0.67x & 0.50x: 0 core flips AND low 2-px dilated AA band sRGB range!
+    REQUIRE(scene.updateAnimationAtTimeCode(1.0));
+    usd_vk::SelectionSet sel;
+    sel.setSingle("/World/SelectTarget");
+    h.renderer.setSelection(sel);
+    h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+
+    for (float scale : {0.67f, 0.50f}) {
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, scale, 0.25f, true});
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(32, 0.0f);
+
+        std::vector<std::vector<uint8_t>> compSeq;
+        compSeq.reserve(16u);
+        for (int f = 0; f < 16; ++f) {
+            h.renderer.render(h.context, 0.0f);
+            h.context.waitIdle();
+            std::vector<uint8_t> comp;
+            REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, comp));
+            compSeq.push_back(std::move(comp));
+        }
+
+        const size_t pxCount = static_cast<size_t>(w) * hgt;
+        std::vector<uint8_t> everCore(pxCount, 0u);
+        std::vector<uint8_t> alwaysCore(pxCount, 1u);
+        for (const auto& fr : compSeq) {
+            for (size_t p = 0; p < pxCount; ++p) {
+                if (isPrimaryOrangePx(fr, p * 4u)) {
+                    everCore[p] = 1u;
+                } else {
+                    alwaysCore[p] = 0u;
+                }
+            }
+        }
+        uint32_t everCount = 0u, flipCount = 0u;
+        for (size_t p = 0; p < pxCount; ++p) {
+            if (everCore[p]) {
+                ++everCount;
+                if (!alwaysCore[p]) {
+                    ++flipCount;
+                }
+            }
+        }
+        REQUIRE(everCount > 150u);
+
+        // 2-px dilated AA band around every core outline pixel
+        std::vector<uint8_t> bandMask(pxCount, 0u);
+        for (uint32_t y = 0; y < hgt; ++y) {
+            for (uint32_t x = 0; x < w; ++x) {
+                if (!everCore[static_cast<size_t>(y) * w + x]) {
+                    continue;
+                }
+                for (int dy = -2; dy <= 2; ++dy) {
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const int nx = std::clamp(static_cast<int>(x) + dx, 0, static_cast<int>(w) - 1);
+                        const int ny = std::clamp(static_cast<int>(y) + dy, 0, static_cast<int>(hgt) - 1);
+                        bandMask[static_cast<size_t>(ny) * w + static_cast<size_t>(nx)] = 1u;
+                    }
+                }
+            }
+        }
+
+        std::vector<float> bandRanges;
+        int maxBandCh = 0;
+        double bandSum = 0.0;
+        for (size_t p = 0; p < pxCount; ++p) {
+            if (!bandMask[p]) {
+                continue;
+            }
+            int mnR = 255, mxR = 0, mnG = 255, mxG = 0, mnB = 255, mxB = 0;
+            for (const auto& fr : compSeq) {
+                mnR = std::min(mnR, static_cast<int>(fr[p * 4u + 0u]));
+                mxR = std::max(mxR, static_cast<int>(fr[p * 4u + 0u]));
+                mnG = std::min(mnG, static_cast<int>(fr[p * 4u + 1u]));
+                mxG = std::max(mxG, static_cast<int>(fr[p * 4u + 1u]));
+                mnB = std::min(mnB, static_cast<int>(fr[p * 4u + 2u]));
+                mxB = std::max(mxB, static_cast<int>(fr[p * 4u + 2u]));
+            }
+            maxBandCh = std::max(maxBandCh, std::max(mxR - mnR, std::max(mxG - mnG, mxB - mnB)));
+            const float avgD = static_cast<float>((mxR - mnR) + (mxG - mnG) + (mxB - mnB)) / 3.0f;
+            bandRanges.push_back(avgD);
+            bandSum += avgD;
+        }
+        REQUIRE(!bandRanges.empty());
+        std::sort(bandRanges.begin(), bandRanges.end());
+        const double bandMean = bandSum / static_cast<double>(bandRanges.size());
+        const float bandP95 = bandRanges[static_cast<size_t>(bandRanges.size() * 0.95)];
+
+        const float flipFrac = static_cast<float>(flipCount) / static_cast<float>(everCount);
+        SPDLOG_INFO(
+            "Test 29C (Issue #35 TAAU {:.2f}x Albedo): ever={}, flips={} ({:.2f}%), bandPx={}, bandMean={:.3f}, "
+            "bandP95={:.2f}, maxCh={}",
+            scale, everCount, flipCount, flipFrac * 100.0f, bandRanges.size(), bandMean, bandP95, maxBandCh);
+        CHECK(flipFrac < 0.01f);
+        CHECK(bandMean < 0.5);
+        CHECK(bandP95 < 1.5f);
+        CHECK(maxBandCh <= 3);
+    }
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Test 30 (RC-NEW-3): Volumetric Cloud Plume Static Temporal Stability
+// ============================================================================
+
+TEST_CASE("Test 30 (RC-NEW-3): Volumetric cloud plume static 16-frame zero-boil stability (Scene 06)",
+          "[lumen_gi][scene06][volumetrics][stability][VulkanGPUTests]") {
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 480u, 270u);
+
+    Scene scene;
+    REQUIRE(scene.load(scenePath("06_curves_points_volumes.usda").string()));
+    REQUIRE(scene.getVolumeCount() >= 1u);
+
+    h.renderer.setScene(&scene);
+    h.renderer.setVolumetricsEnabled(true);
+    h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+    h.renderer.setDebugView(usd_vk::DebugView::Final);
+    h.applySceneCamera(scene, 0);
+    h.renderFrames(32, 0.0f);
+
+    uint32_t w = 0u, hgt = 0u;
+    std::vector<float> hdr;
+    REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, hdr));
+    const glm::mat4 vp = h.currentViewProj(w, hgt);
+    const ImageStats cloudHdr = sampleWorldROI(hdr, w, hgt, vp, glm::vec3(1.25f, 1.15f, -0.15f), 20);
+    REQUIRE(cloudHdr.nonFiniteCount == 0u);
+    REQUIRE(cloudHdr.meanLuminance > 0.02f);
+
+    std::vector<std::vector<uint8_t>> seq;
+    seq.reserve(16u);
+    for (int f = 0; f < 16; ++f) {
+        h.renderer.render(h.context, 0.0f);
+        h.context.waitIdle();
+        std::vector<uint8_t> rgba;
+        REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, w, hgt, rgba));
+        seq.push_back(std::move(rgba));
+    }
+
+    const MultiFrameRangeStats cloudRng = computeRgba8RangeROI(seq, w, hgt, vp, glm::vec3(1.25f, 1.15f, -0.15f), 20);
+    SPDLOG_INFO("Test 30 (RC-NEW-3 Scene06 Volumetric Cloud 16f): lum={:.4f}, mean={:.3f}, p95={:.2f}, max={:.2f}",
+                cloudHdr.meanLuminance, cloudRng.meanRange, cloudRng.p95Range, cloudRng.maxRange);
+    REQUIRE(cloudRng.sampleCount > 100u);
+    CHECK(cloudRng.meanRange < 1.0f);
+    CHECK(cloudRng.p95Range < 2.5f);
+    REQUIRE(h.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Test 31 (Dynamic Lighting Anti-Freeze): 30% Dim, Slow Continuous Fade &
+//   Isoluminant Green->Magenta Swap on Flat AND High-Contrast Textured Walls
+//   Under Native 1.0x & TAAU 0.50x (Zero resetTemporalHistory!)
+// ============================================================================
+
+TEST_CASE("Test 31 (Dynamic Anti-Freeze): 30% dim, slow continuous fade & isoluminant Green->Magenta on flat & "
+          "textured walls under Native 1.0x & TAAU 0.50x with zero history reset",
+          "[lumen_gi][stability][dynamic][taau][VulkanGPUTests]") {
+    ScopedTempDir tmp("dynamic_anti_freeze");
+
+    // High-contrast checkerboard EXR texture (boxSpan > 0.35 so naive distOutBox TAAU gates freeze!)
+    const std::filesystem::path checkerExr = tmp.dir / "checker.exr";
+    {
+        constexpr size_t kDim = 64u;
+        std::vector<float> pR(kDim * kDim), pG(kDim * kDim), pB(kDim * kDim);
+        for (size_t y = 0u; y < kDim; ++y) {
+            for (size_t x = 0u; x < kDim; ++x) {
+                const bool hi = (((x / 4u) + (y / 4u)) & 1u) == 0u;
+                const float v = hi ? 0.78f : 0.22f;
+                pR[y * kDim + x] = v;
+                pG[y * kDim + x] = v;
+                pB[y * kDim + x] = v;
+            }
+        }
+        EXRHeader header{};
+        InitEXRHeader(&header);
+        EXRImage image{};
+        InitEXRImage(&image);
+        image.num_channels = 3;
+        image.width = static_cast<int>(kDim);
+        image.height = static_cast<int>(kDim);
+        float* ptrs[3] = {pB.data(), pG.data(), pR.data()};
+        image.images = reinterpret_cast<unsigned char**>(ptrs);
+        header.num_channels = 3;
+        header.channels = static_cast<EXRChannelInfo*>(std::calloc(3, sizeof(EXRChannelInfo)));
+        header.pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+        header.requested_pixel_types = static_cast<int*>(std::calloc(3, sizeof(int)));
+        const char* names[3] = {"B", "G", "R"};
+        for (int c = 0; c < 3; ++c) {
+            std::snprintf(header.channels[c].name, sizeof(header.channels[c].name), "%s", names[c]);
+            header.pixel_types[c] = TINYEXR_PIXELTYPE_FLOAT;
+            header.requested_pixel_types[c] = TINYEXR_PIXELTYPE_HALF;
+        }
+        const char* err = nullptr;
+        const int ret = SaveEXRImageToFile(&image, &header, checkerExr.string().c_str(), &err);
+        if (err) {
+            FreeEXRErrorMessage(err);
+        }
+        std::free(header.channels);
+        std::free(header.pixel_types);
+        std::free(header.requested_pixel_types);
+        REQUIRE(ret == TINYEXR_SUCCESS);
+    }
+
+    const std::filesystem::path sceneFile = tmp.dir / "dynamic_anti_freeze.usda";
+    {
+        std::ofstream ofs(sceneFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+    startTimeCode = 1
+    endTimeCode = 65
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Flat" {
+            token outputs:surface.connect = </World/Looks/Mat_Flat/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.70, 0.70, 0.70)
+                float inputs:roughness = 0.80
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Textured" {
+            token outputs:surface.connect = </World/Looks/Mat_Textured/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Mat_Textured/Tex.outputs:rgb>
+                float inputs:roughness = 0.80
+                token outputs:surface
+            }
+            def Shader "Tex" {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./checker.exr@
+                float2 inputs:st.connect = </World/Looks/Mat_Textured/ST.outputs:result>
+                float3 outputs:rgb
+            }
+            def Shader "ST" {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+    }
+    def DistantLight "MainLight" {
+        color3f inputs:color.timeSamples = {
+            1: (1.0, 1.0, 1.0),
+            2: (1.0, 1.0, 1.0),
+            10: (1.0, 1.0, 1.0),
+            55: (1.0, 1.0, 1.0),
+            60: (0.05, 0.80, 0.05),
+            61: (0.95, 0.42, 0.95),
+        }
+        float inputs:intensity.timeSamples = {
+            1: 4.0,
+            2: 2.8,
+            10: 4.0,
+            55: 0.6,
+            60: 3.5,
+            61: 3.5,
+        }
+        bool inputs:normalize = true
+        float3 xformOp:rotateXYZ = (-20, 10, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+    def Mesh "FlatWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Flat>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2.2, -1.2, 0), (-0.1, -1.2, 0), (-0.1, 1.2, 0), (-2.2, 1.2, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "TexturedWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Textured>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.1, -1.2, 0), (2.2, -1.2, 0), (2.2, 1.2, 0), (0.1, 1.2, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+        texCoord2f[] primvars:st = [(0,0), (3,0), (3,3), (0,3)] (interpolation = "vertex")
+    }
+}
+)usda";
+    }
+
+    HeadlessHarness h;
+    INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+    Scene scene;
+    usd_vk::SceneLoadOptions opts{};
+    opts.initialTimeCode = 1.0;
+    REQUIRE(scene.load(sceneFile.string(), opts));
+
+    h.renderer.setScene(&scene);
+    h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.8f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    h.activeFovY = 45.0f;
+    h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+    h.renderer.setDebugView(usd_vk::DebugView::Final);
+
+    uint32_t w = 0u, hgt = 0u;
+    const glm::mat4 vp = h.currentViewProj(320u, 180u);
+
+    for (bool useTaau050 : {false, true}) {
+        h.renderer.setUpscalerConfig(
+            useTaau050 ? usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::BuiltinTAAU, 0.50f, 0.25f, true}
+                       : usd_vk::UpscalerConfig{usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+
+        // --- A: 30% Step Dim (4.0 -> 2.8) after 40 converged static frames, ZERO history reset! ---
+        REQUIRE(scene.updateAnimationAtTimeCode(2.0));
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(16, 0.0f);
+        std::vector<float> gtDim;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, gtDim));
+        const ImageStats flatGtDim = sampleWorldROI(gtDim, w, hgt, vp, glm::vec3(-1.15f, 0.0f, 0.0f), 14);
+        const ImageStats texGtDim = sampleWorldROI(gtDim, w, hgt, vp, glm::vec3(1.15f, 0.0f, 0.0f), 14);
+
+        REQUIRE(scene.updateAnimationAtTimeCode(1.0));
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(40, 0.0f);
+        std::vector<float> preDim;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, preDim));
+        const ImageStats flatPre = sampleWorldROI(preDim, w, hgt, vp, glm::vec3(-1.15f, 0.0f, 0.0f), 14);
+        const ImageStats texPre = sampleWorldROI(preDim, w, hgt, vp, glm::vec3(1.15f, 0.0f, 0.0f), 14);
+        REQUIRE(flatPre.mean.g > flatGtDim.mean.g + 0.15f);
+        REQUIRE(texPre.mean.g > texGtDim.mean.g + 0.10f);
+
+        REQUIRE(scene.updateAnimationAtTimeCode(2.0));
+        h.renderFrames(16, 0.0f);
+        std::vector<float> postDim;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, postDim));
+        const ImageStats flatPost = sampleWorldROI(postDim, w, hgt, vp, glm::vec3(-1.15f, 0.0f, 0.0f), 14);
+        const ImageStats texPost = sampleWorldROI(postDim, w, hgt, vp, glm::vec3(1.15f, 0.0f, 0.0f), 14);
+        const float flatDimRec =
+            (flatPre.mean.g - flatPost.mean.g) / std::max(flatPre.mean.g - flatGtDim.mean.g, 1e-5f);
+        const float texDimRec = (texPre.mean.g - texPost.mean.g) / std::max(texPre.mean.g - texGtDim.mean.g, 1e-5f);
+
+        // --- B: Slow Continuous Dimmer Fade (4.0 -> 0.6 over 45 frames) after 40 converged frames ---
+        REQUIRE(scene.updateAnimationAtTimeCode(55.0));
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(16, 0.0f);
+        std::vector<float> gtFade;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, gtFade));
+        const ImageStats flatGtFade = sampleWorldROI(gtFade, w, hgt, vp, glm::vec3(-1.15f, 0.0f, 0.0f), 14);
+        const ImageStats texGtFade = sampleWorldROI(gtFade, w, hgt, vp, glm::vec3(1.15f, 0.0f, 0.0f), 14);
+
+        REQUIRE(scene.updateAnimationAtTimeCode(10.0));
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(40, 0.0f);
+        for (int tc = 11; tc <= 55; ++tc) {
+            REQUIRE(scene.updateAnimationAtTimeCode(static_cast<double>(tc)));
+            h.renderer.render(h.context, 0.04f);
+            h.context.waitIdle();
+        }
+        std::vector<float> postFade;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, postFade));
+        const ImageStats flatFade = sampleWorldROI(postFade, w, hgt, vp, glm::vec3(-1.15f, 0.0f, 0.0f), 14);
+        const ImageStats texFade = sampleWorldROI(postFade, w, hgt, vp, glm::vec3(1.15f, 0.0f, 0.0f), 14);
+
+        // --- C: Isoluminant Color Swap (Green -> Magenta) after 40 converged frames, ZERO reset! ---
+        REQUIRE(scene.updateAnimationAtTimeCode(61.0));
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(16, 0.0f);
+        std::vector<float> gtMag;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, gtMag));
+        const ImageStats flatGtMag = sampleWorldROI(gtMag, w, hgt, vp, glm::vec3(-1.15f, 0.0f, 0.0f), 14);
+        const ImageStats texGtMag = sampleWorldROI(gtMag, w, hgt, vp, glm::vec3(1.15f, 0.0f, 0.0f), 14);
+
+        REQUIRE(scene.updateAnimationAtTimeCode(60.0));
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(40, 0.0f);
+        std::vector<float> preGrn;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, preGrn));
+        const ImageStats flatGrn = sampleWorldROI(preGrn, w, hgt, vp, glm::vec3(-1.15f, 0.0f, 0.0f), 14);
+        const ImageStats texGrn = sampleWorldROI(preGrn, w, hgt, vp, glm::vec3(1.15f, 0.0f, 0.0f), 14);
+        REQUIRE(flatGtMag.mean.r > flatGrn.mean.r + 0.35f);
+
+        REQUIRE(scene.updateAnimationAtTimeCode(61.0));
+        h.renderFrames(16, 0.0f);
+        std::vector<float> postMag;
+        REQUIRE(h.renderer.captureLinearHDR(h.context, w, hgt, postMag));
+        const ImageStats flatMag = sampleWorldROI(postMag, w, hgt, vp, glm::vec3(-1.15f, 0.0f, 0.0f), 14);
+        const ImageStats texMag = sampleWorldROI(postMag, w, hgt, vp, glm::vec3(1.15f, 0.0f, 0.0f), 14);
+        const float flatHueRec = (flatMag.mean.r - flatGrn.mean.r) / std::max(flatGtMag.mean.r - flatGrn.mean.r, 1e-5f);
+        const float texHueRec = (texMag.mean.r - texGrn.mean.r) / std::max(texGtMag.mean.r - texGrn.mean.r, 1e-5f);
+
+        SPDLOG_INFO("Test 31 (taau050={}): 30%%Dim rec=(flat {:.1f}%%, tex {:.1f}%%) | SlowFade err=(flat {:+.3f}, tex "
+                    "{:+.3f}) | IsoGrn->Mag rec=(flat {:.1f}%%, tex {:.1f}%%)",
+                    useTaau050, flatDimRec * 100.0f, texDimRec * 100.0f, flatFade.mean.g - flatGtFade.mean.g,
+                    texFade.mean.g - texGtFade.mean.g, flatHueRec * 100.0f, texHueRec * 100.0f);
+
+        CHECK(flatDimRec > 0.80f);
+        CHECK(texDimRec > 0.70f);
+        CHECK(std::abs(flatFade.mean.g - flatGtFade.mean.g) < 0.08f);
+        CHECK(std::abs(texFade.mean.g - texGtFade.mean.g) < 0.08f);
+        CHECK(flatHueRec > 0.85f);
+        CHECK(texHueRec > 0.75f);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    }
+}
+
+// ============================================================================
+// Test 32 (RC-33.2b + #35 Geocache Occluder): SurfaceCache Cross-Run
+//   Determinism Across Cold Runs & Selection Mask Unlock Behind Static Bar
+// ============================================================================
+
+TEST_CASE("Test 32 (RC-33.2b & #35): Deterministic SurfaceCache across cold runs & deforming selection unlock behind "
+          "static foreground occluder",
+          "[lumen_gi][surface_cache][selection][determinism][VulkanGPUTests]") {
+    ScopedTempDir tmp("sc_determinism_and_sel_occluder");
+
+    // --- Part A: SurfaceCache Cross-Run Determinism (two independent cold Renderer runs on multi-material room) ---
+    const std::filesystem::path scFile = tmp.dir / "sc_determinism.usda";
+    {
+        std::ofstream ofs(scFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Red" {
+            token outputs:surface.connect = </World/Looks/Mat_Red/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.78, 0.16, 0.14)
+                float inputs:roughness = 0.80
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Teal" {
+            token outputs:surface.connect = </World/Looks/Mat_Teal/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.14, 0.68, 0.72)
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+        def Material "Mat_White" {
+            token outputs:surface.connect = </World/Looks/Mat_White/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.76, 0.74, 0.70)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+    }
+    def Mesh "BackWall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_White>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3, -1.5, -1.2), (3, -1.5, -1.2), (3, 2.5, -1.2), (-3, 2.5, -1.2)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+)usda";
+        // Adjacent 3cm-wide alternating red/teal strips sharing 5cm SurfaceCache voxels -> stresses Pass 3a race!
+        for (int i = 0; i < 36; ++i) {
+            const float x0 = -1.8f + 0.10f * static_cast<float>(i);
+            const float x1 = x0 + 0.048f;
+            ofs << "    def Mesh \"Strip_" << i << "\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                << "        rel material:binding = </World/Looks/" << ((i & 1) == 0 ? "Mat_Red" : "Mat_Teal") << ">\n"
+                << "        int[] faceVertexCounts = [4]\n"
+                << "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                << "        point3f[] points = [(" << x0 << ", -0.9, -1.18), (" << x1 << ", -0.9, -1.18), (" << x1
+                << ", 0.9, -1.18), (" << x0 << ", 0.9, -1.18)]\n"
+                << "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "
+                   "\"vertex\")\n"
+                << "    }\n";
+        }
+        for (int i = 0; i < 12; ++i) {
+            const float x = -2.2f + 0.40f * static_cast<float>(i);
+            ofs << "    def SphereLight \"Lamp_" << i << "\" {\n"
+                << "        float inputs:intensity = 10.0\n"
+                << "        float inputs:radius = 0.12\n"
+                << "        color3f inputs:color = (1.0, 0.94, 0.86)\n"
+                << "        double3 xformOp:translate = (" << x << ", 1.5, 0.8)\n"
+                << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                << "    }\n";
+        }
+        ofs << "}\n";
+    }
+
+    auto runColdSurfaceCache = [&](HeadlessHarness& h, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH) {
+        Scene scene;
+        REQUIRE(scene.load(scFile.string()));
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.1f, 3.2f), glm::vec3(0.0f, 0.0f, -1.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::None, 1.0f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::SurfaceCache);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(24, 0.0f);
+        REQUIRE(h.renderer.captureTonemappedRGBA8(h.context, outW, outH, outRgba));
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
+    };
+
+    std::vector<uint8_t> scRun1, scRun2;
+    uint32_t scW = 0u, scH = 0u;
+    {
+        HeadlessHarness h1;
+        INIT_HARNESS_OR_SKIP(h1, /*forceDisableRT=*/false, 320u, 180u);
+        runColdSurfaceCache(h1, scRun1, scW, scH);
+    }
+    {
+        HeadlessHarness h2;
+        INIT_HARNESS_OR_SKIP(h2, /*forceDisableRT=*/false, 320u, 180u);
+        runColdSurfaceCache(h2, scRun2, scW, scH);
+    }
+    REQUIRE(scRun1.size() == scRun2.size());
+    uint32_t litPx = 0u;
+    uint32_t diffGt2 = 0u;
+    int maxDiff = 0;
+    for (size_t i = 0; i + 3u < scRun1.size(); i += 4u) {
+        if (scRun1[i] > 15u || scRun1[i + 1u] > 15u || scRun1[i + 2u] > 15u) {
+            ++litPx;
+        }
+        const int d = (std::abs(static_cast<int>(scRun1[i]) - static_cast<int>(scRun2[i])) +
+                       std::abs(static_cast<int>(scRun1[i + 1u]) - static_cast<int>(scRun2[i + 1u])) +
+                       std::abs(static_cast<int>(scRun1[i + 2u]) - static_cast<int>(scRun2[i + 2u]))) /
+                      3;
+        if (d > 2) {
+            ++diffGt2;
+        }
+        maxDiff = std::max(maxDiff, d);
+    }
+    SPDLOG_INFO("Test 32A (RC-33.2b SurfaceCache Cold Run1 vs Run2): litPx={}, diff>2={}, maxDiff={}", litPx, diffGt2,
+                maxDiff);
+    REQUIRE(litPx > 5000u);
+    CHECK(diffGt2 == 0u);
+    CHECK(maxDiff <= 2);
+
+    // --- Part B: Deforming Geocache Selected Mesh Moving Behind Static Foreground Bar (zero stuck TAAU outline!) ---
+    const std::filesystem::path selGeoFile = tmp.dir / "sel_geocache_occluder.usda";
+    {
+        std::ofstream ofs(selGeoFile);
+        REQUIRE(ofs.good());
+        ofs << R"usda(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+    startTimeCode = 1
+    endTimeCode = 2
+)
+def Xform "World" {
+    def Scope "Looks" {
+        def Material "Mat_Bar" {
+            token outputs:surface.connect = </World/Looks/Mat_Bar/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.28, 0.30, 0.34)
+                float inputs:roughness = 0.7
+                token outputs:surface
+            }
+        }
+        def Material "Mat_Sel" {
+            token outputs:surface.connect = </World/Looks/Mat_Sel/PBR.outputs:surface>
+            def Shader "PBR" {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.50, 0.48, 0.44)
+                float inputs:roughness = 0.7
+                token outputs:surface
+            }
+        }
+    }
+    def Mesh "StaticFrontBar" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Bar>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-0.22, -1.0, 0.45), (0.22, -1.0, 0.45), (0.22, 1.0, 0.45), (-0.22, 1.0, 0.45)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = "vertex")
+    }
+    def Mesh "DeformingSelectedQuad" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </World/Looks/Mat_Sel>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points.timeSamples = {
+            1: [(-0.55, -0.45, 0.0), (0.55, -0.45, 0.0), (0.55, 0.45, 0.0), (-0.55, 0.45, 0.0)],
+            2: [( 1.85, -0.45, 0.0), (2.55, -0.45, 0.0), (2.55, 0.45, 0.0), ( 1.85, 0.45, 0.0)],
+        }
+        normal3f[] normals (interpolation = "vertex")
+        normal3f[] normals.timeSamples = {
+            1: [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)],
+            2: [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)],
+        }
+    }
+}
+)usda";
+    }
+
+    {
+        HeadlessHarness h;
+        INIT_HARNESS_OR_SKIP(h, /*forceDisableRT=*/false, 320u, 180u);
+
+        Scene scene;
+        usd_vk::SceneLoadOptions opts{};
+        opts.initialTimeCode = 1.0;
+        REQUIRE(scene.load(selGeoFile.string(), opts));
+        REQUIRE(!scene.getDynamicPrototypeIds().empty());
+
+        h.renderer.setScene(&scene);
+        h.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.8f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        h.activeFovY = 45.0f;
+        h.renderer.setCameraLens(h.activeFovY, 0.05f, 50.0f);
+        h.renderer.setUpscalerConfig({usd_vk::UpscalerBackend::BuiltinTAAU, 0.50f, 0.25f, true});
+        h.renderer.setDebugView(usd_vk::DebugView::Albedo);
+
+        usd_vk::SelectionSet sel;
+        sel.setSingle("/World/DeformingSelectedQuad");
+        h.renderer.setSelection(sel);
+        h.renderer.resetTemporalHistory();
+        h.renderFrames(24, 0.0f); // Locks SelectionMaskTAAU prevCount == 16 along StaticFrontBar border!
+
+        uint32_t w = 0u, hgt = 0u;
+        std::vector<uint8_t> compBefore;
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compBefore));
+        uint32_t orangeCenterBefore = 0u;
+        for (uint32_t y = 0; y < hgt; ++y) {
+            for (uint32_t x = w / 4u; x < (w * 3u) / 4u; ++x) {
+                if (isPrimaryOrangePx(compBefore, (static_cast<size_t>(y) * w + x) * 4u)) {
+                    ++orangeCenterBefore;
+                }
+            }
+        }
+        REQUIRE(orangeCenterBefore > 100u);
+
+        // Deform selected mesh completely away via in-place dynamic geocache refit (NO selection change!)
+        REQUIRE(scene.updateAnimationAtTimeCode(2.0));
+        h.renderFrames(16, 0.04f);
+
+        std::vector<uint8_t> compAfter;
+        REQUIRE(h.renderer.captureCompositeRGBA8(h.context, w, hgt, compAfter));
+        uint32_t orangeCenterAfter = 0u;
+        uint32_t orangeRightAfter = 0u;
+        for (uint32_t y = 0; y < hgt; ++y) {
+            for (uint32_t x = w / 4u; x < (w * 3u) / 4u; ++x) {
+                if (isPrimaryOrangePx(compAfter, (static_cast<size_t>(y) * w + x) * 4u)) {
+                    ++orangeCenterAfter;
+                }
+            }
+            for (uint32_t x = (w * 3u) / 4u; x < w; ++x) {
+                if (isPrimaryOrangePx(compAfter, (static_cast<size_t>(y) * w + x) * 4u)) {
+                    ++orangeRightAfter;
+                }
+            }
+        }
+        SPDLOG_INFO("Test 32B (#35 Deforming Selection Behind Static Bar 0.50x): centerOrange {} -> {}, rightOrange={}",
+                    orangeCenterBefore, orangeCenterAfter, orangeRightAfter);
+        CHECK(orangeCenterAfter == 0u);
+        CHECK(orangeRightAfter > 100u);
+        REQUIRE(h.context.getValidationErrorCount() == 0u);
     }
 }

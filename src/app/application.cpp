@@ -1304,11 +1304,29 @@ void Application::setPlaying(bool playing) {
         m_animPlayer.play();
     } else {
         m_animPlayer.pause();
+        // Flush pending transform & dynamic vertex motion immediately so even the exact
+        // ImGui Pause click-frame renders zero resting motion vectors (Issue #3 / RC-NEW-2).
+        // If animation already advanced earlier in this same frame (t1 -> t2 before ImGui Pause click),
+        // also reset temporal history so pose t2 with zero motion never ghosts t1's history!
+        if (m_scene && m_scene->isLoaded()) {
+            (void)m_scene->clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true);
+        }
+        if (m_timeChangedThisFrame && m_renderer) {
+            m_renderer->resetTemporalHistory();
+        }
     }
 }
 
 void Application::togglePlayback() {
     m_animPlayer.togglePlayback();
+    if (!m_animPlayer.isPlaying()) {
+        if (m_scene && m_scene->isLoaded()) {
+            (void)m_scene->clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true);
+        }
+        if (m_timeChangedThisFrame && m_renderer) {
+            m_renderer->resetTemporalHistory();
+        }
+    }
     SPDLOG_INFO("Animation {}", m_animPlayer.isPlaying() ? "playing" : "paused");
 }
 
@@ -1320,9 +1338,19 @@ void Application::seekFrame(double frame) {
     m_animPlayer.pause();
     const double tc = m_animPlayer.getCurrentTimeCode();
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
+        const bool timeChanged = !m_hasAppliedTimeCode || (std::abs(tc - m_lastAppliedTimeCode) > 1e-6);
         m_scene->updateAnimationAtTimeCode(tc);
+        // Discontinuous timeline seek: clear prevTransform so jumping across frames never emits
+        // a multi-frame teleport velocity spike, and reset temporal history on frame change.
+        (void)m_scene->clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true);
         m_lastAppliedTimeCode = tc;
         m_hasAppliedTimeCode = true;
+        if (timeChanged && m_renderer) {
+            m_renderer->resetTemporalHistory();
+        }
+        if (timeChanged && m_imguiUI && !m_scene->getSkeletonInspectors().empty()) {
+            m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
+        }
     }
 }
 
@@ -1331,9 +1359,18 @@ void Application::stepFrames(int delta) {
     m_animPlayer.pause();
     const double tc = m_animPlayer.getCurrentTimeCode();
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
+        const bool timeChanged = !m_hasAppliedTimeCode || (std::abs(tc - m_lastAppliedTimeCode) > 1e-6);
         m_scene->updateAnimationAtTimeCode(tc);
+        // Discontinuous frame step while paused: clear teleport velocity & reset temporal history.
+        (void)m_scene->clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true);
         m_lastAppliedTimeCode = tc;
         m_hasAppliedTimeCode = true;
+        if (timeChanged && m_renderer) {
+            m_renderer->resetTemporalHistory();
+        }
+        if (timeChanged && m_imguiUI && !m_scene->getSkeletonInspectors().empty()) {
+            m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
+        }
     }
 }
 
@@ -1584,19 +1621,35 @@ bool Application::renderFrameInternal(float fixedDeltaTime, bool pollEvents, boo
         m_animPlayer.update(static_cast<double>(m_deltaTime));
     }
 
+    m_timeChangedThisFrame = false;
     const double animTime = getCurrentTime();
     if (m_scene && m_scene->isLoaded() && m_animPlayer.hasAnimation()) {
         const double tc = m_animPlayer.getCurrentTimeCode();
         const bool timeChanged = !m_hasAppliedTimeCode || (std::abs(tc - m_lastAppliedTimeCode) > 1e-6);
-        if (m_animPlayer.isPlaying() || timeChanged) {
-            if (timeChanged) {
-                m_scene->updateAnimationAtTimeCode(tc);
-                m_lastAppliedTimeCode = tc;
-                m_hasAppliedTimeCode = true;
-                if (m_imguiUI && !m_scene->getSkeletonInspectors().empty()) {
-                    m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
+        if (timeChanged) {
+            const double prevTc = m_lastAppliedTimeCode;
+            const double speed = m_animPlayer.getSpeed();
+            const bool loopWrapped = m_hasAppliedTimeCode && m_animPlayer.isPlaying() && m_animPlayer.isLooping() &&
+                                     ((speed > 0.0 && tc < prevTc - 1e-6) || (speed < 0.0 && tc > prevTc + 1e-6));
+            m_scene->updateAnimationAtTimeCode(tc);
+            m_timeChangedThisFrame = true;
+            if (loopWrapped) {
+                // Discontinuous timeline loop wrap (end -> start or reverse start -> end):
+                // suppress giant wrap-around velocity spike and reset temporal history cleanly.
+                (void)m_scene->clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/true);
+                if (m_renderer) {
+                    m_renderer->resetTemporalHistory();
                 }
             }
+            m_lastAppliedTimeCode = tc;
+            m_hasAppliedTimeCode = true;
+            if (m_imguiUI && !m_scene->getSkeletonInspectors().empty()) {
+                m_imguiUI->setSkeletonInspectors(m_scene->getSkeletonInspectors());
+            }
+        } else {
+            // Resting / paused frame: clear CPU resting transform motion history without bumping
+            // m_transformRevision (SceneGpuBridge's zero-TLAS fast path flushes GPU prevModel).
+            (void)m_scene->clearTransformMotionHistory(/*suppressDynamicVertexMotion=*/false);
         }
     }
 
