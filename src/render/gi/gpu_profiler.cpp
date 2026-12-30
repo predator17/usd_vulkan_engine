@@ -42,6 +42,7 @@ bool GpuProfiler::initialize(VulkanContext& context, uint32_t framesInFlight, ui
         return false;
     }
 
+    m_context = &context;
     m_device = context.getDevice();
     m_framesInFlight = std::max(framesInFlight, 1u);
     m_maxTimestampsPerFrame = std::max(maxTimestampsPerFrame, 2u);
@@ -97,6 +98,7 @@ void GpuProfiler::cleanup(VulkanContext& context) {
     vk::Device dev = context.getDevice() ? context.getDevice() : m_device;
     destroyPools(dev);
 
+    m_context = nullptr;
     m_device = vk::Device();
     m_framesInFlight = 0u;
     m_maxTimestampsPerFrame = 0u;
@@ -231,7 +233,7 @@ std::vector<GpuPassTiming> GpuProfiler::collectResults(vk::Device device, uint32
         *outTotalGpuMs = 0.0;
     }
 
-    if (!m_initialized || !m_supported || !device || m_slots.empty()) {
+    if (!m_initialized || !m_supported || !device || m_slots.empty() || (m_context && m_context->isDeviceLost())) {
         m_totalGpuMs = 0.0;
         m_lastResults.clear();
         return results;
@@ -257,6 +259,9 @@ std::vector<GpuPassTiming> GpuProfiler::collectResults(vk::Device device, uint32
                                                 0u, queryCount, ticks.size() * sizeof(uint64_t), ticks.data(),
                                                 sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
         if (rawRes != VK_SUCCESS) {
+            if (m_context) {
+                (void)m_context->checkDeviceLost(rawRes, "GpuProfiler::collectResults");
+            }
             SPDLOG_WARN("GpuProfiler::collectResults: vkGetQueryPoolResults returned {}", static_cast<int>(rawRes));
             return results;
         }
@@ -268,6 +273,9 @@ std::vector<GpuPassTiming> GpuProfiler::collectResults(vk::Device device, uint32
                                   queryCount, pairs.size() * sizeof(uint64_t), pairs.data(), sizeof(uint64_t) * 2u,
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
         if (rawRes != VK_SUCCESS && rawRes != VK_NOT_READY) {
+            if (m_context) {
+                (void)m_context->checkDeviceLost(rawRes, "GpuProfiler::collectResults");
+            }
             SPDLOG_WARN("GpuProfiler::collectResults: vkGetQueryPoolResults returned {}", static_cast<int>(rawRes));
             return results;
         }

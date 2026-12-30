@@ -331,6 +331,7 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_gpuSkinner.cleanup(context);
     m_accelStructures.cleanup(context);
     destroyPrototypes(context);
+    cleanupStagingRings(context);
 
     m_materialBuffer.cleanup(context);
     m_lightBuffer.cleanup(context);
@@ -345,12 +346,18 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_gpuToSceneInstanceIdx.clear();
     m_sceneToGpuInstanceIdx.clear();
     m_gpuInstancesCpu.clear();
+    m_stagedGpuInstancesCpu.clear();
+    m_stagedNextPrevDynamicPos.clear();
     m_lastUploadedLights.clear();
     m_lightsChangedThisSync = false;
     m_hasDynamicMotion = false;
     m_hasTransformMotion = false;
     m_tlasBuildCount = 0;
     m_motionFlushCount = 0;
+    m_lightUploadCount = 0;
+    m_lastUploadedSubMeshRefCount = 0;
+    m_hasLoggedCoreBounds = false;
+    m_pendingUpdate = PendingFrameUpdate{};
     ++m_instanceMappingRevision;
     m_materialGBufferShaders.clear();
     m_materialNonOpaque.clear();
@@ -360,6 +367,7 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_lastGeometryRevision = UINT64_MAX;
     m_lastDynamicVertexRevision = UINT64_MAX;
     m_lastTransformRevision = UINT64_MAX;
+    m_lastLightRevision = UINT64_MAX;
     m_materialCount = 0;
     m_lightCount = 0;
     m_instanceCount = 0;
@@ -575,6 +583,60 @@ bool SceneGpuBridge::uploadDummyBuffers(VulkanContext& context) {
            uploadStorageBuffer(context, m_udimTableBuffer, udims);
 }
 
+void SceneGpuBridge::cleanupStagingRings(VulkanContext& context) {
+    for (uint32_t i = 0u; i < kStagingRingSize; ++i) {
+        m_dynamicVertexStagingBuffers[i].cleanup(context);
+        m_instanceStagingBuffers[i].cleanup(context);
+        m_subMeshRefStagingBuffers[i].cleanup(context);
+        m_lightStagingBuffers[i].cleanup(context);
+    }
+}
+
+bool SceneGpuBridge::ensureDeviceStorageBufferCapacity(VulkanContext& context, VulkanBuffer& buf,
+                                                       vk::DeviceSize requiredBytes, bool& outRecreated,
+                                                       const char* debugLabel) {
+    outRecreated = false;
+    const vk::DeviceSize minBytes = std::max<vk::DeviceSize>(requiredBytes, 64u);
+    if (buf.isInitialized() && buf.getSize() >= minBytes) {
+        return true;
+    }
+
+    if (buf.isInitialized()) {
+        context.waitIdle();
+    }
+    const vk::DeviceSize allocBytes = std::max<vk::DeviceSize>(minBytes, buf.getSize() * 2u);
+    buf.cleanup(context);
+    if (!buf.createVma(context, allocBytes,
+                       vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+                       VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE)) {
+        SPDLOG_ERROR("SceneGpuBridge: Failed to allocate device storage buffer '{}' ({} bytes)",
+                     debugLabel ? debugLabel : "", static_cast<uint64_t>(allocBytes));
+        return false;
+    }
+    outRecreated = true;
+    return true;
+}
+
+bool SceneGpuBridge::ensureHostStagingBuffer(VulkanContext& context, VulkanBuffer& buf, vk::DeviceSize requiredBytes,
+                                             const char* debugLabel) {
+    const vk::DeviceSize minBytes = std::max<vk::DeviceSize>(requiredBytes, 64u);
+    if (buf.isInitialized() && buf.getSize() >= minBytes && buf.getMappedData() != nullptr) {
+        return true;
+    }
+
+    const vk::DeviceSize allocBytes = std::max<vk::DeviceSize>(minBytes, buf.getSize() * 2u);
+    buf.cleanup(context);
+    if (!buf.createVma(context, allocBytes, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                       VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                       vk::MemoryPropertyFlagBits::eHostVisible) ||
+        buf.getMappedData() == nullptr) {
+        SPDLOG_ERROR("SceneGpuBridge: Failed to allocate host staging buffer '{}' ({} bytes)",
+                     debugLabel ? debugLabel : "", static_cast<uint64_t>(allocBytes));
+        return false;
+    }
+    return true;
+}
+
 void SceneGpuBridge::destroyPrototypes(VulkanContext& context) {
     for (auto& proto : m_prototypes) {
         proto.vertexBuffer.cleanup(context);
@@ -594,12 +656,16 @@ void SceneGpuBridge::destroyPrototypes(VulkanContext& context) {
     m_mergedVertexBuffer.cleanup(context);
     m_mergedIndexBuffer.cleanup(context);
     m_prevDynamicPosBuffer.cleanup(context);
-    m_dynamicVertexStagingBuffer.cleanup(context);
+    for (uint32_t i = 0u; i < kStagingRingSize; ++i) {
+        m_dynamicVertexStagingBuffers[i].cleanup(context);
+    }
     m_prevDynamicPosCpu.clear();
     m_prevDynamicPosCpu.shrink_to_fit();
+    m_stagedNextPrevDynamicPos.clear();
     m_mergedVertexCount = 0;
     m_mergedIndexCount = 0;
     m_prevDynamicPosCount = 0;
+    m_lastUploadedSubMeshRefCount = 0;
     m_hasDynamicMotion = false;
     m_prototypeTriangleCount = 0;
 }
@@ -676,9 +742,25 @@ void SceneGpuBridge::updateSceneBoundsMetrics(const Scene& scene) {
     }
 
     if (coreCount > 0u && rawSpan > coreSpan * 1.5f) {
-        SPDLOG_INFO("SceneGpuBridge: Core scene bounds center=({:.2f},{:.2f},{:.2f}) coreSpan={:.2f}m (rawSpan={:.2f}m "
-                    "excl. sky/backdrop) cellSize={:.4f}m",
-                    m_sceneCenter.x, m_sceneCenter.y, m_sceneCenter.z, coreSpan, rawSpan, m_surfaceCacheCellSize);
+        const bool boundsChanged = !m_hasLoggedCoreBounds ||
+                                   glm::length(m_sceneCenter - m_lastLoggedCoreCenter) > 1e-3f ||
+                                   std::abs(coreSpan - m_lastLoggedCoreSpan) > 1e-3f ||
+                                   std::abs(rawSpan - m_lastLoggedRawSpan) > 1e-3f ||
+                                   std::abs(m_surfaceCacheCellSize - m_lastLoggedCellSize) > 1e-3f;
+        if (boundsChanged) {
+            SPDLOG_INFO("SceneGpuBridge: Core scene bounds center=({:.2f},{:.2f},{:.2f}) coreSpan={:.2f}m "
+                        "(rawSpan={:.2f}m excl. sky/backdrop) cellSize={:.4f}m",
+                        m_sceneCenter.x, m_sceneCenter.y, m_sceneCenter.z, coreSpan, rawSpan, m_surfaceCacheCellSize);
+            m_hasLoggedCoreBounds = true;
+            m_lastLoggedCoreCenter = m_sceneCenter;
+            m_lastLoggedCoreSpan = coreSpan;
+            m_lastLoggedRawSpan = rawSpan;
+            m_lastLoggedCellSize = m_surfaceCacheCellSize;
+        } else {
+            SPDLOG_DEBUG("SceneGpuBridge: Core scene bounds center=({:.2f},{:.2f},{:.2f}) coreSpan={:.2f}m "
+                         "(rawSpan={:.2f}m excl. sky/backdrop) cellSize={:.4f}m",
+                         m_sceneCenter.x, m_sceneCenter.y, m_sceneCenter.z, coreSpan, rawSpan, m_surfaceCacheCellSize);
+        }
     }
 }
 
@@ -707,11 +789,59 @@ void SceneGpuBridge::ensureMaterialXLiveShadersCompiled() {
     }
 }
 
-SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* scene) {
+bool SceneGpuBridge::needsColdSync(const Scene* scene) const {
+    if (!m_initialized) {
+        return false;
+    }
+
+    if (!scene || !scene->isLoaded()) {
+        return (m_lastScenePtr != nullptr || !m_prototypes.empty() || !m_volumes.empty());
+    }
+
+    const bool effectiveGpuSkinning = m_gpuSkinningEnabled || scene->isGpuSkinningEnabled();
+    if (effectiveGpuSkinning != m_lastEffectiveGpuSkinning) {
+        return true;
+    }
+    if (scene != m_lastScenePtr || m_forceFullRebuild || m_materialXLiveShadersDirty) {
+        return true;
+    }
+    if (scene->getGeometryRevision() != m_lastGeometryRevision) {
+        return true;
+    }
+
+    // Check if dynamic geocache topology unexpectedly diverged from m_prototypes
+    if (scene->getDynamicVertexRevision() != m_lastDynamicVertexRevision) {
+        const auto& sceneProtos = scene->getPrototypes();
+        if (!m_mergedVertexBuffer.isInitialized() || sceneProtos.size() != m_prototypes.size()) {
+            return true;
+        }
+        const auto dirtyProtos = scene->getDirtyDynamicPrototypeIdsSince(m_lastDynamicVertexRevision);
+        for (uint32_t pid : dirtyProtos) {
+            if (pid >= m_prototypes.size() || pid >= sceneProtos.size()) {
+                return true;
+            }
+            const auto& gp = m_prototypes[pid];
+            const auto& mesh = sceneProtos[pid];
+            if (!gp.valid || gp.isDynamic) {
+                continue;
+            }
+            if (!gp.isDynamicGeocache || mesh.getVertices().size() != gp.vertexCount ||
+                mesh.getIndices().size() != gp.indexCount) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+SceneSyncFlags SceneGpuBridge::syncSceneCold(VulkanContext& context, const Scene* scene) {
     SceneSyncFlags flags{};
     if (!m_initialized) {
         return flags;
     }
+
+    discardPendingFrameUpdates();
 
     if (!scene || !scene->isLoaded()) {
         if (m_lastScenePtr != nullptr || !m_prototypes.empty() || !m_volumes.empty()) {
@@ -722,6 +852,7 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             m_accelStructures.destroyTLAS(context);
             m_accelStructures.destroyAllBLAS(context);
             destroyPrototypes(context);
+            cleanupStagingRings(context);
             m_textureManager.resetToDefaults(context);
             m_activeMaterialTexSlots.clear();
             m_activeLightTexSlots.clear();
@@ -737,10 +868,13 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             m_gpuToSceneInstanceIdx.clear();
             m_sceneToGpuInstanceIdx.clear();
             m_gpuInstancesCpu.clear();
+            m_stagedGpuInstancesCpu.clear();
             m_lastUploadedLights.clear();
             m_lightsChangedThisSync = false;
             m_hasDynamicMotion = false;
             m_hasTransformMotion = false;
+            m_hasLoggedCoreBounds = false;
+            m_lastUploadedSubMeshRefCount = 0u;
             ++m_instanceMappingRevision;
             m_materialGBufferShaders.clear();
             m_materialNonOpaque.clear();
@@ -758,6 +892,7 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             m_lastGeometryRevision = UINT64_MAX;
             m_lastDynamicVertexRevision = UINT64_MAX;
             m_lastTransformRevision = UINT64_MAX;
+            m_lastLightRevision = UINT64_MAX;
             flags.geometryRebuilt = true;
             flags.descriptorsDirty = true;
             flags.bindlessTexturesDirty = true;
@@ -776,41 +911,16 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
     const uint64_t geomRev = scene->getGeometryRevision();
     const uint64_t dynVtxRev = scene->getDynamicVertexRevision();
     const uint64_t xfRev = scene->getTransformRevision();
+    const uint64_t lightRev = scene->getLightRevision();
     const bool sceneChanged = (scene != m_lastScenePtr) || m_forceFullRebuild;
     const bool geomDirty = sceneChanged || (geomRev != m_lastGeometryRevision);
-    const bool dynVtxDirty = !geomDirty && (dynVtxRev != m_lastDynamicVertexRevision);
-    const bool xfRevChanged = (xfRev != m_lastTransformRevision);
     const bool mtlxModeDirty = m_materialXLiveShadersDirty;
-    const bool fullTransformUpdate = geomDirty || dynVtxDirty || xfRevChanged;
-    const bool flushRestingMotion = !fullTransformUpdate && (m_hasDynamicMotion || m_hasTransformMotion);
 
-    if (!fullTransformUpdate && !flushRestingMotion && !mtlxModeDirty) {
+    if (!geomDirty && !mtlxModeDirty) {
         return flags;
     }
 
     context.waitIdle();
-
-    // Zero-TLAS resting motion-vector flush fast path:
-    // When animation pauses or stops with no scene revision bumps, zero ONLY m_instanceBuffer
-    // (`prevModel = model` and `prevVertMeta.xy = 0`) with zero lights/TLAS/volume/cull churn.
-    if (flushRestingMotion) {
-        bool instanceBufRecreated = false;
-        if (!flushRestingMotionVectors(context, instanceBufRecreated)) {
-            SPDLOG_ERROR("SceneGpuBridge: Failed to flush resting motion vectors");
-        }
-        if (instanceBufRecreated) {
-            flags.descriptorsDirty = true;
-        }
-        if (mtlxModeDirty) {
-            if (m_materialXLiveShadersEnabled) {
-                ensureMaterialXLiveShadersCompiled();
-            }
-            m_materialXLiveShadersDirty = false;
-            flags.cullInstancesDirty = true;
-            flags.resetHistory = true;
-        }
-        return flags;
-    }
 
     if (geomDirty) {
         // Lock Surface Cache world-space origin & cell size at scene load / full geometry rebuild
@@ -831,33 +941,6 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
         flags.cullInstancesDirty = true;
         flags.clearSurfaceCache = true;
         flags.resetHistory = true;
-    } else if (dynVtxDirty) {
-        // P1-3 Fast path: update ONLY dirty dynamic geocache vertices in-place inside m_mergedVertexBuffer
-        // + refit their BLASes without touching materials, static VBs/IBs, static BLASes, or SurfaceCache!
-        const std::vector<uint32_t> dirtyProtos = scene->getDirtyDynamicPrototypeIdsSince(m_lastDynamicVertexRevision);
-        if (!updateDynamicGeocacheVerticesAndBLAS(context, *scene, dirtyProtos)) {
-            // Safe fallback to full prototype rebuild only if topology unexpectedly diverged
-            SPDLOG_WARN("SceneGpuBridge: Dynamic geocache refit fell back to full prototype rebuild");
-            if (!rebuildPrototypesAndBLAS(context, *scene)) {
-                SPDLOG_ERROR("SceneGpuBridge: Fallback prototype rebuild failed");
-            }
-            flags.geometryRebuilt = true;
-            flags.clearSurfaceCache = true;
-        }
-        if (scene->isDynamicVertexMotionSuppressed()) {
-            for (auto& proto : m_prototypes) {
-                proto.hasDynamicMotion = false;
-            }
-            m_hasDynamicMotion = false;
-        }
-        flags.descriptorsDirty = true;
-        flags.cullInstancesDirty = true;
-    } else if (m_hasDynamicMotion) {
-        // Rigid-only transform update after a dynamic geocache frame: clear stale per-vertex motion
-        for (auto& proto : m_prototypes) {
-            proto.hasDynamicMotion = false;
-        }
-        m_hasDynamicMotion = false;
     }
 
     if (m_materialXLiveShadersEnabled && (geomDirty || mtlxModeDirty)) {
@@ -869,20 +952,20 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
         flags.resetHistory = true;
     }
 
-    if (fullTransformUpdate) {
+    if (geomDirty) {
         m_lightsChangedThisSync = false;
-        if (!rebuildLights(context, *scene)) {
+        bool lightBufRecreated = false;
+        bool lightTexAdded = false;
+        if (!buildAndUploadLights(context, *scene, /*coldUpload=*/true, 0u, lightBufRecreated, lightTexAdded)) {
             SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU lights");
         }
-        flags.lightsChanged = !geomDirty && m_lightsChangedThisSync;
-        if (!rebuildInstancesAndTLAS(context, *scene)) {
+        bool instDescriptorsDirty = false;
+        if (!buildAndUploadInstancesAndTLAS(context, *scene, /*coldUpload=*/true, /*fallbackGeomRebuilt=*/false, 0u,
+                                            nullptr, instDescriptorsDirty)) {
             SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU instances/TLAS");
         }
-        if (!geomDirty) {
-            updateVolumeTransforms(*scene);
-        }
 
-        // Upload animated skinning palettes into all ring slots (syncScene already waited idle)
+        // Upload initial skinning palettes into all ring slots (cold path already waited idle)
         if (effectiveGpuSkinning && m_gpuSkinner.isInitialized() && m_gpuSkinner.getRegisteredMeshCount() > 0u) {
             bool anyUploaded = false;
             for (const auto& sm : scene->getGpuSkinnedMeshes()) {
@@ -892,7 +975,7 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
                 const uint32_t pid = static_cast<uint32_t>(sm.prototypeId);
                 if (m_gpuSkinner.hasSkinnedMesh(pid) && !sm.skinningMatrices.empty()) {
                     bool okAll = true;
-                    for (uint32_t f = 0u; f < 2u; ++f) {
+                    for (uint32_t f = 0u; f < kStagingRingSize; ++f) {
                         okAll = m_gpuSkinner.uploadJointMatrices(context, pid, sm.skinningMatrices, f) && okAll;
                     }
                     if (okAll) {
@@ -905,28 +988,512 @@ SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* sc
             }
         }
 
-        flags.transformsUpdated = true;
-        flags.descriptorsDirty = true;
-        flags.cullInstancesDirty = true;
-    }
-
-    // Evict any GPU textures no longer referenced by active materials or lights (eliminates rebuild/variant VRAM leaks!)
-    if (geomDirty || fullTransformUpdate) {
+        // Evict any GPU textures no longer referenced by active materials or lights
         std::unordered_set<uint32_t> usedSlots = m_activeMaterialTexSlots;
         usedSlots.insert(m_activeLightTexSlots.begin(), m_activeLightTexSlots.end());
         if (m_textureManager.evictUnreferenced(context, usedSlots) > 0u) {
             flags.descriptorsDirty = true;
             flags.bindlessTexturesDirty = true;
         }
+
+        flags.transformsUpdated = true;
+        flags.descriptorsDirty = true;
+        flags.cullInstancesDirty = true;
+
+        m_lastScenePtr = scene;
+        m_lastGeometryRevision = geomRev;
+        m_lastDynamicVertexRevision = dynVtxRev;
+        m_lastTransformRevision = xfRev;
+        m_lastLightRevision = lightRev;
+        m_lastEffectiveGpuSkinning = effectiveGpuSkinning;
+        m_forceFullRebuild = false;
     }
 
-    m_lastScenePtr = scene;
-    m_lastGeometryRevision = geomRev;
-    m_lastDynamicVertexRevision = dynVtxRev;
-    m_lastTransformRevision = xfRev;
-    m_lastEffectiveGpuSkinning = effectiveGpuSkinning;
-    m_forceFullRebuild = false;
     return flags;
+}
+
+SceneSyncFlags SceneGpuBridge::syncSceneForFrame(VulkanContext& context, const Scene* scene, uint32_t frameSlot) {
+    SceneSyncFlags flags{};
+    if (!m_initialized) {
+        return flags;
+    }
+
+    if (needsColdSync(scene)) {
+        return syncSceneCold(context, scene);
+    }
+
+    if (!scene || !scene->isLoaded()) {
+        return flags;
+    }
+
+    const uint32_t slot = frameSlot % kStagingRingSize;
+    const bool effectiveGpuSkinning = m_gpuSkinningEnabled || scene->isGpuSkinningEnabled();
+    const uint64_t geomRev = scene->getGeometryRevision();
+    const uint64_t dynVtxRev = scene->getDynamicVertexRevision();
+    const uint64_t xfRev = scene->getTransformRevision();
+    const uint64_t lightRev = scene->getLightRevision();
+
+    const bool dynVtxDirty = (dynVtxRev != m_lastDynamicVertexRevision);
+    const bool xfRevChanged = (xfRev != m_lastTransformRevision);
+    const bool lightRevChanged = (lightRev != m_lastLightRevision);
+    const bool geometryOrTransformUpdate = dynVtxDirty || xfRevChanged;
+    const bool flushRestingMotion = !geometryOrTransformUpdate && (m_hasDynamicMotion || m_hasTransformMotion);
+    const bool lightsDirty = lightRevChanged;
+
+    if (!geometryOrTransformUpdate && !flushRestingMotion && !lightsDirty) {
+        return flags;
+    }
+
+    discardPendingFrameUpdates();
+    m_pendingUpdate.active = true;
+    m_pendingUpdate.recorded = false;
+    m_pendingUpdate.frameSlot = slot;
+    m_pendingUpdate.nextScenePtr = scene;
+    m_pendingUpdate.nextGeomRev = geomRev;
+    m_pendingUpdate.nextDynVtxRev = dynVtxRev;
+    m_pendingUpdate.nextTransformRev = xfRev;
+    m_pendingUpdate.nextLightRev = lightRev;
+    m_pendingUpdate.nextEffectiveGpuSkinning = effectiveGpuSkinning;
+
+    bool fallbackGeomRebuilt = false;
+    std::vector<uint8_t> frameProtoHasDynamicMotion(m_prototypes.size(), 0u);
+
+    // 1. Dynamic geocache vertex staging (in-frame copy + BLAS refit/rebuild)
+    if (dynVtxDirty) {
+        const std::vector<uint32_t> dirtyProtos = scene->getDirtyDynamicPrototypeIdsSince(m_lastDynamicVertexRevision);
+        if (!stageDynamicGeocacheVertices(context, *scene, dirtyProtos, slot, frameProtoHasDynamicMotion)) {
+            SPDLOG_WARN("SceneGpuBridge: Dynamic geocache staging fell back to cold prototype rebuild");
+            context.waitIdle();
+            if (!rebuildPrototypesAndBLAS(context, *scene)) {
+                SPDLOG_ERROR("SceneGpuBridge: Fallback prototype rebuild failed");
+            }
+            fallbackGeomRebuilt = true;
+            flags.geometryRebuilt = true;
+            flags.descriptorsDirty = true;
+            flags.clearSurfaceCache = true;
+            frameProtoHasDynamicMotion.assign(m_prototypes.size(), 0u);
+            m_pendingUpdate.dynVertCopies.clear();
+            m_pendingUpdate.dynPrevPosCopies.clear();
+            m_pendingUpdate.dirtyDynamicBlasProtos.clear();
+            m_pendingUpdate.pendingDynCommits.clear();
+            m_pendingUpdate.clearAllDynamicMotionOnCommit = true;
+            m_pendingUpdate.setHasDynamicMotion = false;
+        } else if (scene->isDynamicVertexMotionSuppressed()) {
+            std::fill(frameProtoHasDynamicMotion.begin(), frameProtoHasDynamicMotion.end(), 0u);
+            m_pendingUpdate.clearAllDynamicMotionOnCommit = true;
+            m_pendingUpdate.setHasDynamicMotion = false;
+        }
+    } else if (xfRevChanged && m_hasDynamicMotion) {
+        // Rigid-only transform update after a dynamic geocache frame: clear stale per-vertex motion
+        m_pendingUpdate.clearAllDynamicMotionOnCommit = true;
+        m_pendingUpdate.setHasDynamicMotion = false;
+    }
+
+    // 2. Lights update — strictly gated on lightRevChanged (combines cleanly with resting motion flush!)
+    if (lightsDirty) {
+        m_lightsChangedThisSync = false;
+        bool lightBufRecreated = false;
+        bool lightTexAdded = false;
+        if (!buildAndUploadLights(context, *scene, /*coldUpload=*/false, slot, lightBufRecreated, lightTexAdded)) {
+            SPDLOG_ERROR("SceneGpuBridge: Failed to stage GPU lights");
+        }
+        flags.lightsChanged = m_lightsChangedThisSync;
+        if (lightBufRecreated) {
+            flags.descriptorsDirty = true;
+        }
+        if (lightTexAdded) {
+            flags.descriptorsDirty = true;
+            flags.bindlessTexturesDirty = true;
+        }
+
+        // Gate unreferenced texture eviction strictly on geomDirty || lightsDirty
+        std::unordered_set<uint32_t> usedSlots = m_activeMaterialTexSlots;
+        usedSlots.insert(m_activeLightTexSlots.begin(), m_activeLightTexSlots.end());
+        if (m_textureManager.evictUnreferenced(context, usedSlots) > 0u) {
+            flags.descriptorsDirty = true;
+            flags.bindlessTexturesDirty = true;
+        }
+    } else {
+        m_lightsChangedThisSync = false;
+    }
+
+    // 3. Instance transforms / TLAS / GPU skinning OR zero-TLAS resting motion flush
+    if (geometryOrTransformUpdate) {
+        bool instDescriptorsDirty = false;
+        if (!buildAndUploadInstancesAndTLAS(context, *scene, /*coldUpload=*/false, fallbackGeomRebuilt, slot,
+                                            &frameProtoHasDynamicMotion, instDescriptorsDirty)) {
+            SPDLOG_ERROR("SceneGpuBridge: Failed to stage GPU instances/TLAS");
+        }
+        if (instDescriptorsDirty) {
+            flags.descriptorsDirty = true;
+        }
+        updateVolumeTransforms(*scene);
+
+        // Upload animated skinning palettes ONLY to the active frameSlot (zero cross-slot clobber!)
+        if (effectiveGpuSkinning && m_gpuSkinner.isInitialized() && m_gpuSkinner.getRegisteredMeshCount() > 0u) {
+            bool anyUploaded = false;
+            for (const auto& sm : scene->getGpuSkinnedMeshes()) {
+                if (sm.prototypeId < 0) {
+                    continue;
+                }
+                const uint32_t pid = static_cast<uint32_t>(sm.prototypeId);
+                if (m_gpuSkinner.hasSkinnedMesh(pid) && !sm.skinningMatrices.empty()) {
+                    if (m_gpuSkinner.uploadJointMatrices(context, pid, sm.skinningMatrices, slot)) {
+                        anyUploaded = true;
+                    }
+                }
+            }
+            if (anyUploaded) {
+                m_pendingUpdate.runGpuSkinning = true;
+                m_pendingGpuSkinning = true;
+            }
+        }
+
+        flags.transformsUpdated = true;
+        flags.cullInstancesDirty = true;
+    } else if (flushRestingMotion) {
+        bool instBufRecreated = false;
+        if (!stageRestingMotionFlush(context, slot, instBufRecreated)) {
+            SPDLOG_ERROR("SceneGpuBridge: Failed to stage resting motion-vector flush");
+        }
+        if (instBufRecreated) {
+            flags.descriptorsDirty = true;
+        }
+    }
+
+    return flags;
+}
+
+SceneSyncFlags SceneGpuBridge::syncScene(VulkanContext& context, const Scene* scene) {
+    if (!m_initialized) {
+        return {};
+    }
+
+    if (needsColdSync(scene)) {
+        return syncSceneCold(context, scene);
+    }
+
+    SceneSyncFlags flags = syncSceneForFrame(context, scene, /*frameSlot=*/0u);
+    if (m_pendingUpdate.active) {
+        const bool preserveSkinning = m_pendingUpdate.runGpuSkinning;
+        m_pendingUpdate.runGpuSkinning = false;
+
+        const bool hasGpuWork = !m_pendingUpdate.dynVertCopies.empty() || !m_pendingUpdate.dynPrevPosCopies.empty() ||
+                                m_pendingUpdate.instanceCopyBytes > 0u || m_pendingUpdate.subMeshRefCopyBytes > 0u ||
+                                m_pendingUpdate.lightCopyBytes > 0u || m_pendingUpdate.hasTlasInstanceCopy ||
+                                m_pendingUpdate.needsTlasBuild || !m_pendingUpdate.dirtyDynamicBlasProtos.empty();
+        if (hasGpuWork) {
+            context.waitIdle();
+            auto cmdScope = context.acquireSingleTimeCommands();
+            if (cmdScope) {
+                recordPendingFrameUpdates(cmdScope.get(), context, /*frameSlot=*/0u);
+                if (cmdScope.submitAndWait()) {
+                    commitPendingFrameUpdates();
+                } else {
+                    discardPendingFrameUpdates();
+                }
+            } else {
+                discardPendingFrameUpdates();
+            }
+        } else {
+            commitPendingFrameUpdates();
+        }
+
+        if (preserveSkinning) {
+            m_pendingGpuSkinning = true;
+        }
+    }
+    return flags;
+}
+
+void SceneGpuBridge::recordPendingFrameUpdates(vk::CommandBuffer cmd, VulkanContext& context, uint32_t frameSlot) {
+    (void)context;
+    if (!m_initialized || !cmd) {
+        return;
+    }
+
+    const uint32_t slot = frameSlot % kStagingRingSize;
+    const bool useRT = m_accelStructures.isRayTracingActive();
+
+    const bool hasDynVertCopy = m_pendingUpdate.active && !m_pendingUpdate.dynVertCopies.empty();
+    const bool hasDynPrevCopy = m_pendingUpdate.active && !m_pendingUpdate.dynPrevPosCopies.empty();
+    const bool hasInstCopy = m_pendingUpdate.active && m_pendingUpdate.instanceCopyBytes > 0u;
+    const bool hasSubRefCopy = m_pendingUpdate.active && m_pendingUpdate.subMeshRefCopyBytes > 0u;
+    const bool hasLightCopy = m_pendingUpdate.active && m_pendingUpdate.lightCopyBytes > 0u;
+    const bool hasTlasInstCopy = m_pendingUpdate.active && useRT && m_pendingUpdate.hasTlasInstanceCopy;
+    const bool hasAnyCopy =
+        hasDynVertCopy || hasDynPrevCopy || hasInstCopy || hasSubRefCopy || hasLightCopy || hasTlasInstCopy;
+
+    const bool runSkinning = ((m_pendingUpdate.active && m_pendingUpdate.runGpuSkinning) || m_pendingGpuSkinning) &&
+                             m_gpuSkinner.isInitialized() && m_gpuSkinner.getRegisteredMeshCount() > 0u;
+    const bool hasDirtyDynBlas = m_pendingUpdate.active && useRT && !m_pendingUpdate.dirtyDynamicBlasProtos.empty();
+    const bool needsStagedTlasBuild = m_pendingUpdate.active && useRT && m_pendingUpdate.needsTlasBuild;
+
+    if (!hasAnyCopy && !runSkinning && !hasDirtyDynBlas && !needsStagedTlasBuild) {
+        if (m_pendingUpdate.active) {
+            m_pendingUpdate.recorded = true;
+        }
+        return;
+    }
+
+    // 1. Consolidated Pre-Copy WAR/WAW barrier (all *AccelerationStructure* stages/accesses strictly behind if (useRT))
+    if (hasAnyCopy) {
+        vk::PipelineStageFlags srcStage =
+            vk::PipelineStageFlagBits::eVertexInput | vk::PipelineStageFlagBits::eVertexShader |
+            vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader |
+            vk::PipelineStageFlagBits::eTransfer;
+        vk::AccessFlags srcAccess = vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead |
+                                    vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferRead |
+                                    vk::AccessFlagBits::eTransferWrite;
+        vk::PipelineStageFlags dstStage =
+            vk::PipelineStageFlagBits::eTransfer | vk::PipelineStageFlagBits::eComputeShader;
+        vk::AccessFlags dstAccess = vk::AccessFlagBits::eTransferWrite | vk::AccessFlagBits::eShaderWrite;
+        if (useRT) {
+            srcStage |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
+            srcAccess |= vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                         vk::AccessFlagBits::eAccelerationStructureWriteKHR;
+            dstStage |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
+            dstAccess |= vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                         vk::AccessFlagBits::eAccelerationStructureWriteKHR;
+        }
+
+        vk::MemoryBarrier warBarrier{};
+        warBarrier.setSrcAccessMask(srcAccess);
+        warBarrier.setDstAccessMask(dstAccess);
+        cmd.pipelineBarrier(srcStage, dstStage, {}, 1u, &warBarrier, 0u, nullptr, 0u, nullptr);
+
+        // 2. Batched host->device copyBuffers
+        if (hasDynVertCopy && m_dynamicVertexStagingBuffers[slot].isInitialized() &&
+            m_mergedVertexBuffer.isInitialized()) {
+            cmd.copyBuffer(m_dynamicVertexStagingBuffers[slot].getBuffer(), m_mergedVertexBuffer.getBuffer(),
+                           static_cast<uint32_t>(m_pendingUpdate.dynVertCopies.size()),
+                           m_pendingUpdate.dynVertCopies.data());
+        }
+        if (hasDynPrevCopy && m_dynamicVertexStagingBuffers[slot].isInitialized() &&
+            m_prevDynamicPosBuffer.isInitialized()) {
+            cmd.copyBuffer(m_dynamicVertexStagingBuffers[slot].getBuffer(), m_prevDynamicPosBuffer.getBuffer(),
+                           static_cast<uint32_t>(m_pendingUpdate.dynPrevPosCopies.size()),
+                           m_pendingUpdate.dynPrevPosCopies.data());
+        }
+        if (hasLightCopy && m_lightStagingBuffers[slot].isInitialized() && m_lightBuffer.isInitialized()) {
+            vk::BufferCopy r{0u, 0u, m_pendingUpdate.lightCopyBytes};
+            cmd.copyBuffer(m_lightStagingBuffers[slot].getBuffer(), m_lightBuffer.getBuffer(), 1u, &r);
+        }
+        if (hasInstCopy && m_instanceStagingBuffers[slot].isInitialized() && m_instanceBuffer.isInitialized()) {
+            vk::BufferCopy r{0u, 0u, m_pendingUpdate.instanceCopyBytes};
+            cmd.copyBuffer(m_instanceStagingBuffers[slot].getBuffer(), m_instanceBuffer.getBuffer(), 1u, &r);
+        }
+        if (hasSubRefCopy && m_subMeshRefStagingBuffers[slot].isInitialized() && m_subMeshRefBuffer.isInitialized()) {
+            vk::BufferCopy r{0u, 0u, m_pendingUpdate.subMeshRefCopyBytes};
+            cmd.copyBuffer(m_subMeshRefStagingBuffers[slot].getBuffer(), m_subMeshRefBuffer.getBuffer(), 1u, &r);
+        }
+        if (hasTlasInstCopy) {
+            (void)m_accelStructures.recordStagedTLASInstanceCopy(cmd, slot);
+        }
+
+        // 3. Post-Copy Transfer -> Consumer barrier (eShaderRead mandatory for AS build-input buffers!)
+        vk::PipelineStageFlags postDstStage =
+            vk::PipelineStageFlagBits::eVertexInput | vk::PipelineStageFlagBits::eVertexShader |
+            vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader;
+        vk::AccessFlags postDstAccess = vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead;
+        if (useRT) {
+            postDstStage |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
+            postDstAccess |= vk::AccessFlagBits::eAccelerationStructureReadKHR;
+        }
+        vk::MemoryBarrier postCopyBarrier{};
+        postCopyBarrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
+        postCopyBarrier.setDstAccessMask(postDstAccess);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, postDstStage, {}, 1u, &postCopyBarrier, 0u, nullptr,
+                            0u, nullptr);
+    }
+
+    // 4. GPU Compute Skinning + Merged-VB Mirror
+    std::vector<uint32_t> skinnedIds;
+    if (runSkinning) {
+        m_gpuSkinner.recordSkinning(cmd, slot);
+        skinnedIds = m_gpuSkinner.getRegisteredPrototypeIds();
+
+        if (hasMergedGeometry() && !skinnedIds.empty()) {
+            vk::MemoryBarrier preMirrorWar{};
+            preMirrorWar.setSrcAccessMask(vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead |
+                                          vk::AccessFlagBits::eTransferWrite);
+            preMirrorWar.setDstAccessMask(vk::AccessFlagBits::eTransferWrite);
+            cmd.pipelineBarrier(vk::PipelineStageFlagBits::eVertexInput | vk::PipelineStageFlagBits::eVertexShader |
+                                    vk::PipelineStageFlagBits::eFragmentShader |
+                                    vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eTransfer,
+                                vk::PipelineStageFlagBits::eTransfer, {}, 1u, &preMirrorWar, 0u, nullptr, 0u, nullptr);
+
+            bool copiedAny = false;
+            for (uint32_t protoId : skinnedIds) {
+                if (protoId >= m_prototypes.size() || !m_prototypes[protoId].valid) {
+                    continue;
+                }
+                const auto& proto = m_prototypes[protoId];
+                if (proto.vertexCount == 0u || !proto.vertexBuffer.isInitialized()) {
+                    continue;
+                }
+                vk::BufferCopy region{};
+                region.setSrcOffset(0u);
+                region.setDstOffset(static_cast<vk::DeviceSize>(proto.mergedVertexOffset) * sizeof(GpuVertex));
+                region.setSize(static_cast<vk::DeviceSize>(proto.vertexCount) * sizeof(GpuVertex));
+                cmd.copyBuffer(proto.vertexBuffer.getBuffer(), m_mergedVertexBuffer.getBuffer(), 1u, &region);
+                copiedAny = true;
+            }
+            if (copiedAny) {
+                vk::MemoryBarrier postMirror{};
+                postMirror.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
+                postMirror.setDstAccessMask(vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead);
+                cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                                    vk::PipelineStageFlagBits::eVertexInput | vk::PipelineStageFlagBits::eVertexShader |
+                                        vk::PipelineStageFlagBits::eComputeShader |
+                                        vk::PipelineStageFlagBits::eFragmentShader,
+                                    {}, 1u, &postMirror, 0u, nullptr, 0u, nullptr);
+            }
+        }
+        m_pendingGpuSkinning = false;
+    }
+
+    // 5. Dynamic BLAS Refits / Staggered Periodic Clean Rebuilds (capped to 2 clean rebuilds/frame)
+    bool anyBlasUpdated = false;
+    if (useRT && (hasDirtyDynBlas || !skinnedIds.empty())) {
+        std::vector<uint32_t> dirtyBlasProtos;
+        dirtyBlasProtos.reserve((hasDirtyDynBlas ? m_pendingUpdate.dirtyDynamicBlasProtos.size() : 0u) +
+                                skinnedIds.size());
+        if (hasDirtyDynBlas) {
+            dirtyBlasProtos.insert(dirtyBlasProtos.end(), m_pendingUpdate.dirtyDynamicBlasProtos.begin(),
+                                   m_pendingUpdate.dirtyDynamicBlasProtos.end());
+        }
+        dirtyBlasProtos.insert(dirtyBlasProtos.end(), skinnedIds.begin(), skinnedIds.end());
+        std::sort(dirtyBlasProtos.begin(), dirtyBlasProtos.end());
+        dirtyBlasProtos.erase(std::unique(dirtyBlasProtos.begin(), dirtyBlasProtos.end()), dirtyBlasProtos.end());
+
+        if (!dirtyBlasProtos.empty()) {
+            vk::MemoryBarrier preBlasWar{};
+            preBlasWar.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                                        vk::AccessFlagBits::eAccelerationStructureWriteKHR |
+                                        vk::AccessFlagBits::eShaderRead);
+            preBlasWar.setDstAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                                        vk::AccessFlagBits::eAccelerationStructureWriteKHR |
+                                        vk::AccessFlagBits::eShaderRead);
+            cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader |
+                                    vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                                vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR, {}, 1u, &preBlasWar, 0u,
+                                nullptr, 0u, nullptr);
+
+            constexpr uint32_t kMaxCleanBlasRebuildsPerFrame = 2u;
+            uint32_t cleanRebuildsRemaining = kMaxCleanBlasRebuildsPerFrame;
+            for (uint32_t protoId : dirtyBlasProtos) {
+                if (m_accelStructures.isPrototypeDynamic(protoId)) {
+                    const uint64_t cleanBefore = m_accelStructures.getBlasPeriodicRebuildCount();
+                    if (m_accelStructures.refitPrototypeBLAS(cmd, protoId, slot, cleanRebuildsRemaining > 0u)) {
+                        anyBlasUpdated = true;
+                        if (m_accelStructures.getBlasPeriodicRebuildCount() > cleanBefore &&
+                            cleanRebuildsRemaining > 0u) {
+                            --cleanRebuildsRemaining;
+                        }
+                    }
+                }
+            }
+
+            if (anyBlasUpdated) {
+                vk::MemoryBarrier blasToTlas{};
+                blasToTlas.setSrcAccessMask(vk::AccessFlagBits::eAccelerationStructureWriteKHR);
+                blasToTlas.setDstAccessMask(vk::AccessFlagBits::eAccelerationStructureReadKHR |
+                                            vk::AccessFlagBits::eAccelerationStructureWriteKHR);
+                cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
+                                    vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR, {}, 1u, &blasToTlas, 0u,
+                                    nullptr, 0u, nullptr);
+            }
+        }
+    }
+
+    // 6. SINGLE TLAS build per frame (coordinating instance transform updates, geocache BLASes, and GPU skinning!)
+    if (useRT) {
+        if (needsStagedTlasBuild) {
+            (void)m_accelStructures.recordStagedTLASBuild(cmd, slot);
+        } else if (anyBlasUpdated && m_accelStructures.hasValidTLAS()) {
+            (void)m_accelStructures.recordTLASUpdate(cmd, slot);
+        }
+    }
+
+    if (m_pendingUpdate.active) {
+        m_pendingUpdate.recorded = true;
+    }
+}
+
+void SceneGpuBridge::commitPendingFrameUpdates() {
+    if (!m_pendingUpdate.active) {
+        return;
+    }
+
+    // Commit staged next-frame previous-position mirror strictly after GPU submission succeeded
+    for (const auto& commit : m_pendingUpdate.pendingDynCommits) {
+        if (commit.hasPrevCopy &&
+            static_cast<size_t>(commit.prevSliceOff) + commit.vertexCount <= m_prevDynamicPosCpu.size() &&
+            static_cast<size_t>(commit.stagedPrevOffset) + commit.vertexCount <= m_stagedNextPrevDynamicPos.size()) {
+            std::memcpy(m_prevDynamicPosCpu.data() + commit.prevSliceOff,
+                        m_stagedNextPrevDynamicPos.data() + commit.stagedPrevOffset,
+                        static_cast<size_t>(commit.vertexCount) * sizeof(glm::vec4));
+        }
+    }
+
+    if (m_pendingUpdate.clearAllDynamicMotionOnCommit) {
+        for (auto& proto : m_prototypes) {
+            proto.hasDynamicMotion = false;
+        }
+        m_hasDynamicMotion = false;
+    } else if (m_pendingUpdate.setHasDynamicMotion) {
+        for (auto& proto : m_prototypes) {
+            proto.hasDynamicMotion = false;
+        }
+        m_hasDynamicMotion = false;
+        for (const auto& commit : m_pendingUpdate.pendingDynCommits) {
+            if (commit.hasPrevCopy && commit.protoId < m_prototypes.size()) {
+                m_prototypes[commit.protoId].hasDynamicMotion = true;
+                m_hasDynamicMotion = true;
+            }
+        }
+    }
+
+    if (m_pendingUpdate.hasLightUpload) {
+        m_lastUploadedLights = std::move(m_pendingUpdate.pendingUploadedLights);
+        ++m_lightUploadCount;
+    }
+
+    if (m_pendingUpdate.subMeshRefCopyBytes > 0u) {
+        m_lastUploadedSubMeshRefCount = m_pendingUpdate.subMeshRefCountToCommit;
+    }
+
+    if (m_pendingUpdate.incrementBridgeTlasBuildCount) {
+        ++m_tlasBuildCount;
+    }
+
+    if (m_pendingUpdate.isRestingMotionFlush) {
+        ++m_motionFlushCount;
+        m_hasTransformMotion = false;
+        m_hasDynamicMotion = false;
+        m_gpuInstancesCpu = m_stagedGpuInstancesCpu;
+    } else if (m_pendingUpdate.instanceCopyBytes > 0u || m_instanceCount == 0u) {
+        m_gpuInstancesCpu = m_stagedGpuInstancesCpu;
+        m_hasTransformMotion = m_pendingUpdate.nextHasTransformMotion;
+    }
+
+    m_lastScenePtr = m_pendingUpdate.nextScenePtr;
+    m_lastGeometryRevision = m_pendingUpdate.nextGeomRev;
+    m_lastDynamicVertexRevision = m_pendingUpdate.nextDynVtxRev;
+    m_lastTransformRevision = m_pendingUpdate.nextTransformRev;
+    m_lastLightRevision = m_pendingUpdate.nextLightRev;
+    m_lastEffectiveGpuSkinning = m_pendingUpdate.nextEffectiveGpuSkinning;
+    m_forceFullRebuild = false;
+
+    m_pendingUpdate = PendingFrameUpdate{};
+}
+
+void SceneGpuBridge::discardPendingFrameUpdates() {
+    if (m_pendingUpdate.active) {
+        m_accelStructures.clearStagedTLAS(m_pendingUpdate.frameSlot);
+        m_pendingUpdate = PendingFrameUpdate{};
+    }
 }
 
 bool SceneGpuBridge::bakeProceduralMaterialX(VulkanContext& context, const std::string& mtlxPath,
@@ -1491,19 +2058,28 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
            uploadStorageBuffer(context, m_udimTableBuffer, udimEntries);
 }
 
-bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
+bool SceneGpuBridge::buildAndUploadLights(VulkanContext& context, const Scene& scene, bool coldUpload,
+                                          uint32_t frameSlot, bool& outBufferRecreated,
+                                          bool& outBindlessTextureAdded) {
+    outBufferRecreated = false;
+    outBindlessTextureAdded = false;
+
     const auto& sceneLights = scene.getLights();
     std::vector<GpuLight> gpuLights;
     gpuLights.reserve(sceneLights.size() + 2u);
     m_domeEnvTexSlot = -1;
     m_activeLightTexSlots.clear();
 
+    const size_t texCountBefore = m_textureManager.getTextureCount();
     bool foundDistantLight = false;
     float bestAreaLum = -1.0f;
     m_primaryLightToDir = glm::normalize(glm::vec3(0.55f, 0.78f, 0.42f));
     m_primaryLightColor = glm::vec3(3.0f, 2.88f, 2.64f);
 
     for (const auto& light : sceneLights) {
+        if (!light.visible) {
+            continue;
+        }
         GpuLight gl{};
         const uint32_t typeIdx = light.isCylinder ? 5u : static_cast<uint32_t>(light.type);
         const glm::vec3 emitDir =
@@ -1589,6 +2165,8 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
         gpuLights.push_back(gl);
     }
 
+    outBindlessTextureAdded = (m_textureManager.getTextureCount() != texCountBefore);
+
     if (gpuLights.empty()) {
         bool hasEmissive = false;
         for (const auto& m : scene.getMaterials()) {
@@ -1624,9 +2202,58 @@ bool SceneGpuBridge::rebuildLights(VulkanContext& context, const Scene& scene) {
                               (!gpuLights.empty() && std::memcmp(gpuLights.data(), m_lastUploadedLights.data(),
                                                                  gpuLights.size() * sizeof(GpuLight)) != 0);
     m_lightsChangedThisSync = lightsDiffer;
-    m_lastUploadedLights = gpuLights;
     m_lightCount = static_cast<uint32_t>(gpuLights.size());
-    return uploadStorageBuffer(context, m_lightBuffer, gpuLights);
+
+    if (!coldUpload && !lightsDiffer && m_lightBuffer.isInitialized()) {
+        return true;
+    }
+
+    const vk::DeviceSize copyBytes =
+        gpuLights.empty() ? sizeof(GpuLight) : (sizeof(GpuLight) * static_cast<vk::DeviceSize>(gpuLights.size()));
+    const vk::DeviceSize allocCapBytes =
+        std::max<vk::DeviceSize>(copyBytes, static_cast<vk::DeviceSize>(std::max<size_t>(gpuLights.size(), 16u)) * sizeof(GpuLight));
+
+    if (!ensureDeviceStorageBufferCapacity(context, m_lightBuffer, coldUpload ? allocCapBytes : copyBytes,
+                                           outBufferRecreated, "lightBuffer")) {
+        return false;
+    }
+
+    if (coldUpload) {
+        // Pre-size both persistent host staging slots on cold load so steady-state light edits never allocate
+        for (uint32_t i = 0u; i < kStagingRingSize; ++i) {
+            (void)ensureHostStagingBuffer(context, m_lightStagingBuffers[i], m_lightBuffer.getSize(), "lightStaging");
+        }
+        bool ok = false;
+        if (gpuLights.empty()) {
+            GpuLight zero{};
+            ok = m_lightBuffer.uploadViaStaging(context, &zero, sizeof(GpuLight), 0);
+        } else {
+            ok = m_lightBuffer.uploadViaStaging(context, gpuLights.data(), copyBytes, 0);
+        }
+        if (ok) {
+            m_lastUploadedLights = std::move(gpuLights);
+            ++m_lightUploadCount;
+        }
+        return ok;
+    }
+
+    // Hot in-frame staged upload into frameSlot's system-RAM staging buffer
+    const uint32_t slot = frameSlot % kStagingRingSize;
+    if (!ensureHostStagingBuffer(context, m_lightStagingBuffers[slot], copyBytes, "lightStaging")) {
+        return false;
+    }
+    if (gpuLights.empty()) {
+        GpuLight zero{};
+        std::memcpy(m_lightStagingBuffers[slot].getMappedData(), &zero, sizeof(GpuLight));
+    } else {
+        std::memcpy(m_lightStagingBuffers[slot].getMappedData(), gpuLights.data(), static_cast<size_t>(copyBytes));
+    }
+    (void)vmaFlushAllocation(context.getVmaAllocator(), m_lightStagingBuffers[slot].getAllocation(), 0, copyBytes);
+
+    m_pendingUpdate.lightCopyBytes = copyBytes;
+    m_pendingUpdate.hasLightUpload = true;
+    m_pendingUpdate.pendingUploadedLights = std::move(gpuLights);
+    return true;
 }
 
 bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scene& scene) {
@@ -1957,20 +2584,46 @@ bool SceneGpuBridge::rebuildPrototypesAndBLAS(VulkanContext& context, const Scen
         }
     }
 
+    // Pre-size 2-slot host-RAM staging ring to total dynamic geocache bytes so playback never reallocates!
+    vk::DeviceSize totalDynamicStagingBytes = 0u;
+    for (const auto& gp : m_prototypes) {
+        if (gp.valid && gp.isDynamicGeocache && gp.vertexCount > 0u) {
+            totalDynamicStagingBytes += static_cast<vk::DeviceSize>(gp.vertexCount) * sizeof(GpuVertex);
+            if (gp.prevPosBDA != 0u) {
+                totalDynamicStagingBytes += static_cast<vk::DeviceSize>(gp.vertexCount) * sizeof(glm::vec4);
+            }
+        }
+    }
+    if (totalDynamicStagingBytes > 0u) {
+        const vk::DeviceSize allocBytes = std::max<vk::DeviceSize>(totalDynamicStagingBytes, 64u * 1024u);
+        for (uint32_t i = 0u; i < kStagingRingSize; ++i) {
+            if (!ensureHostStagingBuffer(context, m_dynamicVertexStagingBuffers[i], allocBytes,
+                                         "dynamicVertexStaging")) {
+                return false;
+            }
+        }
+        m_stagedNextPrevDynamicPos.reserve(m_prevDynamicPosCpu.size());
+    }
+
     if (useRT) {
         return m_accelStructures.buildAllBLAS(context, blasInputs, dynamicPrototypes);
     }
     return true;
 }
 
-bool SceneGpuBridge::updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context, const Scene& scene,
-                                                          const std::vector<uint32_t>& dirtyProtoIds) {
-    for (auto& proto : m_prototypes) {
-        proto.hasDynamicMotion = false;
-    }
-    m_hasDynamicMotion = false;
+bool SceneGpuBridge::stageDynamicGeocacheVertices(VulkanContext& context, const Scene& scene,
+                                                  const std::vector<uint32_t>& dirtyProtoIds, uint32_t frameSlot,
+                                                  std::vector<uint8_t>& outFrameProtoHasDynamicMotion) {
+    outFrameProtoHasDynamicMotion.assign(m_prototypes.size(), 0u);
+    m_pendingUpdate.dynVertCopies.clear();
+    m_pendingUpdate.dynPrevPosCopies.clear();
+    m_pendingUpdate.dirtyDynamicBlasProtos.clear();
+    m_pendingUpdate.pendingDynCommits.clear();
+    m_stagedNextPrevDynamicPos.clear();
 
     if (dirtyProtoIds.empty()) {
+        m_pendingUpdate.clearAllDynamicMotionOnCommit = true;
+        m_pendingUpdate.setHasDynamicMotion = false;
         return true;
     }
     if (!m_mergedVertexBuffer.isInitialized()) {
@@ -2002,6 +2655,7 @@ bool SceneGpuBridge::updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context
     std::unordered_set<uint32_t> seenPids;
     seenPids.reserve(dirtyProtoIds.size());
     vk::DeviceSize totalStagingBytes = 0u;
+    size_t totalPrevElems = 0u;
 
     for (uint32_t pid : dirtyProtoIds) {
         if (!seenPids.insert(pid).second) {
@@ -2036,39 +2690,36 @@ bool SceneGpuBridge::updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context
             ds.prevDstOffset = static_cast<vk::DeviceSize>(gp.prevPosSliceOffset) * sizeof(glm::vec4);
             ds.prevByteSize = static_cast<vk::DeviceSize>(gp.vertexCount) * sizeof(glm::vec4);
             totalStagingBytes += ds.prevByteSize;
+            totalPrevElems += gp.vertexCount;
         }
 
         slices.push_back(ds);
     }
 
     if (slices.empty() || totalStagingBytes == 0u) {
+        m_pendingUpdate.clearAllDynamicMotionOnCommit = true;
+        m_pendingUpdate.setHasDynamicMotion = false;
         return true;
     }
 
-    if (!m_dynamicVertexStagingBuffer.isInitialized() || m_dynamicVertexStagingBuffer.getSize() < totalStagingBytes) {
-        m_dynamicVertexStagingBuffer.cleanup(context);
-        const vk::DeviceSize allocBytes = std::max<vk::DeviceSize>(totalStagingBytes, 64u * 1024u);
-        if (!m_dynamicVertexStagingBuffer.createVma(
-                context, allocBytes, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                vk::MemoryPropertyFlagBits::eHostVisible)) {
-            SPDLOG_ERROR("SceneGpuBridge: Failed to create dynamic geocache staging buffer ({} bytes)",
-                         static_cast<uint64_t>(allocBytes));
-            return false;
-        }
+    const uint32_t slot = frameSlot % kStagingRingSize;
+    if (!ensureHostStagingBuffer(context, m_dynamicVertexStagingBuffers[slot],
+                                 std::max<vk::DeviceSize>(totalStagingBytes, 64u * 1024u), "dynamicVertexStaging")) {
+        return false;
     }
 
-    VmaAllocationInfo sInfo{};
-    vmaGetAllocationInfo(context.getVmaAllocator(), m_dynamicVertexStagingBuffer.getAllocation(), &sInfo);
-    auto* mappedBytes = static_cast<uint8_t*>(sInfo.pMappedData);
+    auto* mappedBytes = static_cast<uint8_t*>(m_dynamicVertexStagingBuffers[slot].getMappedData());
     if (!mappedBytes) {
         return false;
     }
 
-    std::vector<vk::BufferCopy> vertCopyRegions;
-    std::vector<vk::BufferCopy> prevCopyRegions;
-    vertCopyRegions.reserve(slices.size());
-    prevCopyRegions.reserve(slices.size());
+    m_pendingUpdate.dynVertCopies.reserve(slices.size());
+    m_pendingUpdate.dynPrevPosCopies.reserve(slices.size());
+    m_pendingUpdate.dirtyDynamicBlasProtos.reserve(slices.size());
+    m_pendingUpdate.pendingDynCommits.reserve(slices.size());
+    m_stagedNextPrevDynamicPos.resize(totalPrevElems);
+    uint32_t stagedPrevCursor = 0u;
+    bool anyDynamicMotion = false;
 
     for (const auto& slice : slices) {
         const Mesh& mesh = sceneProtos[slice.protoId];
@@ -2079,15 +2730,16 @@ bool SceneGpuBridge::updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context
         const auto& colors = mesh.getColors();
         const auto& halfWidths = mesh.getCurveHalfWidths();
 
-        // Stage previous-frame vec4(pos, halfWidth) BEFORE overwriting CPU mirror with current frame
+        // Stage previous-frame vec4(pos, halfWidth) from COMMITTED m_prevDynamicPosCpu without mutating it yet!
         if (slice.hasPrevCopy) {
             std::memcpy(mappedBytes + slice.prevSrcOffset, m_prevDynamicPosCpu.data() + slice.prevSliceOff,
                         static_cast<size_t>(slice.prevByteSize));
-            prevCopyRegions.emplace_back(slice.prevSrcOffset, slice.prevDstOffset, slice.prevByteSize);
+            m_pendingUpdate.dynPrevPosCopies.emplace_back(slice.prevSrcOffset, slice.prevDstOffset, slice.prevByteSize);
         }
 
         auto* dstVerts = reinterpret_cast<GpuVertex*>(mappedBytes + slice.vertSrcOffset);
-        glm::vec4* cpuMirror = slice.hasPrevCopy ? (m_prevDynamicPosCpu.data() + slice.prevSliceOff) : nullptr;
+        glm::vec4* nextPrevMirror =
+            slice.hasPrevCopy ? (m_stagedNextPrevDynamicPos.data() + stagedPrevCursor) : nullptr;
         for (uint32_t v = 0; v < slice.vertexCount; ++v) {
             const glm::vec3 pos = verts[v];
             const glm::vec3 nrm = (v < normals.size()) ? normals[v] : glm::vec3(0.0f, 1.0f, 0.0f);
@@ -2100,79 +2752,55 @@ bool SceneGpuBridge::updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context
             dstVerts[v].normalV = glm::vec4(nrm, uv.y);
             dstVerts[v].tangent = tan;
             dstVerts[v].colorPad = glm::vec4(col, halfW);
-            if (cpuMirror) {
-                cpuMirror[v] = glm::vec4(pos, halfW);
+            if (nextPrevMirror) {
+                nextPrevMirror[v] = glm::vec4(pos, halfW);
             }
         }
 
-        vertCopyRegions.emplace_back(slice.vertSrcOffset, slice.vertDstOffset, slice.vertByteSize);
+        m_pendingUpdate.dynVertCopies.emplace_back(slice.vertSrcOffset, slice.vertDstOffset, slice.vertByteSize);
+        m_pendingUpdate.dirtyDynamicBlasProtos.push_back(slice.protoId);
+
+        PendingDynamicSliceCommit commit{};
+        commit.protoId = slice.protoId;
+        commit.prevSliceOff = slice.prevSliceOff;
+        commit.stagedPrevOffset = stagedPrevCursor;
+        commit.vertexCount = slice.vertexCount;
+        commit.hasPrevCopy = slice.hasPrevCopy;
+        m_pendingUpdate.pendingDynCommits.push_back(commit);
+
+        if (slice.hasPrevCopy) {
+            stagedPrevCursor += slice.vertexCount;
+            outFrameProtoHasDynamicMotion[slice.protoId] = 1u;
+            anyDynamicMotion = true;
+        }
     }
 
-    (void)vmaFlushAllocation(context.getVmaAllocator(), m_dynamicVertexStagingBuffer.getAllocation(), 0,
+    (void)vmaFlushAllocation(context.getVmaAllocator(), m_dynamicVertexStagingBuffers[slot].getAllocation(), 0,
                              totalStagingBytes);
 
-    auto cmdScope = context.acquireSingleTimeCommands();
-    if (!cmdScope) {
-        return false;
-    }
-    vk::CommandBuffer cmd = cmdScope.get();
-
-    cmd.copyBuffer(m_dynamicVertexStagingBuffer.getBuffer(), m_mergedVertexBuffer.getBuffer(),
-                   static_cast<uint32_t>(vertCopyRegions.size()), vertCopyRegions.data());
-    if (!prevCopyRegions.empty()) {
-        cmd.copyBuffer(m_dynamicVertexStagingBuffer.getBuffer(), m_prevDynamicPosBuffer.getBuffer(),
-                       static_cast<uint32_t>(prevCopyRegions.size()), prevCopyRegions.data());
-    }
-
-    const bool useRT = m_accelStructures.isRayTracingActive();
-    vk::MemoryBarrier copyBarrier{};
-    copyBarrier.setSrcAccessMask(vk::AccessFlagBits::eTransferWrite);
-    vk::AccessFlags dstAccess = vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead;
-    vk::PipelineStageFlags dstStage =
-        vk::PipelineStageFlagBits::eVertexInput | vk::PipelineStageFlagBits::eVertexShader |
-        vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader;
-    if (useRT) {
-        dstAccess |= vk::AccessFlagBits::eAccelerationStructureReadKHR;
-        dstStage |= vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR;
-    }
-    copyBarrier.setDstAccessMask(dstAccess);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, dstStage, {}, 1, &copyBarrier, 0, nullptr, 0, nullptr);
-
-    if (useRT) {
-        for (const auto& slice : slices) {
-            if (m_accelStructures.isPrototypeDynamic(slice.protoId)) {
-                (void)m_accelStructures.refitPrototypeBLAS(cmd, slice.protoId);
-            }
-        }
-    }
-
-    if (!cmdScope.submitAndWait()) {
-        return false;
-    }
-
-    for (const auto& slice : slices) {
-        if (slice.hasPrevCopy) {
-            m_prototypes[slice.protoId].hasDynamicMotion = true;
-            m_hasDynamicMotion = true;
-        }
-    }
+    m_pendingUpdate.clearAllDynamicMotionOnCommit = !anyDynamicMotion;
+    m_pendingUpdate.setHasDynamicMotion = anyDynamicMotion;
     return true;
 }
 
-bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene& scene) {
+bool SceneGpuBridge::buildAndUploadInstancesAndTLAS(VulkanContext& context, const Scene& scene, bool coldUpload,
+                                                    bool fallbackGeomRebuilt, uint32_t frameSlot,
+                                                    const std::vector<uint8_t>* frameProtoHasDynamicMotion,
+                                                    bool& outDescriptorsDirty) {
+    outDescriptorsDirty = false;
     const auto& instances = scene.getInstances();
     const auto& meshes = scene.getMeshes();
 
     std::vector<GpuInstanceData> gpuInstances;
     std::vector<GpuSubMeshRef> gpuSubMeshRefs;
     std::vector<TlasInstanceInput> tlasInputs;
+    std::vector<uint32_t> newGpuToSceneInstanceIdx;
     m_drawCommands.clear();
-    m_gpuToSceneInstanceIdx.clear();
     m_sceneToGpuInstanceIdx.assign(instances.size(), UINT32_MAX);
 
     gpuInstances.reserve(instances.size());
     tlasInputs.reserve(instances.size());
-    m_gpuToSceneInstanceIdx.reserve(instances.size());
+    newGpuToSceneInstanceIdx.reserve(instances.size());
 
     auto resolveMatIndex = [&](int32_t idx) -> uint32_t {
         if (idx >= 0 && static_cast<uint32_t>(idx) < m_defaultMaterialIndex) {
@@ -2191,7 +2819,8 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         if (inst.prototypeId < 0 || static_cast<size_t>(inst.prototypeId) >= m_prototypes.size()) {
             continue;
         }
-        const GpuPrototypeMesh& proto = m_prototypes[static_cast<size_t>(inst.prototypeId)];
+        const size_t pid = static_cast<size_t>(inst.prototypeId);
+        const GpuPrototypeMesh& proto = m_prototypes[pid];
         if (!proto.valid || proto.subMeshes.empty()) {
             continue;
         }
@@ -2264,8 +2893,11 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
                                    (hasNonOpaqueSubMaterial ? kGpuInstFlagNonOpaqueMaterial : 0u) |
                                    (inst.isBasisCurves ? kGpuInstFlagBasisCurves : 0u) |
                                    (inst.isEmissive ? kGpuInstFlagEmissive : 0u);
+        const bool protoHasDynMotion = (frameProtoHasDynamicMotion && pid < frameProtoHasDynamicMotion->size())
+                                           ? ((*frameProtoHasDynamicMotion)[pid] != 0u)
+                                           : proto.hasDynamicMotion;
         glm::uvec4 prevVertMeta(0u, 0u, proto.mergedVertexOffset, proto.vertexCount);
-        if (proto.hasDynamicMotion && proto.prevPosBDA != 0u) {
+        if (protoHasDynMotion && proto.prevPosBDA != 0u) {
             const uint64_t prevBda = static_cast<uint64_t>(proto.prevPosBDA);
             prevVertMeta.x = static_cast<uint32_t>(prevBda & 0xFFFFFFFFull);
             prevVertMeta.y = static_cast<uint32_t>(prevBda >> 32u);
@@ -2279,7 +2911,7 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
             anyTransformMotion = true;
         }
         gpuInstances.push_back(gi);
-        m_gpuToSceneInstanceIdx.push_back(static_cast<uint32_t>(i));
+        newGpuToSceneInstanceIdx.push_back(static_cast<uint32_t>(i));
         m_sceneToGpuInstanceIdx[i] = gpuInstId;
 
         // Hardware TLAS 8-bit cull mask matching gi_rt_helpers.glsl:
@@ -2296,49 +2928,204 @@ bool SceneGpuBridge::rebuildInstancesAndTLAS(VulkanContext& context, const Scene
         tlasInputs.push_back(ti);
     }
 
+    const bool instanceMappingChanged = (newGpuToSceneInstanceIdx != m_gpuToSceneInstanceIdx);
+    m_gpuToSceneInstanceIdx = std::move(newGpuToSceneInstanceIdx);
+    if (instanceMappingChanged || coldUpload) {
+        ++m_instanceMappingRevision;
+    }
+
     m_instanceCount = static_cast<uint32_t>(gpuInstances.size());
-    m_hasTransformMotion = anyTransformMotion;
-    m_gpuInstancesCpu = gpuInstances;
-    ++m_instanceMappingRevision;
     m_totalTriangleCount = 0u;
     for (const auto& dc : m_drawCommands) {
         m_totalTriangleCount += static_cast<uint64_t>(dc.indexCount / 3u);
     }
 
-    if (!uploadStorageBuffer(context, m_instanceBuffer, gpuInstances) ||
-        !uploadStorageBuffer(context, m_subMeshRefBuffer, gpuSubMeshRefs)) {
-        return false;
+    const vk::DeviceSize instCopyBytes =
+        gpuInstances.empty() ? sizeof(GpuInstanceData)
+                             : (sizeof(GpuInstanceData) * static_cast<vk::DeviceSize>(gpuInstances.size()));
+    const vk::DeviceSize subRefCopyBytes =
+        gpuSubMeshRefs.empty() ? sizeof(GpuSubMeshRef)
+                               : (sizeof(GpuSubMeshRef) * static_cast<vk::DeviceSize>(gpuSubMeshRefs.size()));
+
+    const bool needSubMeshRefUpload = coldUpload || fallbackGeomRebuilt || instanceMappingChanged ||
+                                      (gpuSubMeshRefs.size() != m_lastUploadedSubMeshRefCount) ||
+                                      !m_subMeshRefBuffer.isInitialized();
+
+    if (coldUpload) {
+        m_hasTransformMotion = anyTransformMotion;
+        m_gpuInstancesCpu = gpuInstances;
+        m_stagedGpuInstancesCpu = gpuInstances;
+
+        bool instRecreated = false;
+        bool subRecreated = false;
+        const vk::DeviceSize instCap =
+            std::max<vk::DeviceSize>(instCopyBytes, static_cast<vk::DeviceSize>(std::max<size_t>(gpuInstances.size(), 64u)) * sizeof(GpuInstanceData));
+        const vk::DeviceSize subCap =
+            std::max<vk::DeviceSize>(subRefCopyBytes, static_cast<vk::DeviceSize>(std::max<size_t>(gpuSubMeshRefs.size(), 64u)) * sizeof(GpuSubMeshRef));
+        if (!ensureDeviceStorageBufferCapacity(context, m_instanceBuffer, instCap, instRecreated, "instanceBuffer") ||
+            !ensureDeviceStorageBufferCapacity(context, m_subMeshRefBuffer, subCap, subRecreated, "subMeshRefBuffer")) {
+            return false;
+        }
+        if (instRecreated || subRecreated) {
+            outDescriptorsDirty = true;
+        }
+
+        // Pre-size both staging ring slots on cold load so steady-state frames incur 0 VMA allocations
+        for (uint32_t i = 0u; i < kStagingRingSize; ++i) {
+            (void)ensureHostStagingBuffer(context, m_instanceStagingBuffers[i], m_instanceBuffer.getSize(),
+                                          "instanceStaging");
+            (void)ensureHostStagingBuffer(context, m_subMeshRefStagingBuffers[i], m_subMeshRefBuffer.getSize(),
+                                          "subMeshRefStaging");
+        }
+
+        bool okInst = false;
+        if (gpuInstances.empty()) {
+            GpuInstanceData zero{};
+            okInst = m_instanceBuffer.uploadViaStaging(context, &zero, sizeof(GpuInstanceData), 0);
+        } else {
+            okInst = m_instanceBuffer.uploadViaStaging(context, gpuInstances.data(), instCopyBytes, 0);
+        }
+        bool okSub = false;
+        if (gpuSubMeshRefs.empty()) {
+            GpuSubMeshRef zero{};
+            okSub = m_subMeshRefBuffer.uploadViaStaging(context, &zero, sizeof(GpuSubMeshRef), 0);
+        } else {
+            okSub = m_subMeshRefBuffer.uploadViaStaging(context, gpuSubMeshRefs.data(), subRefCopyBytes, 0);
+        }
+        if (!okInst || !okSub) {
+            return false;
+        }
+        m_lastUploadedSubMeshRefCount = static_cast<uint32_t>(gpuSubMeshRefs.size());
+
+        if (m_accelStructures.isRayTracingActive()) {
+            ++m_tlasBuildCount;
+            if (!m_accelStructures.buildTLAS(context, tlasInputs)) {
+                return false;
+            }
+            outDescriptorsDirty = true;
+        }
+        return true;
+    }
+
+    // Hot in-frame staged path (0 waitIdle / 0 single-time submits unless buffer/TLAS capacity grows)
+    const uint32_t slot = frameSlot % kStagingRingSize;
+    m_stagedGpuInstancesCpu = std::move(gpuInstances);
+    m_pendingUpdate.nextHasTransformMotion = anyTransformMotion;
+
+    if (!m_stagedGpuInstancesCpu.empty()) {
+        bool instRecreated = false;
+        if (!ensureDeviceStorageBufferCapacity(context, m_instanceBuffer, instCopyBytes, instRecreated,
+                                               "instanceBuffer")) {
+            return false;
+        }
+        if (instRecreated) {
+            outDescriptorsDirty = true;
+        }
+        if (!ensureHostStagingBuffer(context, m_instanceStagingBuffers[slot], instCopyBytes, "instanceStaging")) {
+            return false;
+        }
+        std::memcpy(m_instanceStagingBuffers[slot].getMappedData(), m_stagedGpuInstancesCpu.data(),
+                    static_cast<size_t>(instCopyBytes));
+        (void)vmaFlushAllocation(context.getVmaAllocator(), m_instanceStagingBuffers[slot].getAllocation(), 0,
+                                 instCopyBytes);
+        m_pendingUpdate.instanceCopyBytes = instCopyBytes;
+    } else {
+        m_pendingUpdate.instanceCopyBytes = 0u;
+    }
+
+    if (needSubMeshRefUpload) {
+        bool subRecreated = false;
+        if (!ensureDeviceStorageBufferCapacity(context, m_subMeshRefBuffer, subRefCopyBytes, subRecreated,
+                                               "subMeshRefBuffer")) {
+            return false;
+        }
+        if (subRecreated) {
+            outDescriptorsDirty = true;
+        }
+        if (!ensureHostStagingBuffer(context, m_subMeshRefStagingBuffers[slot], subRefCopyBytes, "subMeshRefStaging")) {
+            return false;
+        }
+        if (gpuSubMeshRefs.empty()) {
+            GpuSubMeshRef zero{};
+            std::memcpy(m_subMeshRefStagingBuffers[slot].getMappedData(), &zero, sizeof(GpuSubMeshRef));
+        } else {
+            std::memcpy(m_subMeshRefStagingBuffers[slot].getMappedData(), gpuSubMeshRefs.data(),
+                        static_cast<size_t>(subRefCopyBytes));
+        }
+        (void)vmaFlushAllocation(context.getVmaAllocator(), m_subMeshRefStagingBuffers[slot].getAllocation(), 0,
+                                 subRefCopyBytes);
+        m_pendingUpdate.subMeshRefCopyBytes = subRefCopyBytes;
+        m_pendingUpdate.subMeshRefCountToCommit = static_cast<uint32_t>(gpuSubMeshRefs.size());
+    } else {
+        m_pendingUpdate.subMeshRefCopyBytes = 0u;
     }
 
     if (m_accelStructures.isRayTracingActive()) {
-        ++m_tlasBuildCount;
-        return m_accelStructures.buildTLAS(context, tlasInputs);
+        bool needsColdTlas = false;
+        if (!m_accelStructures.stageTLASUpdate(context, tlasInputs, slot, needsColdTlas)) {
+            return false;
+        }
+        if (needsColdTlas) {
+            context.waitIdle();
+            if (tlasInputs.empty()) {
+                m_accelStructures.destroyTLAS(context);
+                outDescriptorsDirty = true;
+            } else {
+                ++m_tlasBuildCount;
+                if (!m_accelStructures.buildTLAS(context, tlasInputs)) {
+                    return false;
+                }
+                outDescriptorsDirty = true;
+            }
+            m_pendingUpdate.hasTlasInstanceCopy = false;
+            m_pendingUpdate.needsTlasBuild = false;
+            m_pendingUpdate.incrementBridgeTlasBuildCount = false;
+        } else if (!tlasInputs.empty() && m_accelStructures.hasValidTLAS()) {
+            m_pendingUpdate.hasTlasInstanceCopy = true;
+            m_pendingUpdate.needsTlasBuild = true;
+            m_pendingUpdate.incrementBridgeTlasBuildCount = true;
+        }
     }
+
     return true;
 }
 
-bool SceneGpuBridge::flushRestingMotionVectors(VulkanContext& context, bool& outBufferRecreated) {
+bool SceneGpuBridge::stageRestingMotionFlush(VulkanContext& context, uint32_t frameSlot, bool& outBufferRecreated) {
     outBufferRecreated = false;
-    for (auto& proto : m_prototypes) {
-        proto.hasDynamicMotion = false;
-    }
-    for (auto& gi : m_gpuInstancesCpu) {
+    m_stagedGpuInstancesCpu = m_gpuInstancesCpu;
+    for (auto& gi : m_stagedGpuInstancesCpu) {
         gi.prevModel = gi.model;
         gi.prevVertMeta.x = 0u;
         gi.prevVertMeta.y = 0u;
     }
 
-    const vk::Buffer prevBuf = m_instanceBuffer.getBuffer();
-    bool ok = true;
-    if (!m_gpuInstancesCpu.empty()) {
-        ok = uploadStorageBuffer(context, m_instanceBuffer, m_gpuInstancesCpu);
-        outBufferRecreated = (m_instanceBuffer.getBuffer() != prevBuf);
+    m_pendingUpdate.isRestingMotionFlush = true;
+    m_pendingUpdate.clearAllDynamicMotionOnCommit = true;
+    m_pendingUpdate.nextHasTransformMotion = false;
+    m_pendingUpdate.hasTlasInstanceCopy = false;
+    m_pendingUpdate.needsTlasBuild = false;
+    m_pendingUpdate.incrementBridgeTlasBuildCount = false;
+
+    if (m_stagedGpuInstancesCpu.empty()) {
+        m_pendingUpdate.instanceCopyBytes = 0u;
+        return true;
     }
 
-    m_hasDynamicMotion = false;
-    m_hasTransformMotion = false;
-    ++m_motionFlushCount;
-    return ok;
+    const vk::DeviceSize copyBytes =
+        sizeof(GpuInstanceData) * static_cast<vk::DeviceSize>(m_stagedGpuInstancesCpu.size());
+    if (!ensureDeviceStorageBufferCapacity(context, m_instanceBuffer, copyBytes, outBufferRecreated,
+                                           "instanceBuffer")) {
+        return false;
+    }
+    const uint32_t slot = frameSlot % kStagingRingSize;
+    if (!ensureHostStagingBuffer(context, m_instanceStagingBuffers[slot], copyBytes, "instanceStaging")) {
+        return false;
+    }
+    std::memcpy(m_instanceStagingBuffers[slot].getMappedData(), m_stagedGpuInstancesCpu.data(),
+                static_cast<size_t>(copyBytes));
+    (void)vmaFlushAllocation(context.getVmaAllocator(), m_instanceStagingBuffers[slot].getAllocation(), 0, copyBytes);
+    m_pendingUpdate.instanceCopyBytes = copyBytes;
+    return true;
 }
 
 bool SceneGpuBridge::rebuildVolumes(VulkanContext& context, const Scene& scene) {

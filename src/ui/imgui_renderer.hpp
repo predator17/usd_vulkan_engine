@@ -68,8 +68,10 @@ private:
     bool createDescriptorPool(vk::Device device);
     void destroyDescriptorPool();
     bool initVulkanBackend();
+    void propagateDeviceLost();
 
     bool m_initialized = false;
+    VulkanContext* m_context = nullptr;
     uint32_t m_apiVersion = 0;
     vk::Instance m_instance{};
     vk::PhysicalDevice m_physicalDevice{};

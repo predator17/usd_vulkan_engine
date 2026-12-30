@@ -165,6 +165,7 @@ public:
 private:
     void destroyResources(vk::Device device);
 
+    const VulkanContext* m_context = nullptr;
     vk::Device m_device;
     vk::Queue m_computeQueue;
     vk::Queue m_graphicsQueue;

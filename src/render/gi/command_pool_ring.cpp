@@ -168,23 +168,32 @@ void ThreadedCommandRecorder::workerLoop(uint32_t workerIndex) {
             bool ok = false;
 
             try {
-                m_device.resetCommandPool(slot.pool);
-
-                vk::CommandBufferUsageFlags usage = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
-                if (m_currentJob.inheritanceInfo.renderPass || m_currentJob.inheritanceInfo.pNext != nullptr) {
-                    usage |= vk::CommandBufferUsageFlagBits::eRenderPassContinue;
-                }
-
-                vk::CommandBufferBeginInfo beginInfo{};
-                beginInfo.setFlags(usage);
-                beginInfo.setPInheritanceInfo(&m_currentJob.inheritanceInfo);
-
-                if (slot.secondaryCmd.begin(&beginInfo) == vk::Result::eSuccess) {
-                    for (uint32_t b = startBatch; b < startBatch + localCount; ++b) {
-                        (*m_currentJob.recordFn)(slot.secondaryCmd, b, workerIndex);
+                const VkResult resetPoolRes =
+                    vkResetCommandPool(static_cast<VkDevice>(m_device), static_cast<VkCommandPool>(slot.pool), 0u);
+                if (resetPoolRes == VK_SUCCESS) {
+                    vk::CommandBufferUsageFlags usage = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
+                    if (m_currentJob.inheritanceInfo.renderPass || m_currentJob.inheritanceInfo.pNext != nullptr) {
+                        usage |= vk::CommandBufferUsageFlagBits::eRenderPassContinue;
                     }
-                    slot.secondaryCmd.end();
-                    ok = true;
+
+                    vk::CommandBufferBeginInfo beginInfo{};
+                    beginInfo.setFlags(usage);
+                    beginInfo.setPInheritanceInfo(&m_currentJob.inheritanceInfo);
+
+                    if (slot.secondaryCmd.begin(&beginInfo) == vk::Result::eSuccess) {
+                        for (uint32_t b = startBatch; b < startBatch + localCount; ++b) {
+                            (*m_currentJob.recordFn)(slot.secondaryCmd, b, workerIndex);
+                        }
+                        const VkResult endRes = vkEndCommandBuffer(static_cast<VkCommandBuffer>(slot.secondaryCmd));
+                        ok = (endRes == VK_SUCCESS);
+                        if (!ok) {
+                            SPDLOG_ERROR("ThreadedCommandRecorder: Worker {} vkEndCommandBuffer failed ({})",
+                                         workerIndex, static_cast<int>(endRes));
+                        }
+                    }
+                } else {
+                    SPDLOG_ERROR("ThreadedCommandRecorder: Worker {} vkResetCommandPool failed ({})", workerIndex,
+                                 static_cast<int>(resetPoolRes));
                 }
             } catch (const std::exception& e) {
                 SPDLOG_ERROR("ThreadedCommandRecorder: Worker {} threw exception: {}", workerIndex, e.what());
@@ -286,6 +295,7 @@ bool AsyncComputeSync::initialize(VulkanContext& context, uint32_t framesInFligh
         return false;
     }
 
+    m_context = &context;
     m_device = context.getDevice();
     m_computeQueue = context.getComputeQueue();
     m_graphicsQueue = context.getGraphicsQueue();
@@ -353,6 +363,7 @@ void AsyncComputeSync::cleanup(VulkanContext& context) {
     vk::Device dev = context.getDevice() ? context.getDevice() : m_device;
     destroyResources(dev);
 
+    m_context = nullptr;
     m_device = vk::Device();
     m_computeQueue = vk::Queue();
     m_graphicsQueue = vk::Queue();
@@ -365,24 +376,35 @@ void AsyncComputeSync::cleanup(VulkanContext& context) {
 }
 
 vk::CommandBuffer AsyncComputeSync::beginComputeCommands(uint32_t frameIdx) {
-    if (!m_initialized || m_computeCommandBuffers.empty()) {
+    if (!m_initialized || m_computeCommandBuffers.empty() || (m_context && m_context->isDeviceLost())) {
         return vk::CommandBuffer();
     }
 
     const uint32_t slot = frameIdx % m_framesInFlight;
     if (m_slotSignaledValues[slot] > 0ull) {
         if (!waitHost(m_slotSignaledValues[slot])) {
-            SPDLOG_ERROR("AsyncComputeSync: Timed out waiting for previous compute slot {}", slot);
+            SPDLOG_ERROR("AsyncComputeSync: Timed out or lost waiting for previous compute slot {}", slot);
             return vk::CommandBuffer();
         }
     }
 
     vk::CommandBuffer cmd = m_computeCommandBuffers[slot];
-    cmd.reset();
+    const VkResult resetRes = vkResetCommandBuffer(static_cast<VkCommandBuffer>(cmd), 0u);
+    if (resetRes != VK_SUCCESS) {
+        if (m_context) {
+            (void)m_context->checkDeviceLost(resetRes, "AsyncComputeSync::resetComputeCommandBuffer");
+        }
+        SPDLOG_ERROR("AsyncComputeSync: vkResetCommandBuffer failed for slot {}: {}", slot, static_cast<int>(resetRes));
+        return vk::CommandBuffer();
+    }
 
     vk::CommandBufferBeginInfo beginInfo{};
     beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
-    if (cmd.begin(&beginInfo) != vk::Result::eSuccess) {
+    vk::Result beginRes = cmd.begin(&beginInfo);
+    if (beginRes != vk::Result::eSuccess) {
+        if (m_context) {
+            (void)m_context->checkDeviceLost(beginRes, "AsyncComputeSync::beginComputeCommands");
+        }
         SPDLOG_ERROR("AsyncComputeSync: Failed to begin compute command buffer for slot {}", slot);
         return vk::CommandBuffer();
     }
@@ -390,17 +412,19 @@ vk::CommandBuffer AsyncComputeSync::beginComputeCommands(uint32_t frameIdx) {
 }
 
 uint64_t AsyncComputeSync::submitCompute(uint32_t frameIdx, uint64_t waitValue, vk::PipelineStageFlags waitStage) {
-    if (!m_initialized || m_computeCommandBuffers.empty()) {
+    if (!m_initialized || m_computeCommandBuffers.empty() || (m_context && m_context->isDeviceLost())) {
         return 0ull;
     }
 
     const uint32_t slot = frameIdx % m_framesInFlight;
     vk::CommandBuffer cmd = m_computeCommandBuffers[slot];
 
-    try {
-        cmd.end();
-    } catch (const vk::SystemError& e) {
-        SPDLOG_ERROR("AsyncComputeSync::submitCompute: cmd.end() failed: {}", e.what());
+    const VkResult endRes = vkEndCommandBuffer(static_cast<VkCommandBuffer>(cmd));
+    if (endRes != VK_SUCCESS) {
+        if (m_context) {
+            (void)m_context->checkDeviceLost(endRes, "AsyncComputeSync::endComputeCommandBuffer");
+        }
+        SPDLOG_ERROR("AsyncComputeSync::submitCompute: vkEndCommandBuffer failed: {}", static_cast<int>(endRes));
         return 0ull;
     }
 
@@ -425,9 +449,13 @@ uint64_t AsyncComputeSync::submitCompute(uint32_t frameIdx, uint64_t waitValue, 
         submitInfo.setPWaitDstStageMask(&waitStage);
     }
 
-    vk::Result res = m_computeQueue.submit(1u, &submitInfo, vk::Fence());
-    if (res != vk::Result::eSuccess) {
-        SPDLOG_ERROR("AsyncComputeSync::submitCompute: queue submit failed: {}", vk::to_string(res));
+    const VkResult rawRes = vkQueueSubmit(static_cast<VkQueue>(m_computeQueue), 1u,
+                                          reinterpret_cast<const VkSubmitInfo*>(&submitInfo), VK_NULL_HANDLE);
+    if (rawRes != VK_SUCCESS) {
+        if (m_context) {
+            (void)m_context->checkDeviceLost(rawRes, "AsyncComputeSync::submitCompute");
+        }
+        SPDLOG_ERROR("AsyncComputeSync::submitCompute: queue submit failed: {}", static_cast<int>(rawRes));
         return 0ull;
     }
 
@@ -438,7 +466,7 @@ uint64_t AsyncComputeSync::submitCompute(uint32_t frameIdx, uint64_t waitValue, 
 bool AsyncComputeSync::submitGraphicsWaitCompute(vk::CommandBuffer graphicsCmd, uint64_t waitComputeValue,
                                                  vk::PipelineStageFlags waitStage, uint64_t* outGraphicsSignalValue,
                                                  vk::Fence fence) {
-    if (!m_initialized || !graphicsCmd || !m_graphicsQueue) {
+    if (!m_initialized || !graphicsCmd || !m_graphicsQueue || (m_context && m_context->isDeviceLost())) {
         return false;
     }
 
@@ -466,7 +494,15 @@ bool AsyncComputeSync::submitGraphicsWaitCompute(vk::CommandBuffer graphicsCmd, 
         submitInfo.setPSignalSemaphores(&m_timelineSemaphore);
     }
 
-    vk::Result res = m_graphicsQueue.submit(1u, &submitInfo, fence);
+    vk::Result res = vk::Result::eErrorDeviceLost;
+    if (m_context) {
+        res = m_context->submitGraphicsQueue(1u, &submitInfo, fence);
+    } else {
+        const VkResult rawRes = vkQueueSubmit(static_cast<VkQueue>(m_graphicsQueue), 1u,
+                                              reinterpret_cast<const VkSubmitInfo*>(&submitInfo),
+                                              static_cast<VkFence>(fence));
+        res = static_cast<vk::Result>(rawRes);
+    }
     if (res != vk::Result::eSuccess) {
         SPDLOG_ERROR("AsyncComputeSync::submitGraphicsWaitCompute: graphicsQueue.submit failed: {}",
                      vk::to_string(res));
@@ -480,7 +516,7 @@ bool AsyncComputeSync::submitGraphicsWaitCompute(vk::CommandBuffer graphicsCmd, 
 }
 
 bool AsyncComputeSync::waitHost(uint64_t value, uint64_t timeoutNs) const {
-    if (!m_initialized || !m_device || !m_timelineSemaphore) {
+    if (!m_initialized || !m_device || !m_timelineSemaphore || (m_context && m_context->isDeviceLost())) {
         return false;
     }
 
@@ -492,11 +528,14 @@ bool AsyncComputeSync::waitHost(uint64_t value, uint64_t timeoutNs) const {
     waitInfo.pValues = &value;
 
     VkResult res = vkWaitSemaphores(static_cast<VkDevice>(m_device), &waitInfo, timeoutNs);
+    if (res != VK_SUCCESS && m_context) {
+        (void)m_context->checkDeviceLost(res, "AsyncComputeSync::waitHost");
+    }
     return res == VK_SUCCESS;
 }
 
 bool AsyncComputeSync::signalHost(uint64_t value) {
-    if (!m_initialized || !m_device || !m_timelineSemaphore) {
+    if (!m_initialized || !m_device || !m_timelineSemaphore || (m_context && m_context->isDeviceLost())) {
         return false;
     }
 
@@ -506,6 +545,9 @@ bool AsyncComputeSync::signalHost(uint64_t value) {
     signalInfo.value = value;
 
     VkResult res = vkSignalSemaphore(static_cast<VkDevice>(m_device), &signalInfo);
+    if (res != VK_SUCCESS && m_context) {
+        (void)m_context->checkDeviceLost(res, "AsyncComputeSync::signalHost");
+    }
     if (res == VK_SUCCESS && value > m_currentValue) {
         m_currentValue = value;
     }
@@ -513,13 +555,16 @@ bool AsyncComputeSync::signalHost(uint64_t value) {
 }
 
 uint64_t AsyncComputeSync::getCompletedTimelineValue() const {
-    if (!m_initialized || !m_device || !m_timelineSemaphore) {
+    if (!m_initialized || !m_device || !m_timelineSemaphore || (m_context && m_context->isDeviceLost())) {
         return 0ull;
     }
 
     uint64_t value = 0ull;
     VkResult res = vkGetSemaphoreCounterValue(static_cast<VkDevice>(m_device),
                                               static_cast<VkSemaphore>(m_timelineSemaphore), &value);
+    if (res != VK_SUCCESS && m_context) {
+        (void)m_context->checkDeviceLost(res, "AsyncComputeSync::getCompletedTimelineValue");
+    }
     return (res == VK_SUCCESS) ? value : 0ull;
 }
 

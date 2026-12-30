@@ -94,6 +94,7 @@ public:
     bool hasGpuSkinnedMeshes() const { return m_gpuSkinner.getRegisteredMeshCount() > 0u; }
     bool hasPendingGpuSkinning() const { return m_pendingGpuSkinning && m_gpuSkinner.getRegisteredMeshCount() > 0u; }
     void recordGpuSkinningAndRefit(vk::CommandBuffer cmd, uint32_t frameSlot = 0u);
+    void setPeriodicBlasRebuildInterval(uint32_t interval) { m_accelStructures.setPeriodicBlasRebuildInterval(interval); }
 
     // MaterialX Custom Procedural G-Buffer Shader Specialization controls
     void setMaterialXLiveShadersEnabled(bool enabled);
@@ -117,9 +118,45 @@ public:
     void invalidate() { m_forceFullRebuild = true; }
 
     /**
-     * @brief Synchronize GPU scene state against `scene`'s geometry/transform revisions.
+     * @brief Returns true when synchronizing `scene` requires a cold waitIdle/rebuild path
+     *        (scene load/unload, geometry topology change, skinning mode toggle, or live MaterialX toggle).
+     */
+    [[nodiscard]] bool needsColdSync(const Scene* scene) const;
+
+    /**
+     * @brief Synchronize GPU scene state against `scene`'s revisions (standalone synchronous path).
      */
     SceneSyncFlags syncScene(VulkanContext& context, const Scene* scene);
+
+    /**
+     * @brief Stage animated per-frame GPU updates into `frameSlot`'s persistent system-RAM staging
+     *        ring for single-submission execution via `recordPendingFrameUpdates()` (0 waitIdle /
+     *        0 single-time submits / 0 VMA allocations on steady-state animated frames).
+     */
+    SceneSyncFlags syncSceneForFrame(VulkanContext& context, const Scene* scene, uint32_t frameSlot);
+
+    /**
+     * @brief Returns true when staged buffer copies, GPU skinning, or BLAS/TLAS updates must be
+     *        recorded into the active frame command buffer.
+     */
+    [[nodiscard]] bool hasPendingFrameUpdates() const { return m_pendingUpdate.active || hasPendingGpuSkinning(); }
+
+    /**
+     * @brief Record all staged copies, GPU skinning, dynamic BLAS refits/rebuilds, and at most one
+     *        in-place TLAS build into `cmd` with Sync-Val-clean Vulkan barriers.
+     */
+    void recordPendingFrameUpdates(vk::CommandBuffer cmd, VulkanContext& context, uint32_t frameSlot);
+
+    /**
+     * @brief Finalize staged CPU mirrors & committed revision state strictly AFTER graphics queue
+     *        submission returns `eSuccess` (preserves rollback safety on swapchain resize retries).
+     */
+    void commitPendingFrameUpdates();
+
+    /**
+     * @brief Discard unsubmitted staged updates cleanly (e.g. on swapchain resize or aborted submit).
+     */
+    void discardPendingFrameUpdates();
 
     // GPU Buffer & Resource Accessors
     const std::vector<GpuPrototypeMesh>& getPrototypes() const { return m_prototypes; }
@@ -168,6 +205,7 @@ public:
     uint64_t getGeometryVramBytes() const;
     uint64_t getTlasBuildCount() const { return m_tlasBuildCount; }
     uint64_t getMotionFlushCount() const { return m_motionFlushCount; }
+    uint64_t getLightUploadCount() const { return m_lightUploadCount; }
     bool hasPendingMotion() const { return m_hasDynamicMotion || m_hasTransformMotion; }
 
     const glm::vec3& getSceneCenter() const { return m_sceneCenter; }
@@ -203,14 +241,70 @@ private:
         bool visible = true;
     };
 
+    struct PendingDynamicSliceCommit {
+        uint32_t protoId = 0u;
+        uint32_t prevSliceOff = 0u;
+        uint32_t stagedPrevOffset = 0u;
+        uint32_t vertexCount = 0u;
+        bool hasPrevCopy = false;
+    };
+
+    struct PendingFrameUpdate {
+        bool active = false;
+        bool recorded = false;
+        uint32_t frameSlot = 0u;
+
+        std::vector<vk::BufferCopy> dynVertCopies;
+        std::vector<vk::BufferCopy> dynPrevPosCopies;
+        std::vector<uint32_t> dirtyDynamicBlasProtos;
+        std::vector<PendingDynamicSliceCommit> pendingDynCommits;
+        bool clearAllDynamicMotionOnCommit = false;
+        bool setHasDynamicMotion = false;
+
+        vk::DeviceSize instanceCopyBytes = 0u;
+        vk::DeviceSize subMeshRefCopyBytes = 0u;
+        uint32_t subMeshRefCountToCommit = 0u;
+        vk::DeviceSize lightCopyBytes = 0u;
+        bool hasLightUpload = false;
+        std::vector<GpuLight> pendingUploadedLights;
+
+        bool runGpuSkinning = false;
+        bool hasTlasInstanceCopy = false;
+        bool needsTlasBuild = false;
+        bool incrementBridgeTlasBuildCount = false;
+
+        bool isRestingMotionFlush = false;
+        bool nextHasTransformMotion = false;
+
+        const Scene* nextScenePtr = nullptr;
+        uint64_t nextGeomRev = UINT64_MAX;
+        uint64_t nextDynVtxRev = UINT64_MAX;
+        uint64_t nextTransformRev = UINT64_MAX;
+        uint64_t nextLightRev = UINT64_MAX;
+        bool nextEffectiveGpuSkinning = false;
+    };
+
+    static constexpr uint32_t kStagingRingSize = 2u;
+
     bool uploadDummyBuffers(VulkanContext& context);
+    bool ensureDeviceStorageBufferCapacity(VulkanContext& context, VulkanBuffer& buf, vk::DeviceSize requiredBytes,
+                                           bool& outRecreated, const char* debugLabel);
+    bool ensureHostStagingBuffer(VulkanContext& context, VulkanBuffer& buf, vk::DeviceSize requiredBytes,
+                                 const char* debugLabel);
+    void cleanupStagingRings(VulkanContext& context);
+    SceneSyncFlags syncSceneCold(VulkanContext& context, const Scene* scene);
     bool rebuildPrototypesAndBLAS(VulkanContext& context, const Scene& scene);
-    bool updateDynamicGeocacheVerticesAndBLAS(VulkanContext& context, const Scene& scene,
-                                              const std::vector<uint32_t>& dirtyProtoIds);
+    bool stageDynamicGeocacheVertices(VulkanContext& context, const Scene& scene,
+                                      const std::vector<uint32_t>& dirtyProtoIds, uint32_t frameSlot,
+                                      std::vector<uint8_t>& outFrameProtoHasDynamicMotion);
     bool rebuildMaterials(VulkanContext& context, const Scene& scene);
-    bool rebuildLights(VulkanContext& context, const Scene& scene);
-    bool rebuildInstancesAndTLAS(VulkanContext& context, const Scene& scene);
-    bool flushRestingMotionVectors(VulkanContext& context, bool& outBufferRecreated);
+    bool buildAndUploadLights(VulkanContext& context, const Scene& scene, bool coldUpload, uint32_t frameSlot,
+                              bool& outBufferRecreated, bool& outBindlessTextureAdded);
+    bool buildAndUploadInstancesAndTLAS(VulkanContext& context, const Scene& scene, bool coldUpload,
+                                        bool fallbackGeomRebuilt, uint32_t frameSlot,
+                                        const std::vector<uint8_t>* frameProtoHasDynamicMotion,
+                                        bool& outDescriptorsDirty);
+    bool stageRestingMotionFlush(VulkanContext& context, uint32_t frameSlot, bool& outBufferRecreated);
     bool rebuildVolumes(VulkanContext& context, const Scene& scene);
     void updateVolumeTransforms(const Scene& scene);
     void ensureMaterialXLiveShadersCompiled();
@@ -233,6 +327,7 @@ private:
     std::vector<uint32_t> m_gpuToSceneInstanceIdx;
     std::vector<uint32_t> m_sceneToGpuInstanceIdx;
     uint64_t m_instanceMappingRevision = 0u;
+    uint32_t m_lastUploadedSubMeshRefCount = 0u;
     std::vector<MaterialGBufferShaderEntry> m_materialGBufferShaders;
     std::vector<GpuVolumeEntry> m_volumes;
 
@@ -240,20 +335,27 @@ private:
     VulkanBuffer m_mergedIndexBuffer;
     VulkanBuffer
         m_prevDynamicPosBuffer; // Compact device-local BDA buffer of vec4(prevLocalPos, prevSignedHalfWidth) for dynamic geocaches/curves
-    VulkanBuffer m_dynamicVertexStagingBuffer;
+    VulkanBuffer m_dynamicVertexStagingBuffers[kStagingRingSize];
+    VulkanBuffer m_instanceStagingBuffers[kStagingRingSize];
+    VulkanBuffer m_subMeshRefStagingBuffers[kStagingRingSize];
+    VulkanBuffer m_lightStagingBuffers[kStagingRingSize];
     std::vector<glm::vec4>
-        m_prevDynamicPosCpu; // CPU mirror of current-frame vec4(pos, halfWidth) for dynamic geocaches/curves
+        m_prevDynamicPosCpu; // CPU mirror of committed vec4(pos, halfWidth) for dynamic geocaches/curves
+    std::vector<glm::vec4>
+        m_stagedNextPrevDynamicPos; // Cached system-RAM staging for next m_prevDynamicPosCpu (committed post-submit)
     uint32_t m_mergedVertexCount = 0;
     uint32_t m_mergedIndexCount = 0;
     uint32_t m_prevDynamicPosCount = 0;
     bool m_hasDynamicMotion =
-        false; // True when >=1 dynamic prototype emitted non-zero prevVertMeta.xy on previous syncScene()
-    bool m_hasTransformMotion = false; // True when >=1 GPU instance emitted prevModel != model on previous syncScene()
+        false; // True when >=1 dynamic prototype emitted non-zero prevVertMeta.xy on previous committed sync
+    bool m_hasTransformMotion = false; // True when >=1 GPU instance emitted prevModel != model on previous committed sync
     std::vector<GpuInstanceData> m_gpuInstancesCpu;
+    std::vector<GpuInstanceData> m_stagedGpuInstancesCpu;
     std::vector<GpuLight> m_lastUploadedLights;
     bool m_lightsChangedThisSync = false;
     uint64_t m_tlasBuildCount = 0;
     uint64_t m_motionFlushCount = 0;
+    uint64_t m_lightUploadCount = 0;
     std::vector<uint8_t> m_materialNonOpaque;
 
     VulkanBuffer m_materialBuffer;
@@ -280,6 +382,11 @@ private:
     glm::vec3 m_sceneCenter{0.0f, 0.0f, 0.0f};
     float m_sceneExtent = 1.0f;
     float m_surfaceCacheCellSize = 0.075f;
+    bool m_hasLoggedCoreBounds = false;
+    glm::vec3 m_lastLoggedCoreCenter{0.0f};
+    float m_lastLoggedCoreSpan = 0.0f;
+    float m_lastLoggedRawSpan = 0.0f;
+    float m_lastLoggedCellSize = 0.0f;
 
     glm::vec3 m_primaryLightToDir{0.55f, 0.78f, 0.42f};
     glm::vec3 m_primaryLightColor{3.0f, 2.88f, 2.64f};
@@ -288,6 +395,7 @@ private:
     uint64_t m_lastGeometryRevision = UINT64_MAX;
     uint64_t m_lastDynamicVertexRevision = UINT64_MAX;
     uint64_t m_lastTransformRevision = UINT64_MAX;
+    uint64_t m_lastLightRevision = UINT64_MAX;
     bool m_gpuSkinningEnabled = false;
     bool m_lastEffectiveGpuSkinning = false;
     bool m_pendingGpuSkinning = false;
@@ -295,6 +403,8 @@ private:
     bool m_materialXLiveShadersDirty = false;
     bool m_forceFullRebuild = true;
     bool m_initialized = false;
+
+    PendingFrameUpdate m_pendingUpdate{};
 };
 
 } // namespace usd_vk

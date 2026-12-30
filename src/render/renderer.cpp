@@ -1258,6 +1258,12 @@ usd_vk::LumenGIStats Renderer::getGIStats() const {
         stats.prototypeTriangleCount = m_sceneBridge->getPrototypeTriangleCount();
         stats.geometryVramBytes = m_sceneBridge->getGeometryVramBytes();
         stats.accelStructVramBytes = m_sceneBridge->getAccelStructures().getTotalAccelStructureBytes();
+        stats.tlasAllocationCount = m_sceneBridge->getAccelStructures().getTlasAllocationCount();
+        stats.tlasInPlaceRebuildCount = m_sceneBridge->getAccelStructures().getTlasInPlaceRebuildCount();
+        stats.blasRefitCount = m_sceneBridge->getAccelStructures().getBlasRefitCount();
+        stats.blasPeriodicRebuildCount = m_sceneBridge->getAccelStructures().getBlasPeriodicRebuildCount();
+        stats.lightUploadCount = m_sceneBridge->getLightUploadCount();
+        stats.instanceMappingRevision = m_sceneBridge->getInstanceMappingRevision();
         stats.rtActive = isRayTracingActive();
         stats.surfaceCacheCellSize = m_sceneBridge->getSurfaceCacheCellSize();
     }
@@ -1576,7 +1582,8 @@ bool Renderer::captureCompositeRGBA8(VulkanContext& context, uint32_t& outWidth,
     // 3. Allocate mapped staging buffer for CPU readback
     const size_t pixelCount = static_cast<size_t>(extent.width) * extent.height;
     const vk::DeviceSize byteSize = pixelCount * 4u;
-    if (!temp.staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+    if (!temp.staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferDst,
+                                VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                                 vk::MemoryPropertyFlagBits::eHostVisible)) {
         SPDLOG_ERROR("Renderer::captureCompositeRGBA8: Failed to create staging buffer");
@@ -1819,21 +1826,27 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
     return ubo;
 }
 
-void Renderer::render(VulkanContext& context, float time) {
-    if (!m_initialized) {
-        return;
+void Renderer::setPeriodicBlasRebuildInterval(uint32_t interval) {
+    if (m_sceneBridge) {
+        m_sceneBridge->setPeriodicBlasRebuildInterval(interval);
+    }
+}
+
+bool Renderer::render(VulkanContext& context, float time) {
+    if (!m_initialized || context.isDeviceLost()) {
+        return false;
     }
 
     vk::Device device = context.getDevice();
     VulkanSwapchain& swapchain = context.getSwapchain();
 
     if (m_minimized) {
-        return;
+        return true;
     }
 
     if (m_framebufferResized || context.getFramebufferResized()) {
         if (!recreateSwapchain(context)) {
-            return;
+            return !context.isDeviceLost();
         }
     }
 
@@ -1841,6 +1854,9 @@ void Renderer::render(VulkanContext& context, float time) {
     if (m_upscalerConfigDirty && m_giPipeline && m_giPipeline->isInitialized()) {
         if (!m_giPipeline->setUpscalerConfig(context, m_upscalerConfig)) {
             SPDLOG_ERROR("Renderer: Failed to apply upscaler configuration");
+            if (context.isDeviceLost()) {
+                return false;
+            }
         }
         m_upscalerConfigDirty = false;
     }
@@ -1853,6 +1869,9 @@ void Renderer::render(VulkanContext& context, float time) {
     // Apply runtime Hardware RT toggle cleanly
     if (m_rtModeDirty && m_sceneBridge) {
         context.waitIdle();
+        if (context.isDeviceLost()) {
+            return false;
+        }
         m_sceneBridge->setRayTracingEnabled(context, !m_giSettings.forceDisableRT);
         m_rtModeDirty = false;
         m_descriptorsDirty = true;
@@ -1863,11 +1882,15 @@ void Renderer::render(VulkanContext& context, float time) {
         }
     }
 
-    // Synchronize OpenUSD Scene -> GPU SSBOs, Bindless Textures, MaterialX, Skinning, Volumes & BLAS/TLAS
-    if (m_sceneBridge) {
+    // Cold scene sync BEFORE acquireNextImage (scene load/unload, geometry topology rebuild, RT/MaterialX toggle)
+    if (m_sceneBridge && m_sceneBridge->needsColdSync(m_scene)) {
         const auto syncFlags = m_sceneBridge->syncScene(context, m_scene);
+        if (context.isDeviceLost()) {
+            return false;
+        }
         if (syncFlags.descriptorsDirty || syncFlags.bindlessTexturesDirty || m_descriptorsDirty) {
             if (m_giPipeline) {
+                context.waitIdle();
                 const bool rewriteBindless =
                     syncFlags.geometryRebuilt || syncFlags.bindlessTexturesDirty || m_descriptorsDirty;
                 m_giPipeline->updateSceneDescriptors(context, *m_sceneBridge, rewriteBindless);
@@ -1876,7 +1899,126 @@ void Renderer::render(VulkanContext& context, float time) {
         }
         if (syncFlags.cullInstancesDirty || m_cullInstancesDirty) {
             if (m_giPipeline) {
-                m_giPipeline->updateCullInstances(context, *m_sceneBridge);
+                m_giPipeline->stageCullInstances(context, *m_sceneBridge);
+            }
+            m_cullInstancesDirty = false;
+        }
+        if (syncFlags.clearSurfaceCache && m_giPipeline) {
+            m_giPipeline->requestClearSurfaceCache();
+        }
+        if (syncFlags.resetHistory && m_giPipeline) {
+            m_giPipeline->resetTemporalHistory();
+        } else if ((syncFlags.transformsUpdated || syncFlags.lightsChanged) && m_giPipeline) {
+            m_giPipeline->notifySceneDynamic(syncFlags.lightsChanged);
+        }
+        m_sceneDirty = false;
+    } else if (m_descriptorsDirty && m_sceneBridge && m_giPipeline) {
+        context.waitIdle();
+        if (context.isDeviceLost()) {
+            return false;
+        }
+        m_giPipeline->updateSceneDescriptors(context, *m_sceneBridge, /*forceUpdateBindless=*/true);
+        m_descriptorsDirty = false;
+    }
+
+    // Opportunistically harvest the other frame-in-flight slot's pick result if its fence already signaled (1-frame latency!)
+    {
+        const uint32_t otherSlot = (m_currentFrame + 1u) % MAX_FRAMES_IN_FLIGHT;
+        if (m_inFlightPicks[otherSlot].kind != InFlightPickKind::None) {
+            const VkResult fenceStatus =
+                vkGetFenceStatus(static_cast<VkDevice>(device), static_cast<VkFence>(m_inFlightFences[otherSlot]));
+            if (fenceStatus == VK_SUCCESS) {
+                collectCompletedPickSlot(context, otherSlot);
+            } else if (context.checkDeviceLost(fenceStatus, "Renderer::getFenceStatus")) {
+                return false;
+            }
+        }
+    }
+
+    // Rebuild legacy VMA mesh buffers lazily when Wireframe mode is active
+    if (m_wireframeMode && (m_wireframeSceneDirty || (m_scene && m_meshBuffers.size() != m_scene->getMeshCount()))) {
+        context.waitIdle();
+        if (context.isDeviceLost()) {
+            return false;
+        }
+        if (m_scene) {
+            createMeshBuffers(context, m_scene);
+        } else {
+            destroyMeshBuffers(context);
+        }
+        m_wireframeSceneDirty = false;
+    }
+
+    // Wait for the previous frame using this frame-in-flight slot (bounded wait; prevents host lockup)
+    const vk::Result waitRes =
+        context.waitForFenceBounded(m_inFlightFences[m_currentFrame], /*isSingleTime=*/false, "Renderer::inFlightFence");
+    if (waitRes != vk::Result::eSuccess) {
+        SPDLOG_ERROR("Renderer: waitForFenceBounded failed: {}", vk::to_string(waitRes));
+        return false;
+    }
+
+    // Collect completed GPU profiler timestamps, cull count, & async pick readback for this completed frame slot (0 stalls!)
+    if (m_gpuProfiler && m_profilerSlotRecorded[m_currentFrame]) {
+        m_gpuProfiler->collectResults(device, m_currentFrame, nullptr, /*waitForResults=*/true);
+        m_profilerSlotRecorded[m_currentFrame] = false;
+        if (context.isDeviceLost()) {
+            return false;
+        }
+    }
+    if (m_giPipeline && m_giPipeline->isInitialized()) {
+        m_giPipeline->collectCompletedCullStats(context, m_currentFrame);
+    }
+    collectCompletedPickSlot(context, m_currentFrame);
+
+    // Acquire next swapchain image
+    uint32_t imageIndex = 0;
+    vk::Result acquireRes =
+        swapchain.acquireNextImage(context, m_imageAvailable[m_currentFrame], imageIndex, UINT64_MAX);
+
+    if (acquireRes == vk::Result::eErrorOutOfDateKHR) {
+        SPDLOG_DEBUG("Renderer: acquireNextImageKHR returned eErrorOutOfDateKHR; recreating swapchain");
+        recreateSwapchain(context);
+        return !context.isDeviceLost();
+    }
+    const bool suboptimalAcquire = (acquireRes == vk::Result::eSuboptimalKHR);
+    if (acquireRes != vk::Result::eSuccess && !suboptimalAcquire) {
+        (void)context.checkDeviceLost(acquireRes, "Renderer::acquireNextImage");
+        SPDLOG_ERROR("Renderer: acquireNextImageKHR failed: {}", vk::to_string(acquireRes));
+        return false;
+    }
+
+    if (imageIndex < m_imagesInFlight.size() && m_imagesInFlight[imageIndex]) {
+        const vk::Result imgWait = context.waitForFenceBounded(m_imagesInFlight[imageIndex], /*isSingleTime=*/false,
+                                                               "Renderer::imageInFlightFence");
+        if (imgWait != vk::Result::eSuccess) {
+            SPDLOG_ERROR("Renderer: waitForFenceBounded (image-in-flight) failed: {}", vk::to_string(imgWait));
+            return false;
+        }
+    }
+
+    // Hot per-frame scene staging (0 waitIdle, 0 single-time submits, 0 descriptor writes on steady-state frames!)
+    if (m_sceneBridge) {
+        const auto syncFlags = m_sceneBridge->syncSceneForFrame(context, m_scene, m_currentFrame);
+        if (context.isDeviceLost()) {
+            m_sceneBridge->discardPendingFrameUpdates();
+            return false;
+        }
+        if (syncFlags.descriptorsDirty || syncFlags.bindlessTexturesDirty || m_descriptorsDirty) {
+            if (m_giPipeline) {
+                context.waitIdle();
+                if (context.isDeviceLost()) {
+                    m_sceneBridge->discardPendingFrameUpdates();
+                    return false;
+                }
+                const bool rewriteBindless =
+                    syncFlags.geometryRebuilt || syncFlags.bindlessTexturesDirty || m_descriptorsDirty;
+                m_giPipeline->updateSceneDescriptors(context, *m_sceneBridge, rewriteBindless);
+            }
+            m_descriptorsDirty = false;
+        }
+        if (syncFlags.cullInstancesDirty || m_cullInstancesDirty) {
+            if (m_giPipeline) {
+                m_giPipeline->stageCullInstances(context, *m_sceneBridge);
             }
             m_cullInstancesDirty = false;
         }
@@ -1897,77 +2039,19 @@ void Renderer::render(VulkanContext& context, float time) {
         (void)m_giPipeline->ensureMarqueeCapacity(context, m_sceneBridge->getInstanceCount());
     }
 
-    // Opportunistically harvest the other frame-in-flight slot's pick result if its fence already signaled (1-frame latency!)
-    {
-        const uint32_t otherSlot = (m_currentFrame + 1u) % MAX_FRAMES_IN_FLIGHT;
-        if (m_inFlightPicks[otherSlot].kind != InFlightPickKind::None &&
-            device.getFenceStatus(m_inFlightFences[otherSlot]) == vk::Result::eSuccess) {
-            collectCompletedPickSlot(context, otherSlot);
-        }
-    }
-
-    // Rebuild legacy VMA mesh buffers lazily when Wireframe mode is active
-    if (m_wireframeMode && (m_wireframeSceneDirty || (m_scene && m_meshBuffers.size() != m_scene->getMeshCount()))) {
-        context.waitIdle();
-        if (m_scene) {
-            createMeshBuffers(context, m_scene);
-        } else {
-            destroyMeshBuffers(context);
-        }
-        m_wireframeSceneDirty = false;
-    }
-
-    // Wait for the previous frame using this frame-in-flight slot
-    vk::Result waitRes = device.waitForFences(1, &m_inFlightFences[m_currentFrame], VK_TRUE, UINT64_MAX);
-    if (waitRes != vk::Result::eSuccess) {
-        SPDLOG_ERROR("Renderer: waitForFences failed: {}", vk::to_string(waitRes));
-        return;
-    }
-
-    // Collect completed GPU profiler timestamps, cull count, & async pick readback for this completed frame slot (0 stalls!)
-    if (m_gpuProfiler && m_profilerSlotRecorded[m_currentFrame]) {
-        m_gpuProfiler->collectResults(device, m_currentFrame, nullptr, /*waitForResults=*/true);
-        m_profilerSlotRecorded[m_currentFrame] = false;
-    }
-    if (m_giPipeline && m_giPipeline->isInitialized()) {
-        m_giPipeline->collectCompletedCullStats(context, m_currentFrame);
-    }
-    collectCompletedPickSlot(context, m_currentFrame);
-    if (m_selectionMaskDirty) {
-        syncSelectionMask(context);
-    }
-
-    // Acquire next swapchain image
-    uint32_t imageIndex = 0;
-    vk::Result acquireRes =
-        swapchain.acquireNextImage(context, m_imageAvailable[m_currentFrame], imageIndex, UINT64_MAX);
-
-    if (acquireRes == vk::Result::eErrorOutOfDateKHR) {
-        SPDLOG_DEBUG("Renderer: acquireNextImageKHR returned eErrorOutOfDateKHR; recreating swapchain");
-        recreateSwapchain(context);
-        return;
-    }
-    const bool suboptimalAcquire = (acquireRes == vk::Result::eSuboptimalKHR);
-    if (acquireRes != vk::Result::eSuccess && !suboptimalAcquire) {
-        SPDLOG_ERROR("Renderer: acquireNextImageKHR failed: {}", vk::to_string(acquireRes));
-        return;
-    }
-
-    if (imageIndex < m_imagesInFlight.size() && m_imagesInFlight[imageIndex]) {
-        vk::Result imgWait = device.waitForFences(1, &m_imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
-        if (imgWait != vk::Result::eSuccess) {
-            SPDLOG_ERROR("Renderer: waitForFences (image-in-flight) failed: {}", vk::to_string(imgWait));
-            return;
-        }
-    }
     if (imageIndex < m_imagesInFlight.size()) {
         m_imagesInFlight[imageIndex] = m_inFlightFences[m_currentFrame];
     }
 
-    vk::Result resetRes = device.resetFences(1, &m_inFlightFences[m_currentFrame]);
-    if (resetRes != vk::Result::eSuccess) {
-        SPDLOG_ERROR("Renderer: resetFences failed: {}", vk::to_string(resetRes));
-        return;
+    const VkFence rawInFlightFence = static_cast<VkFence>(m_inFlightFences[m_currentFrame]);
+    const VkResult resetFenceRes = vkResetFences(static_cast<VkDevice>(device), 1u, &rawInFlightFence);
+    if (resetFenceRes != VK_SUCCESS) {
+        (void)context.checkDeviceLost(resetFenceRes, "Renderer::resetFences");
+        if (m_sceneBridge) {
+            m_sceneBridge->discardPendingFrameUpdates();
+        }
+        SPDLOG_ERROR("Renderer: vkResetFences failed: {}", static_cast<int>(resetFenceRes));
+        return false;
     }
 
     vk::Extent2D extent = swapchain.getExtent();
@@ -1996,18 +2080,36 @@ void Renderer::render(VulkanContext& context, float time) {
                                                                       vk::PipelineStageFlagBits::eComputeShader);
             asyncCullSubmitted = (asyncComputeSignalVal > 0ull);
         }
+        if (context.isDeviceLost()) {
+            if (m_sceneBridge) {
+                m_sceneBridge->discardPendingFrameUpdates();
+            }
+            return false;
+        }
     }
 
-    // Record graphics command buffer for this frame-in-flight
+    // Record graphics command buffer for this frame-in-flight (zero throwing Vulkan-Hpp calls)
     vk::CommandBuffer cmd = m_commandBuffers[m_currentFrame];
-    cmd.reset({});
+    const VkResult resetCmdRes = vkResetCommandBuffer(static_cast<VkCommandBuffer>(cmd), 0u);
+    if (resetCmdRes != VK_SUCCESS) {
+        (void)context.checkDeviceLost(resetCmdRes, "Renderer::resetCommandBuffer");
+        if (m_sceneBridge) {
+            m_sceneBridge->discardPendingFrameUpdates();
+        }
+        SPDLOG_ERROR("Renderer: vkResetCommandBuffer failed: {}", static_cast<int>(resetCmdRes));
+        return false;
+    }
 
     vk::CommandBufferBeginInfo beginInfo{};
     beginInfo.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
     vk::Result beginRes = cmd.begin(&beginInfo);
     if (beginRes != vk::Result::eSuccess) {
+        (void)context.checkDeviceLost(beginRes, "Renderer::beginCommandBuffer");
+        if (m_sceneBridge) {
+            m_sceneBridge->discardPendingFrameUpdates();
+        }
         SPDLOG_ERROR("Renderer: commandBuffer.begin failed: {}", vk::to_string(beginRes));
-        return;
+        return false;
     }
 
     m_profilerSlotRecorded[m_currentFrame] = false;
@@ -2018,6 +2120,13 @@ void Renderer::render(VulkanContext& context, float time) {
     if (useGIPipeline) {
         m_giPipeline->recordPreSwapchainPasses(cmd, context, m_currentFrame, *m_sceneBridge, giUbo, unjitteredViewProj,
                                                m_giSettings, m_gpuProfiler.get(), asyncCullSubmitted);
+    } else if (m_sceneBridge && m_sceneBridge->hasPendingFrameUpdates()) {
+        // Keep GPU scene SSBOs, dynamic vertices, and TLAS synchronized even while in Wireframe mode
+        if (m_gpuProfiler)
+            m_gpuProfiler->beginScope(cmd, m_currentFrame, "SceneSync");
+        m_sceneBridge->recordPendingFrameUpdates(cmd, context, m_currentFrame);
+        if (m_gpuProfiler)
+            m_gpuProfiler->endScope(cmd, m_currentFrame, "SceneSync");
     }
 
     // Record at most ONE async GPU pick or marquee pass into this frame-in-flight slot (0 waitIdle!)
@@ -2159,7 +2268,19 @@ void Renderer::render(VulkanContext& context, float time) {
     }
 
     cmd.endRenderPass();
-    cmd.end();
+    const VkResult endCmdRes = vkEndCommandBuffer(static_cast<VkCommandBuffer>(cmd));
+    if (endCmdRes != VK_SUCCESS) {
+        (void)context.checkDeviceLost(endCmdRes, "Renderer::endCommandBuffer");
+        if (m_gpuProfiler) {
+            m_gpuProfiler->cancelFrame(m_currentFrame);
+        }
+        if (m_sceneBridge) {
+            m_sceneBridge->discardPendingFrameUpdates();
+        }
+        m_inFlightPicks[m_currentFrame] = InFlightPickSlot{};
+        SPDLOG_ERROR("Renderer: vkEndCommandBuffer failed: {}", static_cast<int>(endCmdRes));
+        return false;
+    }
 
     // Submit command buffer (with timeline semaphore synchronization when async compute ran)
     vk::Result submitRes = vk::Result::eSuccess;
@@ -2212,6 +2333,10 @@ void Renderer::render(VulkanContext& context, float time) {
         submitInfo.setPSignalSemaphores(signalSemaphores);
 
         submitRes = context.submitGraphicsQueue(1, &submitInfo, m_inFlightFences[m_currentFrame]);
+        if (submitRes == vk::Result::eSuccess) {
+            // Clear stale graphics timeline value across async-compute/wireframe transitions
+            m_lastGraphicsTimelineVal = 0ull;
+        }
     }
 
     if (submitRes != vk::Result::eSuccess) {
@@ -2219,8 +2344,17 @@ void Renderer::render(VulkanContext& context, float time) {
             m_gpuProfiler->cancelFrame(m_currentFrame);
         }
         m_profilerSlotRecorded[m_currentFrame] = false;
+        m_inFlightPicks[m_currentFrame] = InFlightPickSlot{};
+        if (m_sceneBridge) {
+            m_sceneBridge->discardPendingFrameUpdates();
+        }
         SPDLOG_ERROR("Renderer: graphicsQueue.submit failed: {}", vk::to_string(submitRes));
-        return;
+        return false;
+    }
+
+    // Commit staged scene CPU mirrors & revision watermarks strictly AFTER GPU submission succeeded!
+    if (m_sceneBridge) {
+        m_sceneBridge->commitPendingFrameUpdates();
     }
 
     if (m_gpuProfiler) {
@@ -2228,17 +2362,23 @@ void Renderer::render(VulkanContext& context, float time) {
         m_profilerSlotRecorded[m_currentFrame] = true;
     }
 
-    // Present swapchain image
-    vk::SwapchainKHR swapchainHandle = swapchain.getSwapchain();
-    vk::Semaphore presentWaitSem = m_renderFinished[imageIndex];
-    vk::PresentInfoKHR presentInfo{};
-    presentInfo.setWaitSemaphoreCount(1);
-    presentInfo.setPWaitSemaphores(&presentWaitSem);
-    presentInfo.setSwapchainCount(1);
-    presentInfo.setPSwapchains(&swapchainHandle);
-    presentInfo.setPImageIndices(&imageIndex);
+    // Present swapchain image (non-throwing C API)
+    VkSwapchainKHR rawSwapchain = static_cast<VkSwapchainKHR>(swapchain.getSwapchain());
+    VkSemaphore rawPresentWaitSem = static_cast<VkSemaphore>(m_renderFinished[imageIndex]);
+    VkPresentInfoKHR rawPresentInfo{};
+    rawPresentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    rawPresentInfo.waitSemaphoreCount = 1u;
+    rawPresentInfo.pWaitSemaphores = &rawPresentWaitSem;
+    rawPresentInfo.swapchainCount = 1u;
+    rawPresentInfo.pSwapchains = &rawSwapchain;
+    rawPresentInfo.pImageIndices = &imageIndex;
 
-    vk::Result presentRes = context.getPresentQueue().presentKHR(&presentInfo);
+    const VkResult rawPresentRes =
+        vkQueuePresentKHR(static_cast<VkQueue>(context.getPresentQueue()), &rawPresentInfo);
+    const vk::Result presentRes = static_cast<vk::Result>(rawPresentRes);
+    if (context.checkDeviceLost(rawPresentRes, "Renderer::presentKHR")) {
+        return false;
+    }
     if (presentRes == vk::Result::eErrorOutOfDateKHR || m_framebufferResized || context.getFramebufferResized()) {
         // Defer swapchain recreation to the start of the next render() so the freshly
         // rendered HDR/tonemap frame remains intact for readbacks and captures.
@@ -2267,6 +2407,7 @@ void Renderer::render(VulkanContext& context, float time) {
     }
 
     m_currentFrame = (m_currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+    return !context.isDeviceLost();
 }
 
 void Renderer::cleanup(VulkanContext& context) {
@@ -2632,8 +2773,15 @@ bool Renderer::recreateSwapchain(VulkanContext& context) {
         m_minimized = true;
         return false;
     }
+    if (context.isDeviceLost()) {
+        return false;
+    }
 
     context.waitIdle();
+    if (context.isDeviceLost()) {
+        return false;
+    }
+    m_lastGraphicsTimelineVal = 0ull;
 
     for (uint32_t s = 0u; s < MAX_FRAMES_IN_FLIGHT; ++s) {
         collectCompletedPickSlot(context, s);

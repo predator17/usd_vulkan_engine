@@ -194,6 +194,19 @@ bool parseTonemapMode(std::string_view raw, TonemapMode& out) {
     return false;
 }
 
+bool parsePresentMode(std::string_view raw, PresentModePreference& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "fifo") {
+        out = PresentModePreference::Fifo;
+        return true;
+    }
+    if (s == "mailbox") {
+        out = PresentModePreference::Mailbox;
+        return true;
+    }
+    return false;
+}
+
 bool parseUpscalerBackend(std::string_view raw, UpscalerBackend& out) {
     const std::string s = toLowerCopy(raw);
     if (s == "none" || s == "off") {
@@ -427,6 +440,7 @@ void printCliUsage(const char* programName, std::ostream& out) {
         << "  --width <pixels>          Initial window width (default: 1280)\n"
         << "  --height <pixels>         Initial window height (default: 720)\n"
         << "  --headless                Create a hidden window for automated/headless runs\n"
+        << "  --present-mode <mode>     Swapchain present mode: fifo (VSync) or mailbox (default: auto/mailbox)\n"
         << "  --frames <N>              Exit cleanly after rendering N frames (0 = unlimited)\n"
         << "  --max-frames <N>          Alias for --frames\n"
         << "  --no-validation           Disable Vulkan validation layers\n"
@@ -586,6 +600,11 @@ bool parseCommandLineArgs(int argc, const char* const* argv, CliOptions& opts, s
         } else if (arg == "--tonemap" && i + 1 < argc) {
             if (!parseTonemapMode(argv[++i], opts.tonemapMode)) {
                 reportCliError("Invalid --tonemap value", outError);
+                return false;
+            }
+        } else if (arg == "--present-mode" && i + 1 < argc) {
+            if (!parsePresentMode(argv[++i], opts.presentMode)) {
+                reportCliError("Invalid --present-mode value (expected: fifo, mailbox)", outError);
                 return false;
             }
         } else if (arg == "--camera" && i + 1 < argc) {

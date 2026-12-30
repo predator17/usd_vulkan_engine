@@ -109,6 +109,7 @@ private:
     void destroyPools(vk::Device device);
     double ticksToMs(uint64_t startTick, uint64_t endTick) const;
 
+    const VulkanContext* m_context = nullptr;
     vk::Device m_device;
     std::vector<FrameSlot> m_slots;
     uint32_t m_framesInFlight = 0u;

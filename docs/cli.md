@@ -12,7 +12,7 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 
 - When no scene argument is supplied, `resolveAssetPath()` searches the current working directory and up to 5 ancestor directories of the executable for `data/scenes/01_cornell_box_gi.usda` (falling back to `data/scenes/spinning_cube.usda`).
 - Relative paths passed via `[path/to/scene.usda]` or `--scene <path>` also search the current working directory and executable ancestors, so launching directly from the repository root resolves both assets and compiled SPIR-V shaders cleanly without changing directory.
-- Passing `-h` or `--help` prints usage and exits with status `0`. Passing an unknown flag, out-of-range numeric value, malformed flag argument, or failing to load an explicit `--scene` / `--headless` target exits with a non-zero status code.
+- Passing `-h` or `--help` prints usage and exits with status `0`. Passing an unknown flag, out-of-range numeric value, malformed flag argument, or failing to load an explicit `--scene` / `--headless` target exits with status `1`. If Vulkan reports `VK_ERROR_DEVICE_LOST` or exceeds a bounded GPU fence wait, the engine halts GPU work cleanly and exits with status `2`.
 
 ---
 
@@ -27,6 +27,7 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 | `--width <px>` | int in `[1, 16384]` *(default `1280`)* | Initial window / framebuffer width in pixels. |
 | `--height <px>` | int in `[1, 16384]` *(default `720`)* | Initial window / framebuffer height in pixels. |
 | `--headless` | flag | Create a hidden window for automated/batch rendering (disables `imgui.ini` persistence). |
+| `--present-mode <mode>` | `fifo`, `mailbox` *(default: auto / `mailbox` fallback `fifo`)* | Select swapchain presentation mode (`fifo` enforces VSync pacing; `mailbox` prefers low-latency non-blocking presentation when supported). |
 | `--frames <N>` | uint64 *(default `0` = unlimited; alias `--max-frames`)* | Exit cleanly after rendering `N` frames. **Headless capture default:** when `--headless` is combined with `--screenshot`, `--screenshot-ui`, or `--exr-out` and `--frames` is omitted, defaults to **`24`** frames so temporal GI and TAAU converge cleanly. |
 | `--screenshot <out.png>` | file path | Capture a **pre-ImGui, pre-selection-outline** tonemapped sRGB PNG (`Renderer::saveScreenshotPNG`) after the final rendered frame. |
 | `--screenshot-ui <out.png>` | file path | Capture a **full-window composite PNG including post-tonemap selection outline and floating Dear ImGui panels** (`Renderer::saveCompositeScreenshotPNG` via a Vulkan §8.2-compatible offscreen capture pass) after the final rendered frame. |
@@ -73,6 +74,14 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 | --- | --- | --- |
 | `--ui-panels <csv>` | comma-separated subset of `none`, `stats`, `gi`, `outliner`, `skeleton`, `profiler`, `all` *(default: `stats`)* | Override initial visibility of floating Dear ImGui panels (aliases: `lumen`/`lumen_gi`/`lumen-gi` for `gi`, `hierarchy` for `outliner`, `skel` for `skeleton`, `telemetry` for `profiler`). Including `outliner` auto-expands the root hierarchy two levels. |
 | `--select-prim <path>` | USD prim path | Pre-select a USD prim via `selection.set` on startup (highlighting it in the viewport, auto-expanding its ancestor tree, and scrolling to it in the **Scene Outliner**, e.g., `/World/Geometry/TallBox`). |
+
+### Runtime Environment Variables (Opt-In Diagnostics & Host-Safety Controls)
+
+| Variable | Values / Default | Description |
+| --- | --- | --- |
+| `USD_VK_HEARTBEAT_SEC` | positive float seconds *(unset = disabled)* | Periodically log and flush `[Heartbeat]` stability telemetry (frame count, VMA bytes/allocations, RSS, `waitIdle`, single-time submits, TLAS allocs/in-place rebuilds, BLAS clean rebuilds, light uploads) during long playback runs. |
+| `USD_VK_FRAME_SLEEP_MS` | float milliseconds in `[0.5, 5000]` *(unset = disabled)* | Sleep between rendered frames to reduce GPU duty cycle while running background captures or interactive sessions alongside other desktop applications. |
+| `USD_VK_FENCE_TIMEOUT_SEC` | float seconds in `[0.1, 3600]` *(default `90` Release / `120` Validation)* | Override the bounded GPU fence wait ceiling (`waitForFenceBounded`); warns every 10 s and latches `VK_ERROR_DEVICE_LOST` cleanly (exit code `2`) if exceeded. |
 
 ---
 

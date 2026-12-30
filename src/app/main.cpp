@@ -88,6 +88,7 @@ int main(int argc, char* argv[]) {
 
     usd_vk::Application app;
     app.setMaxFrames(opts.maxFrames);
+    app.setPreferredPresentMode(opts.presentMode);
     app.setRenderMode(opts.renderMode);
     app.setDebugView(opts.debugView);
     app.setTonemapMode(opts.tonemapMode);
@@ -164,8 +165,9 @@ int main(int argc, char* argv[]) {
         SPDLOG_INFO("Shutdown triggered by signal {}", static_cast<int>(g_receivedSignal));
     }
 
+    const bool deviceLost = app.wasDeviceLost();
     SPDLOG_INFO("Shutting down...");
     app.shutdown();
 
-    return 0;
+    return deviceLost ? 2 : 0;
 }

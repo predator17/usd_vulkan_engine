@@ -9,18 +9,31 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 
 namespace usd_vk {
 
 namespace {
 
+// Lightweight atomic device-lost latch for ImGui's C callback (avoids dangling static context pointers)
+std::atomic<bool> g_imguiDeviceLost{false};
+
 void checkImGuiVkResult(VkResult err) {
     if (err != VK_SUCCESS) {
+        if (err == VK_ERROR_DEVICE_LOST) {
+            g_imguiDeviceLost.store(true, std::memory_order_release);
+        }
         SPDLOG_ERROR("ImGui Vulkan error: {}", static_cast<int>(err));
     }
 }
 
 } // namespace
+
+void ImGuiRenderer::propagateDeviceLost() {
+    if (g_imguiDeviceLost.exchange(false, std::memory_order_acq_rel) && m_context != nullptr) {
+        m_context->markDeviceLost("ImGuiRenderer");
+    }
+}
 
 ImGuiRenderer::ImGuiRenderer() = default;
 
@@ -75,6 +88,8 @@ bool ImGuiRenderer::initialize(VulkanContext& context, vk::RenderPass renderPass
         return false;
     }
 
+    g_imguiDeviceLost.store(false, std::memory_order_release);
+    m_context = &context;
     m_apiVersion = context.getApiVersion();
     m_instance = instance;
     m_physicalDevice = physicalDevice;
@@ -88,6 +103,7 @@ bool ImGuiRenderer::initialize(VulkanContext& context, vk::RenderPass renderPass
 
     if (!createDescriptorPool(m_device)) {
         SPDLOG_ERROR("Failed to create ImGui descriptor pool");
+        m_context = nullptr;
         m_instance = vk::Instance{};
         m_physicalDevice = vk::PhysicalDevice{};
         m_device = vk::Device{};
@@ -97,8 +113,10 @@ bool ImGuiRenderer::initialize(VulkanContext& context, vk::RenderPass renderPass
     }
 
     if (!initVulkanBackend()) {
+        propagateDeviceLost();
         SPDLOG_ERROR("Failed to initialize ImGui Vulkan backend");
         destroyDescriptorPool();
+        m_context = nullptr;
         m_instance = vk::Instance{};
         m_physicalDevice = vk::PhysicalDevice{};
         m_device = vk::Device{};
@@ -106,6 +124,7 @@ bool ImGuiRenderer::initialize(VulkanContext& context, vk::RenderPass renderPass
         m_renderPass = vk::RenderPass{};
         return false;
     }
+    propagateDeviceLost();
 
     m_initialized = true;
     SPDLOG_INFO("ImGuiRenderer initialized (API {}.{}.{}, images {}/{})", VK_API_VERSION_MAJOR(m_apiVersion),
@@ -114,15 +133,17 @@ bool ImGuiRenderer::initialize(VulkanContext& context, vk::RenderPass renderPass
 }
 
 void ImGuiRenderer::newFrame() {
-    if (!m_initialized || ImGui::GetCurrentContext() == nullptr) {
+    if (!m_initialized || ImGui::GetCurrentContext() == nullptr || (m_context && m_context->isDeviceLost())) {
         return;
     }
 
     ImGui_ImplVulkan_NewFrame();
+    propagateDeviceLost();
 }
 
 void ImGuiRenderer::renderDrawData(vk::CommandBuffer cmdBuffer, ImDrawData* drawData) {
-    if (!m_initialized || !cmdBuffer || ImGui::GetCurrentContext() == nullptr) {
+    if (!m_initialized || !cmdBuffer || ImGui::GetCurrentContext() == nullptr ||
+        (m_context && m_context->isDeviceLost())) {
         return;
     }
 
@@ -132,11 +153,12 @@ void ImGuiRenderer::renderDrawData(vk::CommandBuffer cmdBuffer, ImDrawData* draw
 
     if (drawData && drawData->DisplaySize.x > 0.0f && drawData->DisplaySize.y > 0.0f) {
         ImGui_ImplVulkan_RenderDrawData(drawData, static_cast<VkCommandBuffer>(cmdBuffer));
+        propagateDeviceLost();
     }
 }
 
 void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass, uint32_t minImageCount, uint32_t imageCount) {
-    if (!m_initialized || ImGui::GetCurrentContext() == nullptr) {
+    if (!m_initialized || ImGui::GetCurrentContext() == nullptr || (m_context && m_context->isDeviceLost())) {
         return;
     }
 
@@ -149,7 +171,9 @@ void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass, uint32_t min
     // Re-initialize the Vulkan backend cleanly whenever ImageCount changes so buffer
     // ring size and MinImageCount <= ImageCount always stay synchronized.
     if (clampedCount != m_imageCount || clampedMin > m_imageCount) {
-        if (m_device) {
+        if (m_context) {
+            m_context->waitIdle();
+        } else if (m_device) {
             static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
         }
         if (ImGui::GetIO().BackendRendererUserData != nullptr) {
@@ -164,12 +188,14 @@ void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass, uint32_t min
         m_renderPass = targetRenderPass;
 
         if (!initVulkanBackend()) {
+            propagateDeviceLost();
             SPDLOG_ERROR(
                 "ImGuiRenderer: Failed to re-initialize Vulkan backend after swapchain image count change ({}/{})",
                 m_minImageCount, m_imageCount);
             m_initialized = false;
             return;
         }
+        propagateDeviceLost();
 
         // Re-upload destroyed dynamic font/UI textures immediately so any ImDrawData
         // already constructed for the current frame holds valid VkDescriptorSet TexIDs.
@@ -178,6 +204,7 @@ void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass, uint32_t min
                 tex->Pixels != nullptr) {
                 tex->SetStatus(ImTextureStatus_WantCreate);
                 ImGui_ImplVulkan_UpdateTexture(tex);
+                propagateDeviceLost();
             }
         }
         return;
@@ -189,7 +216,9 @@ void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass, uint32_t min
     }
 
     if (renderPass) {
-        if (m_device) {
+        if (m_context) {
+            m_context->waitIdle();
+        } else if (m_device) {
             static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
         }
 
@@ -202,6 +231,7 @@ void ImGuiRenderer::onSwapchainRecreated(vk::RenderPass renderPass, uint32_t min
         pipelineInfo.Subpass = m_subpass;
         pipelineInfo.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
         ImGui_ImplVulkan_CreateMainPipeline(&pipelineInfo);
+        propagateDeviceLost();
     }
 }
 
@@ -210,7 +240,9 @@ void ImGuiRenderer::shutdown() {
         return;
     }
 
-    if (m_device) {
+    if (m_context) {
+        m_context->waitIdle();
+    } else if (m_device) {
         static_cast<void>(vkDeviceWaitIdle(static_cast<VkDevice>(m_device)));
     }
 
@@ -219,6 +251,7 @@ void ImGuiRenderer::shutdown() {
     }
     destroyDescriptorPool();
 
+    m_context = nullptr;
     m_renderPass = vk::RenderPass{};
     m_queue = vk::Queue{};
     m_device = vk::Device{};

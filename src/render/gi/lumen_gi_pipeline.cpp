@@ -559,7 +559,7 @@ bool LumenGIPipeline::createFrameUniformBuffers(VulkanContext& context) {
 bool LumenGIPipeline::createCullReadbackBuffers(VulkanContext& context) {
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
         if (!m_cullCountReadback[i].createVma(
-                context, sizeof(uint32_t), vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                context, sizeof(uint32_t), vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             return false;
@@ -605,7 +605,7 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
     constexpr vk::DeviceSize kPointPickBytes = sizeof(uint32_t) * 2u;
     for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
         if (!m_pointPickReadback[i].createVma(
-                context, kPointPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                context, kPointPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             return false;
@@ -615,7 +615,7 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
         m_pointPickMapped[i] = ai.pMappedData;
     }
     if (!m_pointPickSyncReadback.createVma(
-            context, kPointPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+            context, kPointPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
             vk::MemoryPropertyFlagBits::eHostVisible)) {
         return false;
@@ -638,7 +638,7 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
             return false;
         }
         if (!m_marqueeReadback[i].createVma(
-                context, marqueeBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                context, marqueeBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             return false;
@@ -659,7 +659,7 @@ bool LumenGIPipeline::createSelectionAndPickBuffers(VulkanContext& context) {
                 return false;
             }
             if (!m_rayPickReadback[i].createVma(
-                    context, kRayPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                    context, kRayPickBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                     VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                     vk::MemoryPropertyFlagBits::eHostVisible)) {
                 return false;
@@ -2297,15 +2297,18 @@ void LumenGIPipeline::updateRayPickResultDescriptors(vk::Device device) {
     }
 }
 
-void LumenGIPipeline::updateCullInstances(VulkanContext& context, const SceneGpuBridge& bridge) {
+void LumenGIPipeline::stageCullInstances(VulkanContext& context, const SceneGpuBridge& bridge) {
     if (!m_initialized || !m_frustumCuller.isInitialized()) {
         return;
     }
     const std::vector<GpuCullInstance> cullInsts =
         bridge.buildStandardCullInstances(bridge.isMaterialXLiveShadersEnabled());
-    m_frustumCuller.uploadInstances(context, cullInsts);
-    m_cullSlotRecorded.fill(false);
+    m_frustumCuller.stageInstances(context, cullInsts);
     m_cullDataUploaded = true;
+}
+
+void LumenGIPipeline::updateCullInstances(VulkanContext& context, const SceneGpuBridge& bridge) {
+    stageCullInstances(context, bridge);
 }
 
 void LumenGIPipeline::collectCompletedCullStats(VulkanContext& context, uint32_t frameSlot) {
@@ -2352,7 +2355,7 @@ void LumenGIPipeline::recordAsyncComputeCull(vk::CommandBuffer computeCmd, const
 
 void LumenGIPipeline::updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge,
                                              bool forceUpdateBindless) {
-    if (!m_initialized || !bridge.isInitialized()) {
+    if (!m_initialized || !bridge.isInitialized() || context.isDeviceLost()) {
         return;
     }
 
@@ -2507,12 +2510,12 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     m_frameUBOs[slot].setData(context, &ubo, sizeof(GpuFrameUniforms));
 
     // ========================================================================
-    // Pass 0a: GPU Compute Skinning + In-Place BLAS/TLAS Refit
+    // Pass 0a: Batched Scene Staging Copies + GPU Skinning + Dynamic BLAS/TLAS
     // ========================================================================
-    if (bridge.hasPendingGpuSkinning()) {
-        beginScope("Skinning");
-        bridge.recordGpuSkinningAndRefit(cmd, slot);
-        endScope("Skinning");
+    if (bridge.hasPendingFrameUpdates()) {
+        beginScope("SceneSync");
+        bridge.recordPendingFrameUpdates(cmd, context, slot);
+        endScope("SceneSync");
     }
 
     // ========================================================================
@@ -3483,7 +3486,7 @@ bool LumenGIPipeline::ensureMarqueeCapacity(VulkanContext& context, uint32_t ins
                                                  vk::BufferUsageFlagBits::eTransferSrc,
                                              VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE) ||
             !m_marqueeReadback[i].createVma(
-                context, newBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+                context, newBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                 vk::MemoryPropertyFlagBits::eHostVisible)) {
             SPDLOG_ERROR("LumenGIPipeline: Failed to grow marquee bitset buffers to {} words", newCap);
@@ -3751,7 +3754,7 @@ bool LumenGIPipeline::captureLinearHDR(VulkanContext& context, uint32_t& outWidt
     const vk::DeviceSize byteSize = pixelCount * 4u * sizeof(uint16_t);
 
     VulkanBuffer staging;
-    if (!staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO,
+    if (!staging.createVma(context, byteSize, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
                            vk::MemoryPropertyFlagBits::eHostVisible)) {
         return false;

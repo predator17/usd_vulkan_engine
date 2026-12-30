@@ -140,6 +140,7 @@ public:
     // Wave 2 GPU Subsystem Controls & Telemetry
     void setGpuSkinningEnabled(bool enabled);
     bool isGpuSkinningEnabled() const { return m_gpuSkinningEnabled; }
+    void setPeriodicBlasRebuildInterval(uint32_t interval);
 
     void setGpuCullingEnabled(bool enabled);
     bool isGpuCullingEnabled() const;
@@ -201,7 +202,7 @@ public:
     bool handleResize(VulkanContext& context);
     bool isMinimized() const { return m_minimized; }
 
-    void render(VulkanContext& context, float time = 0.0f);
+    bool render(VulkanContext& context, float time = 0.0f);
 
     // Headless / Automated Radiometric & Visual Capture (pre-ImGui)
     [[nodiscard]] bool captureLinearHDR(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,

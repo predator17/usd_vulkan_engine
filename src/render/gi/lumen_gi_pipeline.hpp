@@ -101,7 +101,13 @@ public:
     }
 
     /**
-     * @brief Upload GPU frustum cull candidate instances whenever scene draws change.
+     * @brief Stage GPU frustum cull candidate instances for lazy per-slot copy inside `recordCull()`
+     *        (0 waitIdle / 0 single-time submits on steady-state animated frames).
+     */
+    void stageCullInstances(VulkanContext& context, const SceneGpuBridge& bridge);
+
+    /**
+     * @brief Compatibility wrapper forwarding to `stageCullInstances()`.
      */
     void updateCullInstances(VulkanContext& context, const SceneGpuBridge& bridge);
 

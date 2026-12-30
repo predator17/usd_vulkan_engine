@@ -70,6 +70,12 @@ struct LumenGIStats {
     uint64_t prototypeTriangleCount = 0;
     uint64_t geometryVramBytes = 0;
     uint64_t accelStructVramBytes = 0;
+    uint64_t tlasAllocationCount = 0;
+    uint64_t tlasInPlaceRebuildCount = 0;
+    uint64_t blasRefitCount = 0;
+    uint64_t blasPeriodicRebuildCount = 0;
+    uint64_t lightUploadCount = 0;
+    uint64_t instanceMappingRevision = 0;
     bool rtActive = false;
     float surfaceCacheCellSize = 0.075f;
 };

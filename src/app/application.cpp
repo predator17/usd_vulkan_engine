@@ -1,6 +1,7 @@
 #include "application.hpp"
 
 #include "camera/camera.hpp"
+#include "core/path_utils.hpp"
 #include "imgui.h"
 #include "render/renderer.hpp"
 #include "render/vulkan_context.hpp"
@@ -16,12 +17,16 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/resource.h>
+#include <unistd.h>
 #elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -56,6 +61,39 @@ double queryPeakRssMB() {
     }
 #endif
     return 0.0;
+}
+
+double queryCurrentRssMB() {
+#if defined(__linux__)
+    std::ifstream statm("/proc/self/statm");
+    long totalPages = 0;
+    long residentPages = 0;
+    if (statm >> totalPages >> residentPages && residentPages > 0) {
+        const long pageSize = sysconf(_SC_PAGESIZE);
+        if (pageSize > 0) {
+            return (static_cast<double>(residentPages) * static_cast<double>(pageSize)) / (1024.0 * 1024.0);
+        }
+    }
+#elif defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+    }
+#endif
+    return queryPeakRssMB();
+}
+
+double resolvePositiveEnvDouble(const char* name, double minVal, double maxVal) {
+    const auto raw = getEnvVar(name);
+    if (!raw.has_value()) {
+        return 0.0;
+    }
+    char* end = nullptr;
+    const double val = std::strtod(raw->c_str(), &end);
+    if (end == raw->c_str() || (end && *end != '\0') || !std::isfinite(val) || val <= 0.0) {
+        return 0.0;
+    }
+    return std::clamp(val, minVal, maxVal);
 }
 
 Application* getAppFromWindow(GLFWwindow* window) {
@@ -465,6 +503,7 @@ bool Application::initialize(const std::string& windowTitle, int width, int heig
     m_windowHeight = height;
     m_headless = headless;
     m_simulatedMinimized = false;
+    m_deviceLostShutdown = false;
     m_renderedFrames = 0;
 
     if (!createWindow(windowTitle, width, height, headless)) {
@@ -473,6 +512,7 @@ bool Application::initialize(const std::string& windowTitle, int width, int heig
     }
 
     m_context = std::make_unique<VulkanContext>();
+    m_context->setPreferredPresentMode(m_presentModePreference);
     if (!m_context->initialize(m_window, enableValidationLayers)) {
         SPDLOG_ERROR("Failed to initialize Vulkan context");
         shutdown();
@@ -1248,6 +1288,12 @@ void Application::logDiagnosticsSummary() const {
     const double texVramMB = static_cast<double>(tex.vramUsageBytes) * kToMB;
     const double geoBlasMB = static_cast<double>(gi.geometryVramBytes + gi.accelStructVramBytes) * kToMB;
     const double totalVmaMB = m_context ? (static_cast<double>(m_context->getVmaAllocatedBytes()) * kToMB) : 0.0;
+    const uint32_t vmaAllocs = m_context ? m_context->getVmaAllocationCount() : 0u;
+    const uint64_t waitIdles = m_context ? m_context->getWaitIdleCount() : 0ull;
+    const uint64_t singleTimeSubmits = m_context ? m_context->getSingleTimeSubmitCount() : 0ull;
+    const uint64_t graphicsSubmits = m_context ? m_context->getGraphicsSubmitCount() : 0ull;
+    const uint64_t fenceTimeouts = m_context ? m_context->getFenceTimeoutCount() : 0ull;
+    const bool deviceLost = m_deviceLostShutdown || (m_context && m_context->isDeviceLost());
     const double peakRssMB = queryPeakRssMB();
     const uint32_t valErrors = m_context ? m_context->getValidationErrorCount() : 0u;
 
@@ -1268,11 +1314,16 @@ void Application::logDiagnosticsSummary() const {
 
     SPDLOG_INFO("[Diagnostics] prototypes={} instances={} triangles={} (protoTris={}) "
                 "textures={} (udimSets={} udimTiles={} droppedMips={}) "
-                "texVRAM={:.2f} MB geo+BLAS={:.2f} MB totalVMA={:.2f} MB "
-                "peakRSS={:.2f} MB avgFrame={:.2f} ms (firstFrame={:.2f} ms){} frames={} validationErrors={}",
+                "texVRAM={:.2f} MB geo+BLAS={:.2f} MB totalVMA={:.2f} MB vmaAllocs={} "
+                "peakRSS={:.2f} MB avgFrame={:.2f} ms (firstFrame={:.2f} ms){} frames={} "
+                "waitIdle={} singleTimeSubmits={} graphicsSubmits={} fenceTimeouts={} "
+                "tlasAllocs={} tlasInPlace={} blasRefits={} blasCleanRebuilds={} lightUploads={} "
+                "deviceLost={} validationErrors={}",
                 gi.prototypeCount, gi.instanceCount, gi.triangleCount, gi.prototypeTriangleCount, gi.textureCount,
-                gi.udimSetCount, gi.udimTileCount, tex.droppedMipLevels, texVramMB, geoBlasMB, totalVmaMB, peakRssMB,
-                m_avgFrameTimeMs, m_firstFrameTimeMs, gpuBreakdown, m_renderedFrames, valErrors);
+                gi.udimSetCount, gi.udimTileCount, tex.droppedMipLevels, texVramMB, geoBlasMB, totalVmaMB, vmaAllocs,
+                peakRssMB, m_avgFrameTimeMs, m_firstFrameTimeMs, gpuBreakdown, m_renderedFrames, waitIdles,
+                singleTimeSubmits, graphicsSubmits, fenceTimeouts, gi.tlasAllocationCount, gi.tlasInPlaceRebuildCount,
+                gi.blasRefitCount, gi.blasPeriodicRebuildCount, gi.lightUploadCount, deviceLost ? 1 : 0, valErrors);
 }
 
 void Application::run() {
@@ -1573,6 +1624,12 @@ bool Application::renderFrameInternal(float fixedDeltaTime, bool pollEvents, boo
         return false;
     }
 
+    if (m_context && m_context->isDeviceLost()) {
+        m_deviceLostShutdown = true;
+        m_running.store(false, std::memory_order_relaxed);
+        return false;
+    }
+
     if (!m_running.load(std::memory_order_relaxed) || s_globalShutdownRequested.load(std::memory_order_relaxed) ||
         glfwWindowShouldClose(m_window)) {
         return false;
@@ -1695,8 +1752,17 @@ bool Application::renderFrameInternal(float fixedDeltaTime, bool pollEvents, boo
         m_imguiContext->render();
     }
 
+    bool renderOk = true;
     if (m_renderer && m_context) {
-        m_renderer->render(*m_context, static_cast<float>(animTime));
+        renderOk = m_renderer->render(*m_context, static_cast<float>(animTime));
+    }
+
+    if (!renderOk || (m_context && m_context->isDeviceLost())) {
+        if (m_context && m_context->isDeviceLost()) {
+            m_deviceLostShutdown = true;
+        }
+        m_running.store(false, std::memory_order_relaxed);
+        return false;
     }
 
     ++m_renderedFrames;
@@ -1708,7 +1774,13 @@ void Application::mainLoop() {
     m_renderedFrames = 0;
     m_firstFrameTimeMs = 0.0;
     m_avgFrameTimeMs = 0.0;
+    m_deviceLostShutdown = false;
     double steadyTotalFrameMs = 0.0;
+
+    const double heartbeatSec = resolvePositiveEnvDouble("USD_VK_HEARTBEAT_SEC", 0.5, 3600.0);
+    const double frameSleepMsRaw = resolvePositiveEnvDouble("USD_VK_FRAME_SLEEP_MS", 0.5, 5000.0);
+    const int64_t frameSleepMs = static_cast<int64_t>(std::llround(frameSleepMsRaw));
+    auto lastHeartbeat = std::chrono::steady_clock::now();
 
     while (m_running.load(std::memory_order_relaxed) && !s_globalShutdownRequested.load(std::memory_order_relaxed) &&
            m_window != nullptr && !glfwWindowShouldClose(m_window)) {
@@ -1733,29 +1805,62 @@ void Application::mainLoop() {
             m_avgFrameTimeMs = steadyTotalFrameMs / static_cast<double>(m_renderedFrames - 1u);
         }
 
+        if (heartbeatSec > 0.0) {
+            const double sinceHeartbeat = std::chrono::duration<double>(frameEnd - lastHeartbeat).count();
+            if (sinceHeartbeat >= heartbeatSec) {
+                const LumenGIStats gi = m_renderer ? m_renderer->getGIStats() : LumenGIStats{};
+                const double vmaMB =
+                    m_context ? (static_cast<double>(m_context->getVmaAllocatedBytes()) / (1024.0 * 1024.0)) : 0.0;
+                const uint32_t vmaAllocs = m_context ? m_context->getVmaAllocationCount() : 0u;
+                const double rssMB = queryCurrentRssMB();
+                const uint64_t waitIdles = m_context ? m_context->getWaitIdleCount() : 0ull;
+                const uint64_t stSubmits = m_context ? m_context->getSingleTimeSubmitCount() : 0ull;
+                SPDLOG_INFO("[Heartbeat] frame={} vmaMB={:.2f} vmaAllocs={} rssMB={:.2f} waitIdle={} "
+                            "singleTimeSubmits={} tlasAllocs={} tlasInPlace={} blasCleanRebuilds={} lightUploads={}",
+                            m_renderedFrames, vmaMB, vmaAllocs, rssMB, waitIdles, stSubmits, gi.tlasAllocationCount,
+                            gi.tlasInPlaceRebuildCount, gi.blasPeriodicRebuildCount, gi.lightUploadCount);
+                if (auto logger = spdlog::default_logger()) {
+                    logger->flush();
+                }
+                lastHeartbeat = frameEnd;
+            }
+        }
+
         if (m_maxFrames > 0 && m_renderedFrames >= m_maxFrames) {
             break;
         }
+
+        if (frameSleepMs > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(frameSleepMs));
+        }
     }
 
-    if (m_context && m_context->isInitialized()) {
-        m_context->waitIdle();
+    if (m_context && m_context->isDeviceLost()) {
+        m_deviceLostShutdown = true;
     }
 
-    if (m_renderer && m_context && m_renderedFrames > 0) {
-        if (!m_screenshotPath.empty()) {
-            if (!m_renderer->saveScreenshotPNG(*m_context, m_screenshotPath)) {
-                SPDLOG_ERROR("Failed to save PNG screenshot to '{}'", m_screenshotPath.string());
-            }
+    if (m_deviceLostShutdown) {
+        SPDLOG_ERROR("Application: Halted due to VK_ERROR_DEVICE_LOST — skipping post-loop GPU captures");
+    } else {
+        if (m_context && m_context->isInitialized()) {
+            m_context->waitIdle();
         }
-        if (!m_screenshotUiPath.empty()) {
-            if (!m_renderer->saveCompositeScreenshotPNG(*m_context, m_screenshotUiPath)) {
-                SPDLOG_ERROR("Failed to save composite UI PNG screenshot to '{}'", m_screenshotUiPath.string());
+
+        if (m_renderer && m_context && m_renderedFrames > 0 && !m_context->isDeviceLost()) {
+            if (!m_screenshotPath.empty()) {
+                if (!m_renderer->saveScreenshotPNG(*m_context, m_screenshotPath)) {
+                    SPDLOG_ERROR("Failed to save PNG screenshot to '{}'", m_screenshotPath.string());
+                }
             }
-        }
-        if (!m_exrOutputPath.empty()) {
-            if (!m_renderer->saveScreenshotEXR(*m_context, m_exrOutputPath)) {
-                SPDLOG_ERROR("Failed to save EXR capture to '{}'", m_exrOutputPath.string());
+            if (!m_screenshotUiPath.empty()) {
+                if (!m_renderer->saveCompositeScreenshotPNG(*m_context, m_screenshotUiPath)) {
+                    SPDLOG_ERROR("Failed to save composite UI PNG screenshot to '{}'", m_screenshotUiPath.string());
+                }
+            }
+            if (!m_exrOutputPath.empty()) {
+                if (!m_renderer->saveScreenshotEXR(*m_context, m_exrOutputPath)) {
+                    SPDLOG_ERROR("Failed to save EXR capture to '{}'", m_exrOutputPath.string());
+                }
             }
         }
     }

@@ -8,6 +8,7 @@
 #include "core/bounds.hpp"
 #include "render/gi/gi_types.hpp"
 #include "render/gi/temporal_upscaler.hpp"
+#include "render/vulkan_swapchain.hpp"
 #include "scene/scene.hpp"
 #include "scene/selection.hpp"
 
@@ -119,6 +120,10 @@ public:
 
     bool isRunning() const noexcept { return m_running.load(std::memory_order_relaxed); }
     bool isInitialized() const noexcept { return m_initialized; }
+    [[nodiscard]] bool wasDeviceLost() const noexcept { return m_deviceLostShutdown; }
+
+    void setPreferredPresentMode(PresentModePreference pref) { m_presentModePreference = pref; }
+    PresentModePreference getPreferredPresentMode() const { return m_presentModePreference; }
 
     // Subsystem accessors
     GLFWwindow* getWindow() const { return m_window; }
@@ -340,9 +345,11 @@ private:
 
     std::atomic<bool> m_running{false};
     bool m_initialized = false;
+    bool m_deviceLostShutdown = false;
     bool m_inFrameRender = false;
     bool m_simulatedMinimized = false;
     bool m_inputLockedForTesting = false;
+    PresentModePreference m_presentModePreference = PresentModePreference::Auto;
 
     // Initial floating panel overrides (--ui-panels)
     bool m_uiPanelsCustomized = false;

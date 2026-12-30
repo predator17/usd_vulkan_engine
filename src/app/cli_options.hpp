@@ -2,6 +2,7 @@
 
 #include "render/gi/gi_types.hpp"
 #include "render/gi/temporal_upscaler.hpp"
+#include "render/vulkan_swapchain.hpp"
 #include "scene/scene.hpp"
 
 #include <cstdint>
@@ -55,6 +56,7 @@ struct CliOptions {
     RenderMode renderMode = RenderMode::LumenGI;
     DebugView debugView = DebugView::Final;
     TonemapMode tonemapMode = TonemapMode::ACES;
+    PresentModePreference presentMode = PresentModePreference::Auto;
     std::filesystem::path screenshotPath;
     std::filesystem::path screenshotUiPath;
     std::filesystem::path exrOutPath;
