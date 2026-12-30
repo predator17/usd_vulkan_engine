@@ -252,3 +252,24 @@ TEST_CASE("VulkanSwapchain: Double creation protection and safe double cleanup",
     swapchain.cleanup(fx.context);
     REQUIRE(fx.context.getValidationErrorCount() == 0);
 }
+
+TEST_CASE("VulkanSwapchain (Issue #2): PresentModePreference::Fifo forces eFifo across create and recreate",
+          "[render][vulkan][swapchain][issue2][VulkanGPUTests]") {
+    usd_vk::test::ScopedGlfwWindow window(640, 480, "Issue2PresentModeFifo");
+    SKIP_IF_NO_DISPLAY(window);
+
+    VulkanContext context;
+    context.setPreferredPresentMode(usd_vk::PresentModePreference::Fifo);
+    REQUIRE(context.getPreferredPresentMode() == usd_vk::PresentModePreference::Fifo);
+    REQUIRE(context.initialize(window.get(), true));
+
+    VulkanSwapchain& swapchain = context.getSwapchain();
+    REQUIRE(swapchain.isInitialized());
+    REQUIRE(swapchain.getActivePresentMode() == vk::PresentModeKHR::eFifo);
+
+    REQUIRE(swapchain.recreate(context, 800u, 600u));
+    REQUIRE(swapchain.getActivePresentMode() == vk::PresentModeKHR::eFifo);
+
+    REQUIRE(context.getValidationErrorCount() == 0u);
+    context.shutdown();
+}

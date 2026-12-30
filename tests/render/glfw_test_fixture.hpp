@@ -86,6 +86,7 @@ public:
 
     GLFWwindow* get() const { return m_window; }
     bool valid() const { return m_window != nullptr; }
+    bool hasDisplay() const { return valid(); }
     explicit operator bool() const { return valid(); }
 
 private:

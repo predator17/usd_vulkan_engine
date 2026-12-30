@@ -696,6 +696,25 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
             REQUIRE(usd_vk::parseCommandLineArgs(3, argv, opts, &err));
             REQUIRE(opts.upscalerConfig.backend == expected);
         }
+
+        // --present-mode fifo|mailbox (default Auto)
+        {
+            const char* argvDefault[] = {"usd_vulkan_engine"};
+            CliOptions optsDefault;
+            std::string err;
+            REQUIRE(usd_vk::parseCommandLineArgs(1, argvDefault, optsDefault, &err));
+            REQUIRE(optsDefault.presentMode == usd_vk::PresentModePreference::Auto);
+
+            const char* argvFifo[] = {"usd_vulkan_engine", "--present-mode", "fifo"};
+            CliOptions optsFifo;
+            REQUIRE(usd_vk::parseCommandLineArgs(3, argvFifo, optsFifo, &err));
+            REQUIRE(optsFifo.presentMode == usd_vk::PresentModePreference::Fifo);
+
+            const char* argvMailbox[] = {"usd_vulkan_engine", "--present-mode", "mailbox"};
+            CliOptions optsMailbox;
+            REQUIRE(usd_vk::parseCommandLineArgs(3, argvMailbox, optsMailbox, &err));
+            REQUIRE(optsMailbox.presentMode == usd_vk::PresentModePreference::Mailbox);
+        }
     }
 
     SECTION("Invalid CLI flags & values are rejected cleanly") {
@@ -712,6 +731,8 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
             {"usd_vulkan_engine", "--render-mode", "bogus"},
             {"usd_vulkan_engine", "--debug-view", "bogus"},
             {"usd_vulkan_engine", "--tonemap", "bogus"},
+            {"usd_vulkan_engine", "--present-mode"},
+            {"usd_vulkan_engine", "--present-mode", "immediate"},
             {"usd_vulkan_engine", "--upscaler", "bogus"},
             {"usd_vulkan_engine", "--upscale-scale", "0.2"},
             {"usd_vulkan_engine", "--upscale-scale", "1.5"},
@@ -871,7 +892,7 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
         app.setIniPersistenceEnabled(true);
         app.setInputLockedForTesting(true);
         // Non-headless triggers INI persistence inside OS user config directory
-        REQUIRE(app.initialize("GUI_Test_IniPath", 640, 480, /*validation=*/true, /*headless=*/false));
+        REQUIRE(app.initialize("GUI_Test_IniPath", 640, 480, /*enableValidationLayers=*/true, /*headless=*/false));
         const std::string iniPath = app.getImGuiContext()->getIniFilename();
         REQUIRE_FALSE(iniPath.empty());
         REQUIRE(iniPath.find("usd_vulkan_engine") != std::string::npos);
@@ -881,5 +902,22 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
         app.shutdown();
 
         REQUIRE(fs::exists(cwdIni) == hadCwdIni);
+    }
+
+    SECTION("Issue #2: Application clean shutdown on VK_ERROR_DEVICE_LOST and --present-mode fifo") {
+        Application app;
+        app.setIniPersistenceEnabled(false);
+        app.setInputLockedForTesting(true);
+        app.setPreferredPresentMode(usd_vk::PresentModePreference::Fifo);
+        REQUIRE(app.initialize("GUI_Test_DeviceLost", 320, 240, /*enableValidationLayers=*/true, /*headless=*/true));
+        REQUIRE(app.getVulkanContext()->getSwapchain().getActivePresentMode() == vk::PresentModeKHR::eFifo);
+        REQUIRE_FALSE(app.wasDeviceLost());
+        REQUIRE(app.stepSingleFrame(0.016f));
+
+        app.getVulkanContext()->markDeviceLost("GUI unit test synthetic device lost");
+        REQUIRE_FALSE(app.stepSingleFrame(0.016f));
+        REQUIRE(app.wasDeviceLost());
+        REQUIRE(app.getVulkanContext()->getValidationErrorCount() == 0u);
+        app.shutdown();
     }
 }

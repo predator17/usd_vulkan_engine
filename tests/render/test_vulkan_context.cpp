@@ -1141,3 +1141,157 @@ TEST_CASE("VulkanContext: Concurrent SingleTimeCommandScope external sync", "[re
     }
     REQUIRE(fx.context.getValidationErrorCount() == 0u);
 }
+
+TEST_CASE("VulkanContext (Issue #2): Move-safe telemetry & markDeviceLost() short-circuiting",
+          "[render][vulkan][context][issue2][VulkanGPUTests]") {
+    usd_vk::test::ScopedGlfwWindow window(320, 240, "Issue2DeviceLostTest");
+    SKIP_IF_NO_DISPLAY(window);
+
+    VulkanContext ctx1;
+    REQUIRE(ctx1.initialize(window.get(), true));
+    REQUIRE_FALSE(ctx1.isDeviceLost());
+    REQUIRE(ctx1.getVmaAllocationCount() > 0u);
+
+    const uint64_t waitIdleBefore = ctx1.getWaitIdleCount();
+    ctx1.waitIdle();
+    REQUIRE(ctx1.getWaitIdleCount() == waitIdleBefore + 1u);
+
+    // Move-construct & move-assign preserve RuntimeState cleanly
+    VulkanContext ctx2(std::move(ctx1));
+    REQUIRE_FALSE(ctx1.isInitialized());
+    REQUIRE_FALSE(ctx1.isDeviceLost());
+    REQUIRE(ctx1.getWaitIdleCount() == 0u);
+    REQUIRE(ctx2.isInitialized());
+    REQUIRE(ctx2.getWaitIdleCount() == waitIdleBefore + 1u);
+
+    VulkanContext ctx3;
+    ctx3 = std::move(ctx2);
+    REQUIRE_FALSE(ctx2.isInitialized());
+    REQUIRE(ctx3.isInitialized());
+    REQUIRE_FALSE(ctx3.isDeviceLost());
+    REQUIRE(ctx3.getWaitIdleCount() == waitIdleBefore + 1u);
+
+    // Latch synthetic VK_ERROR_DEVICE_LOST and verify all GPU submission/sync helpers short-circuit cleanly
+    const uint64_t waitIdleBeforeLost = ctx3.getWaitIdleCount();
+    const uint64_t singleTimeBeforeLost = ctx3.getSingleTimeSubmitCount();
+    const uint64_t gfxSubmitsBeforeLost = ctx3.getGraphicsSubmitCount();
+
+    ctx3.markDeviceLost("Issue #2 unit test synthetic device lost");
+    REQUIRE(ctx3.isDeviceLost());
+
+    ctx3.waitIdle();
+    REQUIRE(ctx3.getWaitIdleCount() == waitIdleBeforeLost); // Short-circuited!
+
+    auto emptyScope = ctx3.acquireSingleTimeCommands();
+    REQUIRE_FALSE(static_cast<bool>(emptyScope));
+    REQUIRE(ctx3.getSingleTimeSubmitCount() == singleTimeBeforeLost);
+
+    vk::SubmitInfo dummySubmit{};
+    REQUIRE(ctx3.submitGraphicsQueue(0u, &dummySubmit, vk::Fence()) == vk::Result::eErrorDeviceLost);
+    REQUIRE(ctx3.getGraphicsSubmitCount() == gfxSubmitsBeforeLost);
+
+    REQUIRE(ctx3.getValidationErrorCount() == 0u);
+    ctx3.shutdown();
+    REQUIRE_FALSE(ctx3.isInitialized());
+    REQUIRE_FALSE(ctx3.isDeviceLost());
+}
+
+TEST_CASE("GpuFrustumCuller (Issue #2): Alternating-slot lazy staging with zero waitIdle & zero VMA churn",
+          "[render][vulkan][culling][issue2][VulkanGPUTests]") {
+    usd_vk::test::ScopedVulkanTestContext fx(640, 480, /*enableValidation=*/true, "Issue2CullSlots");
+    SKIP_IF_NO_DISPLAY(fx);
+    REQUIRE(fx.ready());
+
+    usd_vk::GpuFrustumCuller culler;
+    REQUIRE(culler.initialize(fx.context, 64u, /*framesInFlight=*/2u));
+
+    const glm::mat4 view = glm::lookAt(glm::vec3(0.0f, 0.0f, 5.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(60.0f), 640.0f / 480.0f, 0.1f, 50.0f);
+    proj[1][1] *= -1.0f;
+    const glm::mat4 viewProj = proj * view;
+
+    auto makeInstances = [](uint32_t visibleCount, uint32_t totalCount) {
+        std::vector<usd_vk::GpuCullInstance> out;
+        out.reserve(totalCount);
+        for (uint32_t i = 0u; i < totalCount; ++i) {
+            usd_vk::GpuCullInstance ci{};
+            const bool inside = (i < visibleCount);
+            ci.aabbMin = inside ? glm::vec3(-0.3f, -0.3f, -1.0f) : glm::vec3(100.0f, 100.0f, 100.0f);
+            ci.aabbMax = inside ? glm::vec3(0.3f, 0.3f, 0.0f) : glm::vec3(101.0f, 101.0f, 101.0f);
+            ci.indexCount = 36u;
+            ci.firstIndex = i * 36u;
+            ci.vertexOffset = 0;
+            ci.instanceIndex = i;
+            ci.instanceCount = 1u;
+            ci.flags = 0u;
+            out.push_back(ci);
+        }
+        return out;
+    };
+
+    const uint64_t waitIdle0 = fx.context.getWaitIdleCount();
+    const uint64_t singleTime0 = fx.context.getSingleTimeSubmitCount();
+    const uint32_t vmaAllocs0 = fx.context.getVmaAllocationCount();
+
+    // Generation 1: 5 visible out of 12 (0 waitIdle, 0 single-time submits, 0 VMA allocs!)
+    const auto gen1Insts = makeInstances(5u, 12u);
+    REQUIRE(culler.stageInstances(fx.context, gen1Insts));
+    REQUIRE(fx.context.getWaitIdleCount() == waitIdle0);
+    REQUIRE(fx.context.getSingleTimeSubmitCount() == singleTime0);
+    REQUIRE(fx.context.getVmaAllocationCount() == vmaAllocs0);
+    const uint64_t gen1 = culler.getStagedGeneration();
+    REQUIRE(gen1 > 0u);
+    REQUIRE(culler.getSlotUploadedGeneration(0u) != gen1);
+    REQUIRE(culler.getSlotUploadedGeneration(1u) != gen1);
+
+    // Record slot 0 only -> slot 0 syncs to gen1, slot 1 stays behind until slot 1 records
+    {
+        auto scope = fx.context.acquireSingleTimeCommands();
+        REQUIRE(static_cast<bool>(scope));
+        culler.recordCull(scope.get(), viewProj, true, /*frameSlot=*/0u);
+        REQUIRE(scope.submitAndWait());
+    }
+    REQUIRE(culler.getSlotUploadedGeneration(0u) == gen1);
+    REQUIRE(culler.getSlotUploadedGeneration(1u) != gen1);
+    const auto statsSlot0Gen1 = culler.readbackStats(fx.context, 0u);
+    REQUIRE(statsSlot0Gen1.totalInstances == 12u);
+    REQUIRE(statsSlot0Gen1.visibleInstances == 5u);
+
+    // Record slot 1 -> slot 1 lazily copies gen1 and produces identical visible count
+    {
+        auto scope = fx.context.acquireSingleTimeCommands();
+        REQUIRE(static_cast<bool>(scope));
+        culler.recordCull(scope.get(), viewProj, true, /*frameSlot=*/1u);
+        REQUIRE(scope.submitAndWait());
+    }
+    REQUIRE(culler.getSlotUploadedGeneration(1u) == gen1);
+    const auto statsSlot1Gen1 = culler.readbackStats(fx.context, 1u);
+    REQUIRE(statsSlot1Gen1.visibleInstances == 5u);
+
+    // Generation 2: shift visibility to 9 out of 12 with ZERO waitIdle / ZERO single-time submits / ZERO VMA allocs
+    const uint64_t waitIdle1 = fx.context.getWaitIdleCount();
+    const uint64_t singleTime1 = fx.context.getSingleTimeSubmitCount();
+    const uint32_t vmaAllocs1 = fx.context.getVmaAllocationCount();
+    const auto gen2Insts = makeInstances(9u, 12u);
+    REQUIRE(culler.stageInstances(fx.context, gen2Insts));
+    REQUIRE(fx.context.getWaitIdleCount() == waitIdle1);
+    REQUIRE(fx.context.getSingleTimeSubmitCount() == singleTime1);
+    REQUIRE(fx.context.getVmaAllocationCount() == vmaAllocs1);
+    const uint64_t gen2 = culler.getStagedGeneration();
+    REQUIRE(gen2 > gen1);
+
+    // Execute both alternating slots and confirm both see updated 9 visible draws
+    for (uint32_t slot = 0u; slot < 2u; ++slot) {
+        auto scope = fx.context.acquireSingleTimeCommands();
+        REQUIRE(static_cast<bool>(scope));
+        culler.recordCull(scope.get(), viewProj, true, slot);
+        REQUIRE(scope.submitAndWait());
+        REQUIRE(culler.getSlotUploadedGeneration(slot) == gen2);
+        const auto stats = culler.readbackStats(fx.context, slot);
+        REQUIRE(stats.totalInstances == 12u);
+        REQUIRE(stats.visibleInstances == 9u);
+    }
+
+    culler.cleanup(fx.context);
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
+}

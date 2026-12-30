@@ -816,3 +816,120 @@ TEST_CASE(
         REQUIRE(player.getNormalizedProgress() == Approx(0.0));
     }
 }
+
+TEST_CASE("Scene (Issue #2): getLightRevision() isolation, extended animated light diff & light visibility",
+          "[usd][revisions][issue2]") {
+    TempFile lightAnimFile("usd_vk_issue2_light_rev.usda",
+                           "#usda 1.0\n"
+                           "(\n"
+                           "    defaultPrim = \"World\"\n"
+                           "    startTimeCode = 1\n"
+                           "    endTimeCode = 5\n"
+                           "    timeCodesPerSecond = 24\n"
+                           "    metersPerUnit = 1.0\n"
+                           "    upAxis = \"Y\"\n"
+                           ")\n"
+                           "def Xform \"World\" {\n"
+                           "    def Mesh \"Mover\" {\n"
+                           "        int[] faceVertexCounts = [4]\n"
+                           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                           "        point3f[] points = [(-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0)]\n"
+                           "        double3 xformOp:translate.timeSamples = {\n"
+                           "            1: (0, 0, 0),\n"
+                           "            2: (1, 0, 0),\n"
+                           "            3: (1, 0, 0),\n"
+                           "            4: (1, 0, 0),\n"
+                           "            5: (1, 0, 0),\n"
+                           "        }\n"
+                           "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                           "    }\n"
+                           "    def SphereLight \"AnimLamp\" {\n"
+                           "        color3f inputs:color = (1.0, 0.9, 0.8)\n"
+                           "        float inputs:radius = 0.2\n"
+                           "        float inputs:intensity.timeSamples = {\n"
+                           "            1: 2.0,\n"
+                           "            2: 2.0,\n"
+                           "            3: 8.0,\n"
+                           "            4: 8.0,\n"
+                           "            5: 8.0,\n"
+                           "        }\n"
+                           "        bool treatAsPoint.timeSamples = {\n"
+                           "            1: false,\n"
+                           "            2: false,\n"
+                           "            3: false,\n"
+                           "            4: true,\n"
+                           "            5: true,\n"
+                           "        }\n"
+                           "        token visibility.timeSamples = {\n"
+                           "            1: \"inherited\",\n"
+                           "            2: \"inherited\",\n"
+                           "            3: \"inherited\",\n"
+                           "            4: \"inherited\",\n"
+                           "            5: \"invisible\",\n"
+                           "        }\n"
+                           "    }\n"
+                           "}\n");
+
+    Scene scene;
+    const uint64_t lightRevInit = scene.getLightRevision();
+    usd_vk::SceneLoadOptions opts{};
+    opts.initialTimeCode = 1.0;
+    REQUIRE(scene.load(lightAnimFile.path, opts));
+    REQUIRE(scene.getLightRevision() > lightRevInit);
+    REQUIRE(scene.getLightCount() == 1u);
+    REQUIRE(scene.getLights()[0].visible);
+
+    // Frame 1 -> 2: ONLY Mover moves, AnimLamp is completely unchanged
+    const uint64_t geomRev1 = scene.getGeometryRevision();
+    const uint64_t xfRev1 = scene.getTransformRevision();
+    const uint64_t lightRev1 = scene.getLightRevision();
+    const uint64_t rev1 = scene.getRevision();
+    REQUIRE(scene.updateAnimationAtTimeCode(2.0));
+    REQUIRE(scene.getGeometryRevision() == geomRev1);
+    REQUIRE(scene.getTransformRevision() == xfRev1 + 1u);
+    REQUIRE(scene.getLightRevision() == lightRev1); // Unchanged!
+    REQUIRE(scene.getRevision() == rev1 + 1u);
+
+    // Flush resting transform velocity before light-only step 2 -> 3
+    (void)scene.clearTransformMotionHistory(false);
+
+    // Frame 2 -> 3: ONLY AnimLamp intensity changes (Mover stays still)
+    const uint64_t xfRev2 = scene.getTransformRevision();
+    const uint64_t lightRev2 = scene.getLightRevision();
+    const uint64_t rev2 = scene.getRevision();
+    REQUIRE(scene.updateAnimationAtTimeCode(3.0));
+    REQUIRE(scene.getGeometryRevision() == geomRev1);
+    REQUIRE(scene.getTransformRevision() == xfRev2); // Unchanged on light-only update!
+    REQUIRE(scene.getLightRevision() == lightRev2 + 1u);
+    REQUIRE(scene.getRevision() == rev2 + 1u);
+    REQUIRE(scene.getLights()[0].intensity == Approx(8.0f));
+
+    // Frame 3 -> 4: ONLY AnimLamp treatAsPoint changes
+    const uint64_t lightRev3 = scene.getLightRevision();
+    const uint64_t xfRev3 = scene.getTransformRevision();
+    REQUIRE(scene.updateAnimationAtTimeCode(4.0));
+    REQUIRE(scene.getTransformRevision() == xfRev3);
+    REQUIRE(scene.getLightRevision() == lightRev3 + 1u);
+    REQUIRE(scene.getLights()[0].treatAsPoint);
+
+    // Frame 4 -> 5: ONLY AnimLamp time-sampled visibility changes to invisible
+    const uint64_t lightRev4 = scene.getLightRevision();
+    const uint64_t xfRev4 = scene.getTransformRevision();
+    REQUIRE(scene.updateAnimationAtTimeCode(5.0));
+    REQUIRE(scene.getTransformRevision() == xfRev4);
+    REQUIRE(scene.getLightRevision() == lightRev4 + 1u);
+    REQUIRE_FALSE(scene.getLights()[0].visible);
+
+    // Manual Outliner setPrimVisible on light bumps ONLY m_lightRevision (not m_transformRevision)
+    const uint64_t lightRev5 = scene.getLightRevision();
+    const uint64_t xfRev5 = scene.getTransformRevision();
+    REQUIRE(scene.setPrimVisible("/World/AnimLamp", true));
+    REQUIRE(scene.getLights()[0].visible);
+    REQUIRE(scene.getLightRevision() == lightRev5 + 1u);
+    REQUIRE(scene.getTransformRevision() == xfRev5);
+
+    // clear() bumps lightRevision as well
+    const uint64_t lightRevBeforeClear = scene.getLightRevision();
+    scene.clear();
+    REQUIRE(scene.getLightRevision() > lightRevBeforeClear);
+}
