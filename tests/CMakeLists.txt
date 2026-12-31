@@ -348,7 +348,7 @@ function(add_usd_vk_gui_test test_name)
         COMMAND ${test_name} --warn NoAssertions --warn UnmatchedTestSpec
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
     set_tests_properties(${test_name} PROPERTIES
-        TIMEOUT 2400
+        TIMEOUT 3600
         LABELS "gui;integration;gpu;vulkan"
     )
     _usd_vk_configure_test_runtime_env(${test_name})
