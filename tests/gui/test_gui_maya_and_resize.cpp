@@ -493,6 +493,8 @@ TEST_CASE(
     app.setIniPersistenceEnabled(false);
     INIT_APP_OR_SKIP(app, "GUI_Test_CompactHUD", kGuiWidth, kGuiHeight, /*validation=*/true, /*headless=*/true);
     REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
+    // HUD layout & resize checks don't depend on multi-bounce GI; RenderMode::Solid keeps software llvmpipe CI fast.
+    app.setRenderMode(RenderMode::Solid);
 
     // 0. Frame-1 launch at 1280x720 (1.0x logical DPI) must preserve a pre-seeded imgui.ini Stats position
     //    while enforcing full 320x280 size even if imgui.ini recorded a stale compact Size=210,58.
