@@ -39,9 +39,9 @@ usd_vulkan_engine [options] [path/to/scene.usda]
 | Flag | Values / Default | Description |
 | --- | --- | --- |
 | `--render-mode <mode>` | `lumen` *(default)*, `raytracer`, `pathtracer`, `openpbr`, `solid`, `wireframe` | Select active rendering gear (`raytracer`/`rt`: authentic pure HW-RT direct/specular/RTAO; `pathtracer`/`pt`: unbiased progressive FP32 Monte Carlo OpenPBR v1.1.2 path tracer with cross-vendor HW SER `.rgen` auto-activation; aliases: `lumengi`, `lumen_gi`, `lumen-gi`, `hybrid`, `hybridgi`, `ray_tracer`, `ray-tracer`, `path_tracer`, `path-tracer`, `pbr`, `wire`). |
-| `--spp <N>` | int in `[1, 64]` *(default `1`)* | Path Tracer samples per frame (clamped per GPU dispatch to `[1, 16]`). |
+| `--spp <N>` | int in `[1, 64]` *(default `1`)* | Path Tracer samples per frame executed via TDR-safe multi-batch dispatches of up to `16` SPP/dispatch (live-motion SVGF preview capped at `16` SPP/frame). |
 | `--max-samples <N>` | int in `[0, 1000000]` *(default `256`)* | Path Tracer mandatory laptop thermal idle-sleep cap in accumulated samples (`0` = uncapped offline). When `--headless --render-mode pathtracer --frames F --spp S` is passed without `--max-samples`, the cap automatically lifts to `F * S` so offline renders converge cleanly. |
-| `--pt-bounces <N>` | int in `[1, 32]` *(default `8`)* | Path Tracer maximum path depth (clamped to `[1, 15]` in shader). |
+| `--pt-bounces <N>` | int in `[1, 32]` *(default `8`)* | Path Tracer maximum path depth in `[1, 32]`. |
 | `--rt-bounces <N>` | int in `[1, 16]` *(default `4`)* | Ray Tracer maximum recursive mirror/glass reflection/refraction bounces. |
 | `--rt-ao-samples <N>` | int in `[1, 16]` *(default `2`)* | Ray Tracer ambient-occlusion rays per pixel (`RTAO`). |
 | `--pt-denoiser <mode>` | `svgf` *(default)*, `off` | Path Tracer live-motion denoiser: `svgf` (100% MIT Spatiotemporal SVGF / À-Trous during camera/scene motion, bypassed on stationary FP32 convergence) or `off` (raw unbiased progressive output). |

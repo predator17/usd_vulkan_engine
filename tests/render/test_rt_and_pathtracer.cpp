@@ -1659,3 +1659,229 @@ def Xform "World"
         REQUIRE(fx.context.getValidationErrorCount() == 0u);
     }
 }
+
+// ============================================================================
+// Oracle 7: Curved-Mesh Smooth SVGF/À-Trous Filtering & Zero Normal-Map Black
+//           Holes in RayTracer and PathTracer (Issue #36 Visual Regressions)
+// ============================================================================
+
+TEST_CASE("RT/PT shading: smooth curved-mesh SVGF filtering and zero normal-map black holes",
+          "[pathtracer][raytracer][shading][lumen_gi]") {
+    RtHeadlessHarness fx;
+    REQUIRE(fx.init(640u, 360u));
+
+    // Helper: compute 99th-percentile & max spatial luminance gradient inside an interior ROI
+    auto computeInteriorGradStats = [](const std::vector<float>& hdr, uint32_t w, uint32_t h, float u0, float v0,
+                                       float u1, float v1, float& outP99Grad, float& outMaxGrad, float& outMeanLum) {
+        const uint32_t x0 = static_cast<uint32_t>(std::clamp(u0, 0.0f, 1.0f) * static_cast<float>(w));
+        const uint32_t y0 = static_cast<uint32_t>(std::clamp(v0, 0.0f, 1.0f) * static_cast<float>(h));
+        const uint32_t x1 = static_cast<uint32_t>(std::clamp(u1, 0.0f, 1.0f) * static_cast<float>(w));
+        const uint32_t y1 = static_cast<uint32_t>(std::clamp(v1, 0.0f, 1.0f) * static_cast<float>(h));
+        std::vector<float> grads;
+        grads.reserve(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0));
+        double lumSum = 0.0;
+        uint64_t lumCnt = 0u;
+        outMaxGrad = 0.0f;
+
+        auto pxLuma = [&](uint32_t x, uint32_t y) -> float {
+            const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+            const float l = rtLuma(hdr[idx + 0u], hdr[idx + 1u], hdr[idx + 2u]);
+            // Reinhard compress so HDR gradients align cleanly with perceptual display steps
+            return l / (1.0f + std::max(l, 0.0f));
+        };
+
+        for (uint32_t y = y0; y + 1u < y1; ++y) {
+            for (uint32_t x = x0; x + 1u < x1; ++x) {
+                const float c = pxLuma(x, y);
+                const float gx = pxLuma(x + 1u, y) - c;
+                const float gy = pxLuma(x, y + 1u) - c;
+                const float g = std::hypot(gx, gy);
+                grads.push_back(g);
+                outMaxGrad = std::max(outMaxGrad, g);
+                lumSum += static_cast<double>(c);
+                ++lumCnt;
+            }
+        }
+        REQUIRE_FALSE(grads.empty());
+        std::sort(grads.begin(), grads.end());
+        const size_t idx99 = std::min(grads.size() - 1u, (grads.size() * 99u) / 100u);
+        outP99Grad = grads[idx99];
+        outMeanLum = (lumCnt > 0u) ? static_cast<float>(lumSum / static_cast<double>(lumCnt)) : 0.0f;
+    };
+
+    // ------------------------------------------------------------------------
+    // Sub-test A: Curved-Mesh Smoothness on 01_cornell_box_gi.usda DiffuseSphere
+    //             (RayTracer Direct + Final AND live-SVGF moving PathTracer)
+    // ------------------------------------------------------------------------
+    {
+        Scene cornell;
+        REQUIRE(cornell.loadFromFile(rtScenePath("01_cornell_box_gi.usda").string()));
+        fx.renderer.setScene(&cornell);
+        fx.applySceneCamera(cornell, 0u);
+
+        if (!fx.context.supportsRayTracing()) {
+            LumenGISettings s = fx.renderer.getGISettings();
+            s.renderMode = RenderMode::RayTracer;
+            fx.renderer.setGISettings(s);
+            fx.renderFrames(4u);
+            uint32_t w = 0u, h = 0u;
+            std::vector<float> hdr;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+            const auto st = analyzeHdrRect(hdr, w, h);
+            REQUIRE(st.nonFinitePixels == 0u);
+            REQUIRE(st.meanLum > 0.01f);
+        } else {
+            // 1. RayTracer DebugView::DirectLighting with SVGF/À-Trous denoising enabled
+            LumenGISettings s = fx.renderer.getGISettings();
+            s.renderMode = RenderMode::RayTracer;
+            s.debugView = DebugView::DirectLighting;
+            s.enableDenoise = true;
+            fx.renderer.setGISettings(s);
+            fx.renderFrames(16u);
+
+            uint32_t w = 0u, h = 0u;
+            std::vector<float> rtDirHdr;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, rtDirHdr));
+            REQUIRE(analyzeHdrRect(rtDirHdr, w, h).nonFinitePixels == 0u);
+
+            // Interior upper-lit patch of DiffuseSphere (spans multiple UV sphere quad seams, strictly inside silhouette)
+            float rtP99 = 0.0f, rtMax = 0.0f, rtMean = 0.0f;
+            computeInteriorGradStats(rtDirHdr, w, h, 0.555f, 0.475f, 0.615f, 0.540f, rtP99, rtMax, rtMean);
+
+            // Compare against LumenGI smooth Direct reference on the exact same interior ROI
+            s.renderMode = RenderMode::LumenGI;
+            fx.renderer.setGISettings(s);
+            fx.renderFrames(16u);
+            std::vector<float> lumenDirHdr;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, lumenDirHdr));
+            float lmP99 = 0.0f, lmMax = 0.0f, lmMean = 0.0f;
+            computeInteriorGradStats(lumenDirHdr, w, h, 0.555f, 0.475f, 0.615f, 0.540f, lmP99, lmMax, lmMean);
+
+            spdlog::info("[Curved Smoothness Oracle] RT Direct DiffuseSphere p99Grad={:.4f} maxGrad={:.4f} "
+                         "mean={:.4f} vs Lumen p99Grad={:.4f} maxGrad={:.4f}",
+                         rtP99, rtMax, rtMean, lmP99, lmMax);
+            REQUIRE(rtMean > 0.15f);
+            // Previously flat per-triangle gMotionGeoNorm.zw caused >0.11 quad-seam jumps (4-5x Lumen)!
+            REQUIRE(rtP99 < 0.055f);
+            REQUIRE(rtP99 < lmP99 * 2.5f + 0.015f);
+
+            // 2. Live-SVGF moving PathTracer smoothness (nudging camera triggers live SVGF + À-Trous)
+            s.renderMode = RenderMode::PathTracer;
+            s.debugView = DebugView::Final;
+            s.ptDenoiserMode = PathDenoiserMode::SvgfAtrous;
+            s.ptSamplesPerFrame = 4u;
+            s.maxAccumulatedSamples = 64u;
+            fx.renderer.setGISettings(s);
+            for (int f = 0; f < 6; ++f) {
+                fx.camera.tumble(0.25f, 0.0f);
+                fx.renderFrames(1u);
+            }
+            std::vector<float> livePtHdr;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, livePtHdr));
+            REQUIRE(analyzeHdrRect(livePtHdr, w, h).nonFinitePixels == 0u);
+            float ptP99 = 0.0f, ptMax = 0.0f, ptMean = 0.0f;
+            computeInteriorGradStats(livePtHdr, w, h, 0.555f, 0.475f, 0.615f, 0.540f, ptP99, ptMax, ptMean);
+            spdlog::info("[Live-SVGF PT Smoothness] DiffuseSphere p99Grad={:.4f} mean={:.4f}", ptP99, ptMean);
+            REQUIRE(ptMean > 0.15f);
+            REQUIRE(ptP99 < 0.075f);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Sub-test B: Normal-Mapped Mtlx_NormalPerturbedBrushed Zero Pitch-Black
+    //             Holes in PathTracer & RayTracer (03_materialx_nodegraph_showcase)
+    // ------------------------------------------------------------------------
+    {
+        Scene mtlx;
+        REQUIRE(mtlx.loadFromFile(rtScenePath("03_materialx_nodegraph_showcase.usda").string()));
+        fx.renderer.setScene(&mtlx);
+        fx.applySceneCamera(mtlx, 0u);
+
+        if (fx.context.supportsRayTracing()) {
+            auto checkNoBlackHoles = [&](const std::vector<float>& hdr, uint32_t w, uint32_t h, const char* label,
+                                         float u0, float v0, float u1, float v1) {
+                const uint32_t x0 = static_cast<uint32_t>(u0 * static_cast<float>(w));
+                const uint32_t y0 = static_cast<uint32_t>(v0 * static_cast<float>(h));
+                const uint32_t x1 = static_cast<uint32_t>(u1 * static_cast<float>(w));
+                const uint32_t y1 = static_cast<uint32_t>(v1 * static_cast<float>(h));
+                float minLum = 1e9f;
+                double sum = 0.0;
+                double sumSq = 0.0;
+                uint32_t darkPixels = 0u;
+                uint32_t totalPixels = 0u;
+
+                for (uint32_t y = y0; y < y1; ++y) {
+                    for (uint32_t x = x0; x < x1; ++x) {
+                        const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+                        const float r = hdr[idx + 0u];
+                        const float g = hdr[idx + 1u];
+                        const float b = hdr[idx + 2u];
+                        REQUIRE(std::isfinite(r));
+                        REQUIRE(std::isfinite(g));
+                        REQUIRE(std::isfinite(b));
+                        const float lum = rtLuma(r, g, b);
+                        minLum = std::min(minLum, lum);
+                        sum += static_cast<double>(lum);
+                        sumSq += static_cast<double>(lum) * static_cast<double>(lum);
+                        if (lum < 0.015f) {
+                            ++darkPixels;
+                        }
+                        ++totalPixels;
+                    }
+                }
+                REQUIRE(totalPixels > 100u);
+                const double mean = sum / static_cast<double>(totalPixels);
+                const double var = std::max((sumSq / static_cast<double>(totalPixels)) - mean * mean, 0.0);
+                const double stdDev = std::sqrt(var);
+                const double darkPct = 100.0 * static_cast<double>(darkPixels) / static_cast<double>(totalPixels);
+                spdlog::info("[NormalMap Oracle {}] minLum={:.4f} meanLum={:.4f} stdLum={:.4f} dark(<0.015)={:.2f}%",
+                             label, minLum, mean, stdDev, darkPct);
+                // Previously broken tangent frame & unguarded grazing reflections created 2-7% pitch-black (0.000) holes!
+                REQUIRE(darkPixels == 0u);
+                REQUIRE(minLum > 0.03f);
+                REQUIRE(mean > 0.15f);
+                // Confirm normal perturbation still produces visible brushed micro-relief contrast (not flattened out)
+                REQUIRE(stdDev > 0.015);
+            };
+
+            // 1. PathTracer (16 SPP unbiased)
+            {
+                LumenGISettings s = fx.renderer.getGISettings();
+                s.renderMode = RenderMode::PathTracer;
+                s.debugView = DebugView::Final;
+                s.ptDenoiserMode = PathDenoiserMode::Off;
+                s.ptSamplesPerFrame = 8u;
+                s.maxAccumulatedSamples = 32u;
+                s.ptMaxBounces = 6u;
+                fx.renderer.setGISettings(s);
+                fx.renderer.resetPathTracerAccumulation();
+                fx.renderFrames(4u); // 32 SPP
+
+                uint32_t w = 0u, h = 0u;
+                std::vector<float> ptHdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, ptHdr));
+                // Pedestal #3: Mtlx_NormalPerturbedBrushed Cube #3 front face & Sphere #3 front-right interior
+                checkNoBlackHoles(ptHdr, w, h, "PT Cube3", 0.575f, 0.400f, 0.630f, 0.500f);
+                checkNoBlackHoles(ptHdr, w, h, "PT Sphere3", 0.640f, 0.355f, 0.675f, 0.455f);
+            }
+
+            // 2. RayTracer (16 frames, SVGF/À-Trous enabled)
+            {
+                LumenGISettings s = fx.renderer.getGISettings();
+                s.renderMode = RenderMode::RayTracer;
+                s.debugView = DebugView::Final;
+                s.enableDenoise = true;
+                fx.renderer.setGISettings(s);
+                fx.renderFrames(16u);
+
+                uint32_t w = 0u, h = 0u;
+                std::vector<float> rtHdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, rtHdr));
+                checkNoBlackHoles(rtHdr, w, h, "RT Cube3", 0.575f, 0.400f, 0.630f, 0.500f);
+                checkNoBlackHoles(rtHdr, w, h, "RT Sphere3", 0.640f, 0.355f, 0.675f, 0.455f);
+            }
+        }
+    }
+
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
+}

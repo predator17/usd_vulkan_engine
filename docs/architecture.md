@@ -67,7 +67,7 @@ usd_vulkan_engine/
 │   │   │                         OverlayRenderCallback & SwapchainRecreatedCallback + async/sync GPU picking &
 │   │   │                         selection mask + Vulkan §8.2 composite capture + RAII ~Renderer)
 │   │   └── gi/                   3-Gear Unified Hardware-RT OpenPBR Core (LumenGI / RayTracer / PathTracer) & Scalability:
-│   │                             gi_types.hpp, scene_resource_bindings.{hpp,cpp} (Set 0 bindings 0..12),
+│   │                             gi_types.hpp, scene_resource_bindings.hpp (Set 0 bindings 0..12),
 │   │                             light_sampling.{hpp,cpp} (2D HDRI CDF & Vose Emissive Alias Table),
 │   │                             scene_gpu_bridge.{hpp,cpp} (2-slot zero-BAR1 AUTO_PREFER_HOST staging rings,
 │   │                             Pass 0a SceneSync, m_gpuToSceneInstanceIdx, GPU UV-bake MaterialX fallback,
@@ -227,7 +227,7 @@ flowchart TD
 - **Frame Synchronization:** `MAX_FRAMES_IN_FLIGHT` command buffers and fences, `imagesInFlight` tracking, per-swapchain-image render-finished semaphores (`VUID-00067` safe), and Vulkan 1.2 timeline semaphores (`AsyncComputeSync`).
 
 ### 4.3 Build-Time & Runtime Shader Compilation
-- Build-time `glslc --target-env=vulkan1.3 -I src/shaders -MD -MF` compiles all **21 GLSL shader entrypoints** (24 files under `src/shaders/`) into `${PROJECT_BINARY_DIR}/shaders/<relpath>.spv`.
+- Build-time `glslc --target-env=vulkan1.3 -I src/shaders -MD -MF` compiles all **25 GLSL shader entrypoints** (32 files under `src/shaders/`) into `${PROJECT_BINARY_DIR}/shaders/<relpath>.spv`.
 - Runtime in-process compilation via `shaderc::Compiler` (`ShaderCompiler`, `MaterialXCompiler`) powers live MaterialX G-Buffer specialization (`--mtlx-live-shaders`) and the live GLSL hot-reload watcher (`--shader-hot-reload`), which retains the previous working pipeline on syntax errors.
 
 ---

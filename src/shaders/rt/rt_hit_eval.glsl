@@ -95,6 +95,7 @@ struct RtHitSurface {
     vec3  worldPos;
     vec3  prevWorldPos;
     vec3  geoNormal;
+    vec3  smoothNormal;   // Smooth interpolated vertex normal (pre-normal-map; matches gbuffer.frag outMotionGeoNorm.zw)
     vec3  shadingNormal;
     vec3  tangent;
     vec3  bitangent;
@@ -179,6 +180,60 @@ void rtEvaluateCandidateAlpha(uint instId, uint geomId, uint primId, vec2 bary,
     outShouldAccept = (effAlpha >= cutoff);
 }
 
+// Geodesically bends a perturbed shading normal toward the geometric normal (strictly when needed)
+// so that dot(N, V) > 0 AND mirror reflection reflect(-V, N) lies strictly above the geometric plane
+// (dot(R, geoN) >= thresh). Guarantees zero pitch-black grazing/normal-mapped holes while leaving
+// already-valid shading normals 100% untouched.
+vec3 rtEnsureValidShadingNormal(vec3 geoN, vec3 V, vec3 shadeN) {
+    float c = dot(shadeN, geoN);
+    if (c < 0.02) {
+        shadeN = safeNormalize(shadeN - geoN * (c - 0.02), geoN);
+        c = dot(shadeN, geoN);
+    }
+
+    float b = dot(geoN, V);
+    if (b <= 1e-4) {
+        return geoN;
+    }
+
+    float a = dot(shadeN, V);
+    float thresh = min(0.9 * b, 0.05);
+    // Exact mirror-reflection elevation above geometric plane: dot(2 * a * shadeN - V, geoN) = 2 * a * c - b
+    float C = 2.0 * a * c - (b + thresh);
+    if (C >= 0.0) {
+        return (a > 1e-4) ? shadeN : geoN;
+    }
+
+    // Minimum s > 0 for N(s) = normalize(shadeN + s * geoN) satisfying dot(R(N(s)), geoN) == thresh:
+    //   A * s^2 + 2 * B * s + C = 0, with A = b - thresh >= 0.1 * b > 0, C < 0 => unique positive root.
+    // Cancellation-free branch avoids precision loss in -B + sqrt(B^2 - A*C) when B > 0.
+    float A = max(b - thresh, 1e-5);
+    float B = a - c * thresh;
+    float sqrtDisc = sqrt(max(B * B - A * C, 0.0));
+    float s = (B >= 0.0) ? ((-C) / max(B + sqrtDisc, 1e-6)) : ((-B + sqrtDisc) / A);
+    vec3 validN = safeNormalize(shadeN + geoN * max(s, 0.0), geoN);
+    if (dot(validN, V) <= 1e-4) {
+        return geoN;
+    }
+    return validN;
+}
+
+// Re-orthonormalize (T, B) to match an updated shading normal while preserving tangent orientation & handedness.
+void rtOrthonormalizeTangentFrame(vec3 N, inout vec3 T, inout vec3 B, float handedSign) {
+    vec3 orthoT = T - N * dot(N, T);
+    float len2 = dot(orthoT, orthoT);
+    if (len2 > 1e-10) {
+        T = orthoT * inversesqrt(len2);
+        vec3 rawB = cross(N, T) * handedSign;
+        float bLen2 = dot(rawB, rawB);
+        if (bLen2 > 1e-10) {
+            B = rawB * inversesqrt(bLen2);
+            return;
+        }
+    }
+    openpbrBuildONB(N, T, B);
+}
+
 // ============================================================================
 // 2028 Zero-Cost Architecture Socket: Neural Materials / NTC Closure Evaluation
 // Evaluates ray-cone filtered textures, tangent-space normal mapping & OpenPBR
@@ -191,19 +246,35 @@ void evalHitMaterialClosure(inout RtHitSurface hit, vec3 rayDir, RayCone cone) {
 
     vec2 uv = hit.uv;
 
-    // 1. Tangent-space normal mapping (skipped on BasisCurves cylindrical fibers)
-    if (!hit.isCurve && hasSceneTexture(hit.mat.texIndices0.w)) {
-        vec3 mapN = rtSampleSceneTextureLod(hit.mat.texIndices0.w, uv, lodBias).xyz * 2.0 - 1.0;
-        float nScale = max(hit.mat.geometryParams.x, 0.0);
-        mapN.xy *= nScale;
-        if (dot(mapN, mapN) > 1e-6) {
-            mapN = normalize(mapN);
-            vec3 mapped = safeNormalize(hit.tangent * mapN.x + hit.bitangent * mapN.y + hit.shadingNormal * mapN.z,
-                                        hit.shadingNormal);
-            if (dot(mapped, hit.geoNormal) < 0.0) {
-                mapped = safeNormalize(mapped - hit.geoNormal * (dot(mapped, hit.geoNormal) - 0.02), hit.geoNormal);
+    // 1. Tangent-space normal mapping, reflection-horizon guard & tangent-frame re-orthonormalization
+    //    (skipped on BasisCurves cylindrical fibers)
+    if (!hit.isCurve) {
+        vec3 basisN = hit.shadingNormal;
+        float handed = (dot(cross(basisN, hit.tangent), hit.bitangent) >= 0.0) ? 1.0 : -1.0;
+        bool normalChanged = false;
+
+        if (hasSceneTexture(hit.mat.texIndices0.w)) {
+            vec3 mapN = rtSampleSceneTextureLod(hit.mat.texIndices0.w, uv, lodBias).xyz * 2.0 - 1.0;
+            float nScale = max(hit.mat.geometryParams.x, 0.0);
+            mapN.xy *= nScale;
+            mapN.z = max(mapN.z, 0.05);
+            if (dot(mapN, mapN) > 1e-6) {
+                mapN = normalize(mapN);
+                hit.shadingNormal = safeNormalize(
+                    hit.tangent * mapN.x + hit.bitangent * mapN.y + hit.shadingNormal * mapN.z,
+                    hit.shadingNormal);
+                normalChanged = true;
             }
-            hit.shadingNormal = mapped;
+        }
+
+        vec3 validN = rtEnsureValidShadingNormal(hit.geoNormal, -rayDir, hit.shadingNormal);
+        if (dot(validN, hit.shadingNormal) < 0.999999) {
+            hit.shadingNormal = validN;
+            normalChanged = true;
+        }
+
+        if (normalChanged) {
+            rtOrthonormalizeTangentFrame(hit.shadingNormal, hit.tangent, hit.bitangent, handed);
         }
     }
 
@@ -314,15 +385,10 @@ void evalHitMaterialClosure(inout RtHitSurface hit, vec3 rayDir, RayCone cone) {
     hit.emissive = sanitizeColor(evalOpenPBREmission(hit.mat, hit.shadingNormal, -rayDir) * OPENPBR_NIT_TO_RADIANCE);
 }
 
-// Reconstruct full world-space surface geometry + tangent basis + ray-cone area factor from a committed rayQuery hit
-void rtPopulateCommittedHit(rayQueryEXT rq, vec3 rayOrigin, vec3 rayDir, bool computeMotionAndDepth,
-                            RayCone cone, out RtHitSurface hit) {
-    uint instId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-    uint geomId = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, true));
-    uint primId = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
-    vec2 bary   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
-    float hitT  = rayQueryGetIntersectionTEXT(rq, true);
-
+// Reconstruct full world-space surface geometry + tangent basis + ray-cone area factor from committed hit IDs
+// Shared identically by tracePrimaryRay/traceBounceRay (.comp) and HW SER ptExpandCompactPrimaryHit (.rgen).
+void rtPopulateHitFromIds(uint instId, uint geomId, uint primId, vec2 bary, float hitT,
+                          vec3 rayDir, bool computeMotionAndDepth, RayCone cone, out RtHitSurface hit) {
     uint instCount = max(ubo.counts.z, 1u);
     instId = min(instId, instCount - 1u);
     GpuInstanceData inst = instances[instId];
@@ -409,6 +475,10 @@ void rtPopulateCommittedHit(rayQueryEXT rq, vec3 rayOrigin, vec3 rayDir, bool co
         openpbrBuildONB(shadeN, T, B);
     }
 
+    // Smooth pre-normal-map vertex normal (matches gbuffer.frag outMotionGeoNorm.zw so À-Trous/SVGF/TAAU
+    // filter smoothly across curved-mesh quads while preserving razor-sharp edges on split-normal hard faces)
+    vec3 smoothN = shadeN;
+
     // Ray-cone UV-to-world differential area factor
     float triAreaW  = 0.5 * crossLen;
     float triAreaUV = 0.5 * abs((uv1.x - uv0.x) * (uv2.y - uv0.y) - (uv2.x - uv0.x) * (uv1.y - uv0.y));
@@ -466,6 +536,7 @@ void rtPopulateCommittedHit(rayQueryEXT rq, vec3 rayOrigin, vec3 rayDir, bool co
     hit.worldPos      = worldPos;
     hit.prevWorldPos  = prevWorldPos;
     hit.geoNormal     = geoN;
+    hit.smoothNormal  = smoothN;
     hit.shadingNormal = shadeN;
     hit.tangent       = T;
     hit.bitangent     = B;
@@ -494,6 +565,17 @@ void rtPopulateCommittedHit(rayQueryEXT rq, vec3 rayOrigin, vec3 rayDir, bool co
 
     RayCone hitCone = rtPropagateRayCone(cone, hitT, 0.0);
     evalHitMaterialClosure(hit, rayDir, hitCone);
+}
+
+// Reconstruct full world-space surface geometry + tangent basis + ray-cone area factor from a committed rayQuery hit
+void rtPopulateCommittedHit(rayQueryEXT rq, vec3 rayOrigin, vec3 rayDir, bool computeMotionAndDepth,
+                            RayCone cone, out RtHitSurface hit) {
+    uint instId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+    uint geomId = uint(rayQueryGetIntersectionGeometryIndexEXT(rq, true));
+    uint primId = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+    vec2 bary   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+    float hitT  = rayQueryGetIntersectionTEXT(rq, true);
+    rtPopulateHitFromIds(instId, geomId, primId, bary, hitT, rayDir, computeMotionAndDepth, cone, hit);
 }
 
 // ============================================================================
@@ -600,7 +682,7 @@ void writeRtGBuffer(ivec2 px, bool didHit, RtHitSurface hit) {
     imageStore(gNormalRough,   px, vec4(hit.shadingNormal, hit.roughness));
     imageStore(gAlbedoMetal,   px, vec4(hit.albedo, packedMetalOrTrans));
     imageStore(gEmissiveMatId, px, vec4(hit.emissive, packMatIdCurve(hit.materialIndex + 1u, hit.isCurve)));
-    imageStore(gMotionGeoNorm, px, vec4(hit.motion, octEncodeNormal(hit.geoNormal)));
+    imageStore(gMotionGeoNorm, px, vec4(hit.motion, octEncodeNormal(hit.smoothNormal)));
     imageStore(gObjectId,      px, uvec4(hit.instId + 1u, hit.subTriBase + hit.primId, 0u, 0u));
     imageStore(gClipDepth,     px, vec4(hit.clipDepth, 0.0, 0.0, 1.0));
 }
