@@ -1338,6 +1338,10 @@ bool Renderer::isHardwareSERActive() const {
     return m_giPipeline && m_giPipeline->isHardwareSERActive();
 }
 
+bool Renderer::forceEnableSerRgenForTest(VulkanContext& context) {
+    return m_giPipeline && m_giPipeline->enableSerPipelineForTest(context);
+}
+
 bool Renderer::isPtConvergedIdle() const {
     return m_giPipeline && m_giPipeline->isPtConvergedIdle();
 }

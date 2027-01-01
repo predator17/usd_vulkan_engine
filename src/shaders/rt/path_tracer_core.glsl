@@ -300,6 +300,8 @@ void ptIntegrateFromPrimaryHit(RtHitSurface hit, vec3 rayOrig, vec3 rayDir, RayC
         vec3 V = -curDir;
 
         // 2. Next-Event Estimation (NEE) across UsdLux Lights + 2D HDRI CDF + Emissive Alias Table
+        bool isThinWalledMat = (hit.mat.flags.x & OPENPBR_FLAG_THIN_WALLED) != 0u;
+        bool allowBacksideNee = !hit.isCurve && isThinWalledMat && (hit.transWeight > 1e-4) && (hit.metalness < 0.999);
         if (misMode != PT_MIS_MODE_BSDF_ONLY) {
             vec4 xiNee = vec4(nextFloat(rng), nextFloat(rng), nextFloat(rng), nextFloat(rng));
             vec3 L;
@@ -311,9 +313,11 @@ void ptIntegrateFromPrimaryHit(RtHitSurface hit, vec3 rayOrig, vec3 rayDir, RayC
             if (rtSampleUnifiedNEE(hit.worldPos, xiNee, emissiveTriCount,
                                    L, dist, lightRad, lightPdf, exMask, lightIsDelta)) {
                 float NdotL = dot(hit.shadingNormal, L);
-                if (hit.isCurve || NdotL > 1e-6) {
+                bool validHemisphere = hit.isCurve || (NdotL > 1e-6) || (allowBacksideNee && NdotL < -1e-6);
+                if (validHemisphere) {
                     // Strictly unbiased shadow ray: allowGlassPassThrough == false!
-                    vec3 shadowOrig = hit.worldPos + hit.geoNormal * normalBias;
+                    bool backsideNee = (!hit.isCurve && NdotL < -1e-6);
+                    vec3 shadowOrig = hit.worldPos + (backsideNee ? -hit.geoNormal : hit.geoNormal) * normalBias;
                     float shadowMax = (dist > 1e5) ? maxTraceDist : max(dist - normalBias * 2.5, 1e-4);
                     vec3 vis = traceShadowPhysical(shadowOrig, L, max(normalBias * 0.5, 1e-4), shadowMax,
                                                    exMask, /*allowGlassPassThrough=*/false);
@@ -329,7 +333,7 @@ void ptIntegrateFromPrimaryHit(RtHitSurface hit, vec3 rayOrig, vec3 rayDir, RayC
                             OpenPBREvalResult ev = evalOpenPBREx(hit.mat, hit.shadingNormal,
                                                                  hit.tangent, hit.bitangent,
                                                                  V, L, etaI, etaT, entering);
-                            fVal = ev.bsdf * NdotL;
+                            fVal = ev.bsdf * abs(NdotL);
                             bsdfPdf = ev.pdf;
                         }
                         if (bsdfPdf > 1e-7 || lightIsDelta) {
@@ -376,9 +380,10 @@ void ptIntegrateFromPrimaryHit(RtHitSurface hit, vec3 rayOrig, vec3 rayDir, RayC
             stepWeight = samp.weight;
             sampledLobe = samp.lobe;
             isTransmission = (samp.lobe == OPENPBR_LOBE_TRANSMISSION);
-            bool isIndexMatched = isTransmission && (abs(etaI - etaT) < 1e-4) &&
-                                  ((hit.mat.flags.x & OPENPBR_FLAG_THIN_WALLED) == 0u);
-            isDeltaBounce = isIndexMatched;
+            // Solid-dielectric transmission skips backside NEE (preserves exact Beer-Lambert / MediumStack
+            // transport), so its BSDF ray takes full weight (prevWasDelta = true) for 100% unbiased MIS!
+            // Thin-walled transmission participates in two-sided NEE + exact Veach MIS (prevWasDelta = false).
+            isDeltaBounce = isTransmission && !isThinWalledMat;
         }
 
         if (bsdfPdf <= 1e-7 || max(stepWeight.r, max(stepWeight.g, stepWeight.b)) <= 1e-7) {
@@ -449,7 +454,15 @@ void ptIntegrateFromPrimaryHit(RtHitSurface hit, vec3 rayOrig, vec3 rayDir, RayC
         }
 
         if (!hitGeo) {
-            // Escaped to environment / DomeLight (exact 2D CDF Veach MIS!)
+            // 1. Escaped to non-delta DistantLights (exact Veach MIS without clobbering DomeLight)
+            PathSpectrum distantC = rtEvalDistantLightsMis(curDir, prevBsdfPdf, pAnalytic, analyticCount,
+                                                           prevWasDelta, misMode);
+            if (max(distantC.r, max(distantC.g, distantC.b)) > 1e-6) {
+                PathSpectrum dContrib = sanitizeColor(throughput * distantC);
+                if (firstBounceBucket == 1u) outIndDiff += dContrib;
+                else outIndSpec += dContrib;
+            }
+            // 2. Escaped to environment / DomeLight (exact 2D CDF Veach MIS!)
             vec3 domeRad = rtEvalDomeRadiance(curDir);
             if (max(domeRad.r, max(domeRad.g, domeRad.b)) > 1e-6) {
                 float wMis = 1.0;
@@ -481,12 +494,12 @@ void runPathTracerPixel(ivec2 px) {
         return;
     }
 
-    uint maxBounces       = clamp(push.ptParamsPacked & 0xFu, 1u, 15u);
-    uint sppPerFrame      = clamp(((push.ptParamsPacked >> 4u) & 0xFu) + 1u, 1u, 16u);
-    bool enableRR         = ((push.ptParamsPacked >> 8u) & 1u) != 0u;
-    bool writeGBuffer     = ((push.ptParamsPacked >> 9u) & 1u) != 0u;
-    uint misMode          = (push.ptParamsPacked >> 10u) & 3u;
-    bool useProjJitter    = ((push.ptParamsPacked >> 12u) & 1u) != 0u;
+    uint maxBounces       = clamp((push.ptParamsPacked & 0x1Fu) + 1u, 1u, 32u);
+    uint sppPerFrame      = clamp(((push.ptParamsPacked >> 5u) & 0xFu) + 1u, 1u, 16u);
+    bool enableRR         = ((push.ptParamsPacked >> 9u) & 1u) != 0u;
+    bool writeGBuffer     = ((push.ptParamsPacked >> 10u) & 1u) != 0u;
+    uint misMode          = (push.ptParamsPacked >> 11u) & 3u;
+    bool useProjJitter    = ((push.ptParamsPacked >> 13u) & 1u) != 0u;
     uint emissiveTriCount = (push.ptParamsPacked >> 16u) & 0xFFFFu;
     float maxTraceDist    = max(push.maxTraceDist, 1.0);
     float normalBias      = max(push.normalBias, 1e-4);
@@ -517,15 +530,14 @@ void runPathTracerPixel(ivec2 px) {
 #if defined(RT_USE_HARDWARE_SER) && RT_USE_HARDWARE_SER
         // Cross-vendor Hardware SER (VK_EXT_ray_tracing_invocation_reorder v2):
         // Reorder threads on lightweight 28 B geometric hit BEFORE texture fetches & shading!
-        // Pack cross-reorder live state strictly into <= 48 B (zero VGPR spill on Ada/Blackwell/RDNA 4)
-        // while keeping FP32 barycentrics & FP32 radiometric accumulators bit-exact with `.comp`.
+        // Zero Float16 dependency and zero sub-pixel quantization -> exact FP32 bit-parity with `.comp`
+        // while keeping cross-reorder live state strictly <= 44 B (zero VGPR spill on Ada/Blackwell/RDNA 4!).
         CompactPrimaryGeoHit cHit = ptTracePrimaryGeoCompact(rayOrig, rayDir, 1e-4, maxTraceDist * 4.0);
         if (s == 0u) {
             uint serHint = ptComputeSerCoherenceHint(cHit.didHit, cHit.instId, cHit.geomId);
-            f16vec2 fp16Sub = f16vec2(subPx);
             reorderThreadEXT(serHint, 12u);
-            subPx = vec2(fp16Sub);
-            rtMakePrimaryRay(px, res, subPx, applyProjJitter, rayOrig, rayDir);
+            vec2 rebuiltSubPx = isSample0Lock ? vec2(0.5) : ptSubPixelJitter(px, sampleIdx);
+            rtMakePrimaryRay(px, res, rebuiltSubPx, applyProjJitter, rayOrig, rayDir);
         }
 
         didHit = cHit.didHit;

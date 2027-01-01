@@ -213,7 +213,8 @@ void RayTracerIntegrator::recordPass(vk::CommandBuffer cmd, VulkanContext& conte
     backbone.transitionGBufferForStorageWrite(cmd, /*preserveContents=*/false,
                                               vk::PipelineStageFlagBits::eComputeShader);
     backbone.transitionClipDepth(cmd, vk::ImageLayout::eGeneral, /*preserveContents=*/false,
-                                 vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader);
+                                 vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
+                                 vk::PipelineStageFlagBits::eComputeShader);
     for (const auto* img :
          {&backbone.getDirectEmissive(), &backbone.getRawIndirectDiff(), &backbone.getRawIndirectSpec()}) {
         RenderBackbone::cmdImageBarrier(cmd, img->image, vk::ImageLayout::eShaderReadOnlyOptimal,
@@ -226,15 +227,15 @@ void RayTracerIntegrator::recordPass(vk::CommandBuffer cmd, VulkanContext& conte
     std::array<vk::DescriptorSet, 2> sets = {backbone.getSceneSet(slot), m_rtSet};
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_rtPipelineLayout, 0, 2, sets.data(), 0, nullptr);
 
-    const uint32_t maxBounces = std::clamp(settings.rtMaxBounces, 1u, 12u);
-    const uint32_t aoSamples = std::clamp(settings.rtAoSamples, 0u, 8u);
+    const uint32_t maxBounces = std::clamp(settings.rtMaxBounces, 1u, 16u);
+    const uint32_t aoSamples = std::clamp(settings.rtAoSamples, 0u, 16u);
     const uint32_t emCount = std::min<uint32_t>(frameCtx.bridge->getEmissiveTriCount(), 65535u);
 
     RayTracerPushConstants pc{};
     pc.width = ext.width;
     pc.height = ext.height;
     pc.frameIndex = backbone.getFrameCounter();
-    pc.rtParamsPacked = (maxBounces & 0xFu) | ((aoSamples & 0xFu) << 4u) | ((emCount & 0xFFFFu) << 16u);
+    pc.rtParamsPacked = ((maxBounces - 1u) & 0xFu) | ((aoSamples & 0x1Fu) << 4u) | ((emCount & 0xFFFFu) << 16u);
     pc.aoRadius = std::clamp(frameCtx.bridge->getSceneExtent() * 0.25f, 0.5f, 12.0f);
     pc.emissiveTotalPower = frameCtx.bridge->getEmissiveTotalPower();
     pc.maxTraceDist = std::max(settings.maxTraceDistance, 1.0f);

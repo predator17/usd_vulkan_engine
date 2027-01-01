@@ -218,6 +218,9 @@ public:
     bool isPtConvergedIdle() const noexcept { return m_pathTracerIntegrator.isConvergedIdle(); }
     bool isHardwareSERActive() const noexcept { return m_pathTracerIntegrator.wasHardwareSERUsedLastFrame(); }
     bool isHardwareSERReady() const noexcept { return m_pathTracerIntegrator.isHardwareSERReady(); }
+    bool enableSerPipelineForTest(VulkanContext& context) {
+        return m_pathTracerIntegrator.enableSerPipelineForTest(context, m_backbone);
+    }
     uint64_t getModeExclusiveVramBytes() const noexcept;
     bool isLumenModeResourcesResident() const noexcept { return m_lumenIntegrator.isModeResourcesResident(); }
 

@@ -52,27 +52,43 @@ void main() {
         return;
     }
 
-    vec3 batchDir  = sanitizeColor(imageLoad(ioAccumDirect, px).rgb);
-    vec3 batchDiff = sanitizeColor(imageLoad(ioAccumDiff,   px).rgb);
-    vec3 batchSpec = sanitizeColor(imageLoad(ioAccumSpec,   px).rgb);
-
     uint prevN  = push.prevSamples;
-    uint batchN = max(push.batchSamples, 1u);
+    uint batchN = push.batchSamples;
     uint totalN = prevN + batchN;
 
-    vec3 meanDir  = batchDir;
-    vec3 meanDiff = batchDiff;
-    vec3 meanSpec = batchSpec;
+    vec3 batchDir  = vec3(0.0);
+    vec3 batchDiff = vec3(0.0);
+    vec3 batchSpec = vec3(0.0);
+    vec3 meanDir   = vec3(0.0);
+    vec3 meanDiff  = vec3(0.0);
+    vec3 meanSpec  = vec3(0.0);
 
-    if (prevN > 0u) {
-        vec3 pDir  = sanitizeColor(imageLoad(prevAccumDirect, px).rgb);
-        vec3 pDiff = sanitizeColor(imageLoad(prevAccumDiff,   px).rgb);
-        vec3 pSpec = sanitizeColor(imageLoad(prevAccumSpec,   px).rgb);
-        // Exact unbiased FP32 running mean: mean_new = (prevN * mean_old + batchN * batchMean) / (prevN + batchN)
-        float alpha = float(batchN) / float(totalN);
-        meanDir  = mix(pDir,  batchDir,  alpha);
-        meanDiff = mix(pDiff, batchDiff, alpha);
-        meanSpec = mix(pSpec, batchSpec, alpha);
+    if (batchN == 0u) {
+        // Converged idle display-only re-compose (e.g., DebugView switch): zero new rays traced!
+        meanDir  = sanitizeColor(imageLoad(prevAccumDirect, px).rgb);
+        meanDiff = sanitizeColor(imageLoad(prevAccumDiff,   px).rgb);
+        meanSpec = sanitizeColor(imageLoad(prevAccumSpec,   px).rgb);
+        batchDir  = meanDir;
+        batchDiff = meanDiff;
+        batchSpec = meanSpec;
+    } else {
+        batchDir  = sanitizeColor(imageLoad(ioAccumDirect, px).rgb);
+        batchDiff = sanitizeColor(imageLoad(ioAccumDiff,   px).rgb);
+        batchSpec = sanitizeColor(imageLoad(ioAccumSpec,   px).rgb);
+        meanDir  = batchDir;
+        meanDiff = batchDiff;
+        meanSpec = batchSpec;
+
+        if (prevN > 0u) {
+            vec3 pDir  = sanitizeColor(imageLoad(prevAccumDirect, px).rgb);
+            vec3 pDiff = sanitizeColor(imageLoad(prevAccumDiff,   px).rgb);
+            vec3 pSpec = sanitizeColor(imageLoad(prevAccumSpec,   px).rgb);
+            // Exact unbiased FP32 running mean: mean_new = (prevN * mean_old + batchN * batchMean) / (prevN + batchN)
+            float alpha = float(batchN) / float(totalN);
+            meanDir  = mix(pDir,  batchDir,  alpha);
+            meanDiff = mix(pDiff, batchDiff, alpha);
+            meanSpec = mix(pSpec, batchSpec, alpha);
+        }
     }
 
     // Store exact FP32 linear Tier-A means back into m_accum*[curr]

@@ -44,7 +44,7 @@ layout(push_constant) uniform RayTracerPush {
     uint  width;
     uint  height;
     uint  frameIndex;
-    uint  rtParamsPacked; // bits 0..3: maxBounces, bits 4..7: aoSamples, bits 16..31: emissiveTriCount
+    uint  rtParamsPacked; // bits 0..3: maxBounces-1 (1..16), bits 4..8: aoSamples (0..16), bits 16..31: emissiveTriCount
     float aoRadius;
     float emissiveTotalPower;
     float maxTraceDist;
@@ -168,8 +168,8 @@ void main() {
         return;
     }
 
-    uint maxBounces       = clamp(push.rtParamsPacked & 0xFu, 1u, 12u);
-    uint aoSamples        = clamp((push.rtParamsPacked >> 4u) & 0xFu, 0u, 8u);
+    uint maxBounces       = clamp((push.rtParamsPacked & 0xFu) + 1u, 1u, 16u);
+    uint aoSamples        = clamp((push.rtParamsPacked >> 4u) & 0x1Fu, 0u, 16u);
     uint emissiveTriCount = (push.rtParamsPacked >> 16u) & 0xFFFFu;
     float maxTraceDist    = max(push.maxTraceDist, 1.0);
     float normalBias      = max(push.normalBias, 1e-4);
@@ -218,7 +218,9 @@ void main() {
                                                          primaryHit.tangent, primaryHit.bitangent,
                                                          V0, envDir, etaI0, etaT0, primaryHit.frontFace);
                     float wMis = rtMisPowerWeight(envPdf, ev.pdf);
-                    directRad += sanitizeColor(ev.bsdf * NdotL * envRad * vis * (wMis / max(envPdf, 1e-7)));
+                    // Exclude diffuse component when RTAO already integrates DomeLight diffuse irradiance
+                    vec3 domeBsdf = (aoSamples > 0u) ? (ev.specular + ev.coat + ev.fuzz) : ev.bsdf;
+                    directRad += sanitizeColor(domeBsdf * NdotL * envRad * vis * (wMis / max(envPdf, 1e-7)));
                 }
             }
         }
@@ -277,13 +279,25 @@ void main() {
             if (samp.pdf <= 1e-7 || max(samp.weight.r, max(samp.weight.g, samp.weight.b)) <= 1e-6) {
                 break;
             }
-            if (bounce == 0u && (samp.lobe == OPENPBR_LOBE_DIFFUSE || samp.lobe == OPENPBR_LOBE_FUZZ)) {
-                break;
+            vec3 stepWeight = samp.weight;
+            if (bounce == 0u && aoSamples > 0u &&
+                (samp.lobe == OPENPBR_LOBE_DIFFUSE || samp.lobe == OPENPBR_LOBE_FUZZ)) {
+                // RTAO already handles diffuse DomeLight on non-metals; preserve Kulla-Conty metal MS
+                // (which shares the cosine-hemisphere lobe in openpbrComputeLobeProbs) for rough metals!
+                if (primaryHit.metalness <= 0.02) {
+                    break;
+                }
+                if (primaryHit.metalness < 0.99) {
+                    OpenPBREvalResult ev0 = evalOpenPBREx(curHit.mat, curHit.shadingNormal, curHit.tangent,
+                                                          curHit.bitangent, curV, samp.L, etaI, etaT, entering);
+                    float absCos0 = abs(dot(curHit.shadingNormal, samp.L));
+                    stepWeight = ((ev0.bsdf - ev0.diffuse) * absCos0) / max(samp.pdf, 1e-7);
+                }
             }
 
             vec3 wi = samp.L;
             float pdf = samp.pdf;
-            throughput *= sanitizeColor(samp.weight);
+            throughput *= sanitizeColor(stepWeight);
             if (max(throughput.r, max(throughput.g, throughput.b)) <= 1e-4) {
                 break;
             }

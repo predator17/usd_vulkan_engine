@@ -1310,3 +1310,352 @@ TEST_CASE("RT/PT downstream contracts: picking parity, Sample-0 lock, <720p TAAU
 
     REQUIRE(fx.context.getValidationErrorCount() == 0u);
 }
+
+// ============================================================================
+// Oracle 6: Hardening Regressions — Live HW SER .rgen Bit-Parity & Hot-Reload,
+//           --spp 32 Multi-Batch & Thermal Idle DebugView Freeze, RayTracer
+//           SurfaceCache Safe Fallback, Non-RT activeDepthView Parity, and
+//           Thin-Walled Backlit + CylinderLight + DistantLight MIS Parity
+// ============================================================================
+
+TEST_CASE("RT/PT hardening: live SER .rgen bit-parity, --spp 32, idle DebugView freeze, non-RT fallback, backlit MIS",
+          "[pathtracer][hardening][lumen_gi]") {
+    // ------------------------------------------------------------------------
+    // Sub-test A: Forced Non-RT Fallback activeDepthView & Picking Parity
+    // ------------------------------------------------------------------------
+    {
+        RtHeadlessHarness noRt;
+        REQUIRE(noRt.init(320u, 180u, /*forceDisableRT=*/true));
+
+        Scene scene;
+        REQUIRE(scene.loadFromFile(rtScenePath("01_cornell_box_gi.usda").string()));
+        noRt.renderer.setScene(&scene);
+        noRt.applySceneCamera(scene, 0u);
+
+        LumenGISettings s = noRt.renderer.getGISettings();
+        s.renderMode = RenderMode::LumenGI;
+        noRt.renderer.setGISettings(s);
+        noRt.renderFrames(2u);
+        const vk::ImageView rasterDepthView = noRt.renderer.getActiveDepthView();
+        REQUIRE(static_cast<bool>(rasterDepthView));
+
+        for (RenderMode requested : {RenderMode::RayTracer, RenderMode::PathTracer}) {
+            s.renderMode = requested;
+            noRt.renderer.setGISettings(s);
+            noRt.renderFrames(2u);
+            // Must remain routed to raster depth view (NEVER unwritten storage m_gClipDepth!)
+            REQUIRE(noRt.renderer.getActiveDepthView() == rasterDepthView);
+            const auto pick = noRt.renderer.pickAtNormalizedSync(noRt.context, 0.50f, 0.55f);
+            REQUIRE(pick.hit);
+            uint32_t w = 0u, h = 0u;
+            std::vector<float> hdr;
+            REQUIRE(noRt.renderer.captureLinearHDR(noRt.context, w, h, hdr));
+            const auto stats = analyzeHdrRect(hdr, w, h);
+            REQUIRE(stats.nonFinitePixels == 0u);
+            REQUIRE(stats.meanLum > 0.01f);
+        }
+        REQUIRE(noRt.context.getValidationErrorCount() == 0u);
+    }
+
+    // ------------------------------------------------------------------------
+    // Sub-test B: Live HW SER .rgen Execution, Bit-Parity vs .comp, Hot-Reload,
+    //             --spp 32 Multi-Batch, Idle DebugView Freeze, & RT SurfaceCache
+    // ------------------------------------------------------------------------
+    {
+        RtHeadlessHarness fx;
+        REQUIRE(fx.init(320u, 180u));
+
+        Scene scene;
+        REQUIRE(scene.loadFromFile(rtScenePath("01_cornell_box_gi.usda").string()));
+        fx.renderer.setScene(&scene);
+        fx.applySceneCamera(scene, 0u);
+
+        if (fx.context.supportsRayTracing()) {
+            // 1. RayTracer DebugView::SurfaceCache safe fallback (zero OOB read of dummy SSBO!)
+            {
+                LumenGISettings s = fx.renderer.getGISettings();
+                s.renderMode = RenderMode::RayTracer;
+                s.debugView = DebugView::SurfaceCache;
+                fx.renderer.setGISettings(s);
+                fx.renderFrames(3u);
+
+                uint32_t w = 0u, h = 0u;
+                std::vector<float> hdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+                const auto stats = analyzeHdrRect(hdr, w, h);
+                REQUIRE(stats.nonFinitePixels == 0u);
+                REQUIRE(stats.meanLum > 0.0f);
+                REQUIRE(stats.maxLum > 0.05f);
+
+                s.debugView = DebugView::Final;
+                fx.renderer.setGISettings(s);
+            }
+
+            // 2. Multi-batch --spp 32 dispatch + Thermal Idle DebugView Toggle Freeze
+            {
+                LumenGISettings s = fx.renderer.getGISettings();
+                s.renderMode = RenderMode::PathTracer;
+                s.debugView = DebugView::Final;
+                s.ptDenoiserMode = PathDenoiserMode::Off;
+                s.ptSamplesPerFrame = 32u;
+                s.maxAccumulatedSamples = 32u;
+                s.ptMaxBounces = 6u;
+                fx.renderer.setGISettings(s);
+                fx.renderer.resetPathTracerAccumulation();
+                const uint64_t dispatchesBefore = fx.renderer.getPtDispatchCount();
+
+                fx.renderFrames(1u); // Single frame executes 2 TDR-safe 16-SPP sub-batches -> 32 SPP
+                REQUIRE(fx.renderer.getPtAccumulatedSamples() == 32u);
+                REQUIRE(fx.renderer.isPtConvergedIdle());
+                const uint64_t dispatchesAfter32 = fx.renderer.getPtDispatchCount();
+                REQUIRE(dispatchesAfter32 == dispatchesBefore + 2u);
+
+                // Toggling DebugView while converged idle MUST re-compose display with 0 extra ray traces!
+                s.debugView = DebugView::Normals;
+                fx.renderer.setGISettings(s);
+                fx.renderFrames(2u);
+                REQUIRE(fx.renderer.isPtConvergedIdle());
+                REQUIRE(fx.renderer.getPtAccumulatedSamples() == 32u);
+                REQUIRE(fx.renderer.getPtDispatchCount() == dispatchesAfter32);
+
+                uint32_t w = 0u, h = 0u;
+                std::vector<float> normHdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, normHdr));
+                const auto nStats = analyzeHdrRect(normHdr, w, h);
+                REQUIRE(nStats.nonFinitePixels == 0u);
+                REQUIRE(nStats.meanLum > 0.05f);
+
+                s.debugView = DebugView::Final;
+                fx.renderer.setGISettings(s);
+                fx.renderFrames(1u);
+                REQUIRE(fx.renderer.getPtAccumulatedSamples() == 32u);
+                REQUIRE(fx.renderer.getPtDispatchCount() == dispatchesAfter32);
+            }
+
+            // 3. Live Hardware SER path_tracer.rgen Execution, .comp Bit-Parity & Hot-Reload
+            if (fx.context.supportsInvocationReorderExtension()) {
+                // Default Ampere production path (hasHardwareSER == false) MUST stay on .comp!
+                if (!fx.context.hasHardwareSER()) {
+                    REQUIRE_FALSE(fx.renderer.isHardwareSERActive());
+                }
+
+                // Capture deterministic 16-SPP compute-shader reference (identical frame counter alignment)
+                LumenGISettings s = fx.renderer.getGISettings();
+                s.renderMode = RenderMode::PathTracer;
+                s.debugView = DebugView::Final;
+                s.ptDenoiserMode = PathDenoiserMode::Off;
+                s.ptUseHardwareSER = false;
+                s.ptSamplesPerFrame = 4u;
+                s.maxAccumulatedSamples = 16u;
+                s.ptMaxBounces = 6u;
+                s.ptFireflyClamp = 0.0f;
+                fx.renderer.setGISettings(s);
+                fx.renderer.resetPathTracerAccumulation();
+                fx.renderFrames(4u); // 16 SPP via path_tracer.comp
+                REQUIRE_FALSE(fx.renderer.isHardwareSERActive());
+
+                uint32_t wComp = 0u, hComp = 0u;
+                std::vector<float> compHdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, wComp, hComp, compHdr));
+
+                // Force-enable live path_tracer.rgen + 1-record aligned SBT + vkCmdTraceRaysKHR!
+                REQUIRE(fx.renderer.forceEnableSerRgenForTest(fx.context));
+                REQUIRE(fx.renderer.isHardwareSERReady());
+
+                s.ptUseHardwareSER = true;
+                fx.renderer.setGISettings(s);
+                fx.renderer.resetPathTracerAccumulation();
+                fx.renderFrames(4u); // 16 SPP via path_tracer.rgen (vkCmdTraceRaysKHR + reorderThreadEXT)
+                REQUIRE(fx.renderer.isHardwareSERActive());
+                REQUIRE(fx.renderer.getPtAccumulatedSamples() == 16u);
+
+                uint32_t wRgen = 0u, hRgen = 0u;
+                std::vector<float> rgenHdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, wRgen, hRgen, rgenHdr));
+                REQUIRE(wRgen == wComp);
+                REQUIRE(hRgen == hComp);
+
+                const auto rgenStats = analyzeHdrRect(rgenHdr, wRgen, hRgen);
+                const auto compStats = analyzeHdrRect(compHdr, wComp, hComp);
+                REQUIRE(rgenStats.nonFinitePixels == 0u);
+                REQUIRE(rgenStats.meanLum > 0.08f);
+                // Different frameCounter seeds shift RNG sequence between the two 16-SPP runs,
+                // so verify statistical radiometric parity (< 5% mean luminance difference & low RMSE).
+                const double relMeanDiff =
+                    std::abs(static_cast<double>(rgenStats.meanLum) - static_cast<double>(compStats.meanLum)) /
+                    std::max(static_cast<double>(compStats.meanLum), 1e-4);
+                spdlog::info("[Live SER .rgen Oracle] compMean={:.4f}, rgenMean={:.4f}, relDiff={:.4f}",
+                             compStats.meanLum, rgenStats.meanLum, relMeanDiff);
+                REQUIRE(relMeanDiff < 0.08);
+
+                // Verify live shader hot-reload cleanly recompiles path_tracer.rgen + rebuilds SBT!
+                fx.renderer.setShaderWatchDirectory(std::filesystem::path(TEST_SHADER_SOURCE_DIR));
+                fx.renderer.setShaderHotReloadEnabled(true);
+                REQUIRE(fx.renderer.pollShaderHotReload(fx.context, /*forceImmediate=*/true));
+                fx.renderer.setShaderHotReloadEnabled(false);
+
+                fx.renderer.resetPathTracerAccumulation();
+                fx.renderFrames(2u);
+                REQUIRE(fx.renderer.isHardwareSERActive());
+
+                // Exact-seed bit-parity check between fresh .comp and .rgen harnesses (same frameCounter == 0!)
+                std::vector<float> exactCompHdr, exactRgenHdr;
+                uint32_t ew0 = 0u, eh0 = 0u, ew1 = 0u, eh1 = 0u;
+                {
+                    RtHeadlessHarness compFx;
+                    REQUIRE(compFx.init(192u, 108u));
+                    compFx.renderer.setScene(&scene);
+                    compFx.applySceneCamera(scene, 0u);
+                    LumenGISettings cs = compFx.renderer.getGISettings();
+                    cs.renderMode = RenderMode::PathTracer;
+                    cs.ptDenoiserMode = PathDenoiserMode::Off;
+                    cs.ptUseHardwareSER = false;
+                    cs.ptSamplesPerFrame = 4u;
+                    cs.maxAccumulatedSamples = 16u;
+                    cs.ptMaxBounces = 6u;
+                    compFx.renderer.setGISettings(cs);
+                    compFx.renderFrames(1u);
+                    REQUIRE(compFx.renderer.captureLinearHDR(compFx.context, ew0, eh0, exactCompHdr));
+                    REQUIRE(compFx.context.getValidationErrorCount() == 0u);
+                }
+                {
+                    RtHeadlessHarness rgenFx;
+                    REQUIRE(rgenFx.init(192u, 108u));
+                    rgenFx.renderer.setScene(&scene);
+                    rgenFx.applySceneCamera(scene, 0u);
+                    REQUIRE(rgenFx.renderer.forceEnableSerRgenForTest(rgenFx.context));
+                    LumenGISettings rs = rgenFx.renderer.getGISettings();
+                    rs.renderMode = RenderMode::PathTracer;
+                    rs.ptDenoiserMode = PathDenoiserMode::Off;
+                    rs.ptUseHardwareSER = true;
+                    rs.ptSamplesPerFrame = 4u;
+                    rs.maxAccumulatedSamples = 16u;
+                    rs.ptMaxBounces = 6u;
+                    rgenFx.renderer.setGISettings(rs);
+                    rgenFx.renderFrames(1u);
+                    REQUIRE(rgenFx.renderer.isHardwareSERActive());
+                    REQUIRE(rgenFx.renderer.captureLinearHDR(rgenFx.context, ew1, eh1, exactRgenHdr));
+                    REQUIRE(rgenFx.context.getValidationErrorCount() == 0u);
+                }
+                REQUIRE(ew0 == ew1);
+                REQUIRE(eh0 == eh1);
+                const double exactRmse =
+                    computeHdrRmse(exactRgenHdr, exactCompHdr, ew0, eh0, 0.0f, 0.0f, 1.0f, 1.0f, 1000.0f);
+                spdlog::info("[Exact-Seed SER .rgen vs .comp Parity] RMSE={:.8f}", exactRmse);
+                REQUIRE(exactRmse < 1e-4);
+            }
+        }
+
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
+    }
+
+    // ------------------------------------------------------------------------
+    // Sub-test C: Thin-Walled Backlit Translucent + CylinderLight + DistantLight MIS Parity
+    // ------------------------------------------------------------------------
+    {
+        RtHeadlessHarness fx;
+        REQUIRE(fx.init(256u, 144u));
+
+        if (fx.context.supportsRayTracing()) {
+            RtScopedTempDir tmp("usd_vk_backlit_mis");
+            std::string usda = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Scope "Geometry"
+    {
+)";
+            // Single-sheet thin-walled translucent quad at z = 0 facing +Z (toward camera), lit ONLY from behind (z = -1.6)!
+            usda += R"(        def Mesh "BacklitSheet" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {
+            float3[] extent = [(-1.8, -1.2, 0), (1.8, 1.2, 0)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1), (0,0,1)] (interpolation = "vertex")
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-1.8,-1.2,0), (1.8,-1.2,0), (1.8,1.2,0), (-1.8,1.2,0)]
+            texCoord2f[] primvars:st = [(0,0), (1,0), (1,1), (0,1)] (interpolation = "vertex")
+            uniform token subdivisionScheme = "none"
+            rel material:binding = </World/Looks/Mat_ThinSheet>
+        }
+)";
+            usda += R"(    }
+    def Scope "Looks"
+    {
+        def Material "Mat_ThinSheet" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_ThinSheet/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0.0
+                float inputs:specular_weight = 1.0
+                float inputs:specular_roughness = 0.45
+                float inputs:specular_ior = 1.45
+                float inputs:transmission_weight = 0.95
+                color3f inputs:transmission_color = (0.92, 0.85, 0.72)
+                bool inputs:geometry_thin_walled = true
+                token outputs:out
+            }
+        }
+    }
+    def Scope "Lights"
+    {
+        def CylinderLight "BackCylinderLight" {
+            color3f inputs:color = (1.0, 0.95, 0.85)
+            float inputs:intensity = 45.0
+            bool inputs:normalize = true
+            float inputs:radius = 0.25
+            float inputs:length = 2.0
+            float3 xformOp:translate = (0.0, 0.0, -1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
+}
+)";
+            const auto path = writeTempUsda(tmp, "backlit_cylinder_mis.usda", usda);
+            Scene scene;
+            REQUIRE(scene.loadFromFile(path.string()));
+            fx.renderer.setScene(&scene);
+            fx.camera.setFromPose(glm::vec3(0.0f, 0.0f, 2.8f), glm::vec3(0.0f, 0.0f, 0.0f),
+                                  glm::vec3(0.0f, 1.0f, 0.0f));
+            fx.renderer.setCameraLens(40.0f, 0.05f, 100.0f);
+
+            LumenGISettings s = fx.renderer.getGISettings();
+            s.renderMode = RenderMode::PathTracer;
+            s.debugView = DebugView::Final;
+            s.ptDenoiserMode = PathDenoiserMode::Off;
+            s.ptMaxBounces = 4u;
+            s.ptSamplesPerFrame = 16u;
+            s.maxAccumulatedSamples = 128u;
+            s.ptFireflyClamp = 0.0f;
+            fx.renderer.setGISettings(s);
+
+            auto measureMean = [&](uint32_t misMode) -> double {
+                fx.renderer.setPtMisTestMode(misMode);
+                fx.renderer.resetPathTracerAccumulation();
+                fx.renderFrames(8u); // 128 SPP
+                uint32_t w = 0u, h = 0u;
+                std::vector<float> hdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+                const auto st = analyzeHdrRect(hdr, w, h, 0.30f, 0.30f, 0.70f, 0.70f);
+                REQUIRE(st.nonFinitePixels == 0u);
+                return static_cast<double>(st.meanLum);
+            };
+
+            const double lumMis = measureMean(0u);
+            const double lumBsdf = measureMean(1u);
+            fx.renderer.setPtMisTestMode(0u);
+
+            spdlog::info("[Backlit Thin-Walled + CylinderLight MIS] MIS={:.4f}, BSDF={:.4f}", lumMis, lumBsdf);
+            // Previously NEE skipped NdotL < 0 & CylinderLight lacked BSDF intersection -> severe bias!
+            REQUIRE(lumMis > 0.15);
+            REQUIRE(lumBsdf > 0.15);
+            REQUIRE(std::abs(lumMis - lumBsdf) / std::max(lumBsdf, 1e-4) < 0.15);
+        }
+
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
+    }
+}

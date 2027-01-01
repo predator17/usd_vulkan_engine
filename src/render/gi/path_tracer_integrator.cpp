@@ -193,7 +193,8 @@ bool PathTracerIntegrator::createDescriptorsAndPipelines(VulkanContext& context,
     return true;
 }
 
-bool PathTracerIntegrator::createHardwareSerPipelineAndSbt(VulkanContext& context, const RenderBackbone& backbone) {
+bool PathTracerIntegrator::createHardwareSerPipelineAndSbt(VulkanContext& context, const RenderBackbone& backbone,
+                                                           const std::vector<uint32_t>* overrideSpirv) {
     vk::Device dev = context.getDevice();
     VkDevice rawDev = static_cast<VkDevice>(dev);
 
@@ -209,17 +210,14 @@ bool PathTracerIntegrator::createHardwareSerPipelineAndSbt(VulkanContext& contex
 
     std::array<vk::DescriptorSetLayout, 2> setLayouts = {backbone.getSceneSetLayout(), m_ptSetLayout};
     vk::PushConstantRange pcRange{vk::ShaderStageFlagBits::eRaygenKHR, 0, sizeof(PathTracerPushConstants)};
-    vk::PipelineLayoutCreateInfo pli{};
-    pli.setSetLayoutCount(static_cast<uint32_t>(setLayouts.size()))
-        .setPSetLayouts(setLayouts.data())
-        .setPushConstantRangeCount(1u)
-        .setPPushConstantRanges(&pcRange);
+    vk::PipelineLayoutCreateInfo pli{{}, static_cast<uint32_t>(setLayouts.size()), setLayouts.data(), 1u, &pcRange};
     if (dev.createPipelineLayout(&pli, nullptr, &m_ptSerPipelineLayout) != vk::Result::eSuccess) {
         return false;
     }
 
-    vk::ShaderModule rgenMod =
-        backbone.loadRayTracingShader(context, "src/shaders/rt/path_tracer.rgen", "shaders/rt/path_tracer.rgen.spv");
+    vk::ShaderModule rgenMod = overrideSpirv ? backbone.createShaderModuleFromSpirv(dev, *overrideSpirv)
+                                             : backbone.loadRayTracingShader(context, "src/shaders/rt/path_tracer.rgen",
+                                                                             "shaders/rt/path_tracer.rgen.spv");
     if (!rgenMod) {
         return false;
     }
@@ -256,12 +254,14 @@ bool PathTracerIntegrator::createHardwareSerPipelineAndSbt(VulkanContext& contex
     }
     m_ptSerPipeline = vk::Pipeline(rawPipe);
 
-    // Build 1-record RayGen-only Shader Binding Table (zero miss/hit/callable SBT explosion!)
+    // Build 1-record RayGen-only Shader Binding Table with guaranteed shaderGroupBaseAlignment
+    // (satisfies VUID-vkCmdTraceRaysKHR-pRaygenShaderBindingTable-03682 across NVIDIA/AMD/Intel!)
     const uint32_t handleSize = context.getShaderGroupHandleSize();
-    const uint32_t handleAlign = context.getShaderGroupHandleAlignment();
-    const uint32_t baseAlign = context.getShaderGroupBaseAlignment();
+    const uint32_t handleAlign = std::max(context.getShaderGroupHandleAlignment(), 1u);
+    const uint32_t baseAlign = std::max(context.getShaderGroupBaseAlignment(), handleAlign);
     const uint32_t recordStride = alignUpU32(handleSize, handleAlign);
-    const uint32_t sbtSize = alignUpU32(recordStride, baseAlign);
+    const uint32_t sbtRecordBytes = alignUpU32(recordStride, baseAlign);
+    const uint32_t sbtAllocBytes = sbtRecordBytes + baseAlign;
 
     std::vector<uint8_t> handleData(handleSize, 0u);
     if (m_pfnGetRayTracingShaderGroupHandlesKHR(rawDev, rawPipe, 0u, 1u, handleSize, handleData.data()) != VK_SUCCESS) {
@@ -269,7 +269,7 @@ bool PathTracerIntegrator::createHardwareSerPipelineAndSbt(VulkanContext& contex
     }
 
     if (!m_ptSerSbtBuffer.createVma(
-            context, sbtSize,
+            context, sbtAllocBytes,
             vk::BufferUsageFlagBits::eShaderBindingTableKHR | vk::BufferUsageFlagBits::eShaderDeviceAddress,
             VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
@@ -278,15 +278,39 @@ bool PathTracerIntegrator::createHardwareSerPipelineAndSbt(VulkanContext& contex
         return false;
     }
 
-    std::memset(m_ptSerSbtBuffer.getMappedData(), 0, sbtSize);
-    std::memcpy(m_ptSerSbtBuffer.getMappedData(), handleData.data(), handleSize);
-    (void)vmaFlushAllocation(context.getVmaAllocator(), m_ptSerSbtBuffer.getAllocation(), 0u, sbtSize);
+    const uint64_t rawAddr = static_cast<uint64_t>(m_ptSerSbtBuffer.getDeviceAddress(context));
+    const uint64_t baseAlign64 = static_cast<uint64_t>(baseAlign);
+    const uint64_t alignedAddr = (rawAddr + baseAlign64 - 1ull) & ~(baseAlign64 - 1ull);
+    const size_t byteOffset = static_cast<size_t>(alignedAddr - rawAddr);
 
-    m_serRaygenRegion.deviceAddress = static_cast<VkDeviceAddress>(m_ptSerSbtBuffer.getDeviceAddress(context));
+    auto* dstBytes = static_cast<uint8_t*>(m_ptSerSbtBuffer.getMappedData());
+    std::memset(dstBytes, 0, sbtAllocBytes);
+    std::memcpy(dstBytes + byteOffset, handleData.data(), handleSize);
+    (void)vmaFlushAllocation(context.getVmaAllocator(), m_ptSerSbtBuffer.getAllocation(), 0u, sbtAllocBytes);
+
+    m_serRaygenRegion.deviceAddress = static_cast<VkDeviceAddress>(alignedAddr);
     m_serRaygenRegion.stride = recordStride;
     m_serRaygenRegion.size = recordStride;
     m_serPipelineReady = true;
-    SPDLOG_INFO("PathTracerIntegrator: Enabled 1-record Hardware SER RayGen pipeline (SBT={} B)", sbtSize);
+    SPDLOG_INFO(
+        "PathTracerIntegrator: Enabled 1-record Hardware SER RayGen pipeline (SBT={} B, stride={} B, align={} B)",
+        sbtRecordBytes, recordStride, baseAlign);
+    return true;
+}
+
+bool PathTracerIntegrator::enableSerPipelineForTest(VulkanContext& context, const RenderBackbone& backbone) {
+    if (!m_initialized || !m_rtSupported || !m_rtPipelineSupported || !context.supportsInvocationReorderExtension()) {
+        return false;
+    }
+    if (m_serPipelineReady) {
+        return true;
+    }
+    context.waitIdle();
+    if (!createHardwareSerPipelineAndSbt(context, backbone)) {
+        destroyHardwareSerResources(context);
+        return false;
+    }
+    resetAccumulation();
     return true;
 }
 
@@ -457,6 +481,17 @@ bool PathTracerIntegrator::reloadShaders(VulkanContext& context, RenderBackbone&
         return false;
     }
 
+    ShaderCompiler::CompileResult rgenRes{};
+    const bool reloadSer = m_serPipelineReady;
+    if (reloadSer) {
+        rgenRes = ShaderCompiler::compileGLSLFile((shaderDir / "rt/path_tracer.rgen").string(), Shader::Stage::Raygen,
+                                                  includeDirs, false);
+        if (!rgenRes.success) {
+            outError = "rt/path_tracer.rgen: " + rgenRes.errorMessage;
+            return false;
+        }
+    }
+
     auto buildCompute = [&](vk::PipelineLayout layout, const std::vector<uint32_t>& spv) -> vk::Pipeline {
         vk::ShaderModule mod = backbone.createShaderModuleFromSpirv(m_device, spv);
         if (!mod)
@@ -487,6 +522,16 @@ bool PathTracerIntegrator::reloadShaders(VulkanContext& context, RenderBackbone&
         m_device.destroyPipeline(m_ptAccumPipeline);
     m_ptCompPipeline = newPt;
     m_ptAccumPipeline = newAcc;
+
+    if (reloadSer) {
+        destroyHardwareSerResources(context);
+        if (!createHardwareSerPipelineAndSbt(context, backbone, &rgenRes.spirvCode)) {
+            destroyHardwareSerResources(context);
+            outError = "Failed to rebuild Hardware SER path_tracer.rgen pipeline";
+            return false;
+        }
+    }
+
     resetAccumulation();
     return true;
 }
@@ -518,154 +563,235 @@ void PathTracerIntegrator::recordPass(vk::CommandBuffer cmd, VulkanContext& cont
     // Once stationary progressive samples reach maxAccumulatedSamples (> 0), HALT ALL GPU PT/denoiser
     // dispatches and present the cached converged FP32 output at ~0% GPU!
     if (!needReset && settings.maxAccumulatedSamples > 0u && m_accumulatedSamples >= settings.maxAccumulatedSamples &&
-        m_hasConvergedFrame && settings.debugView == m_lastDebugView) {
+        m_hasConvergedFrame) {
         m_convergedIdle = true;
-        m_lastFrameSkippedForThermalIdle = true;
+        if (settings.debugView == m_lastDebugView) {
+            m_lastFrameSkippedForThermalIdle = true;
+            return;
+        }
+        // Converged idle DebugView switch: re-compose display directly from cached FP32 m_accum* + locked
+        // Sample-0 G-Buffer (ZERO ray traces, m_accumulatedSamples & m_totalDispatchCount stay strictly frozen!)
+        const uint32_t prevParity = m_lastActiveParity;
+        const uint32_t parity = 1u - prevParity;
+        if (profiler)
+            profiler->beginScope(cmd, slot, "PtAccumulate");
+        backbone.transitionAccumImages(cmd, prevParity, vk::ImageLayout::eGeneral, /*preserveContents=*/true,
+                                       vk::PipelineStageFlagBits::eComputeShader,
+                                       vk::PipelineStageFlagBits::eComputeShader);
+        backbone.transitionAccumImages(cmd, parity, vk::ImageLayout::eGeneral, /*preserveContents=*/false,
+                                       vk::PipelineStageFlagBits::eComputeShader,
+                                       vk::PipelineStageFlagBits::eComputeShader);
+        backbone.transitionHdrDisplay(cmd, parity, vk::ImageLayout::eGeneral, /*preserveContents=*/false,
+                                      vk::PipelineStageFlagBits::eFragmentShader |
+                                          vk::PipelineStageFlagBits::eComputeShader,
+                                      vk::PipelineStageFlagBits::eComputeShader);
+        for (const auto* img :
+             {&backbone.getDirectEmissive(), &backbone.getRawIndirectDiff(), &backbone.getRawIndirectSpec()}) {
+            RenderBackbone::cmdImageBarrier(cmd, img->image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                            vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
+                                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
+                                            vk::AccessFlagBits::eShaderWrite);
+        }
+
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_ptAccumPipeline);
+        std::array<vk::DescriptorSet, 2> accSets = {backbone.getSceneSet(slot), m_accumSets[parity]};
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_ptAccumPipelineLayout, 0, 2, accSets.data(), 0,
+                               nullptr);
+        PtAccumPushConstants accPc{};
+        accPc.width = ext.width;
+        accPc.height = ext.height;
+        accPc.prevSamples = m_accumulatedSamples;
+        accPc.batchSamples = 0u;
+        accPc.flags = kPtAccumFlagWriteHdrDisp;
+        cmd.pushConstants(m_ptAccumPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(accPc), &accPc);
+        cmd.dispatch(RenderBackbone::divUp(ext.width, 8u), RenderBackbone::divUp(ext.height, 8u), 1u);
+        for (const auto* img :
+             {&backbone.getDirectEmissive(), &backbone.getRawIndirectDiff(), &backbone.getRawIndirectSpec()}) {
+            RenderBackbone::cmdImageBarrier(
+                cmd, img->image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
+                vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
+        }
+        if (profiler)
+            profiler->endScope(cmd, slot, "PtAccumulate");
+
+        m_lastActiveParity = parity;
+        m_lastDebugView = settings.debugView;
+        m_lastFrameUsedFp32Progressive = true;
         return;
     }
 
     m_convergedIdle = false;
-    const uint32_t parity = m_hasConvergedFrame ? (1u - m_lastActiveParity) : (frameCtx.parity & 1u);
-    const uint32_t prevParity = 1u - parity;
-
-    const uint32_t prevSamples = needReset ? 0u : m_accumulatedSamples;
-    uint32_t spp = std::clamp(settings.ptSamplesPerFrame, 1u, 16u);
-    if (!needReset && settings.maxAccumulatedSamples > 0u && prevSamples < settings.maxAccumulatedSamples) {
-        spp = std::min(spp, settings.maxAccumulatedSamples - prevSamples);
+    uint32_t curPrevSamples = needReset ? 0u : m_accumulatedSamples;
+    uint32_t totalSpp = std::clamp(settings.ptSamplesPerFrame, 1u, 64u);
+    if (!needReset && settings.maxAccumulatedSamples > 0u && curPrevSamples < settings.maxAccumulatedSamples) {
+        totalSpp = std::min(totalSpp, settings.maxAccumulatedSamples - curPrevSamples);
     } else if (needReset && !isLiveMotion && settings.maxAccumulatedSamples > 0u) {
-        spp = std::min(spp, settings.maxAccumulatedSamples);
+        totalSpp = std::min(totalSpp, settings.maxAccumulatedSamples);
     }
-    const bool writeGBuffer = (prevSamples == 0u) || needReset;
+
     const bool useLiveSvgf = isLiveMotion && (settings.ptDenoiserMode == PathDenoiserMode::SvgfAtrous);
+    // Keep live-motion SVGF preview to a single <= 16 SPP batch so m_accum*[m_lastActiveParity]
+    // retains the previous frame's intact SVGF temporal history during multi-batch --spp > 16.
+    if (useLiveSvgf) {
+        totalSpp = std::min(totalSpp, 16u);
+    }
     const bool useHwSer = m_serPipelineReady && settings.ptUseHardwareSER && m_pfnCmdTraceRaysKHR != nullptr;
     m_lastFrameUsedSER = useHwSer;
 
     const vk::PipelineStageFlags ptStage =
         useHwSer ? vk::PipelineStageFlagBits::eRayTracingShaderKHR : vk::PipelineStageFlagBits::eComputeShader;
 
-    if (profiler)
-        profiler->beginScope(cmd, slot, useHwSer ? "PathTracerSER" : "PathTracer");
-
-    // 1. Transition G-Buffer MRTs + gClipDepth (PRESERVING sample-0 contents when writeGBuffer == false!)
-    //    and current-parity FP32 m_accum*[parity] to eGeneral
-    backbone.transitionGBufferForStorageWrite(cmd, /*preserveContents=*/!writeGBuffer, ptStage);
-    backbone.transitionClipDepth(cmd, vk::ImageLayout::eGeneral, /*preserveContents=*/!writeGBuffer,
-                                 vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader,
-                                 ptStage);
-    backbone.transitionAccumImages(cmd, parity, vk::ImageLayout::eGeneral, /*preserveContents=*/false,
-                                   vk::PipelineStageFlagBits::eComputeShader | ptStage, ptStage);
-
-    const uint32_t maxBounces = std::clamp(settings.ptMaxBounces, 1u, 15u);
+    const uint32_t maxBounces = std::clamp(settings.ptMaxBounces, 1u, 32u);
     const uint32_t emCount = std::min<uint32_t>(frameCtx.bridge->getEmissiveTriCount(), 65535u);
     const bool useProjJitter = isLiveMotion && backbone.isUpscalerActive();
 
-    PathTracerPushConstants ptPc{};
-    ptPc.width = ext.width;
-    ptPc.height = ext.height;
-    ptPc.sampleBaseIndex = prevSamples;
-    ptPc.ptParamsPacked = (maxBounces & 0xFu) | (((spp - 1u) & 0xFu) << 4u) |
-                          ((settings.ptEnableRussianRoulette ? 1u : 0u) << 8u) | ((writeGBuffer ? 1u : 0u) << 9u) |
-                          ((m_misTestMode & 3u) << 10u) | ((useProjJitter ? 1u : 0u) << 12u) |
-                          ((emCount & 0xFFFFu) << 16u);
-    ptPc.emissiveTotalPower = frameCtx.bridge->getEmissiveTotalPower();
-    ptPc.maxTraceDist = std::max(settings.maxTraceDistance, 1.0f);
-    ptPc.normalBias = std::max(settings.normalBias, 1e-4f);
-    ptPc.fireflyClamp = std::max(settings.ptFireflyClamp, 0.0f);
+    // Multi-batch dispatch loop supports --spp up to 64 without exceeding 16 SPP per GPU dispatch (TDR-safe!)
+    uint32_t remainingSpp = totalSpp;
+    uint32_t curParity = m_hasConvergedFrame ? (1u - m_lastActiveParity) : (frameCtx.parity & 1u);
+    bool isFirstBatch = true;
 
-    std::array<vk::DescriptorSet, 2> ptSets = {backbone.getSceneSet(slot), m_ptSets[parity]};
-    if (useHwSer) {
-        cmd.bindPipeline(vk::PipelineBindPoint::eRayTracingKHR, m_ptSerPipeline);
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eRayTracingKHR, m_ptSerPipelineLayout, 0, 2, ptSets.data(), 0,
+    while (remainingSpp > 0u) {
+        const uint32_t batchSpp = std::min(remainingSpp, 16u);
+        remainingSpp -= batchSpp;
+        const bool isLastBatch = (remainingSpp == 0u);
+        const uint32_t curPrevParity = 1u - curParity;
+        const bool writeGBuffer = isFirstBatch && ((curPrevSamples == 0u) || needReset);
+
+        if (isFirstBatch && profiler)
+            profiler->beginScope(cmd, slot, useHwSer ? "PathTracerSER" : "PathTracer");
+
+        // 1. Transition G-Buffer MRTs + gClipDepth (PRESERVING sample-0 contents when writeGBuffer == false!)
+        //    and current-parity FP32 m_accum*[curParity] to eGeneral so bound storage descriptors always match layout
+        backbone.transitionGBufferForStorageWrite(cmd, /*preserveContents=*/!writeGBuffer, ptStage);
+        backbone.transitionClipDepth(
+            cmd, vk::ImageLayout::eGeneral, /*preserveContents=*/!writeGBuffer,
+            vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eFragmentShader, ptStage);
+        backbone.transitionAccumImages(cmd, curParity, vk::ImageLayout::eGeneral, /*preserveContents=*/false,
+                                       vk::PipelineStageFlagBits::eComputeShader | ptStage, ptStage);
+
+        PathTracerPushConstants ptPc{};
+        ptPc.width = ext.width;
+        ptPc.height = ext.height;
+        ptPc.sampleBaseIndex = curPrevSamples;
+        ptPc.ptParamsPacked = ((maxBounces - 1u) & 0x1Fu) | (((batchSpp - 1u) & 0xFu) << 5u) |
+                              ((settings.ptEnableRussianRoulette ? 1u : 0u) << 9u) | ((writeGBuffer ? 1u : 0u) << 10u) |
+                              ((m_misTestMode & 3u) << 11u) | ((useProjJitter ? 1u : 0u) << 13u) |
+                              ((emCount & 0xFFFFu) << 16u);
+        ptPc.emissiveTotalPower = frameCtx.bridge->getEmissiveTotalPower();
+        ptPc.maxTraceDist = std::max(settings.maxTraceDistance, 1.0f);
+        ptPc.normalBias = std::max(settings.normalBias, 1e-4f);
+        ptPc.fireflyClamp = std::max(settings.ptFireflyClamp, 0.0f);
+
+        std::array<vk::DescriptorSet, 2> ptSets = {backbone.getSceneSet(slot), m_ptSets[curParity]};
+        if (useHwSer) {
+            cmd.bindPipeline(vk::PipelineBindPoint::eRayTracingKHR, m_ptSerPipeline);
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eRayTracingKHR, m_ptSerPipelineLayout, 0, 2, ptSets.data(), 0,
+                                   nullptr);
+            cmd.pushConstants(m_ptSerPipelineLayout, vk::ShaderStageFlagBits::eRaygenKHR, 0, sizeof(ptPc), &ptPc);
+            const VkStridedDeviceAddressRegionKHR emptyRegion{};
+            m_pfnCmdTraceRaysKHR(static_cast<VkCommandBuffer>(cmd), &m_serRaygenRegion, &emptyRegion, &emptyRegion,
+                                 &emptyRegion, ext.width, ext.height, 1u);
+        } else {
+            cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_ptCompPipeline);
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_ptCompPipelineLayout, 0, 2, ptSets.data(), 0,
+                                   nullptr);
+            cmd.pushConstants(m_ptCompPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(ptPc), &ptPc);
+            cmd.dispatch(RenderBackbone::divUp(ext.width, 8u), RenderBackbone::divUp(ext.height, 8u), 1u);
+        }
+        ++m_totalDispatchCount;
+
+        // 2. Transition G-Buffer MRTs & gClipDepth back to eShaderReadOnlyOptimal for pt_accumulate & post-passes
+        backbone.transitionGBufferForShaderRead(cmd, ptStage);
+        backbone.transitionClipDepth(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, /*preserveContents=*/true, ptStage,
+                                     vk::PipelineStageFlagBits::eComputeShader |
+                                         vk::PipelineStageFlagBits::eFragmentShader);
+        if (isLastBatch && profiler)
+            profiler->endScope(cmd, slot, useHwSer ? "PathTracerSER" : "PathTracer");
+
+        // 3. Unbiased FP32 1/N Progressive Accumulation (+ Live-SVGF Bridge on final batch if moving)
+        if (isLastBatch && profiler)
+            profiler->beginScope(cmd, slot, "PtAccumulate");
+
+        backbone.transitionAccumImages(cmd, curPrevParity, vk::ImageLayout::eGeneral, /*preserveContents=*/true,
+                                       vk::PipelineStageFlagBits::eComputeShader,
+                                       vk::PipelineStageFlagBits::eComputeShader);
+        RenderBackbone::cmdComputeMemoryBarrier(cmd, ptStage, vk::PipelineStageFlagBits::eComputeShader,
+                                                vk::AccessFlagBits::eShaderWrite,
+                                                vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
+
+        backbone.transitionHdrDisplay(cmd, curParity, vk::ImageLayout::eGeneral, /*preserveContents=*/false,
+                                      vk::PipelineStageFlagBits::eFragmentShader |
+                                          vk::PipelineStageFlagBits::eComputeShader,
+                                      vk::PipelineStageFlagBits::eComputeShader);
+        for (const auto* img :
+             {&backbone.getDirectEmissive(), &backbone.getRawIndirectDiff(), &backbone.getRawIndirectSpec()}) {
+            RenderBackbone::cmdImageBarrier(cmd, img->image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                                            vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
+                                            vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
+                                            vk::AccessFlagBits::eShaderWrite);
+        }
+
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_ptAccumPipeline);
+        std::array<vk::DescriptorSet, 2> accSets = {backbone.getSceneSet(slot), m_accumSets[curParity]};
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_ptAccumPipelineLayout, 0, 2, accSets.data(), 0,
                                nullptr);
-        cmd.pushConstants(m_ptSerPipelineLayout, vk::ShaderStageFlagBits::eRaygenKHR, 0, sizeof(ptPc), &ptPc);
-        const VkStridedDeviceAddressRegionKHR emptyRegion{};
-        m_pfnCmdTraceRaysKHR(static_cast<VkCommandBuffer>(cmd), &m_serRaygenRegion, &emptyRegion, &emptyRegion,
-                             &emptyRegion, ext.width, ext.height, 1u);
-    } else {
-        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_ptCompPipeline);
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_ptCompPipelineLayout, 0, 2, ptSets.data(), 0,
-                               nullptr);
-        cmd.pushConstants(m_ptCompPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(ptPc), &ptPc);
+
+        PtAccumPushConstants accPc{};
+        accPc.width = ext.width;
+        accPc.height = ext.height;
+        accPc.prevSamples = (useLiveSvgf && isFirstBatch) ? 0u : curPrevSamples;
+        accPc.batchSamples = batchSpp;
+        accPc.flags = isLastBatch ? (useLiveSvgf ? kPtAccumFlagWriteSvgfRaw : kPtAccumFlagWriteHdrDisp) : 0u;
+        cmd.pushConstants(m_ptAccumPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(accPc), &accPc);
         cmd.dispatch(RenderBackbone::divUp(ext.width, 8u), RenderBackbone::divUp(ext.height, 8u), 1u);
+
+        for (const auto* img :
+             {&backbone.getDirectEmissive(), &backbone.getRawIndirectDiff(), &backbone.getRawIndirectSpec()}) {
+            RenderBackbone::cmdImageBarrier(
+                cmd, img->image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
+                vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
+        }
+
+        if (isLastBatch) {
+            if (profiler)
+                profiler->endScope(cmd, slot, "PtAccumulate");
+        } else {
+            // Make written m_accum*[curParity] visible to next sub-batch's pt_accumulate read and
+            // make prior m_accum*[curPrevParity] reads complete before next sub-batch overwrites it.
+            RenderBackbone::cmdComputeMemoryBarrier(cmd, vk::PipelineStageFlagBits::eComputeShader,
+                                                    ptStage | vk::PipelineStageFlagBits::eComputeShader,
+                                                    vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite,
+                                                    vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
+            curPrevSamples += batchSpp;
+            curParity = 1u - curParity;
+            isFirstBatch = false;
+            continue;
+        }
+
+        curPrevSamples += batchSpp;
+        isFirstBatch = false;
     }
-    ++m_totalDispatchCount;
-
-    // 2. Transition G-Buffer MRTs & gClipDepth back to eShaderReadOnlyOptimal; keep m_accum*[parity] in eGeneral
-    backbone.transitionGBufferForShaderRead(cmd, ptStage);
-    backbone.transitionClipDepth(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, /*preserveContents=*/true, ptStage,
-                                 vk::PipelineStageFlagBits::eComputeShader |
-                                     vk::PipelineStageFlagBits::eFragmentShader);
-
-    if (profiler)
-        profiler->endScope(cmd, slot, useHwSer ? "PathTracerSER" : "PathTracer");
-
-    // 3. Unbiased FP32 1/N Progressive Accumulation (+ Live-SVGF Bridge if moving)
-    if (profiler)
-        profiler->beginScope(cmd, slot, "PtAccumulate");
-
-    // Ensure prevParity accumulators are in eGeneral (preserving contents!) for readonly imageLoad
-    backbone.transitionAccumImages(cmd, prevParity, vk::ImageLayout::eGeneral, /*preserveContents=*/true,
-                                   vk::PipelineStageFlagBits::eComputeShader,
-                                   vk::PipelineStageFlagBits::eComputeShader);
-    // Barrier between path_tracer write to m_accum*[parity] and pt_accumulate read/write of m_accum*[parity]
-    RenderBackbone::cmdComputeMemoryBarrier(cmd, ptStage, vk::PipelineStageFlagBits::eComputeShader,
-                                            vk::AccessFlagBits::eShaderWrite,
-                                            vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
-
-    backbone.transitionHdrDisplay(cmd, parity, vk::ImageLayout::eGeneral, /*preserveContents=*/false,
-                                  vk::PipelineStageFlagBits::eFragmentShader |
-                                      vk::PipelineStageFlagBits::eComputeShader,
-                                  vk::PipelineStageFlagBits::eComputeShader);
-    for (const auto* img :
-         {&backbone.getDirectEmissive(), &backbone.getRawIndirectDiff(), &backbone.getRawIndirectSpec()}) {
-        RenderBackbone::cmdImageBarrier(cmd, img->image, vk::ImageLayout::eShaderReadOnlyOptimal,
-                                        vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits::eComputeShader,
-                                        vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderRead,
-                                        vk::AccessFlagBits::eShaderWrite);
-    }
-
-    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_ptAccumPipeline);
-    std::array<vk::DescriptorSet, 2> accSets = {backbone.getSceneSet(slot), m_accumSets[parity]};
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_ptAccumPipelineLayout, 0, 2, accSets.data(), 0, nullptr);
-
-    PtAccumPushConstants accPc{};
-    accPc.width = ext.width;
-    accPc.height = ext.height;
-    accPc.prevSamples = useLiveSvgf ? 0u : prevSamples;
-    accPc.batchSamples = spp;
-    accPc.flags = useLiveSvgf ? kPtAccumFlagWriteSvgfRaw : kPtAccumFlagWriteHdrDisp;
-    cmd.pushConstants(m_ptAccumPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(accPc), &accPc);
-    cmd.dispatch(RenderBackbone::divUp(ext.width, 8u), RenderBackbone::divUp(ext.height, 8u), 1u);
-
-    for (const auto* img :
-         {&backbone.getDirectEmissive(), &backbone.getRawIndirectDiff(), &backbone.getRawIndirectSpec()}) {
-        RenderBackbone::cmdImageBarrier(
-            cmd, img->image, vk::ImageLayout::eGeneral, vk::ImageLayout::eShaderReadOnlyOptimal,
-            vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader,
-            vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead);
-    }
-
-    if (profiler)
-        profiler->endScope(cmd, slot, "PtAccumulate");
 
     // 4. If moving with MIT SVGF live denoiser enabled, run SvgfPathDenoiser for smooth real-time preview!
     if (useLiveSvgf) {
         if (frameCtx.denoiser) {
-            frameCtx.denoiser->recordDenoise(cmd, context, backbone, slot, parity, settings, profiler);
+            frameCtx.denoiser->recordDenoise(cmd, context, backbone, slot, curParity, settings, profiler);
         } else {
-            backbone.recordDenoiseAndAtrousPasses(cmd, slot, parity, settings, profiler);
+            backbone.recordDenoiseAndAtrousPasses(cmd, slot, curParity, settings, profiler);
         }
         m_accumulatedSamples = 0u;
         m_lastFrameUsedFp32Progressive = false;
     } else {
-        m_accumulatedSamples = prevSamples + spp;
+        m_accumulatedSamples = curPrevSamples;
         m_lastFrameUsedFp32Progressive = true;
         if (settings.maxAccumulatedSamples > 0u && m_accumulatedSamples >= settings.maxAccumulatedSamples) {
             m_convergedIdle = true;
         }
     }
 
-    m_lastActiveParity = parity;
+    m_lastActiveParity = curParity;
     m_hasConvergedFrame = true;
     m_lastDebugView = settings.debugView;
 }

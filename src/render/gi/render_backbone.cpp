@@ -244,7 +244,11 @@ bool RenderBackbone::initialize(VulkanContext& context, vk::RenderPass swapchain
     return true;
 }
 
-bool RenderBackbone::setUpscalerConfig(VulkanContext& context, const UpscalerConfig& config) {
+bool RenderBackbone::setUpscalerConfig(VulkanContext& context, const UpscalerConfig& config,
+                                       bool* outTargetsRecreated) {
+    if (outTargetsRecreated) {
+        *outTargetsRecreated = false;
+    }
     UpscalerConfig clamped = config;
     clamped.renderScale = std::clamp(clamped.renderScale, 0.35f, 1.0f);
     clamped.sharpness = std::clamp(clamped.sharpness, 0.0f, 1.0f);
@@ -278,6 +282,9 @@ bool RenderBackbone::setUpscalerConfig(VulkanContext& context, const UpscalerCon
         updateScreenDescriptorSets(m_device);
         resetTemporalHistory();
         m_hasValidCaptureFrame = false;
+        if (outTargetsRecreated) {
+            *outTargetsRecreated = true;
+        }
     } else if (m_temporalUpscaler.isInitialized()) {
         m_temporalUpscaler.setConfig(m_upscalerConfig);
     }
@@ -2294,6 +2301,7 @@ void RenderBackbone::recordPostLightingPasses(vk::CommandBuffer cmd, VulkanConte
     };
 
     // Pass 5c: Depth-Aware Volumetric 3D Raymarching (routed via activeDepthView!)
+    m_lastFrameHadVolumetrics = false;
     if (m_volumetricsEnabled && bridge.hasActiveVolumes() && settings.debugView == DebugView::Final &&
         !hdrAlreadyReadOnly) {
         beginScope("Volumetrics");
@@ -2301,6 +2309,7 @@ void RenderBackbone::recordPostLightingPasses(vk::CommandBuffer cmd, VulkanConte
         const glm::mat4 invViewProj = ubo.invView * ubo.invProj;
         bridge.recordVolumetrics(cmd, m_hdrDisplay[p].view, depthView, invViewProj, glm::vec3(ubo.cameraPosTime),
                                  m_renderExtent.width, m_renderExtent.height, m_frameCounter);
+        m_lastFrameHadVolumetrics = true;
         endScope("Volumetrics");
     }
 
@@ -2314,7 +2323,10 @@ void RenderBackbone::recordPostLightingPasses(vk::CommandBuffer cmd, VulkanConte
         if (settings.debugView != m_lastDebugView) {
             m_temporalUpscaler.resetHistory();
         }
-        const bool bypassTemporal = (settings.debugView == DebugView::MotionVectors);
+        // Stationary progressive PathTracer owns exact 1/N FP32 accumulation & unjittered Sample-0 lock;
+        // bypass temporal EMA / Halton un-jitter so spatial upscaling stays unbiased and wobble-free!
+        const bool stationaryPt = (settings.renderMode == RenderMode::PathTracer && !sceneDynamic && !lightsChangedNow);
+        const bool bypassTemporal = (settings.debugView == DebugView::MotionVectors) || stationaryPt;
         m_temporalUpscaler.recordUpscale(cmd, m_hdrDisplay[p].view, depthView, m_gMotionGeoNorm.view, m_frameCounter,
                                          m_upscalerConfig.sharpness, m_gEmissiveMatId.view, bypassTemporal,
                                          sceneDynamic, lightsChangedNow);
@@ -3319,8 +3331,9 @@ bool RenderBackbone::captureLinearHDR(VulkanContext& context, uint32_t& outWidth
     }
 
     // Unclipped IEEE-754 FP32 PathTracer progressive readback directly from m_accum*[parity] (no FP16 65504 cap!)
+    // Skip when volumetrics were composited into m_hdrDisplay so 3D volumes are preserved in native EXR/PNG captures.
     if (m_lastRenderedMode == RenderMode::PathTracer && m_lastFrameUsedFp32Accum &&
-        m_lastDebugView == DebugView::Final && !m_lastFrameUsedUpscaler) {
+        m_lastDebugView == DebugView::Final && !m_lastFrameUsedUpscaler && !m_lastFrameHadVolumetrics) {
         std::vector<float> dir, diff, spec;
         if (capturePathTracerTierAFp32(context, outWidth, outHeight, dir, diff, spec)) {
             const size_t pxCount = static_cast<size_t>(outWidth) * outHeight;

@@ -215,6 +215,7 @@ public:
     [[nodiscard]] bool isLumenModeResourcesResident() const;
     [[nodiscard]] bool isHardwareSERReady() const;
     [[nodiscard]] bool isHardwareSERActive() const;
+    [[nodiscard]] bool forceEnableSerRgenForTest(VulkanContext& context);
     [[nodiscard]] bool isPtConvergedIdle() const;
     [[nodiscard]] uint32_t getPtAccumulatedSamples() const;
     [[nodiscard]] uint64_t getPtDispatchCount() const;

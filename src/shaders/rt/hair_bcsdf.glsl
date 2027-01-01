@@ -10,41 +10,36 @@
 
 // Numerically stable modified Bessel function I0(x) and log(I0(x)) for Chiang M_p
 float hairBesselI0(float x) {
-    float val = 0.0;
-    float x2i = 1.0;
-    float ifact = 1.0;
-    float i4 = 1.0;
-    // 10 terms give < 1e-6 relative error for x <= 12
-    for (int i = 0; i < 10; ++i) {
-        if (i > 1) {
-            ifact *= float(i);
-        }
-        val += x2i / (i4 * ifact * ifact);
-        x2i *= x * x;
-        i4 *= 4.0;
+    float val = 1.0;
+    float term = 1.0;
+    float halfX2 = 0.25 * x * x;
+    // 15 iterative terms give < 1e-7 relative error for x <= 10 without factorial FP32 overflow
+    for (int i = 1; i <= 15; ++i) {
+        float fi = float(i);
+        term *= halfX2 / (fi * fi);
+        val += term;
     }
     return val;
 }
 
 float hairLogBesselI0(float x) {
-    if (x > 12.0) {
-        return x + 0.5 * (-log(OPENPBR_TWO_PI) + log(1.0 / x) + 1.0 / (8.0 * x));
+    if (x > 10.0) {
+        float invX = 1.0 / x;
+        return x - 0.5 * log(OPENPBR_TWO_PI * x) + log(1.0 + 0.125 * invX + 0.0703125 * invX * invX);
     }
     return log(max(hairBesselI0(x), 1e-30));
 }
 
 // Chiang Eq. (8): Longitudinal scattering distribution M_p integrating to 1 over sin(theta_i) in [-1, 1]
+// Exact unified identity: 2*v*sinh(1/v) == v*exp(1/v)*(1 - exp(-2/v)) -> overflow-free for all v > 0 & a >= 0!
 float hairMp(float cosThetaI, float cosThetaO, float sinThetaI, float sinThetaO, float v) {
     v = max(v, 1e-4);
-    float a = cosThetaI * cosThetaO / v;
-    float b = sinThetaI * sinThetaO / v;
-    if (v <= 0.1) {
-        float exponent = hairLogBesselI0(a) - b - (1.0 / v) + 0.69314718 + log(1.0 / (2.0 * v));
-        return exp(clamp(exponent, -80.0, 40.0));
-    }
     float invV = 1.0 / v;
-    float sinhInvV = 0.5 * (exp(min(invV, 40.0)) - exp(-min(invV, 40.0)));
-    return (exp(clamp(-b, -80.0, 40.0)) * hairBesselI0(min(a, 12.0))) / max(2.0 * v * sinhInvV, 1e-20);
+    float a = cosThetaI * cosThetaO * invV;
+    float b = sinThetaI * sinThetaO * invV;
+    float denom = max(v * (1.0 - exp(-min(2.0 * invV, 80.0))), 1e-20);
+    float exponent = hairLogBesselI0(a) - b - invV - log(denom);
+    return exp(clamp(exponent, -80.0, 40.0));
 }
 
 // Logistic distribution & CDF for Chiang azimuthal scattering N_p

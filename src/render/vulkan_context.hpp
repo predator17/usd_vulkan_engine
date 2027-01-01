@@ -87,6 +87,7 @@ public:
     bool supportsRayTracingPositionFetch() const { return m_supportsRayTracingPositionFetch; }
     bool hasHardwareSER() const { return m_hasHardwareSER; }
     bool supportsHardwareSER() const { return m_hasHardwareSER; }
+    bool supportsInvocationReorderExtension() const { return m_supportsInvocationReorderExt; }
     bool supportsShaderFloat16() const { return m_supportsShaderFloat16; }
     bool supportsStorageBuffer16BitAccess() const { return m_supportsStorageBuffer16BitAccess; }
     bool supportsVulkanMemoryModel() const { return m_supportsVulkanMemoryModel; }
@@ -270,6 +271,7 @@ private:
     bool m_supportsRayTracingMaintenance1 = false;
     bool m_supportsRayTracingPositionFetch = false;
     bool m_hasHardwareSER = false;
+    bool m_supportsInvocationReorderExt = false;
     bool m_supportsShaderFloat16 = false;
     bool m_supportsStorageBuffer16BitAccess = false;
     bool m_supportsVulkanMemoryModel = false;

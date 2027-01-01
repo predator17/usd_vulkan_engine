@@ -511,6 +511,7 @@ void LumenGIIntegrator::onResize(VulkanContext& context, RenderBackbone& backbon
     if (!m_initialized || !m_modeResourcesResident) {
         return;
     }
+    context.waitIdle();
     destroyModeExclusivePools(context, backbone);
     (void)createModeExclusivePools(context, backbone);
 }

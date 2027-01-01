@@ -65,6 +65,11 @@ public:
     }
     [[nodiscard]] bool isHardwareSERReady() const noexcept { return m_serPipelineReady; }
     [[nodiscard]] bool wasHardwareSERUsedLastFrame() const noexcept { return m_lastFrameUsedSER; }
+
+    /// Test-only helper to construct and exercise the 1-record Hardware SER `.rgen` pipeline
+    /// on GPUs that expose `VK_EXT_ray_tracing_invocation_reorder` (even with `NONE_EXT` hint,
+    /// e.g. RTX 3080 Ampere) for `.rgen` vs `.comp` radiometric bit-parity verification.
+    [[nodiscard]] bool enableSerPipelineForTest(VulkanContext& context, const RenderBackbone& backbone);
     [[nodiscard]] uint32_t getAccumulatedSamples() const noexcept { return m_accumulatedSamples; }
     [[nodiscard]] uint64_t getTotalDispatchCount() const noexcept { return m_totalDispatchCount; }
     [[nodiscard]] bool isConvergedIdle() const noexcept { return m_convergedIdle; }
@@ -74,7 +79,8 @@ public:
 
 private:
     bool createDescriptorsAndPipelines(VulkanContext& context, const RenderBackbone& backbone);
-    bool createHardwareSerPipelineAndSbt(VulkanContext& context, const RenderBackbone& backbone);
+    bool createHardwareSerPipelineAndSbt(VulkanContext& context, const RenderBackbone& backbone,
+                                         const std::vector<uint32_t>* overrideSpirv = nullptr);
     void destroyHardwareSerResources(VulkanContext& context);
     void updateScreenDescriptors(vk::Device device, const RenderBackbone& backbone);
     void updateTlasDescriptors(vk::Device device, const SceneGpuBridge& bridge);

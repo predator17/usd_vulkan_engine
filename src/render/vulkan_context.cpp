@@ -200,6 +200,7 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
       m_supportsRayTracingMaintenance1(std::exchange(other.m_supportsRayTracingMaintenance1, false)),
       m_supportsRayTracingPositionFetch(std::exchange(other.m_supportsRayTracingPositionFetch, false)),
       m_hasHardwareSER(std::exchange(other.m_hasHardwareSER, false)),
+      m_supportsInvocationReorderExt(std::exchange(other.m_supportsInvocationReorderExt, false)),
       m_supportsShaderFloat16(std::exchange(other.m_supportsShaderFloat16, false)),
       m_supportsStorageBuffer16BitAccess(std::exchange(other.m_supportsStorageBuffer16BitAccess, false)),
       m_supportsVulkanMemoryModel(std::exchange(other.m_supportsVulkanMemoryModel, false)),
@@ -265,6 +266,7 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_supportsRayTracingMaintenance1 = std::exchange(other.m_supportsRayTracingMaintenance1, false);
         m_supportsRayTracingPositionFetch = std::exchange(other.m_supportsRayTracingPositionFetch, false);
         m_hasHardwareSER = std::exchange(other.m_hasHardwareSER, false);
+        m_supportsInvocationReorderExt = std::exchange(other.m_supportsInvocationReorderExt, false);
         m_supportsShaderFloat16 = std::exchange(other.m_supportsShaderFloat16, false);
         m_supportsStorageBuffer16BitAccess = std::exchange(other.m_supportsStorageBuffer16BitAccess, false);
         m_supportsVulkanMemoryModel = std::exchange(other.m_supportsVulkanMemoryModel, false);
@@ -657,6 +659,7 @@ void VulkanContext::shutdown() noexcept {
     m_supportsRayTracingMaintenance1 = false;
     m_supportsRayTracingPositionFetch = false;
     m_hasHardwareSER = false;
+    m_supportsInvocationReorderExt = false;
     m_supportsShaderFloat16 = false;
     m_supportsStorageBuffer16BitAccess = false;
     m_supportsVulkanMemoryModel = false;
@@ -1483,6 +1486,7 @@ bool VulkanContext::createLogicalDevice() {
     m_supportsRayTracingMaintenance1 = false;
     m_supportsRayTracingPositionFetch = false;
     m_hasHardwareSER = false;
+    m_supportsInvocationReorderExt = false;
     m_supportsOpacityMicromapKHR = false;
     m_supportsOpacityMicromapEXT = false;
     m_supportsCooperativeVectorEXT = false;
@@ -1557,11 +1561,13 @@ bool VulkanContext::createLogicalDevice() {
         }
 #endif
 #ifdef VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME
-        if (m_supportsRayTracingPipeline && hwSerReorderModeSupported) {
+        if (m_supportsRayTracingPipeline && hasSERExt && supportedSER.rayTracingInvocationReorder == VK_TRUE) {
             enabledExtensions.push_back(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME);
             enabledSER.rayTracingInvocationReorder = VK_TRUE;
             chainEnable(&enabledSER, &enabledSER.pNext);
-            m_hasHardwareSER = true;
+            m_supportsInvocationReorderExt = true;
+            // Strictly gate production HW SER auto-activation on REORDER_EXT (never NONE_EXT Ampere!)
+            m_hasHardwareSER = hwSerReorderModeSupported;
         }
 #endif
     }

@@ -260,7 +260,7 @@ bool rtSampleEnvCdf(vec2 xi, out vec3 outWorldDir, out vec3 outRadiance,
     uint hi = h - 1u;
     while (lo < hi) {
         uint mid = (lo + hi) >> 1u;
-        if (envMarginalCdf[mid] < uV) {
+        if (envMarginalCdf[mid] <= uV) {
             lo = mid + 1u;
         } else {
             hi = mid;
@@ -278,7 +278,7 @@ bool rtSampleEnvCdf(vec2 xi, out vec3 outWorldDir, out vec3 outRadiance,
     hi = w - 1u;
     while (lo < hi) {
         uint mid = (lo + hi) >> 1u;
-        if (envCondCdf[rowBase + mid] < uU) {
+        if (envCondCdf[rowBase + mid] <= uU) {
             lo = mid + 1u;
         } else {
             hi = mid;
@@ -723,22 +723,80 @@ bool rtIntersectAnalyticUsdLuxLights(vec3 origin, vec3 dir, float maxDist,
             outRadiance = lightColor * radScale;
             outLightPdfOmega = 1.0 / (solidAngle * float(analyticCount));
             hitAny = true;
-        } else if (lType == LIGHT_TYPE_DISTANT && maxDist > 1e5) {
-            float halfAngle = clamp(l.colorParam.w * 0.5, 1e-4, 1.5);
-            if (halfAngle < 0.002) continue;
-            vec3 toSun = safeNormalize(-l.directionIntensity.xyz, vec3(0.0, 1.0, 0.0));
-            float cosMax = cos(halfAngle);
-            if (dot(dir, toSun) < cosMax) continue;
-            float solidAngle = max(OPENPBR_TWO_PI * (1.0 - cosMax), 1e-8);
-            float radScale = (l.extra.x > 0.5) ? (effInt / solidAngle) : effInt;
-            outDist = 1e6;
+        } else if (lType == LIGHT_TYPE_CYLINDER) {
+            float radius = max(l.colorParam.w, 1e-4);
+            float len    = max(l.tangentUWidth.w, 1e-4);
+            vec3  axisU  = safeNormalize(l.tangentUWidth.xyz, vec3(1.0, 0.0, 0.0));
+            vec3  oc     = origin - l.positionType.xyz;
+            vec3  dPerp  = dir - axisU * dot(dir, axisU);
+            vec3  ocPerp = oc  - axisU * dot(oc,  axisU);
+            float a = dot(dPerp, dPerp);
+            if (a <= 1e-10) continue;
+            float b = dot(ocPerp, dPerp);
+            float c = dot(ocPerp, ocPerp) - radius * radius;
+            float disc = b * b - a * c;
+            if (disc < 0.0) continue;
+            float t = (-b - sqrt(disc)) / a;
+            if (t <= 1e-4 || t >= outDist) continue;
+            vec3  hitP = origin + dir * t;
+            vec3  rel  = hitP - l.positionType.xyz;
+            float sAxis = dot(rel, axisU);
+            if (abs(sAxis) > 0.5 * len) continue;
+            vec3  cylN = safeNormalize(rel - axisU * sAxis, vec3(0.0, 1.0, 0.0));
+            float cosL = dot(cylN, -dir);
+            if (cosL <= 1e-5) continue;
+            float area = max(OPENPBR_TWO_PI * radius * len, 1e-6);
+            float radScale = (l.extra.x > 0.5) ? (effInt / area) : effInt;
+            outDist = t;
             outRadiance = lightColor * radScale;
-            outLightPdfOmega = 1.0 / (solidAngle * float(analyticCount));
+            outLightPdfOmega = (t * t) / (area * cosL * float(analyticCount));
             hitAny = true;
         }
     }
 
     return hitAny;
+}
+
+// Evaluate all non-delta DistantLights on escaped sky rays (separate from finite area-light intersection
+// so infinite suns never overwrite closer Rect/Disk/Sphere/Cylinder lights or drop DomeLight radiance!).
+// misMode: 0 = NEE+MIS, 1 = BSDF-only, 2 = NEE-only.
+vec3 rtEvalDistantLightsMis(vec3 dir, float prevBsdfPdf, float pAnalytic, uint analyticCount,
+                            bool prevWasDelta, uint misMode) {
+    if (analyticCount == 0u) {
+        return vec3(0.0);
+    }
+    vec3 total = vec3(0.0);
+    uint lightCount = ubo.counts.x;
+    for (uint i = 0u; i < lightCount; ++i) {
+        GpuLight l = lights[i];
+        uint lType = uint(l.positionType.w + 0.5);
+        float effInt = l.directionIntensity.w;
+        if (effInt <= 0.0 || lType != LIGHT_TYPE_DISTANT) {
+            continue;
+        }
+        float halfAngle = clamp(l.colorParam.w * 0.5, 1e-4, 1.5);
+        if (halfAngle < 0.002) {
+            continue; // Delta directional sun cannot be hit by non-delta BSDF ray
+        }
+        vec3 toSun = safeNormalize(-l.directionIntensity.xyz, vec3(0.0, 1.0, 0.0));
+        float cosMax = cos(halfAngle);
+        if (dot(dir, toSun) < cosMax) {
+            continue;
+        }
+        float solidAngle = max(OPENPBR_TWO_PI * (1.0 - cosMax), 1e-8);
+        float radScale = (l.extra.x > 0.5) ? (effInt / solidAngle) : effInt;
+        float wMis = 1.0;
+        if (!prevWasDelta) {
+            if (misMode == 2u) {
+                wMis = 0.0;
+            } else if (misMode == 0u) {
+                float lightPdf = pAnalytic / (solidAngle * float(analyticCount));
+                wMis = rtMisPowerWeight(prevBsdfPdf, lightPdf);
+            }
+        }
+        total += max(l.colorParam.rgb, vec3(0.0)) * radScale * wMis;
+    }
+    return sanitizeColor(total);
 }
 
 // Compute unified NEE category selection probabilities (summing strictly to 1.0)

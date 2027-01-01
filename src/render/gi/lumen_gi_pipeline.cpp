@@ -113,10 +113,11 @@ bool LumenGIPipeline::resize(VulkanContext& context, uint32_t newWidth, uint32_t
 }
 
 bool LumenGIPipeline::setUpscalerConfig(VulkanContext& context, const UpscalerConfig& config) {
-    if (!m_backbone.setUpscalerConfig(context, config)) {
+    bool targetsRecreated = false;
+    if (!m_backbone.setUpscalerConfig(context, config, &targetsRecreated)) {
         return false;
     }
-    if (m_initialized) {
+    if (m_initialized && targetsRecreated) {
         m_lumenIntegrator.onResize(context, m_backbone);
         m_rayTracerIntegrator.onResize(context, m_backbone);
         m_pathTracerIntegrator.onResize(context, m_backbone);
@@ -272,11 +273,34 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     }
     const bool sceneDynamic = (m_sceneDynamicCooldown > 0u) || cameraOrGiChanged;
     const bool lightsChangedNow = m_lightsChangedThisFrame;
+    const bool isPathTracerActive = (m_activeIntegrator == &m_pathTracerIntegrator);
+
+    // Resolve effective RenderMode BEFORE uploading FrameUBO so non-RT fallbacks from
+    // RayTracer / PathTracer cleanly route both shader logic and activeDepthView to LumenGI (m_gDepth).
+    RenderMode effectiveMode = settings.renderMode;
+    if (m_activeIntegrator == &m_rayTracerIntegrator) {
+        effectiveMode = RenderMode::RayTracer;
+    } else if (isPathTracerActive) {
+        effectiveMode = RenderMode::PathTracer;
+    } else if (settings.renderMode == RenderMode::RayTracer || settings.renderMode == RenderMode::PathTracer) {
+        effectiveMode = RenderMode::LumenGI;
+    }
+    LumenGISettings effectiveSettings = settings;
+    effectiveSettings.renderMode = effectiveMode;
+
+    // When PathTracer transitions from stationary FP32 progressive radiance accumulation into live-motion
+    // SVGF denoising, force a 1-frame SVGF temporal history reset so lumen_denoise.comp never blends
+    // un-demodulated progressive radiance with demodulated SVGF irradiance!
+    const bool ptIsLiveMotion = cameraOrGiChanged || lightsChangedNow || m_animationPlaying;
+    const bool ptEnteringLiveSvgf = isPathTracerActive && m_pathTracerIntegrator.lastFrameUsedFp32Progressive() &&
+                                    ptIsLiveMotion && (settings.ptDenoiserMode == PathDenoiserMode::SvgfAtrous);
+    const bool effectiveResetHistory = m_resetHistoryRequested || ptEnteringLiveSvgf;
 
     // 3. Upload FrameUBO
     GpuFrameUniforms ubo = frameUniforms;
     ubo.counts.w = m_backbone.getFrameCounter();
-    if (m_resetHistoryRequested)
+    ubo.flags.x = static_cast<uint32_t>(effectiveMode);
+    if (effectiveResetHistory)
         ubo.flags.z |= kFrameFlagResetHistory;
     if (useRT)
         ubo.flags.z |= kFrameFlagRTActive;
@@ -308,7 +332,7 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     frameCtx.bridge = &bridge;
     frameCtx.frameUniforms = &ubo;
     frameCtx.unjitteredViewProj = unjitteredViewProj;
-    frameCtx.settings = &settings;
+    frameCtx.settings = &effectiveSettings;
     frameCtx.profiler = profiler;
     frameCtx.denoiser = &m_svgfDenoiser;
     frameCtx.useRT = useRT;
@@ -317,9 +341,8 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     frameCtx.sceneDynamic = sceneDynamic;
     frameCtx.lightsChanged = lightsChangedNow;
     frameCtx.animationPlaying = m_animationPlaying;
-    frameCtx.resetHistory = m_resetHistoryRequested;
+    frameCtx.resetHistory = effectiveResetHistory;
 
-    const bool isPathTracerActive = (m_activeIntegrator == &m_pathTracerIntegrator);
     m_radianceCache.setPaused(isPathTracerActive && !sceneDynamic && !m_animationPlaying);
 
     m_activeIntegrator->recordPass(cmd, context, m_backbone, frameCtx);
@@ -337,15 +360,10 @@ void LumenGIPipeline::recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanCont
     }
 
     const uint32_t outputParity = isPathTracerActive ? m_pathTracerIntegrator.getLastActiveParity() : parity;
-    const RenderMode effectiveMode = (m_activeIntegrator == &m_rayTracerIntegrator)
-                                         ? RenderMode::RayTracer
-                                         : (isPathTracerActive ? RenderMode::PathTracer : settings.renderMode);
-    LumenGISettings effectiveSettings = settings;
-    effectiveSettings.renderMode = effectiveMode;
 
     // 6. Post-lighting passes (Volumetrics + TemporalUpscaler + Display-Res Selection Mask TAAU routed via activeDepthView)
     m_backbone.recordPostLightingPasses(cmd, context, slot, outputParity, bridge, ubo, frameUniforms, effectiveSettings,
-                                        sceneDynamic, lightsChangedNow, m_resetHistoryRequested,
+                                        sceneDynamic, lightsChangedNow, effectiveResetHistory,
                                         /*hdrAlreadyReadOnly=*/false, profiler);
 
     const bool usedFp32Accum = isPathTracerActive && m_pathTracerIntegrator.lastFrameUsedFp32Progressive();

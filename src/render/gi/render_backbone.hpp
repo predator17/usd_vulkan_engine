@@ -122,7 +122,8 @@ public:
     void cleanup(VulkanContext& context);
 
     [[nodiscard]] bool resize(VulkanContext& context, vk::RenderPass swapchainRenderPass, vk::Extent2D extent);
-    [[nodiscard]] bool setUpscalerConfig(VulkanContext& context, const UpscalerConfig& config);
+    [[nodiscard]] bool setUpscalerConfig(VulkanContext& context, const UpscalerConfig& config,
+                                         bool* outTargetsRecreated = nullptr);
 
     [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
 
@@ -517,6 +518,7 @@ private:
     RenderMode m_lastRenderedMode = RenderMode::LumenGI;
     bool m_lastFrameUsedUpscaler = false;
     bool m_lastFrameUsedFp32Accum = false;
+    bool m_lastFrameHadVolumetrics = false;
     bool m_hasValidCaptureFrame = false;
     bool m_gpuCullingEnabled = true;
     bool m_volumetricsEnabled = true;
