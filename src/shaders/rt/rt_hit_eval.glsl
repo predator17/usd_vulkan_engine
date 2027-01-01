@@ -234,6 +234,24 @@ void rtOrthonormalizeTangentFrame(vec3 N, inout vec3 T, inout vec3 B, float hand
     openpbrBuildONB(N, T, B);
 }
 
+// Resolve dielectric interface IORs & entering flag cleanly for solid dielectrics vs thin-walled/opaque surfaces.
+// Only non-thin-walled transmissive dielectrics own a bulk interior medium; opaque & thin-walled backfaces
+// sit in the surrounding medium (medStack top) and MUST NOT trigger fake glass->air TIR or drop coat/fuzz.
+void rtResolveSurfaceInterface(const MediumStack medStack, const RtHitSurface hit,
+                               out float etaI, out float etaT, out bool entering) {
+    bool isThinWalled = (hit.mat.flags.x & OPENPBR_FLAG_THIN_WALLED) != 0u;
+    bool isSolidDielectric = !isThinWalled && (hit.transWeight > 1e-4) && (hit.metalness < 0.999);
+    if (isSolidDielectric) {
+        mediumStackResolveInterface(medStack, hit.frontFace, hit.materialIndex,
+                                    hit.mat.baseRoughMetalSpecWeightIor.w, etaI, etaT);
+        entering = hit.frontFace;
+    } else {
+        etaI = mediumStackCurrentIor(medStack);
+        etaT = max(hit.mat.baseRoughMetalSpecWeightIor.w, 1.0001);
+        entering = true;
+    }
+}
+
 // ============================================================================
 // 2028 Zero-Cost Architecture Socket: Neural Materials / NTC Closure Evaluation
 // Evaluates ray-cone filtered textures, tangent-space normal mapping & OpenPBR

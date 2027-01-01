@@ -156,11 +156,10 @@ void ptIntegrateFromPrimaryHit(RtHitSurface hit, vec3 rayOrig, vec3 rayDir, RayC
             else outIndSpec += emC;
         }
 
-        // Resolve nested dielectric interface IOR
+        // Resolve interface IORs cleanly (bulk MediumStack for solid dielectrics; surrounding medium for opaque/thin-walled)
         float etaI, etaT;
-        mediumStackResolveInterface(medStack, hit.frontFace, hit.materialIndex,
-                                    hit.mat.baseRoughMetalSpecWeightIor.w, etaI, etaT);
-        bool entering = hit.frontFace;
+        bool entering;
+        rtResolveSurfaceInterface(medStack, hit, etaI, etaT, entering);
         vec3 V = -curDir;
 
         // 2. Next-Event Estimation (NEE) across UsdLux Lights + 2D HDRI CDF + Emissive Alias Table
@@ -176,11 +175,13 @@ void ptIntegrateFromPrimaryHit(RtHitSurface hit, vec3 rayOrig, vec3 rayDir, RayC
             bool lightIsDelta;
             if (rtSampleUnifiedNEE(hit.worldPos, xiNee, emissiveTriCount,
                                    L, dist, lightRad, lightPdf, exMask, lightIsDelta)) {
-                float NdotL = dot(hit.shadingNormal, L);
-                bool validHemisphere = hit.isCurve || (NdotL > 1e-6) || (allowBacksideNee && NdotL < -1e-6);
+                float NdotL   = dot(hit.shadingNormal, L);
+                float geoDotL = dot(hit.geoNormal, L);
+                bool frontNee    = (NdotL > 1e-6) && (geoDotL > 1e-5);
+                bool backsideNee = allowBacksideNee && (NdotL < -1e-6) && (geoDotL < -1e-5);
+                bool validHemisphere = hit.isCurve || frontNee || backsideNee;
                 if (validHemisphere) {
                     // Strictly unbiased shadow ray: allowGlassPassThrough == false!
-                    bool backsideNee = (!hit.isCurve && NdotL < -1e-6);
                     vec3 shadowOrig = hit.worldPos + (backsideNee ? -hit.geoNormal : hit.geoNormal) * normalBias;
                     float shadowMax = (dist > 1e5) ? maxTraceDist : max(dist - normalBias * 2.5, 1e-4);
                     vec3 vis = traceShadowPhysical(shadowOrig, L, max(normalBias * 0.5, 1e-4), shadowMax,
@@ -252,6 +253,17 @@ void ptIntegrateFromPrimaryHit(RtHitSurface hit, vec3 rayOrig, vec3 rayDir, RayC
 
         if (bsdfPdf <= 1e-7 || max(stepWeight.r, max(stepWeight.g, stepWeight.b)) <= 1e-7) {
             break;
+        }
+
+        // Enforce geometric-hemisphere consistency on non-curve hits (1:1 domain parity with NEE for unbiased MIS):
+        //  - Reflections MUST stay strictly above hit.geoNormal (blocks light leaks through non-opaque/cutout
+        //    normal-mapped walls & opaque normal-mapped self-intersection double-bounces).
+        //  - Transmissions MUST cross strictly below hit.geoNormal (blocks MediumStack entry/exit desync).
+        if (!hit.isCurve) {
+            float geoDotNext = dot(nextDir, hit.geoNormal);
+            if (isTransmission ? (geoDotNext >= -1e-5) : (geoDotNext <= 1e-5)) {
+                break;
+            }
         }
 
         if (bounce == 0u) {

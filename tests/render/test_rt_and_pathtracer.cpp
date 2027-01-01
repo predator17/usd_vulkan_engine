@@ -1883,5 +1883,434 @@ TEST_CASE("RT/PT shading: smooth curved-mesh SVGF filtering and zero normal-map 
         }
     }
 
+    // ------------------------------------------------------------------------
+    // Sub-test C: Zero Light Leak Through 100%-Opaque Alpha-Cutout Normal-Mapped
+    //             Wall (Geometric Hemisphere Consistency in PathTracer & RayTracer)
+    // ------------------------------------------------------------------------
+    if (fx.context.supportsRayTracing()) {
+        RtScopedTempDir tmp("usd_vk_cutout_hemisphere");
+        const auto nmapPath = tmp.dir / "steep_bump.tga";
+        {
+            constexpr int kTexSz = 64;
+            std::ofstream ofs(nmapPath, std::ios::binary);
+            REQUIRE(ofs.good());
+            const uint8_t hdr[18] = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, kTexSz, 0, kTexSz, 0, 24, 0};
+            ofs.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+            constexpr float kPi = 3.14159265358979323846f;
+            for (int y = 0; y < kTexSz; ++y) {
+                const float v = (static_cast<float>(y) / static_cast<float>(kTexSz)) * 6.0f * kPi;
+                for (int x = 0; x < kTexSz; ++x) {
+                    const float u = (static_cast<float>(x) / static_cast<float>(kTexSz)) * 6.0f * kPi;
+                    const float nx = -1.1f * std::cos(u) * std::sin(v);
+                    const float ny = -1.1f * std::sin(u) * std::cos(v);
+                    const float nz = 1.0f;
+                    const float invLen = 1.0f / std::sqrt(nx * nx + ny * ny + nz * nz);
+                    const auto pack = [](float c) -> uint8_t {
+                        return static_cast<uint8_t>(std::clamp(std::lround((c * 0.5f + 0.5f) * 255.0f), 0l, 255l));
+                    };
+                    // Uncompressed 24-bit TGA stores BGR order
+                    const uint8_t bgr[3] = {pack(nz * invLen), pack(ny * invLen), pack(nx * invLen)};
+                    ofs.write(reinterpret_cast<const char*>(bgr), sizeof(bgr));
+                }
+            }
+        }
+
+        const std::string usda = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Scope "Geometry"
+    {
+        def Mesh "CutoutWall" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {
+            float3[] extent = [(-10, -10, 0), (10, 10, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1)] (interpolation = "vertex")
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-10,-10,0), (10,-10,0), (0,10,0)]
+            texCoord2f[] primvars:st = [(0,0), (2,0), (1,2)] (interpolation = "vertex")
+            uniform token subdivisionScheme = "none"
+            rel material:binding = </World/Looks/Mat_CutoutBump>
+        }
+        def Mesh "BackEmitter" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {
+            float3[] extent = [(-10, -10, -1.5), (10, 10, -1.5)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            normal3f[] normals = [(0,0,1), (0,0,1), (0,0,1), (0,0,1)] (interpolation = "vertex")
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-10,-10,-1.5), (10,-10,-1.5), (10,10,-1.5), (-10,10,-1.5)]
+            texCoord2f[] primvars:st = [(0,0), (1,0), (1,1), (0,1)] (interpolation = "vertex")
+            uniform token subdivisionScheme = "none"
+            rel material:binding = </World/Looks/Mat_BrightMagenta>
+        }
+    }
+    def Scope "Looks"
+    {
+        def Material "Mat_CutoutBump"
+        {
+            token outputs:surface.connect = </World/Looks/Mat_CutoutBump/Preview.outputs:surface>
+            def Shader "Preview"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.85, 0.85, 0.85)
+                float inputs:metallic = 0.0
+                float inputs:roughness = 0.65
+                float inputs:opacity = 0.95
+                float inputs:opacityThreshold = 0.25
+                normal3f inputs:normal.connect = </World/Looks/Mat_CutoutBump/NormalTex.outputs:rgb>
+                token outputs:surface
+            }
+            def Shader "StReader"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                token inputs:varname = "st"
+                float2 outputs:result
+            }
+            def Shader "NormalTex"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @steep_bump.tga@
+                token inputs:sourceColorSpace = "raw"
+                float2 inputs:st.connect = </World/Looks/Mat_CutoutBump/StReader.outputs:result>
+                float3 outputs:rgb
+            }
+        }
+        def Material "Mat_BrightMagenta" (prepend apiSchemas = ["MaterialXConfigAPI"])
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_BrightMagenta/OpenPBR.outputs:out>
+            def Shader "OpenPBR"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0, 0, 0)
+                color3f inputs:emission_color = (1.0, 0.0, 1.0)
+                float inputs:emission_luminance = 5000.0
+                token outputs:out
+            }
+        }
+    }
+}
+)";
+        const auto scenePath = writeTempUsda(tmp, "cutout_wall_leak.usda", usda);
+        Scene leakScene;
+        REQUIRE(leakScene.loadFromFile(scenePath.string()));
+        fx.renderer.setScene(&leakScene);
+        fx.camera.setFromPose(glm::vec3(0.0f, 0.0f, 2.5f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        fx.renderer.setCameraLens(40.0f, 0.05f, 100.0f);
+
+        for (const RenderMode mode : {RenderMode::PathTracer, RenderMode::RayTracer}) {
+            LumenGISettings s = fx.renderer.getGISettings();
+            s.renderMode = mode;
+            s.debugView = DebugView::Final;
+            s.ptDenoiserMode = PathDenoiserMode::Off;
+            s.ptSamplesPerFrame = 8u;
+            s.maxAccumulatedSamples = 32u;
+            s.ptMaxBounces = 6u;
+            s.enableDenoise = (mode == RenderMode::RayTracer);
+            fx.renderer.setGISettings(s);
+            fx.renderer.resetPathTracerAccumulation();
+            fx.renderFrames(mode == RenderMode::PathTracer ? 4u : 8u);
+
+            uint32_t w = 0u, h = 0u;
+            std::vector<float> hdr;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+            const auto st = analyzeHdrRect(hdr, w, h, 0.30f, 0.30f, 0.70f, 0.70f);
+            REQUIRE(st.nonFinitePixels == 0u);
+            // Previously non-opaque cutout BLAS skipped srcPrimId for below-geoNormal reflections -> 87-97% magenta leak!
+            REQUIRE(st.maxLum < 1e-4f);
+            REQUIRE(st.meanLum < 1e-5f);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Sub-test D: Thin-Walled Backface & Opaque Backface Interface Parity
+    //             (Zero Fake Glass->Air TIR Ring or White-Mirror Backfaces)
+    // ------------------------------------------------------------------------
+    if (fx.context.supportsRayTracing()) {
+        RtScopedTempDir tmp("usd_vk_backface_interface");
+        // Build a closed smooth thin-walled UV sphere + two identical angled red coated quads (front vs backface)
+        auto buildThinSphereUsda = [&]() -> std::string {
+            constexpr int kStacks = 12;
+            constexpr int kSlices = 20;
+            constexpr float kRadius = 0.42f;
+            constexpr float kPi = 3.14159265358979323846f;
+            std::string pts;
+            std::string nrms;
+            std::string uvs;
+            std::string counts;
+            std::string indices;
+            for (int iy = 0; iy <= kStacks; ++iy) {
+                const float v = static_cast<float>(iy) / static_cast<float>(kStacks);
+                const float theta = v * kPi;
+                const float sy = std::sin(theta);
+                const float cy = std::cos(theta);
+                for (int ix = 0; ix <= kSlices; ++ix) {
+                    const float u = static_cast<float>(ix) / static_cast<float>(kSlices);
+                    const float phi = u * 2.0f * kPi;
+                    const float nx = sy * std::cos(phi);
+                    const float ny = cy;
+                    const float nz = sy * std::sin(phi);
+                    if (!pts.empty()) {
+                        pts += ", ";
+                        nrms += ", ";
+                        uvs += ", ";
+                    }
+                    pts += "(" + std::to_string(nx * kRadius) + ", " + std::to_string(ny * kRadius) + ", " +
+                           std::to_string(nz * kRadius) + ")";
+                    nrms += "(" + std::to_string(nx) + ", " + std::to_string(ny) + ", " + std::to_string(nz) + ")";
+                    uvs += "(" + std::to_string(u) + ", " + std::to_string(1.0f - v) + ")";
+                }
+            }
+            const int stride = kSlices + 1;
+            for (int iy = 0; iy < kStacks; ++iy) {
+                for (int ix = 0; ix < kSlices; ++ix) {
+                    const int a = iy * stride + ix;
+                    const int b = a + stride;
+                    const int c = b + 1;
+                    const int d = a + 1;
+                    if (!counts.empty()) {
+                        counts += ", ";
+                        indices += ", ";
+                    }
+                    counts += "3, 3";
+                    indices += std::to_string(a) + ", " + std::to_string(b) + ", " + std::to_string(d) + ", " +
+                               std::to_string(d) + ", " + std::to_string(b) + ", " + std::to_string(c);
+                }
+            }
+            std::string s;
+            s += "        def Mesh \"ThinGlassSphere\" (prepend apiSchemas = [\"MaterialBindingAPI\"])\n        {\n";
+            s += "            float3[] extent = [(-0.42, -0.42, -0.42), (0.42, 0.42, 0.42)]\n";
+            s += "            int[] faceVertexCounts = [" + counts + "]\n";
+            s += "            int[] faceVertexIndices = [" + indices + "]\n";
+            s += "            normal3f[] normals = [" + nrms + "] (interpolation = \"vertex\")\n";
+            s += "            uniform token orientation = \"rightHanded\"\n";
+            s += "            point3f[] points = [" + pts + "]\n";
+            s += "            texCoord2f[] primvars:st = [" + uvs + "] (interpolation = \"vertex\")\n";
+            s += "            uniform token subdivisionScheme = \"none\"\n";
+            s += "            float3 xformOp:translate = (0.0, 0.0, 0.0)\n";
+            s += "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
+            s += "            rel material:binding = </World/Looks/Mat_ThinGlass>\n";
+            s += "        }\n";
+            return s;
+        };
+
+        // 1. Closed smooth thin-walled dielectric sphere: zero fake-TIR dark rim ring!
+        {
+            std::string usda = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Scope "Geometry"
+    {
+)";
+            usda += buildThinSphereUsda();
+            usda += R"(    }
+    def Scope "Looks"
+    {
+        def Material "Mat_ThinGlass" (prepend apiSchemas = ["MaterialXConfigAPI"])
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_ThinGlass/OpenPBR.outputs:out>
+            def Shader "OpenPBR"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (1, 1, 1)
+                float inputs:base_weight = 0.0
+                float inputs:specular_weight = 1.0
+                float inputs:specular_roughness = 0.12
+                float inputs:specular_ior = 1.5
+                float inputs:transmission_weight = 1.0
+                color3f inputs:transmission_color = (0.2, 0.95, 0.35)
+                float inputs:transmission_depth = 0.0
+                bool inputs:geometry_thin_walled = true
+                token outputs:out
+            }
+        }
+    }
+    def Scope "Lights"
+    {
+        def DomeLight "WhiteDome"
+        {
+            color3f inputs:color = (1.0, 1.0, 1.0)
+            float inputs:intensity = 1.2
+        }
+    }
+}
+)";
+            const auto path = writeTempUsda(tmp, "thin_sphere.usda", usda);
+            Scene thinScene;
+            REQUIRE(thinScene.loadFromFile(path.string()));
+            fx.renderer.setScene(&thinScene);
+            fx.camera.setFromPose(glm::vec3(0.0f, 0.0f, 1.8f), glm::vec3(0.0f, 0.0f, 0.0f),
+                                  glm::vec3(0.0f, 1.0f, 0.0f));
+            fx.renderer.setCameraLens(40.0f, 0.05f, 100.0f);
+
+            for (const RenderMode mode : {RenderMode::PathTracer, RenderMode::RayTracer}) {
+                LumenGISettings s = fx.renderer.getGISettings();
+                s.renderMode = mode;
+                s.debugView = DebugView::Final;
+                s.ptDenoiserMode = PathDenoiserMode::Off;
+                s.ptSamplesPerFrame = 8u;
+                s.maxAccumulatedSamples = 32u;
+                s.ptMaxBounces = 8u;
+                s.rtMaxBounces = 6u;
+                s.enableDenoise = (mode == RenderMode::RayTracer);
+                fx.renderer.setGISettings(s);
+                fx.renderer.resetPathTracerAccumulation();
+                fx.renderFrames(mode == RenderMode::PathTracer ? 4u : 12u);
+
+                uint32_t w = 0u, h = 0u;
+                std::vector<float> hdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+                // Cover the entire sphere disk INCLUDING grazing rim (> 41.8 deg)!
+                const uint32_t x0 = static_cast<uint32_t>(0.34f * static_cast<float>(w));
+                const uint32_t x1 = static_cast<uint32_t>(0.66f * static_cast<float>(w));
+                const uint32_t y0 = static_cast<uint32_t>(0.22f * static_cast<float>(h));
+                const uint32_t y1 = static_cast<uint32_t>(0.78f * static_cast<float>(h));
+                float minLum = 1e9f;
+                uint32_t darkPx = 0u;
+                for (uint32_t y = y0; y < y1; ++y) {
+                    for (uint32_t x = x0; x < x1; ++x) {
+                        const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+                        const float lum = rtLuma(hdr[idx + 0u], hdr[idx + 1u], hdr[idx + 2u]);
+                        REQUIRE(std::isfinite(lum));
+                        minLum = std::min(minLum, lum);
+                        if (lum < 0.15f) {
+                            ++darkPx;
+                        }
+                    }
+                }
+                spdlog::info("[ThinWalled Sphere Oracle mode={}] minLum={:.4f} dark(<0.15)={}", static_cast<int>(mode),
+                             minLum, darkPx);
+                // Previously fake glass->air TIR on back wall created a solid dark rim ring (< 0.05)!
+                REQUIRE(darkPx == 0u);
+                REQUIRE(minLum > 0.25f);
+            }
+        }
+
+        // 2. Angled single-sided opaque coated backface vs frontface parity (zero fake TIR mirror wash-out!)
+        {
+            const std::string usda = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Scope "Geometry"
+    {
+        def Mesh "FrontQuad" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {
+            float3[] extent = [(-0.65, -1.0, 0), (0.65, 1.0, 0)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            normal3f[] normals = [(0,0,1),(0,0,1),(0,0,1),(0,0,1)] (interpolation = "vertex")
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-0.65,-1.0,0),(0.65,-1.0,0),(0.65,1.0,0),(-0.65,1.0,0)]
+            texCoord2f[] primvars:st = [(0,0),(1,0),(1,1),(0,1)] (interpolation = "vertex")
+            uniform token subdivisionScheme = "none"
+            float3 xformOp:translate = (-0.75, 0, 0)
+            float xformOp:rotateX = 58
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+            rel material:binding = </World/Looks/Mat_RedCoat>
+        }
+        def Mesh "BackQuad" (prepend apiSchemas = ["MaterialBindingAPI"])
+        {
+            float3[] extent = [(-0.65, -1.0, 0), (0.65, 1.0, 0)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 3, 2, 1]
+            normal3f[] normals = [(0,0,-1),(0,0,-1),(0,0,-1),(0,0,-1)] (interpolation = "vertex")
+            uniform token orientation = "rightHanded"
+            point3f[] points = [(-0.65,-1.0,0),(0.65,-1.0,0),(0.65,1.0,0),(-0.65,1.0,0)]
+            texCoord2f[] primvars:st = [(0,0),(1,0),(1,1),(0,1)] (interpolation = "vertex")
+            uniform token subdivisionScheme = "none"
+            float3 xformOp:translate = (0.75, 0, 0)
+            float xformOp:rotateX = 58
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+            rel material:binding = </World/Looks/Mat_RedCoat>
+        }
+    }
+    def Scope "Looks"
+    {
+        def Material "Mat_RedCoat" (prepend apiSchemas = ["MaterialXConfigAPI"])
+        {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_RedCoat/OpenPBR.outputs:out>
+            def Shader "OpenPBR"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                color3f inputs:base_color = (0.85, 0.08, 0.08)
+                float inputs:base_metalness = 0.0
+                float inputs:specular_weight = 1.0
+                float inputs:specular_roughness = 0.15
+                float inputs:specular_ior = 1.5
+                float inputs:coat_weight = 0.5
+                float inputs:coat_roughness = 0.05
+                token outputs:out
+            }
+        }
+    }
+    def Scope "Lights"
+    {
+        def DomeLight "WhiteDome"
+        {
+            color3f inputs:color = (1.0, 1.0, 1.0)
+            float inputs:intensity = 1.0
+        }
+    }
+}
+)";
+            const auto path = writeTempUsda(tmp, "opaque_backface.usda", usda);
+            Scene bfScene;
+            REQUIRE(bfScene.loadFromFile(path.string()));
+            fx.renderer.setScene(&bfScene);
+            fx.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.0f), glm::vec3(0.0f, 0.0f, 0.0f),
+                                  glm::vec3(0.0f, 1.0f, 0.0f));
+            fx.renderer.setCameraLens(40.0f, 0.05f, 100.0f);
+
+            for (const RenderMode mode : {RenderMode::PathTracer, RenderMode::RayTracer}) {
+                LumenGISettings s = fx.renderer.getGISettings();
+                s.renderMode = mode;
+                s.debugView = DebugView::Final;
+                s.ptDenoiserMode = PathDenoiserMode::Off;
+                s.ptSamplesPerFrame = 8u;
+                s.maxAccumulatedSamples = 32u;
+                s.ptMaxBounces = 4u;
+                s.enableDenoise = (mode == RenderMode::RayTracer);
+                fx.renderer.setGISettings(s);
+                fx.renderer.resetPathTracerAccumulation();
+                fx.renderFrames(mode == RenderMode::PathTracer ? 4u : 12u);
+
+                uint32_t w = 0u, h = 0u;
+                std::vector<float> hdr;
+                REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+                const auto frontSt = analyzeHdrRect(hdr, w, h, 0.18f, 0.35f, 0.36f, 0.65f);
+                const auto backSt = analyzeHdrRect(hdr, w, h, 0.64f, 0.35f, 0.82f, 0.65f);
+                REQUIRE(frontSt.nonFinitePixels == 0u);
+                REQUIRE(backSt.nonFinitePixels == 0u);
+                const float maxChanDiff =
+                    std::max({std::abs(frontSt.mean.r - backSt.mean.r), std::abs(frontSt.mean.g - backSt.mean.g),
+                              std::abs(frontSt.mean.b - backSt.mean.b)});
+                spdlog::info(
+                    "[Opaque Backface Parity mode={}] front=({:.3f},{:.3f},{:.3f}) back=({:.3f},{:.3f},{:.3f}) "
+                    "maxDiff={:.4f}",
+                    static_cast<int>(mode), frontSt.mean.r, frontSt.mean.g, frontSt.mean.b, backSt.mean.r,
+                    backSt.mean.g, backSt.mean.b, maxChanDiff);
+                // Previously opaque backface triggered fake glass->air TIR -> green/blue jumped by +0.32!
+                REQUIRE(frontSt.mean.r > frontSt.mean.g * 3.0f);
+                REQUIRE(backSt.mean.r > backSt.mean.g * 3.0f);
+                REQUIRE(maxChanDiff < 0.05f);
+            }
+        }
+    }
+
     REQUIRE(fx.context.getValidationErrorCount() == 0u);
 }
