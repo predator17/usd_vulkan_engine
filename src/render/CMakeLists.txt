@@ -12,6 +12,7 @@ set(RENDER_SOURCES
     shader.cpp
     shader_compiler.cpp
     shader_loader.cpp
+    texture_pixel_ops.cpp
     texture_manager.cpp
     material_pipeline_cache.cpp
     gi/accel_structure.cpp
@@ -35,6 +36,7 @@ set(RENDER_HEADERS
     shader.hpp
     shader_compiler.hpp
     shader_loader.hpp
+    texture_pixel_ops.hpp
     texture_manager.hpp
     material_pipeline_cache.hpp
     gi/gi_types.hpp

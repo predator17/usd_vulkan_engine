@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <memory>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -159,121 +161,48 @@ bool classifyVulkanCompressedFormat(vk::Format format, uint32_t& outBlockBytes, 
     }
 }
 
+constexpr vk::Format toVulkanFormat(UncompressedPixelFormat fmt) noexcept {
+    switch (fmt) {
+    case UncompressedPixelFormat::Rgba8Srgb: return vk::Format::eR8G8B8A8Srgb;
+    case UncompressedPixelFormat::Rgba8Unorm: return vk::Format::eR8G8B8A8Unorm;
+    case UncompressedPixelFormat::Rgba16F: return vk::Format::eR16G16B16A16Sfloat;
+    case UncompressedPixelFormat::Rgba32F: return vk::Format::eR32G32B32A32Sfloat;
+    case UncompressedPixelFormat::R16F: return vk::Format::eR16Sfloat;
+    case UncompressedPixelFormat::R32F: return vk::Format::eR32Sfloat;
+    }
+    return vk::Format::eUndefined;
+}
+
+PixelTransformParams makePixelTransformParams(const TextureCreateParams& params) noexcept {
+    PixelTransformParams out{};
+    out.isNormalMap = params.isNormalMap;
+    out.clampNonNegative = params.clampNonNegative;
+    out.clampUnitRange = params.clampUnitRange;
+    out.valueScale = params.valueScale;
+    out.valueBias = params.valueBias;
+    return out;
+}
+
+struct StbiDeleter {
+    void operator()(void* ptr) const noexcept {
+        if (ptr) {
+            stbi_image_free(ptr);
+        }
+    }
+};
+
 size_t computeCompressedMipBytes(uint32_t width, uint32_t height, uint32_t blockBytes) {
-    const size_t blocksX = (static_cast<size_t>(std::max(1u, width)) + 3u) / 4u;
-    const size_t blocksY = (static_cast<size_t>(std::max(1u, height)) + 3u) / 4u;
-    return blocksX * blocksY * static_cast<size_t>(blockBytes);
-}
-
-std::vector<uint8_t> downsampleRgba8Box2x2(const uint8_t* src, uint32_t srcW, uint32_t srcH, uint32_t& outW,
-                                           uint32_t& outH) {
-    outW = std::max(1u, srcW / 2u);
-    outH = std::max(1u, srcH / 2u);
-    std::vector<uint8_t> dst(static_cast<size_t>(outW) * outH * 4u, 0u);
-
-    for (uint32_t y = 0; y < outH; ++y) {
-        const uint32_t sy0 = std::min(y * 2u, srcH - 1u);
-        const uint32_t sy1 = std::min(sy0 + 1u, srcH - 1u);
-        for (uint32_t x = 0; x < outW; ++x) {
-            const uint32_t sx0 = std::min(x * 2u, srcW - 1u);
-            const uint32_t sx1 = std::min(sx0 + 1u, srcW - 1u);
-            const size_t idx[4] = {
-                (static_cast<size_t>(sy0) * srcW + sx0) * 4u, (static_cast<size_t>(sy0) * srcW + sx1) * 4u,
-                (static_cast<size_t>(sy1) * srcW + sx0) * 4u, (static_cast<size_t>(sy1) * srcW + sx1) * 4u};
-            const size_t dstIdx = (static_cast<size_t>(y) * outW + x) * 4u;
-            for (size_t c = 0; c < 4u; ++c) {
-                const uint32_t sum = static_cast<uint32_t>(src[idx[0] + c]) + static_cast<uint32_t>(src[idx[1] + c]) +
-                                     static_cast<uint32_t>(src[idx[2] + c]) + static_cast<uint32_t>(src[idx[3] + c]);
-                dst[dstIdx + c] = static_cast<uint8_t>((sum + 2u) / 4u);
-            }
-        }
+    if (blockBytes == 0u) {
+        return 0u;
     }
-    return dst;
-}
-
-std::vector<uint8_t> downsampleNormalRgba8Box2x2(const uint8_t* src, uint32_t srcW, uint32_t srcH, uint32_t& outW,
-                                                 uint32_t& outH) {
-    outW = std::max(1u, srcW / 2u);
-    outH = std::max(1u, srcH / 2u);
-    std::vector<uint8_t> dst(static_cast<size_t>(outW) * outH * 4u, 0u);
-
-    for (uint32_t y = 0; y < outH; ++y) {
-        const uint32_t sy0 = std::min(y * 2u, srcH - 1u);
-        const uint32_t sy1 = std::min(sy0 + 1u, srcH - 1u);
-        for (uint32_t x = 0; x < outW; ++x) {
-            const uint32_t sx0 = std::min(x * 2u, srcW - 1u);
-            const uint32_t sx1 = std::min(sx0 + 1u, srcW - 1u);
-            const size_t idx[4] = {
-                (static_cast<size_t>(sy0) * srcW + sx0) * 4u, (static_cast<size_t>(sy0) * srcW + sx1) * 4u,
-                (static_cast<size_t>(sy1) * srcW + sx0) * 4u, (static_cast<size_t>(sy1) * srcW + sx1) * 4u};
-            float nx = 0.0f, ny = 0.0f, nz = 0.0f;
-            uint32_t aSum = 0u;
-            int valid = 0;
-            for (int k = 0; k < 4; ++k) {
-                const float r = static_cast<float>(src[idx[k] + 0u]) * (1.0f / 255.0f);
-                const float g = static_cast<float>(src[idx[k] + 1u]) * (1.0f / 255.0f);
-                const float b = static_cast<float>(src[idx[k] + 2u]) * (1.0f / 255.0f);
-                aSum += static_cast<uint32_t>(src[idx[k] + 3u]);
-                if (!(r < 0.05f && g < 0.05f && b < 0.10f)) {
-                    nx += r * 2.0f - 1.0f;
-                    ny += g * 2.0f - 1.0f;
-                    nz += b * 2.0f - 1.0f;
-                    ++valid;
-                }
-            }
-            const size_t dstIdx = (static_cast<size_t>(y) * outW + x) * 4u;
-            if (valid == 0) {
-                dst[dstIdx + 0u] = 128u;
-                dst[dstIdx + 1u] = 128u;
-                dst[dstIdx + 2u] = 255u;
-            } else {
-                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-                if (len > 1e-5f) {
-                    nx /= len;
-                    ny /= len;
-                    nz /= len;
-                } else {
-                    nx = 0.0f;
-                    ny = 0.0f;
-                    nz = 1.0f;
-                }
-                dst[dstIdx + 0u] = static_cast<uint8_t>(std::lround(std::clamp(nx * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-                dst[dstIdx + 1u] = static_cast<uint8_t>(std::lround(std::clamp(ny * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-                dst[dstIdx + 2u] = static_cast<uint8_t>(std::lround(std::clamp(nz * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-            }
-            dst[dstIdx + 3u] = static_cast<uint8_t>((aSum + 2u) / 4u);
-        }
+    const uint64_t blocksX = (static_cast<uint64_t>(std::max(1u, width)) + 3u) / 4u;
+    const uint64_t blocksY = (static_cast<uint64_t>(std::max(1u, height)) + 3u) / 4u;
+    const uint64_t blocks = blocksX * blocksY;
+    constexpr uint64_t kMaxBytes = static_cast<uint64_t>(std::numeric_limits<std::ptrdiff_t>::max());
+    if (blocks > kMaxBytes / static_cast<uint64_t>(blockBytes)) {
+        return 0u;
     }
-    return dst;
-}
-
-std::vector<uint16_t> downsampleRgbaHalfBox2x2(const uint16_t* src, uint32_t srcW, uint32_t srcH, uint32_t& outW,
-                                               uint32_t& outH) {
-    outW = std::max(1u, srcW / 2u);
-    outH = std::max(1u, srcH / 2u);
-    std::vector<uint16_t> dst(static_cast<size_t>(outW) * outH * 4u, 0u);
-
-    for (uint32_t y = 0; y < outH; ++y) {
-        const uint32_t sy0 = std::min(y * 2u, srcH - 1u);
-        const uint32_t sy1 = std::min(sy0 + 1u, srcH - 1u);
-        for (uint32_t x = 0; x < outW; ++x) {
-            const uint32_t sx0 = std::min(x * 2u, srcW - 1u);
-            const uint32_t sx1 = std::min(sx0 + 1u, srcW - 1u);
-            const size_t idx[4] = {
-                (static_cast<size_t>(sy0) * srcW + sx0) * 4u, (static_cast<size_t>(sy0) * srcW + sx1) * 4u,
-                (static_cast<size_t>(sy1) * srcW + sx0) * 4u, (static_cast<size_t>(sy1) * srcW + sx1) * 4u};
-            const size_t dstIdx = (static_cast<size_t>(y) * outW + x) * 4u;
-            for (size_t c = 0; c < 4u; ++c) {
-                float avg = 0.25f * (glm::unpackHalf1x16(src[idx[0] + c]) + glm::unpackHalf1x16(src[idx[1] + c]) +
-                                     glm::unpackHalf1x16(src[idx[2] + c]) + glm::unpackHalf1x16(src[idx[3] + c]));
-                if (!std::isfinite(avg)) {
-                    avg = 0.0f;
-                }
-                dst[dstIdx + c] = glm::packHalf1x16(std::clamp(avg, -65504.0f, 65504.0f));
-            }
-        }
-    }
-    return dst;
+    return static_cast<size_t>(blocks * static_cast<uint64_t>(blockBytes));
 }
 
 std::string toLowerCopy(std::string s) {
@@ -307,22 +236,6 @@ std::string buildCacheKey(const std::string& keyBase, const TextureCreateParams&
     return key;
 }
 
-void flipImageRowsInPlace(void* pixelData, uint32_t width, uint32_t height, size_t bytesPerPixel) {
-    if (!pixelData || width == 0 || height < 2u || bytesPerPixel == 0) {
-        return;
-    }
-    const size_t rowBytes = static_cast<size_t>(width) * bytesPerPixel;
-    auto* bytes = static_cast<uint8_t*>(pixelData);
-    std::vector<uint8_t> tmpRow(rowBytes);
-    for (uint32_t y = 0; y < height / 2u; ++y) {
-        uint8_t* topRow = bytes + static_cast<size_t>(y) * rowBytes;
-        uint8_t* botRow = bytes + static_cast<size_t>(height - 1u - y) * rowBytes;
-        std::memcpy(tmpRow.data(), topRow, rowBytes);
-        std::memcpy(topRow, botRow, rowBytes);
-        std::memcpy(botRow, tmpRow.data(), rowBytes);
-    }
-}
-
 void transitionImageLayout(vk::CommandBuffer cmd, vk::Image image, vk::ImageLayout oldLayout, vk::ImageLayout newLayout,
                            uint32_t baseMipLevel, uint32_t levelCount, vk::PipelineStageFlags srcStage,
                            vk::PipelineStageFlags dstStage, vk::AccessFlags srcAccess, vk::AccessFlags dstAccess) {
@@ -340,9 +253,9 @@ void transitionImageLayout(vk::CommandBuffer cmd, vk::Image image, vk::ImageLayo
     cmd.pipelineBarrier(srcStage, dstStage, {}, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
-std::vector<uint16_t> convertRgbaFloatToHalf(const float* src, size_t pixelCount) {
-    std::vector<uint16_t> out(pixelCount * 4);
-    for (size_t i = 0; i < pixelCount * 4; ++i) {
+std::vector<uint16_t> convertFloatSpanToHalf(std::span<const float> src) {
+    std::vector<uint16_t> out(src.size());
+    for (size_t i = 0; i < src.size(); ++i) {
         float v = src[i];
         if (!std::isfinite(v)) {
             v = 0.0f;
@@ -353,55 +266,9 @@ std::vector<uint16_t> convertRgbaFloatToHalf(const float* src, size_t pixelCount
     return out;
 }
 
-std::vector<float> sanitizeRgbaFloat(const float* src, size_t pixelCount) {
-    std::vector<float> out(pixelCount * 4);
-    for (size_t i = 0; i < pixelCount * 4; ++i) {
-        float v = src[i];
-        out[i] = std::isfinite(v) ? v : 0.0f;
-    }
-    return out;
-}
-
-std::vector<float> downsampleRgbaFloat2x2(const float* src, uint32_t srcW, uint32_t srcH, uint32_t& outW,
-                                          uint32_t& outH) {
-    outW = std::max(1u, srcW / 2u);
-    outH = std::max(1u, srcH / 2u);
-    std::vector<float> dst(static_cast<size_t>(outW) * outH * 4u, 0.0f);
-
-    for (uint32_t y = 0; y < outH; ++y) {
-        const uint32_t sy0 = std::min(y * 2u, srcH - 1u);
-        const uint32_t sy1 = std::min(sy0 + 1u, srcH - 1u);
-        for (uint32_t x = 0; x < outW; ++x) {
-            const uint32_t sx0 = std::min(x * 2u, srcW - 1u);
-            const uint32_t sx1 = std::min(sx0 + 1u, srcW - 1u);
-            const size_t idx[4] = {
-                (static_cast<size_t>(sy0) * srcW + sx0) * 4u, (static_cast<size_t>(sy0) * srcW + sx1) * 4u,
-                (static_cast<size_t>(sy1) * srcW + sx0) * 4u, (static_cast<size_t>(sy1) * srcW + sx1) * 4u};
-            const size_t dstIdx = (static_cast<size_t>(y) * outW + x) * 4u;
-            for (size_t c = 0; c < 4u; ++c) {
-                dst[dstIdx + c] = 0.25f * (src[idx[0] + c] + src[idx[1] + c] + src[idx[2] + c] + src[idx[3] + c]);
-            }
-        }
-    }
-    return dst;
-}
-
-std::vector<uint16_t> convertScalarFloatToHalf(const float* src, size_t pixelCount) {
-    std::vector<uint16_t> out(pixelCount);
-    for (size_t i = 0; i < pixelCount; ++i) {
-        float v = src[i];
-        if (!std::isfinite(v)) {
-            v = 0.0f;
-        }
-        v = std::clamp(v, -65504.0f, 65504.0f);
-        out[i] = glm::packHalf1x16(v);
-    }
-    return out;
-}
-
-std::vector<float> sanitizeScalarFloat(const float* src, size_t pixelCount) {
-    std::vector<float> out(pixelCount);
-    for (size_t i = 0; i < pixelCount; ++i) {
+std::vector<float> sanitizeFloatSpan(std::span<const float> src) {
+    std::vector<float> out(src.size());
+    for (size_t i = 0; i < src.size(); ++i) {
         const float v = src[i];
         out[i] = std::isfinite(v) ? v : 0.0f;
     }
@@ -412,9 +279,8 @@ inline bool isNormalMapGutterPixel(float r, float g, float b) {
     return (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) || (r < 0.05f && g < 0.05f && b < 0.10f);
 }
 
-void sanitizeNormalMapGutterRgbaFloat(float* rgba, size_t pixelCount) {
-    if (!rgba)
-        return;
+void sanitizeNormalMapGutterRgbaFloat(std::span<float> rgba) {
+    const size_t pixelCount = rgba.size() / 4u;
     for (size_t i = 0; i < pixelCount; ++i) {
         float& r = rgba[i * 4u + 0u];
         float& g = rgba[i * 4u + 1u];
@@ -425,106 +291,6 @@ void sanitizeNormalMapGutterRgbaFloat(float* rgba, size_t pixelCount) {
             b = 1.0f;
         }
     }
-}
-
-std::vector<float> downsampleNormalRgbaFloat2x2(const float* src, uint32_t srcW, uint32_t srcH, uint32_t& outW,
-                                                uint32_t& outH) {
-    outW = std::max(1u, srcW / 2u);
-    outH = std::max(1u, srcH / 2u);
-    std::vector<float> dst(static_cast<size_t>(outW) * outH * 4u, 0.0f);
-
-    for (uint32_t y = 0; y < outH; ++y) {
-        const uint32_t sy0 = std::min(y * 2u, srcH - 1u);
-        const uint32_t sy1 = std::min(sy0 + 1u, srcH - 1u);
-        for (uint32_t x = 0; x < outW; ++x) {
-            const uint32_t sx0 = std::min(x * 2u, srcW - 1u);
-            const uint32_t sx1 = std::min(sx0 + 1u, srcW - 1u);
-            const size_t idx[4] = {
-                (static_cast<size_t>(sy0) * srcW + sx0) * 4u, (static_cast<size_t>(sy0) * srcW + sx1) * 4u,
-                (static_cast<size_t>(sy1) * srcW + sx0) * 4u, (static_cast<size_t>(sy1) * srcW + sx1) * 4u};
-            float nx = 0.0f, ny = 0.0f, nz = 0.0f, aSum = 0.0f;
-            int valid = 0;
-            for (int k = 0; k < 4; ++k) {
-                const float r = src[idx[k] + 0u];
-                const float g = src[idx[k] + 1u];
-                const float b = src[idx[k] + 2u];
-                aSum += src[idx[k] + 3u];
-                if (!isNormalMapGutterPixel(r, g, b)) {
-                    nx += r * 2.0f - 1.0f;
-                    ny += g * 2.0f - 1.0f;
-                    nz += b * 2.0f - 1.0f;
-                    ++valid;
-                }
-            }
-            const size_t dstIdx = (static_cast<size_t>(y) * outW + x) * 4u;
-            if (valid == 0) {
-                dst[dstIdx + 0u] = 0.5f;
-                dst[dstIdx + 1u] = 0.5f;
-                dst[dstIdx + 2u] = 1.0f;
-            } else {
-                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-                if (len > 1e-5f) {
-                    nx /= len;
-                    ny /= len;
-                    nz /= len;
-                } else {
-                    nx = 0.0f;
-                    ny = 0.0f;
-                    nz = 1.0f;
-                }
-                dst[dstIdx + 0u] = std::clamp(nx * 0.5f + 0.5f, 0.0f, 1.0f);
-                dst[dstIdx + 1u] = std::clamp(ny * 0.5f + 0.5f, 0.0f, 1.0f);
-                dst[dstIdx + 2u] = std::clamp(nz * 0.5f + 0.5f, 0.0f, 1.0f);
-            }
-            dst[dstIdx + 3u] = 0.25f * aSum;
-        }
-    }
-    return dst;
-}
-
-std::vector<float> downsampleScalarFloat2x2(const float* src, uint32_t srcW, uint32_t srcH, uint32_t& outW,
-                                            uint32_t& outH) {
-    outW = std::max(1u, srcW / 2u);
-    outH = std::max(1u, srcH / 2u);
-    std::vector<float> dst(static_cast<size_t>(outW) * outH, 0.0f);
-
-    for (uint32_t y = 0; y < outH; ++y) {
-        const uint32_t sy0 = std::min(y * 2u, srcH - 1u);
-        const uint32_t sy1 = std::min(sy0 + 1u, srcH - 1u);
-        for (uint32_t x = 0; x < outW; ++x) {
-            const uint32_t sx0 = std::min(x * 2u, srcW - 1u);
-            const uint32_t sx1 = std::min(sx0 + 1u, srcW - 1u);
-            dst[static_cast<size_t>(y) * outW + x] =
-                0.25f * (src[static_cast<size_t>(sy0) * srcW + sx0] + src[static_cast<size_t>(sy0) * srcW + sx1] +
-                         src[static_cast<size_t>(sy1) * srcW + sx0] + src[static_cast<size_t>(sy1) * srcW + sx1]);
-        }
-    }
-    return dst;
-}
-
-std::vector<uint16_t> downsampleScalarHalfBox2x2(const uint16_t* src, uint32_t srcW, uint32_t srcH, uint32_t& outW,
-                                                 uint32_t& outH) {
-    outW = std::max(1u, srcW / 2u);
-    outH = std::max(1u, srcH / 2u);
-    std::vector<uint16_t> dst(static_cast<size_t>(outW) * outH, 0u);
-
-    for (uint32_t y = 0; y < outH; ++y) {
-        const uint32_t sy0 = std::min(y * 2u, srcH - 1u);
-        const uint32_t sy1 = std::min(sy0 + 1u, srcH - 1u);
-        for (uint32_t x = 0; x < outW; ++x) {
-            const uint32_t sx0 = std::min(x * 2u, srcW - 1u);
-            const uint32_t sx1 = std::min(sx0 + 1u, srcW - 1u);
-            float avg = 0.25f * (glm::unpackHalf1x16(src[static_cast<size_t>(sy0) * srcW + sx0]) +
-                                 glm::unpackHalf1x16(src[static_cast<size_t>(sy0) * srcW + sx1]) +
-                                 glm::unpackHalf1x16(src[static_cast<size_t>(sy1) * srcW + sx0]) +
-                                 glm::unpackHalf1x16(src[static_cast<size_t>(sy1) * srcW + sx1]));
-            if (!std::isfinite(avg)) {
-                avg = 0.0f;
-            }
-            dst[static_cast<size_t>(y) * outW + x] = glm::packHalf1x16(std::clamp(avg, -65504.0f, 65504.0f));
-        }
-    }
-    return dst;
 }
 
 inline float readExrChannelSample(const unsigned char* const* channelPtrs, const int* pixelTypes, int chIdx,
@@ -823,11 +589,20 @@ uint64_t TextureManager::computeImageVramBytes(uint32_t width, uint32_t height, 
     uint32_t w = width;
     uint32_t h = height;
     for (uint32_t m = 0; m < mipLevels; ++m) {
+        uint64_t mipBytes = 0ull;
         if (compressed) {
-            totalBytes += static_cast<uint64_t>(computeCompressedMipBytes(w, h, elemBytes));
+            mipBytes = static_cast<uint64_t>(computeCompressedMipBytes(w, h, elemBytes));
         } else {
-            totalBytes += static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * elemBytes;
+            const uint64_t pixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+            if (elemBytes > 0u && pixels > std::numeric_limits<uint64_t>::max() / elemBytes) {
+                return std::numeric_limits<uint64_t>::max();
+            }
+            mipBytes = pixels * elemBytes;
         }
+        if (mipBytes > std::numeric_limits<uint64_t>::max() - totalBytes) {
+            return std::numeric_limits<uint64_t>::max();
+        }
+        totalBytes += mipBytes;
         w = std::max(1u, w >> 1u);
         h = std::max(1u, h >> 1u);
     }
@@ -1317,14 +1092,18 @@ bool TextureManager::generateMipmapsBlit(vk::CommandBuffer cmd, vk::Image image,
     return true;
 }
 
-uint32_t TextureManager::uploadImageInternal(VulkanContext& context, uint32_t width, uint32_t height, vk::Format format,
-                                             const void* pixelData, vk::DeviceSize byteSize, bool isHDR, bool isSRGB,
-                                             const TextureCreateParams& params, const std::string& sourcePath,
-                                             uint32_t originalWidthOverride, uint32_t originalHeightOverride,
-                                             uint32_t preDroppedMips) {
-    if (!m_initialized || !pixelData || width == 0 || height == 0 || byteSize == 0) {
-        SPDLOG_ERROR("TextureManager: Invalid texture upload parameters ({}x{}, {} bytes)", width, height,
-                     static_cast<uint64_t>(byteSize));
+template <UncompressedPixelFormat Fmt>
+uint32_t TextureManager::uploadTypedImage(VulkanContext& context, uint32_t width, uint32_t height,
+                                          std::span<const PixelScalar_t<Fmt>> pixels, const TextureCreateParams& params,
+                                          const std::string& sourcePath, const UploadMetadata& meta) {
+    using Traits = PixelFormatTraits<Fmt>;
+    using Scalar = typename Traits::Scalar;
+    constexpr vk::Format kFormat = toVulkanFormat(Fmt);
+
+    const auto expectedElems = checkedFormatElementCount<Fmt>(width, height);
+    if (!m_initialized || !expectedElems || pixels.size() != *expectedElems) {
+        SPDLOG_ERROR("TextureManager: Invalid texture upload parameters ({}x{}, {} elements)", width, height,
+                     pixels.size());
         return kInvalidSlot;
     }
 
@@ -1334,267 +1113,172 @@ uint32_t TextureManager::uploadImageInternal(VulkanContext& context, uint32_t wi
         return kInvalidSlot;
     }
 
-    const uint32_t originalWidth = (originalWidthOverride > 0u) ? originalWidthOverride : width;
-    const uint32_t originalHeight = (originalHeightOverride > 0u) ? originalHeightOverride : height;
+    const uint32_t originalWidth = (meta.originalWidth > 0u) ? meta.originalWidth : width;
+    const uint32_t originalHeight = (meta.originalHeight > 0u) ? meta.originalHeight : height;
     const uint32_t maxPossibleMips = computeMipLevels(width, height);
     const uint32_t extraSkipMips =
-        computeFirstResidentMip(width, height, maxPossibleMips, format, params.generateMipmaps);
-    const uint32_t totalDroppedMips = preDroppedMips + extraSkipMips;
+        computeFirstResidentMip(width, height, maxPossibleMips, kFormat, params.generateMipmaps);
 
-    // Optional UsdUVTexture scale/bias transform (applied BEFORE mip downsampling; NEVER on normal maps)
-    std::vector<uint8_t> transformedU8;
-    std::vector<uint16_t> transformedU16;
-    std::vector<float> transformedF32;
-    const void* activePixelData = pixelData;
-    vk::DeviceSize activeByteSize = byteSize;
-
-    if (!params.isNormalMap && params.hasValueTransform()) {
-        auto srgbToLin = [](float s) -> float {
-            return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
-        };
-        auto linToSrgb = [](float c) -> float {
-            c = std::clamp(c, 0.0f, 1.0f);
-            return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
-        };
-        const size_t pxCount = static_cast<size_t>(width) * height;
-        const auto& sc = params.valueScale;
-        const auto& bi = params.valueBias;
-        if (format == vk::Format::eR8G8B8A8Srgb || format == vk::Format::eR8G8B8A8Unorm) {
-            const auto* src = static_cast<const uint8_t*>(pixelData);
-            transformedU8.resize(pxCount * 4u);
-            const bool isSrgbFmt = (format == vk::Format::eR8G8B8A8Srgb);
-            for (size_t i = 0; i < pxCount; ++i) {
-                for (size_t c = 0; c < 4u; ++c) {
-                    float v = static_cast<float>(src[i * 4u + c]) * (1.0f / 255.0f);
-                    if (isSrgbFmt && c < 3u)
-                        v = srgbToLin(v);
-                    v = v * sc[c] + bi[c];
-                    v = std::clamp(v, 0.0f, 1.0f);
-                    if (isSrgbFmt && c < 3u)
-                        v = linToSrgb(v);
-                    transformedU8[i * 4u + c] = static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
-                }
-            }
-            activePixelData = transformedU8.data();
-            activeByteSize = static_cast<vk::DeviceSize>(transformedU8.size());
-        } else if (format == vk::Format::eR16G16B16A16Sfloat) {
-            const auto* src = static_cast<const uint16_t*>(pixelData);
-            transformedU16.resize(pxCount * 4u);
-            for (size_t i = 0; i < pxCount; ++i) {
-                for (size_t c = 0; c < 4u; ++c) {
-                    float v = glm::unpackHalf1x16(src[i * 4u + c]) * sc[c] + bi[c];
-                    if (params.clampUnitRange)
-                        v = std::clamp(v, 0.0f, 1.0f);
-                    else if (params.clampNonNegative)
-                        v = std::max(v, 0.0f);
-                    transformedU16[i * 4u + c] = glm::packHalf1x16(std::clamp(v, -65504.0f, 65504.0f));
-                }
-            }
-            activePixelData = transformedU16.data();
-            activeByteSize = static_cast<vk::DeviceSize>(transformedU16.size()) * sizeof(uint16_t);
-        } else if (format == vk::Format::eR32G32B32A32Sfloat) {
-            const auto* src = static_cast<const float*>(pixelData);
-            transformedF32.resize(pxCount * 4u);
-            for (size_t i = 0; i < pxCount; ++i) {
-                for (size_t c = 0; c < 4u; ++c) {
-                    float v = src[i * 4u + c] * sc[c] + bi[c];
-                    if (params.clampUnitRange)
-                        v = std::clamp(v, 0.0f, 1.0f);
-                    else if (params.clampNonNegative)
-                        v = std::max(v, 0.0f);
-                    transformedF32[i * 4u + c] = std::isfinite(v) ? v : 0.0f;
-                }
-            }
-            activePixelData = transformedF32.data();
-            activeByteSize = static_cast<vk::DeviceSize>(transformedF32.size()) * sizeof(float);
-        } else if (format == vk::Format::eR16Sfloat) {
-            const auto* src = static_cast<const uint16_t*>(pixelData);
-            transformedU16.resize(pxCount);
-            for (size_t i = 0; i < pxCount; ++i) {
-                float v = glm::unpackHalf1x16(src[i]) * sc[0] + bi[0];
-                if (params.clampUnitRange)
-                    v = std::clamp(v, 0.0f, 1.0f);
-                else if (params.clampNonNegative)
-                    v = std::max(v, 0.0f);
-                transformedU16[i] = glm::packHalf1x16(std::clamp(v, -65504.0f, 65504.0f));
-            }
-            activePixelData = transformedU16.data();
-            activeByteSize = static_cast<vk::DeviceSize>(transformedU16.size()) * sizeof(uint16_t);
-        } else if (format == vk::Format::eR32Sfloat) {
-            const auto* src = static_cast<const float*>(pixelData);
-            transformedF32.resize(pxCount);
-            for (size_t i = 0; i < pxCount; ++i) {
-                float v = src[i] * sc[0] + bi[0];
-                if (params.clampUnitRange)
-                    v = std::clamp(v, 0.0f, 1.0f);
-                else if (params.clampNonNegative)
-                    v = std::max(v, 0.0f);
-                transformedF32[i] = std::isfinite(v) ? v : 0.0f;
-            }
-            activePixelData = transformedF32.data();
-            activeByteSize = static_cast<vk::DeviceSize>(transformedF32.size()) * sizeof(float);
-        }
+    const PixelTransformParams transformParams = makePixelTransformParams(params);
+    PreparedPixels<Scalar> prepared;
+    if constexpr (Fmt == UncompressedPixelFormat::Rgba8Srgb) {
+        prepared = prepareRgba8Pixels(pixels, width, height, true, extraSkipMips, transformParams);
+    } else if constexpr (Fmt == UncompressedPixelFormat::Rgba8Unorm) {
+        prepared = prepareRgba8Pixels(pixels, width, height, false, extraSkipMips, transformParams);
+    } else if constexpr (Fmt == UncompressedPixelFormat::Rgba16F) {
+        prepared = prepareRgba16FPixels(pixels, width, height, extraSkipMips, transformParams);
+    } else if constexpr (Fmt == UncompressedPixelFormat::Rgba32F) {
+        prepared = prepareRgba32FPixels(pixels, width, height, extraSkipMips, transformParams);
+    } else if constexpr (Fmt == UncompressedPixelFormat::R16F) {
+        prepared = prepareR16FPixels(pixels, width, height, extraSkipMips, transformParams);
+    } else if constexpr (Fmt == UncompressedPixelFormat::R32F) {
+        prepared = prepareR32FPixels(pixels, width, height, extraSkipMips, transformParams);
     }
 
-    // Optional CPU top-mip reduction BEFORE staging/Vulkan allocation when residency cap / VRAM budget drops top mips
-    std::vector<uint8_t> downsampledU8;
-    std::vector<uint16_t> downsampledU16;
-    std::vector<float> downsampledF32;
-
-    if (extraSkipMips > 0u) {
-        uint32_t curW = width;
-        uint32_t curH = height;
-        if (format == vk::Format::eR8G8B8A8Srgb || format == vk::Format::eR8G8B8A8Unorm) {
-            const auto* srcBytes = static_cast<const uint8_t*>(activePixelData);
-            downsampledU8.assign(srcBytes, srcBytes + static_cast<size_t>(width) * height * 4u);
-            for (uint32_t s = 0; s < extraSkipMips; ++s) {
-                uint32_t nextW = 1u, nextH = 1u;
-                if (params.isNormalMap && format == vk::Format::eR8G8B8A8Unorm) {
-                    downsampledU8 = downsampleNormalRgba8Box2x2(downsampledU8.data(), curW, curH, nextW, nextH);
-                } else {
-                    downsampledU8 = downsampleRgba8Box2x2(downsampledU8.data(), curW, curH, nextW, nextH);
-                }
-                curW = nextW;
-                curH = nextH;
-            }
-            activePixelData = downsampledU8.data();
-            activeByteSize = static_cast<vk::DeviceSize>(downsampledU8.size());
-        } else if (format == vk::Format::eR16G16B16A16Sfloat) {
-            const auto* srcHalf = static_cast<const uint16_t*>(activePixelData);
-            downsampledU16.assign(srcHalf, srcHalf + static_cast<size_t>(width) * height * 4u);
-            for (uint32_t s = 0; s < extraSkipMips; ++s) {
-                uint32_t nextW = 1u, nextH = 1u;
-                downsampledU16 = downsampleRgbaHalfBox2x2(downsampledU16.data(), curW, curH, nextW, nextH);
-                curW = nextW;
-                curH = nextH;
-            }
-            activePixelData = downsampledU16.data();
-            activeByteSize = static_cast<vk::DeviceSize>(downsampledU16.size()) * sizeof(uint16_t);
-        } else if (format == vk::Format::eR32G32B32A32Sfloat) {
-            const auto* srcF32 = static_cast<const float*>(activePixelData);
-            downsampledF32.assign(srcF32, srcF32 + static_cast<size_t>(width) * height * 4u);
-            for (uint32_t s = 0; s < extraSkipMips; ++s) {
-                uint32_t nextW = 1u, nextH = 1u;
-                downsampledF32 = downsampleRgbaFloat2x2(downsampledF32.data(), curW, curH, nextW, nextH);
-                curW = nextW;
-                curH = nextH;
-            }
-            activePixelData = downsampledF32.data();
-            activeByteSize = static_cast<vk::DeviceSize>(downsampledF32.size()) * sizeof(float);
-        } else if (format == vk::Format::eR16Sfloat) {
-            const auto* srcHalf = static_cast<const uint16_t*>(activePixelData);
-            downsampledU16.assign(srcHalf, srcHalf + static_cast<size_t>(width) * height);
-            for (uint32_t s = 0; s < extraSkipMips; ++s) {
-                uint32_t nextW = 1u, nextH = 1u;
-                downsampledU16 = downsampleScalarHalfBox2x2(downsampledU16.data(), curW, curH, nextW, nextH);
-                curW = nextW;
-                curH = nextH;
-            }
-            activePixelData = downsampledU16.data();
-            activeByteSize = static_cast<vk::DeviceSize>(downsampledU16.size()) * sizeof(uint16_t);
-        } else if (format == vk::Format::eR32Sfloat) {
-            const auto* srcF32 = static_cast<const float*>(activePixelData);
-            downsampledF32.assign(srcF32, srcF32 + static_cast<size_t>(width) * height);
-            for (uint32_t s = 0; s < extraSkipMips; ++s) {
-                uint32_t nextW = 1u, nextH = 1u;
-                downsampledF32 = downsampleScalarFloat2x2(downsampledF32.data(), curW, curH, nextW, nextH);
-                curW = nextW;
-                curH = nextH;
-            }
-            activePixelData = downsampledF32.data();
-            activeByteSize = static_cast<vk::DeviceSize>(downsampledF32.size()) * sizeof(float);
-        }
-        width = curW;
-        height = curH;
+    if (!prepared.valid()) {
+        SPDLOG_ERROR("TextureManager: Pixel preparation failed for '{}' ({}x{})",
+                     sourcePath.empty() ? params.debugName : sourcePath, width, height);
+        return kInvalidSlot;
     }
 
-    vk::FormatProperties fmtProps = context.getPhysicalDevice().getFormatProperties(format);
+    const uint32_t activeWidth = prepared.width;
+    const uint32_t activeHeight = prepared.height;
+    const uint32_t totalDroppedMips = meta.preDroppedMips + prepared.actualSkippedMips;
+
+    const vk::FormatProperties fmtProps = context.getPhysicalDevice().getFormatProperties(kFormat);
     const bool supportsLinearFilter =
         static_cast<bool>(fmtProps.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
     const bool supportsBlit = supportsLinearFilter &&
                               static_cast<bool>(fmtProps.optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitSrc) &&
                               static_cast<bool>(fmtProps.optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitDst);
 
-    uint32_t mipLevels = params.generateMipmaps ? computeMipLevels(width, height) : 1u;
+    uint32_t mipLevels = params.generateMipmaps ? computeMipLevels(activeWidth, activeHeight) : 1u;
     const bool useGpuBlit = (mipLevels > 1u && supportsBlit);
-    const bool useCpuFloat32Mips = (mipLevels > 1u && !supportsBlit && format == vk::Format::eR32G32B32A32Sfloat);
+    bool useCpuFloat32Mips = false;
+    if constexpr (Fmt == UncompressedPixelFormat::Rgba32F) {
+        useCpuFloat32Mips = (mipLevels > 1u && !supportsBlit);
+    }
 
     if (mipLevels > 1u && !useGpuBlit && !useCpuFloat32Mips) {
         // Fallback safely to single mip if format cannot blit and is not float32 CPU-downsampled
         mipLevels = 1u;
     }
 
-    // Prepare staging buffer (single mip for GPU blit or non-mipped; concatenated mips for CPU float32 mips)
+    if constexpr (Fmt == UncompressedPixelFormat::Rgba32F) {
+        if (useCpuFloat32Mips) {
+            const std::vector<std::vector<float>> extraMips =
+                generateRgba32FExtraMips(prepared.active(), activeWidth, activeHeight, mipLevels);
+            if (extraMips.size() + 1u != static_cast<size_t>(mipLevels)) {
+                SPDLOG_ERROR("TextureManager: Failed to generate CPU float32 mip chain for '{}' ({}x{}, {} mips)",
+                             sourcePath.empty() ? params.debugName : sourcePath, activeWidth, activeHeight, mipLevels);
+                return kInvalidSlot;
+            }
+            std::vector<MipByteSlice> cpuMips;
+            cpuMips.reserve(mipLevels);
+            cpuMips.push_back(MipByteSlice{std::as_bytes(prepared.active()), activeWidth, activeHeight});
+            uint32_t curW = activeWidth;
+            uint32_t curH = activeHeight;
+            for (const auto& mipData : extraMips) {
+                curW = std::max(1u, curW / 2u);
+                curH = std::max(1u, curH / 2u);
+                cpuMips.push_back(MipByteSlice{std::as_bytes(std::span<const float>{mipData}), curW, curH});
+            }
+            return uploadPreparedMipsInternal(context, activeWidth, activeHeight, kFormat, cpuMips, mipLevels, false,
+                                              supportsLinearFilter, Traits::kIsHDR, Traits::kIsSRGB, params, sourcePath,
+                                              originalWidth, originalHeight, totalDroppedMips);
+        }
+    }
+
+    const std::array<MipByteSlice, 1> singleMip = {
+        MipByteSlice{std::as_bytes(prepared.active()), activeWidth, activeHeight}};
+    return uploadPreparedMipsInternal(context, activeWidth, activeHeight, kFormat, singleMip, mipLevels, useGpuBlit,
+                                      supportsLinearFilter, Traits::kIsHDR, Traits::kIsSRGB, params, sourcePath,
+                                      originalWidth, originalHeight, totalDroppedMips);
+}
+
+uint32_t TextureManager::uploadPreparedMipsInternal(VulkanContext& context, uint32_t width, uint32_t height,
+                                                    vk::Format format, std::span<const MipByteSlice> cpuMips,
+                                                    uint32_t totalMipLevels, bool useGpuBlit, bool supportsLinearFilter,
+                                                    bool isHDR, bool isSRGB, const TextureCreateParams& params,
+                                                    const std::string& sourcePath, uint32_t originalWidth,
+                                                    uint32_t originalHeight, uint32_t totalDroppedMips) {
+    if (!m_initialized || width == 0u || height == 0u || totalMipLevels == 0u || cpuMips.empty()) {
+        SPDLOG_ERROR("TextureManager: Invalid prepared mip upload parameters ({}x{}, {} mips)", width, height,
+                     totalMipLevels);
+        return kInvalidSlot;
+    }
+
+    const size_t expectedCpuSlices = useGpuBlit ? 1u : static_cast<size_t>(totalMipLevels);
+    if (cpuMips.size() != expectedCpuSlices) {
+        SPDLOG_ERROR("TextureManager: Prepared mip slice mismatch (got {}, expected {})", cpuMips.size(),
+                     expectedCpuSlices);
+        return kInvalidSlot;
+    }
+
+    const uint32_t maxDim2D = context.getPhysicalDevice().getProperties().limits.maxImageDimension2D;
+    if (width > maxDim2D || height > maxDim2D || width > static_cast<uint32_t>(INT32_MAX) ||
+        height > static_cast<uint32_t>(INT32_MAX)) {
+        SPDLOG_ERROR("TextureManager: Texture {}x{} exceeds device maxImageDimension2D ({})", width, height, maxDim2D);
+        return kInvalidSlot;
+    }
+
+    // Compute 16-byte aligned staging buffer size across all CPU-provided mip slices before allocation
+    constexpr vk::DeviceSize kStagingAlign = 16u;
+    vk::DeviceSize totalStagingBytes = 0u;
+    std::vector<vk::DeviceSize> mipOffsets;
+    mipOffsets.reserve(cpuMips.size());
+    for (const MipByteSlice& slice : cpuMips) {
+        if (slice.bytes.empty() || slice.width == 0u || slice.height == 0u) {
+            SPDLOG_ERROR("TextureManager: Empty mip slice in uploadPreparedMipsInternal");
+            return kInvalidSlot;
+        }
+        if (totalStagingBytes > std::numeric_limits<vk::DeviceSize>::max() - (kStagingAlign - 1u)) {
+            SPDLOG_ERROR("TextureManager: Staging buffer alignment overflow");
+            return kInvalidSlot;
+        }
+        totalStagingBytes = (totalStagingBytes + (kStagingAlign - 1u)) & ~(kStagingAlign - 1u);
+        mipOffsets.push_back(totalStagingBytes);
+        const vk::DeviceSize sliceBytes = static_cast<vk::DeviceSize>(slice.bytes.size());
+        if (sliceBytes > std::numeric_limits<vk::DeviceSize>::max() - totalStagingBytes) {
+            SPDLOG_ERROR("TextureManager: Staging buffer size overflow");
+            return kInvalidSlot;
+        }
+        totalStagingBytes += sliceBytes;
+    }
+
     VulkanBuffer staging;
+    if (!staging.createVma(context, totalStagingBytes, vk::BufferUsageFlagBits::eTransferSrc,
+                           VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                           VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                           vk::MemoryPropertyFlagBits::eHostVisible)) {
+        SPDLOG_ERROR("TextureManager: Failed to create staging buffer ({} bytes)",
+                     static_cast<uint64_t>(totalStagingBytes));
+        return kInvalidSlot;
+    }
+
+    VmaAllocationInfo sInfo{};
+    vmaGetAllocationInfo(m_allocator, staging.getAllocation(), &sInfo);
+    if (!sInfo.pMappedData) {
+        SPDLOG_ERROR("TextureManager: Staging buffer allocation returned null pMappedData");
+        staging.cleanup(context);
+        return kInvalidSlot;
+    }
+    auto* mapped = static_cast<std::byte*>(sInfo.pMappedData);
+
     std::vector<vk::BufferImageCopy> copyRegions;
-
-    if (useCpuFloat32Mips) {
-        std::vector<std::vector<float>> cpuMips;
-        cpuMips.reserve(mipLevels);
-        const auto* baseFloats = static_cast<const float*>(activePixelData);
-        cpuMips.emplace_back(baseFloats, baseFloats + static_cast<size_t>(width) * height * 4u);
-
-        uint32_t curW = width;
-        uint32_t curH = height;
-        vk::DeviceSize totalBytes = cpuMips[0].size() * sizeof(float);
-        for (uint32_t m = 1; m < mipLevels; ++m) {
-            uint32_t nextW = 1, nextH = 1;
-            cpuMips.push_back(downsampleRgbaFloat2x2(cpuMips.back().data(), curW, curH, nextW, nextH));
-            curW = nextW;
-            curH = nextH;
-            totalBytes += cpuMips.back().size() * sizeof(float);
-        }
-
-        if (!staging.createVma(
-                context, totalBytes, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                vk::MemoryPropertyFlagBits::eHostVisible)) {
-            SPDLOG_ERROR("TextureManager: Failed to create float32 mip staging buffer");
-            return kInvalidSlot;
-        }
-
-        VmaAllocationInfo sInfo{};
-        vmaGetAllocationInfo(m_allocator, staging.getAllocation(), &sInfo);
-        auto* mapped = static_cast<uint8_t*>(sInfo.pMappedData);
-        vk::DeviceSize offset = 0;
-        curW = width;
-        curH = height;
-        for (uint32_t m = 0; m < mipLevels; ++m) {
-            const vk::DeviceSize mipBytes = cpuMips[m].size() * sizeof(float);
-            std::memcpy(mapped + offset, cpuMips[m].data(), static_cast<size_t>(mipBytes));
-
-            vk::BufferImageCopy region{};
-            region.setBufferOffset(offset);
-            region.setImageSubresource(vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, m, 0, 1));
-            region.setImageExtent(vk::Extent3D{curW, curH, 1});
-            copyRegions.push_back(region);
-
-            offset += mipBytes;
-            curW = std::max(1u, curW / 2u);
-            curH = std::max(1u, curH / 2u);
-        }
-        (void)vmaFlushAllocation(m_allocator, staging.getAllocation(), 0, totalBytes);
-    } else {
-        if (!staging.createVma(
-                context, activeByteSize, vk::BufferUsageFlagBits::eTransferSrc, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                vk::MemoryPropertyFlagBits::eHostVisible)) {
-            SPDLOG_ERROR("TextureManager: Failed to create staging buffer ({} bytes)",
-                         static_cast<uint64_t>(activeByteSize));
-            return kInvalidSlot;
-        }
-
-        VmaAllocationInfo sInfo{};
-        vmaGetAllocationInfo(m_allocator, staging.getAllocation(), &sInfo);
-        std::memcpy(sInfo.pMappedData, activePixelData, static_cast<size_t>(activeByteSize));
-        (void)vmaFlushAllocation(m_allocator, staging.getAllocation(), 0, activeByteSize);
+    copyRegions.reserve(cpuMips.size());
+    for (size_t m = 0; m < cpuMips.size(); ++m) {
+        const MipByteSlice& slice = cpuMips[m];
+        std::memcpy(mapped + mipOffsets[m], slice.bytes.data(), slice.bytes.size());
 
         vk::BufferImageCopy region{};
-        region.setBufferOffset(0);
-        region.setImageSubresource(vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1));
-        region.setImageExtent(vk::Extent3D{width, height, 1});
+        region.setBufferOffset(mipOffsets[m]);
+        region.setImageSubresource(
+            vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, static_cast<uint32_t>(m), 0, 1));
+        region.setImageExtent(vk::Extent3D{slice.width, slice.height, 1u});
         copyRegions.push_back(region);
     }
+    (void)vmaFlushAllocation(m_allocator, staging.getAllocation(), 0, totalStagingBytes);
 
     // Create VMA-backed VkImage
     vk::ImageUsageFlags imageUsage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled;
@@ -1604,7 +1288,7 @@ uint32_t TextureManager::uploadImageInternal(VulkanContext& context, uint32_t wi
     vk::ImageCreateInfo imageInfo{};
     imageInfo.setImageType(vk::ImageType::e2D);
     imageInfo.setExtent(vk::Extent3D{width, height, 1u});
-    imageInfo.setMipLevels(mipLevels);
+    imageInfo.setMipLevels(totalMipLevels);
     imageInfo.setArrayLayers(1u);
     imageInfo.setFormat(format);
     imageInfo.setTiling(vk::ImageTiling::eOptimal);
@@ -1623,9 +1307,9 @@ uint32_t TextureManager::uploadImageInternal(VulkanContext& context, uint32_t wi
     tex.height = height;
     tex.originalWidth = originalWidth;
     tex.originalHeight = originalHeight;
-    tex.mipLevels = mipLevels;
+    tex.mipLevels = totalMipLevels;
     tex.firstResidentMip = totalDroppedMips;
-    tex.vramBytes = computeImageVramBytes(width, height, mipLevels, format);
+    tex.vramBytes = computeImageVramBytes(width, height, totalMipLevels, format);
     tex.isHDR = isHDR;
     tex.isSRGB = isSRGB;
     tex.isCompressed = false;
@@ -1654,17 +1338,17 @@ uint32_t TextureManager::uploadImageInternal(VulkanContext& context, uint32_t wi
     vk::CommandBuffer cmd = cmdScope.get();
 
     transitionImageLayout(cmd, tex.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal, 0,
-                          mipLevels, vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {},
-                          vk::AccessFlagBits::eTransferWrite);
+                          totalMipLevels, vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
+                          {}, vk::AccessFlagBits::eTransferWrite);
 
     cmd.copyBufferToImage(staging.getBuffer(), tex.image, vk::ImageLayout::eTransferDstOptimal,
                           static_cast<uint32_t>(copyRegions.size()), copyRegions.data());
 
     if (useGpuBlit) {
-        generateMipmapsBlit(cmd, tex.image, width, height, mipLevels);
+        generateMipmapsBlit(cmd, tex.image, width, height, totalMipLevels);
     } else {
         transitionImageLayout(cmd, tex.image, vk::ImageLayout::eTransferDstOptimal,
-                              vk::ImageLayout::eShaderReadOnlyOptimal, 0, mipLevels,
+                              vk::ImageLayout::eShaderReadOnlyOptimal, 0, totalMipLevels,
                               vk::PipelineStageFlagBits::eTransfer,
                               vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
                               vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead);
@@ -1687,7 +1371,7 @@ uint32_t TextureManager::uploadImageInternal(VulkanContext& context, uint32_t wi
         viewInfo.setComponents(vk::ComponentMapping{vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eR,
                                                     vk::ComponentSwizzle::eR, vk::ComponentSwizzle::eOne});
     }
-    viewInfo.setSubresourceRange(vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, mipLevels, 0, 1));
+    viewInfo.setSubresourceRange(vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0, totalMipLevels, 0, 1));
 
     vk::Result viewRes = m_device.createImageView(&viewInfo, nullptr, &tex.view);
     if (viewRes != vk::Result::eSuccess) {
@@ -1756,6 +1440,11 @@ uint32_t TextureManager::uploadCompressedInternal(VulkanContext& context, const 
 
     VmaAllocationInfo sInfo{};
     vmaGetAllocationInfo(m_allocator, staging.getAllocation(), &sInfo);
+    if (!sInfo.pMappedData) {
+        SPDLOG_ERROR("TextureManager: Compressed staging buffer allocation returned null pMappedData");
+        staging.cleanup(context);
+        return kInvalidSlot;
+    }
     auto* mapped = static_cast<uint8_t*>(sInfo.pMappedData);
 
     std::vector<vk::BufferImageCopy> copyRegions;
@@ -1878,30 +1567,9 @@ uint32_t TextureManager::uploadCompressedInternal(VulkanContext& context, const 
 uint32_t TextureManager::createTextureRGBA8(VulkanContext& context, uint32_t width, uint32_t height,
                                             const uint8_t* rgbaPixels, const TextureCreateParams& params,
                                             const std::string& cacheKey) {
-    std::string fullKey;
-    if (!cacheKey.empty()) {
-        fullKey = buildCacheKey(cacheKey, params);
-        if (auto it = m_pathCache.find(fullKey);
-            it != m_pathCache.end() && it->second < m_textures.size() && m_textures[it->second].valid()) {
-            return it->second;
-        }
-    }
-
-    const bool isSRGB = (params.colorSpace == TextureColorSpace::SRGB);
-    const vk::Format format = isSRGB ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
-    const vk::DeviceSize byteSize = static_cast<vk::DeviceSize>(width) * height * 4u;
-    const uint32_t slot =
-        uploadImageInternal(context, width, height, format, rgbaPixels, byteSize, false, isSRGB, params, cacheKey);
-    if (slot != kInvalidSlot && !fullKey.empty()) {
-        m_pathCache[fullKey] = slot;
-    }
-    return slot;
-}
-
-uint32_t TextureManager::createTextureRGBAFloat(VulkanContext& context, uint32_t width, uint32_t height,
-                                                const float* rgbaFloatPixels, const TextureCreateParams& params,
-                                                const std::string& cacheKey) {
-    if (!rgbaFloatPixels || width == 0 || height == 0) {
+    const auto expectedElems = checkedPixelElementCount(width, height, 4u, sizeof(uint8_t));
+    if (!rgbaPixels || !expectedElems) {
+        SPDLOG_ERROR("TextureManager::createTextureRGBA8: Invalid texture parameters ({}x{})", width, height);
         return kInvalidSlot;
     }
 
@@ -1914,41 +1582,69 @@ uint32_t TextureManager::createTextureRGBAFloat(VulkanContext& context, uint32_t
         }
     }
 
-    const size_t pixelCount = static_cast<size_t>(width) * height;
+    const std::span<const uint8_t> pixelSpan{rgbaPixels, *expectedElems};
+    const bool isSRGB = (params.colorSpace == TextureColorSpace::SRGB);
+    const uint32_t slot = isSRGB ? uploadTypedImage<UncompressedPixelFormat::Rgba8Srgb>(
+                                       context, width, height, pixelSpan, params, cacheKey, UploadMetadata{})
+                                 : uploadTypedImage<UncompressedPixelFormat::Rgba8Unorm>(
+                                       context, width, height, pixelSpan, params, cacheKey, UploadMetadata{});
+    if (slot != kInvalidSlot && !fullKey.empty()) {
+        m_pathCache[fullKey] = slot;
+    }
+    return slot;
+}
+
+uint32_t TextureManager::createTextureRGBAFloat(VulkanContext& context, uint32_t width, uint32_t height,
+                                                const float* rgbaFloatPixels, const TextureCreateParams& params,
+                                                const std::string& cacheKey) {
+    const auto expectedElems = checkedPixelElementCount(width, height, 4u, sizeof(float));
+    if (!rgbaFloatPixels || !expectedElems) {
+        return kInvalidSlot;
+    }
+
+    std::string fullKey;
+    if (!cacheKey.empty()) {
+        fullKey = buildCacheKey(cacheKey, params);
+        if (auto it = m_pathCache.find(fullKey);
+            it != m_pathCache.end() && it->second < m_textures.size() && m_textures[it->second].valid()) {
+            return it->second;
+        }
+    }
+
     const TextureCreateParams& effectiveParams = params;
+    const vk::Format targetFmt =
+        effectiveParams.preferFloat32 ? vk::Format::eR32G32B32A32Sfloat : vk::Format::eR16G16B16A16Sfloat;
+    const uint32_t skipMips = computeFirstResidentMip(width, height, computeMipLevels(width, height), targetFmt,
+                                                      effectiveParams.generateMipmaps);
+
+    uint32_t curW = width;
+    uint32_t curH = height;
+    uint32_t actualPreDropped = 0u;
+    std::span<const float> activeSrc{rgbaFloatPixels, *expectedElems};
+    std::vector<float> downsampled;
+    for (uint32_t s = 0; s < skipMips && (curW > 1u || curH > 1u); ++s) {
+        uint32_t nextW = 1u;
+        uint32_t nextH = 1u;
+        downsampled = downsampleRgbaFloat2x2(activeSrc, curW, curH, nextW, nextH);
+        if (downsampled.empty()) {
+            return kInvalidSlot;
+        }
+        activeSrc = downsampled;
+        curW = nextW;
+        curH = nextH;
+        ++actualPreDropped;
+    }
+
+    const UploadMetadata meta{width, height, actualPreDropped};
     uint32_t slot = kInvalidSlot;
     if (effectiveParams.preferFloat32) {
-        std::vector<float> work(rgbaFloatPixels, rgbaFloatPixels + pixelCount * 4u);
-        uint32_t curW = width;
-        uint32_t curH = height;
-        const uint32_t skipMips = computeFirstResidentMip(
-            curW, curH, computeMipLevels(curW, curH), vk::Format::eR32G32B32A32Sfloat, effectiveParams.generateMipmaps);
-        for (uint32_t s = 0; s < skipMips; ++s) {
-            uint32_t nextW = 1u, nextH = 1u;
-            work = downsampleRgbaFloat2x2(work.data(), curW, curH, nextW, nextH);
-            curW = nextW;
-            curH = nextH;
-        }
-        std::vector<float> sanitized = sanitizeRgbaFloat(work.data(), static_cast<size_t>(curW) * curH);
-        const vk::DeviceSize byteSize = static_cast<vk::DeviceSize>(sanitized.size()) * sizeof(float);
-        slot = uploadImageInternal(context, curW, curH, vk::Format::eR32G32B32A32Sfloat, sanitized.data(), byteSize,
-                                   true, false, effectiveParams, cacheKey, width, height, skipMips);
+        const std::vector<float> sanitized = sanitizeFloatSpan(activeSrc);
+        slot = uploadTypedImage<UncompressedPixelFormat::Rgba32F>(context, curW, curH, sanitized, effectiveParams,
+                                                                  cacheKey, meta);
     } else {
-        std::vector<float> work(rgbaFloatPixels, rgbaFloatPixels + pixelCount * 4u);
-        uint32_t curW = width;
-        uint32_t curH = height;
-        const uint32_t skipMips = computeFirstResidentMip(
-            curW, curH, computeMipLevels(curW, curH), vk::Format::eR16G16B16A16Sfloat, effectiveParams.generateMipmaps);
-        for (uint32_t s = 0; s < skipMips; ++s) {
-            uint32_t nextW = 1u, nextH = 1u;
-            work = downsampleRgbaFloat2x2(work.data(), curW, curH, nextW, nextH);
-            curW = nextW;
-            curH = nextH;
-        }
-        std::vector<uint16_t> halfPixels = convertRgbaFloatToHalf(work.data(), static_cast<size_t>(curW) * curH);
-        const vk::DeviceSize byteSize = static_cast<vk::DeviceSize>(halfPixels.size()) * sizeof(uint16_t);
-        slot = uploadImageInternal(context, curW, curH, vk::Format::eR16G16B16A16Sfloat, halfPixels.data(), byteSize,
-                                   true, false, effectiveParams, cacheKey, width, height, skipMips);
+        const std::vector<uint16_t> halfPixels = convertFloatSpanToHalf(activeSrc);
+        slot = uploadTypedImage<UncompressedPixelFormat::Rgba16F>(context, curW, curH, halfPixels, effectiveParams,
+                                                                  cacheKey, meta);
     }
     if (slot != kInvalidSlot && !fullKey.empty()) {
         m_pathCache[fullKey] = slot;
@@ -2050,9 +1746,14 @@ bool extractDecodedExrImageLevel(const EXRHeader& header, const EXRImage& rootIm
 
     uint32_t curW = static_cast<uint32_t>(chosen->width);
     uint32_t curH = static_cast<uint32_t>(chosen->height);
-    const size_t pixelCount = static_cast<size_t>(curW) * curH;
     const size_t channelsOut = mapping.isSingleChannel ? 1u : 4u;
-    std::vector<float> pixels(pixelCount * channelsOut, 0.0f);
+    const auto expectedElems = checkedPixelElementCount(curW, curH, channelsOut, sizeof(float));
+    if (!expectedElems) {
+        SPDLOG_ERROR("TextureManager: OpenEXR '{}' dimensions overflow ({}x{})", label, curW, curH);
+        return false;
+    }
+    const size_t pixelCount = static_cast<size_t>(curW) * static_cast<size_t>(curH);
+    std::vector<float> pixels(*expectedElems, 0.0f);
 
     if (header.tiled) {
         if (!chosen->tiles || chosen->num_tiles <= 0 || header.tile_size_x <= 0 || header.tile_size_y <= 0) {
@@ -2130,26 +1831,32 @@ bool extractDecodedExrImageLevel(const EXRHeader& header, const EXRImage& rootIm
     }
 
     if (params.flipVertically) {
-        flipImageRowsInPlace(pixels.data(), curW, curH, channelsOut * sizeof(float));
+        flipImageRowsInPlace(std::span<float>{pixels}, curW, curH, channelsOut);
     }
 
     if (params.isNormalMap && !mapping.isSingleChannel) {
-        sanitizeNormalMapGutterRgbaFloat(pixels.data(), static_cast<size_t>(curW) * curH);
+        sanitizeNormalMapGutterRgbaFloat(pixels);
     }
 
     // Pre-upload CPU downsampling for any remaining mip levels beyond what the EXR stored
     const uint32_t extraDrops = (desiredSkipMips > selectedLevel) ? (desiredSkipMips - selectedLevel) : 0u;
+    uint32_t actualExtraDrops = 0u;
     for (uint32_t s = 0; s < extraDrops && (curW > 1u || curH > 1u); ++s) {
-        uint32_t nextW = 1u, nextH = 1u;
+        uint32_t nextW = 1u;
+        uint32_t nextH = 1u;
         if (mapping.isSingleChannel) {
-            pixels = downsampleScalarFloat2x2(pixels.data(), curW, curH, nextW, nextH);
+            pixels = downsampleScalarFloat2x2(pixels, curW, curH, nextW, nextH);
         } else if (params.isNormalMap) {
-            pixels = downsampleNormalRgbaFloat2x2(pixels.data(), curW, curH, nextW, nextH);
+            pixels = downsampleNormalRgbaFloat2x2(pixels, curW, curH, nextW, nextH);
         } else {
-            pixels = downsampleRgbaFloat2x2(pixels.data(), curW, curH, nextW, nextH);
+            pixels = downsampleRgbaFloat2x2(pixels, curW, curH, nextW, nextH);
+        }
+        if (pixels.empty()) {
+            return false;
         }
         curW = nextW;
         curH = nextH;
+        ++actualExtraDrops;
     }
 
     // ACEScg (AP1) -> Linear Rec.709/sRGB ONLY on RGB(A) color textures (NEVER on single-channel data maps)
@@ -2176,7 +1883,7 @@ bool extractDecodedExrImageLevel(const EXRHeader& header, const EXRImage& rootIm
     outHeight = curH;
     outOrigW = origW;
     outOrigH = origH;
-    outPreDroppedMips = selectedLevel + extraDrops;
+    outPreDroppedMips = selectedLevel + actualExtraDrops;
     outIsSingleChannel = mapping.isSingleChannel;
     return true;
 }
@@ -2377,24 +2084,35 @@ bool TextureManager::decodeExrFromMemory(const std::string& debugLabel, const ui
 
 uint32_t TextureManager::uploadDecodedExr(VulkanContext& context, DecodedExrResult& decoded,
                                           const TextureCreateParams& params, const std::string& sourcePath) {
-    const size_t pixelCount = static_cast<size_t>(decoded.width) * decoded.height;
+    const size_t channels = decoded.isSingleChannel ? 1u : 4u;
+    const auto expectedElems = checkedPixelElementCount(decoded.width, decoded.height, channels, sizeof(float));
+    if (!expectedElems || decoded.pixels.size() != *expectedElems) {
+        SPDLOG_ERROR("TextureManager::uploadDecodedExr: Invalid decoded EXR buffer ({}x{}, {} floats) for '{}'",
+                     decoded.width, decoded.height, decoded.pixels.size(), sourcePath);
+        return kInvalidSlot;
+    }
+
+    const UploadMetadata meta{decoded.originalWidth, decoded.originalHeight, decoded.preDroppedMips};
     if (decoded.isSingleChannel) {
         if (params.preferFloat32 && supportsOptimalR16FloatSampling(context, vk::Format::eR32Sfloat)) {
-            std::vector<float> sanitized = sanitizeScalarFloat(decoded.pixels.data(), pixelCount);
-            return uploadImageInternal(context, decoded.width, decoded.height, vk::Format::eR32Sfloat, sanitized.data(),
-                                       static_cast<vk::DeviceSize>(sanitized.size()) * sizeof(float), true, false,
-                                       params, sourcePath, decoded.originalWidth, decoded.originalHeight,
-                                       decoded.preDroppedMips);
+            const std::vector<float> sanitized = sanitizeFloatSpan(decoded.pixels);
+            return uploadTypedImage<UncompressedPixelFormat::R32F>(context, decoded.width, decoded.height, sanitized,
+                                                                   params, sourcePath, meta);
         }
         if (!params.preferFloat32 && supportsOptimalR16FloatSampling(context, vk::Format::eR16Sfloat)) {
-            std::vector<uint16_t> halfScalar = convertScalarFloatToHalf(decoded.pixels.data(), pixelCount);
-            return uploadImageInternal(
-                context, decoded.width, decoded.height, vk::Format::eR16Sfloat, halfScalar.data(),
-                static_cast<vk::DeviceSize>(halfScalar.size()) * sizeof(uint16_t), true, false, params, sourcePath,
-                decoded.originalWidth, decoded.originalHeight, decoded.preDroppedMips);
+            const std::vector<uint16_t> halfScalar = convertFloatSpanToHalf(decoded.pixels);
+            return uploadTypedImage<UncompressedPixelFormat::R16F>(context, decoded.width, decoded.height, halfScalar,
+                                                                   params, sourcePath, meta);
         }
         // Fallback: expand single channel to RGBA
-        std::vector<float> expanded(pixelCount * 4u);
+        const auto expandedElems = checkedPixelElementCount(decoded.width, decoded.height, 4u, sizeof(float));
+        if (!expandedElems) {
+            SPDLOG_ERROR("TextureManager::uploadDecodedExr: RGBA expansion overflow ({}x{}) for '{}'", decoded.width,
+                         decoded.height, sourcePath);
+            return kInvalidSlot;
+        }
+        const size_t pixelCount = *expectedElems;
+        std::vector<float> expanded(*expandedElems);
         for (size_t i = 0; i < pixelCount; ++i) {
             const float v = std::isfinite(decoded.pixels[i]) ? decoded.pixels[i] : 0.0f;
             expanded[i * 4u + 0u] = v;
@@ -2403,30 +2121,23 @@ uint32_t TextureManager::uploadDecodedExr(VulkanContext& context, DecodedExrResu
             expanded[i * 4u + 3u] = 1.0f;
         }
         if (params.preferFloat32) {
-            return uploadImageInternal(context, decoded.width, decoded.height, vk::Format::eR32G32B32A32Sfloat,
-                                       expanded.data(), static_cast<vk::DeviceSize>(expanded.size()) * sizeof(float),
-                                       true, false, params, sourcePath, decoded.originalWidth, decoded.originalHeight,
-                                       decoded.preDroppedMips);
+            return uploadTypedImage<UncompressedPixelFormat::Rgba32F>(context, decoded.width, decoded.height, expanded,
+                                                                      params, sourcePath, meta);
         }
-        std::vector<uint16_t> halfRgba = convertRgbaFloatToHalf(expanded.data(), pixelCount);
-        return uploadImageInternal(context, decoded.width, decoded.height, vk::Format::eR16G16B16A16Sfloat,
-                                   halfRgba.data(), static_cast<vk::DeviceSize>(halfRgba.size()) * sizeof(uint16_t),
-                                   true, false, params, sourcePath, decoded.originalWidth, decoded.originalHeight,
-                                   decoded.preDroppedMips);
+        const std::vector<uint16_t> halfRgba = convertFloatSpanToHalf(expanded);
+        return uploadTypedImage<UncompressedPixelFormat::Rgba16F>(context, decoded.width, decoded.height, halfRgba,
+                                                                  params, sourcePath, meta);
     }
 
     if (params.preferFloat32) {
-        std::vector<float> sanitized = sanitizeRgbaFloat(decoded.pixels.data(), pixelCount);
-        return uploadImageInternal(context, decoded.width, decoded.height, vk::Format::eR32G32B32A32Sfloat,
-                                   sanitized.data(), static_cast<vk::DeviceSize>(sanitized.size()) * sizeof(float),
-                                   true, false, params, sourcePath, decoded.originalWidth, decoded.originalHeight,
-                                   decoded.preDroppedMips);
+        const std::vector<float> sanitized = sanitizeFloatSpan(decoded.pixels);
+        return uploadTypedImage<UncompressedPixelFormat::Rgba32F>(context, decoded.width, decoded.height, sanitized,
+                                                                  params, sourcePath, meta);
     }
 
-    std::vector<uint16_t> halfData = convertRgbaFloatToHalf(decoded.pixels.data(), pixelCount);
-    return uploadImageInternal(context, decoded.width, decoded.height, vk::Format::eR16G16B16A16Sfloat, halfData.data(),
-                               static_cast<vk::DeviceSize>(halfData.size()) * sizeof(uint16_t), true, false, params,
-                               sourcePath, decoded.originalWidth, decoded.originalHeight, decoded.preDroppedMips);
+    const std::vector<uint16_t> halfData = convertFloatSpanToHalf(decoded.pixels);
+    return uploadTypedImage<UncompressedPixelFormat::Rgba16F>(context, decoded.width, decoded.height, halfData, params,
+                                                              sourcePath, meta);
 }
 
 uint32_t TextureManager::loadTexture(VulkanContext& context, const std::filesystem::path& path,
@@ -2488,7 +2199,8 @@ uint32_t TextureManager::loadTexture(VulkanContext& context, const std::filesyst
     // 2. Radiance HDR (.hdr) via stb_image v2.34 (CPU downsampled BEFORE half-float conversion & Vulkan allocation)
     else if (toLowerCopy(canonical.extension().string()) == ".hdr" || stbi_is_hdr(canonical.string().c_str()) != 0) {
         int width = 0, height = 0, channels = 0;
-        float* hdrPixels = stbi_loadf(canonical.string().c_str(), &width, &height, &channels, STBI_rgb_alpha);
+        std::unique_ptr<float, StbiDeleter> hdrPixels(
+            stbi_loadf(canonical.string().c_str(), &width, &height, &channels, STBI_rgb_alpha));
         if (!hdrPixels || width <= 0 || height <= 0) {
             SPDLOG_ERROR("TextureManager: stbi_loadf failed for '{}': {}", canonical.string(),
                          stbi_failure_reason() ? stbi_failure_reason() : "unknown");
@@ -2497,8 +2209,15 @@ uint32_t TextureManager::loadTexture(VulkanContext& context, const std::filesyst
 
         const uint32_t origW = static_cast<uint32_t>(width);
         const uint32_t origH = static_cast<uint32_t>(height);
+        const auto expectedElems = checkedPixelElementCount(origW, origH, 4u, sizeof(float));
+        if (!expectedElems) {
+            SPDLOG_ERROR("TextureManager: HDR dimensions overflow ({}x{}) for '{}'", origW, origH, canonical.string());
+            return kInvalidSlot;
+        }
+
+        std::span<float> hdrSpan{hdrPixels.get(), *expectedElems};
         if (effectiveParams.flipVertically) {
-            flipImageRowsInPlace(hdrPixels, origW, origH, 4u * sizeof(float));
+            flipImageRowsInPlace(hdrSpan, origW, origH, 4u);
         }
 
         const vk::Format targetFmt =
@@ -2508,54 +2227,62 @@ uint32_t TextureManager::loadTexture(VulkanContext& context, const std::filesyst
 
         uint32_t curW = origW;
         uint32_t curH = origH;
+        uint32_t actualPreDropped = 0u;
         std::vector<float> downsampled;
-        const float* activeFloats = hdrPixels;
-        if (skipMips > 0u) {
-            downsampled.assign(hdrPixels, hdrPixels + static_cast<size_t>(origW) * origH * 4u);
-            for (uint32_t s = 0; s < skipMips; ++s) {
-                uint32_t nextW = 1u, nextH = 1u;
-                downsampled = downsampleRgbaFloat2x2(downsampled.data(), curW, curH, nextW, nextH);
-                curW = nextW;
-                curH = nextH;
+        std::span<const float> activeFloats = hdrSpan;
+        for (uint32_t s = 0; s < skipMips && (curW > 1u || curH > 1u); ++s) {
+            uint32_t nextW = 1u;
+            uint32_t nextH = 1u;
+            downsampled = downsampleRgbaFloat2x2(activeFloats, curW, curH, nextW, nextH);
+            if (downsampled.empty()) {
+                return kInvalidSlot;
             }
-            activeFloats = downsampled.data();
+            activeFloats = downsampled;
+            curW = nextW;
+            curH = nextH;
+            ++actualPreDropped;
         }
 
-        const size_t pixelCount = static_cast<size_t>(curW) * curH;
+        const UploadMetadata meta{origW, origH, actualPreDropped};
         if (effectiveParams.preferFloat32) {
-            std::vector<float> sanitized = sanitizeRgbaFloat(activeFloats, pixelCount);
-            slot = uploadImageInternal(context, curW, curH, vk::Format::eR32G32B32A32Sfloat, sanitized.data(),
-                                       static_cast<vk::DeviceSize>(sanitized.size()) * sizeof(float), true, false,
-                                       effectiveParams, canonical.string(), origW, origH, skipMips);
+            const std::vector<float> sanitized = sanitizeFloatSpan(activeFloats);
+            slot = uploadTypedImage<UncompressedPixelFormat::Rgba32F>(context, curW, curH, sanitized, effectiveParams,
+                                                                      canonical.string(), meta);
         } else {
-            std::vector<uint16_t> halfData = convertRgbaFloatToHalf(activeFloats, pixelCount);
-            slot = uploadImageInternal(context, curW, curH, vk::Format::eR16G16B16A16Sfloat, halfData.data(),
-                                       static_cast<vk::DeviceSize>(halfData.size()) * sizeof(uint16_t), true, false,
-                                       effectiveParams, canonical.string(), origW, origH, skipMips);
+            const std::vector<uint16_t> halfData = convertFloatSpanToHalf(activeFloats);
+            slot = uploadTypedImage<UncompressedPixelFormat::Rgba16F>(context, curW, curH, halfData, effectiveParams,
+                                                                      canonical.string(), meta);
         }
-        stbi_image_free(hdrPixels);
     }
     // 3. LDR PNG/JPG/TGA/BMP via stb_image v2.34
     else {
         int width = 0, height = 0, channels = 0;
-        stbi_uc* ldrPixels = stbi_load(canonical.string().c_str(), &width, &height, &channels, STBI_rgb_alpha);
+        std::unique_ptr<stbi_uc, StbiDeleter> ldrPixels(
+            stbi_load(canonical.string().c_str(), &width, &height, &channels, STBI_rgb_alpha));
         if (!ldrPixels || width <= 0 || height <= 0) {
             SPDLOG_ERROR("TextureManager: stbi_load failed for '{}': {}", canonical.string(),
                          stbi_failure_reason() ? stbi_failure_reason() : "unknown");
             return kInvalidSlot;
         }
 
+        const uint32_t ldrW = static_cast<uint32_t>(width);
+        const uint32_t ldrH = static_cast<uint32_t>(height);
+        const auto expectedElems = checkedPixelElementCount(ldrW, ldrH, 4u, sizeof(uint8_t));
+        if (!expectedElems) {
+            SPDLOG_ERROR("TextureManager: LDR dimensions overflow ({}x{}) for '{}'", ldrW, ldrH, canonical.string());
+            return kInvalidSlot;
+        }
+
+        std::span<uint8_t> ldrSpan{ldrPixels.get(), *expectedElems};
         if (effectiveParams.flipVertically) {
-            flipImageRowsInPlace(ldrPixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 4u);
+            flipImageRowsInPlace(ldrSpan, ldrW, ldrH, 4u);
         }
 
         const bool isSRGB = (effectiveParams.colorSpace == TextureColorSpace::SRGB);
-        const vk::Format format = isSRGB ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
-        const vk::DeviceSize byteSize = static_cast<vk::DeviceSize>(width) * static_cast<vk::DeviceSize>(height) * 4u;
-
-        slot = uploadImageInternal(context, static_cast<uint32_t>(width), static_cast<uint32_t>(height), format,
-                                   ldrPixels, byteSize, false, isSRGB, effectiveParams, canonical.string());
-        stbi_image_free(ldrPixels);
+        slot = isSRGB ? uploadTypedImage<UncompressedPixelFormat::Rgba8Srgb>(
+                            context, ldrW, ldrH, ldrSpan, effectiveParams, canonical.string(), UploadMetadata{})
+                      : uploadTypedImage<UncompressedPixelFormat::Rgba8Unorm>(
+                            context, ldrW, ldrH, ldrSpan, effectiveParams, canonical.string(), UploadMetadata{});
     }
 
     if (slot != kInvalidSlot) {
@@ -2611,17 +2338,25 @@ uint32_t TextureManager::loadTextureFromMemory(VulkanContext& context, const std
     else if (byteSize <= static_cast<size_t>(INT_MAX) &&
              stbi_is_hdr_from_memory(data, static_cast<int>(byteSize)) != 0) {
         int width = 0, height = 0, channels = 0;
-        float* hdrPixels =
-            stbi_loadf_from_memory(data, static_cast<int>(byteSize), &width, &height, &channels, STBI_rgb_alpha);
+        std::unique_ptr<float, StbiDeleter> hdrPixels(
+            stbi_loadf_from_memory(data, static_cast<int>(byteSize), &width, &height, &channels, STBI_rgb_alpha));
         if (!hdrPixels || width <= 0 || height <= 0) {
             SPDLOG_ERROR("TextureManager: stbi_loadf_from_memory failed for '{}': {}", cacheKeyName,
                          stbi_failure_reason() ? stbi_failure_reason() : "unknown");
             return kInvalidSlot;
         }
+
         const uint32_t origW = static_cast<uint32_t>(width);
         const uint32_t origH = static_cast<uint32_t>(height);
+        const auto expectedElems = checkedPixelElementCount(origW, origH, 4u, sizeof(float));
+        if (!expectedElems) {
+            SPDLOG_ERROR("TextureManager: HDR memory dimensions overflow ({}x{}) for '{}'", origW, origH, cacheKeyName);
+            return kInvalidSlot;
+        }
+
+        std::span<float> hdrSpan{hdrPixels.get(), *expectedElems};
         if (effectiveParams.flipVertically) {
-            flipImageRowsInPlace(hdrPixels, origW, origH, 4u * sizeof(float));
+            flipImageRowsInPlace(hdrSpan, origW, origH, 4u);
         }
 
         const vk::Format targetFmt =
@@ -2631,52 +2366,61 @@ uint32_t TextureManager::loadTextureFromMemory(VulkanContext& context, const std
 
         uint32_t curW = origW;
         uint32_t curH = origH;
+        uint32_t actualPreDropped = 0u;
         std::vector<float> downsampled;
-        const float* activeFloats = hdrPixels;
-        if (skipMips > 0u) {
-            downsampled.assign(hdrPixels, hdrPixels + static_cast<size_t>(origW) * origH * 4u);
-            for (uint32_t s = 0; s < skipMips; ++s) {
-                uint32_t nextW = 1u, nextH = 1u;
-                downsampled = downsampleRgbaFloat2x2(downsampled.data(), curW, curH, nextW, nextH);
-                curW = nextW;
-                curH = nextH;
+        std::span<const float> activeFloats = hdrSpan;
+        for (uint32_t s = 0; s < skipMips && (curW > 1u || curH > 1u); ++s) {
+            uint32_t nextW = 1u;
+            uint32_t nextH = 1u;
+            downsampled = downsampleRgbaFloat2x2(activeFloats, curW, curH, nextW, nextH);
+            if (downsampled.empty()) {
+                return kInvalidSlot;
             }
-            activeFloats = downsampled.data();
+            activeFloats = downsampled;
+            curW = nextW;
+            curH = nextH;
+            ++actualPreDropped;
         }
 
-        const size_t pixelCount = static_cast<size_t>(curW) * curH;
+        const UploadMetadata meta{origW, origH, actualPreDropped};
         if (effectiveParams.preferFloat32) {
-            std::vector<float> sanitized = sanitizeRgbaFloat(activeFloats, pixelCount);
-            slot = uploadImageInternal(context, curW, curH, vk::Format::eR32G32B32A32Sfloat, sanitized.data(),
-                                       static_cast<vk::DeviceSize>(sanitized.size()) * sizeof(float), true, false,
-                                       effectiveParams, cacheKeyName, origW, origH, skipMips);
+            const std::vector<float> sanitized = sanitizeFloatSpan(activeFloats);
+            slot = uploadTypedImage<UncompressedPixelFormat::Rgba32F>(context, curW, curH, sanitized, effectiveParams,
+                                                                      cacheKeyName, meta);
         } else {
-            std::vector<uint16_t> halfData = convertRgbaFloatToHalf(activeFloats, pixelCount);
-            slot = uploadImageInternal(context, curW, curH, vk::Format::eR16G16B16A16Sfloat, halfData.data(),
-                                       static_cast<vk::DeviceSize>(halfData.size()) * sizeof(uint16_t), true, false,
-                                       effectiveParams, cacheKeyName, origW, origH, skipMips);
+            const std::vector<uint16_t> halfData = convertFloatSpanToHalf(activeFloats);
+            slot = uploadTypedImage<UncompressedPixelFormat::Rgba16F>(context, curW, curH, halfData, effectiveParams,
+                                                                      cacheKeyName, meta);
         }
-        stbi_image_free(hdrPixels);
     }
     // 3. LDR PNG/JPG/TGA/BMP from memory
     else if (byteSize <= static_cast<size_t>(INT_MAX)) {
         int width = 0, height = 0, channels = 0;
-        stbi_uc* ldrPixels =
-            stbi_load_from_memory(data, static_cast<int>(byteSize), &width, &height, &channels, STBI_rgb_alpha);
+        std::unique_ptr<stbi_uc, StbiDeleter> ldrPixels(
+            stbi_load_from_memory(data, static_cast<int>(byteSize), &width, &height, &channels, STBI_rgb_alpha));
         if (!ldrPixels || width <= 0 || height <= 0) {
             SPDLOG_ERROR("TextureManager: stbi_load_from_memory failed for '{}': {}", cacheKeyName,
                          stbi_failure_reason() ? stbi_failure_reason() : "unknown");
             return kInvalidSlot;
         }
+
+        const uint32_t ldrW = static_cast<uint32_t>(width);
+        const uint32_t ldrH = static_cast<uint32_t>(height);
+        const auto expectedElems = checkedPixelElementCount(ldrW, ldrH, 4u, sizeof(uint8_t));
+        if (!expectedElems) {
+            SPDLOG_ERROR("TextureManager: LDR memory dimensions overflow ({}x{}) for '{}'", ldrW, ldrH, cacheKeyName);
+            return kInvalidSlot;
+        }
+
+        std::span<uint8_t> ldrSpan{ldrPixels.get(), *expectedElems};
         if (effectiveParams.flipVertically) {
-            flipImageRowsInPlace(ldrPixels, static_cast<uint32_t>(width), static_cast<uint32_t>(height), 4u);
+            flipImageRowsInPlace(ldrSpan, ldrW, ldrH, 4u);
         }
         const bool isSRGB = (effectiveParams.colorSpace == TextureColorSpace::SRGB);
-        const vk::Format format = isSRGB ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
-        const vk::DeviceSize imgBytes = static_cast<vk::DeviceSize>(width) * static_cast<vk::DeviceSize>(height) * 4u;
-        slot = uploadImageInternal(context, static_cast<uint32_t>(width), static_cast<uint32_t>(height), format,
-                                   ldrPixels, imgBytes, false, isSRGB, effectiveParams, cacheKeyName);
-        stbi_image_free(ldrPixels);
+        slot = isSRGB ? uploadTypedImage<UncompressedPixelFormat::Rgba8Srgb>(
+                            context, ldrW, ldrH, ldrSpan, effectiveParams, cacheKeyName, UploadMetadata{})
+                      : uploadTypedImage<UncompressedPixelFormat::Rgba8Unorm>(
+                            context, ldrW, ldrH, ldrSpan, effectiveParams, cacheKeyName, UploadMetadata{});
     } else {
         SPDLOG_ERROR("TextureManager::loadTextureFromMemory: Buffer exceeds stbi limit ({} bytes) for '{}'", byteSize,
                      cacheKeyName);
@@ -2842,7 +2586,8 @@ uint32_t TextureManager::loadCompressedFromMemory(VulkanContext& context, const 
             const uint64_t byteOffset = readU64LE(data + entryOff);
             const uint64_t byteLength = readU64LE(data + entryOff + 8u);
             const size_t expected = computeCompressedMipBytes(mipW, mipH, parsed.blockBytes);
-            if (byteOffset > byteSize || byteLength < expected || (byteSize - byteOffset) < byteLength) {
+            if (expected == 0u || byteOffset > byteSize || byteLength < expected ||
+                (byteSize - byteOffset) < byteLength) {
                 SPDLOG_ERROR("TextureManager: Invalid KTX2 mip {} range (off={}, len={}, expected={}) for '{}'", m,
                              byteOffset, byteLength, expected, cacheKeyName);
                 return kInvalidSlot;
@@ -3188,15 +2933,17 @@ void TextureManager::loadTexturesBatch(VulkanContext& context, const std::vector
                         if (m_vramUsageBytes + estBytes <= m_vramBudgetBytes) {
                             break;
                         }
-                        uint32_t nextW = 1u, nextH = 1u;
+                        uint32_t nextW = 1u;
+                        uint32_t nextH = 1u;
                         if (dec.isSingleChannel) {
-                            dec.pixels =
-                                downsampleScalarFloat2x2(dec.pixels.data(), dec.width, dec.height, nextW, nextH);
+                            dec.pixels = downsampleScalarFloat2x2(dec.pixels, dec.width, dec.height, nextW, nextH);
                         } else if (job.params.isNormalMap) {
-                            dec.pixels =
-                                downsampleNormalRgbaFloat2x2(dec.pixels.data(), dec.width, dec.height, nextW, nextH);
+                            dec.pixels = downsampleNormalRgbaFloat2x2(dec.pixels, dec.width, dec.height, nextW, nextH);
                         } else {
-                            dec.pixels = downsampleRgbaFloat2x2(dec.pixels.data(), dec.width, dec.height, nextW, nextH);
+                            dec.pixels = downsampleRgbaFloat2x2(dec.pixels, dec.width, dec.height, nextW, nextH);
+                        }
+                        if (dec.pixels.empty()) {
+                            break;
                         }
                         dec.width = nextW;
                         dec.height = nextH;
