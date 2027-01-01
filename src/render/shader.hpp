@@ -21,7 +21,19 @@ public:
     /**
      * @brief Shader stage types
      */
-    enum class Stage { Vertex, Fragment, Geometry, TessControl, TessEvaluation, Compute };
+    enum class Stage {
+        Vertex,
+        Fragment,
+        Geometry,
+        TessControl,
+        TessEvaluation,
+        Compute,
+        Raygen,
+        Miss,
+        ClosestHit,
+        AnyHit,
+        Intersection
+    };
 
     Shader() = default;
     ~Shader();

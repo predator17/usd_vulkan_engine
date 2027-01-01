@@ -17,7 +17,14 @@ enum class RenderMode : uint8_t {
     Wireframe = 1,
     OpenPBR = 2,
     LumenGI = 3,
+    RayTracer = 4,
+    PathTracer = 5,
     HybridGI = LumenGI // Alias for compatibility
+};
+
+enum class PathDenoiserMode : uint8_t {
+    SvgfAtrous = 0, // 100% MIT Spatiotemporal SVGF / A-Trous
+    Off = 1         // Raw unbiased output (zero denoiser bias)
 };
 
 enum class DebugView : uint8_t {
@@ -53,6 +60,17 @@ struct LumenGISettings {
     float maxTraceDistance = 60.0f;
     float temporalBlendAlpha = 0.05f;
     float normalBias = 0.004f;
+
+    // Phase 1 Ray Tracer & Phase 2A Unbiased Progressive Path Tracer controls
+    uint32_t rtMaxBounces = 4u;
+    uint32_t rtAoSamples = 2u;
+    uint32_t ptMaxBounces = 8u;
+    uint32_t ptSamplesPerFrame = 1u;
+    uint32_t maxAccumulatedSamples = 256u; // Mandatory laptop thermal idle-sleep cap (0 = uncapped offline)
+    bool ptEnableRussianRoulette = true;
+    bool ptUseHardwareSER = true; // Auto-gated strictly on VulkanContext::hasHardwareSER()
+    PathDenoiserMode ptDenoiserMode = PathDenoiserMode::SvgfAtrous;
+    float ptFireflyClamp = 0.0f; // 0.0 = disabled (100% unbiased)
 };
 
 struct LumenGIStats {
@@ -70,12 +88,24 @@ struct LumenGIStats {
     uint64_t prototypeTriangleCount = 0;
     uint64_t geometryVramBytes = 0;
     uint64_t accelStructVramBytes = 0;
+    uint64_t blasUncompactedBytes = 0;
+    uint64_t blasCompactedBytes = 0;
+    uint32_t compactedBlasCount = 0;
+    uint64_t modeExclusiveVramBytes = 0;
     uint64_t tlasAllocationCount = 0;
     uint64_t tlasInPlaceRebuildCount = 0;
     uint64_t blasRefitCount = 0;
     uint64_t blasPeriodicRebuildCount = 0;
     uint64_t lightUploadCount = 0;
     uint64_t instanceMappingRevision = 0;
+    uint32_t ptAccumulatedSamples = 0;
+    uint32_t ptMaxAccumulatedSamples = 256;
+    uint64_t ptDispatchCount = 0;
+    uint32_t emissiveTriangleCount = 0;
+    bool envCdfActive = false;
+    bool ptConvergedIdle = false;
+    bool hardwareSERActive = false;
+    bool hardwareSERSupported = false;
     bool rtActive = false;
     float surfaceCacheCellSize = 0.075f;
 };
@@ -102,15 +132,18 @@ inline constexpr uint32_t kGiMatChanShiftCoatRoughness = 14u;
 inline constexpr uint32_t kGiMatChanShiftTransmission = 16u;
 inline constexpr uint32_t kGiMatFlagBasisCurves = 1u << 18;
 inline constexpr uint32_t kGiMatFlagOpaqueFabric = 1u << 19;
+inline constexpr uint32_t kGiMatChanShiftIor = 20u;
 
 // Instance flags packed into GpuInstanceData::meta.w
 //   bit 0     : isEmissive
 //   bit 1     : isBasisCurves
 //   bit 2     : hasNonOpaqueMaterial (at least one submesh uses glass/backlit/cutout/opacity material)
+//   bit 3     : isGaussianSplat (2028 socket aligned with UsdVolParticleField3DGaussianSplat / 3DGRT)
 //   bits 8..15: shadowExcludeGroupMask (UsdLux shadowLink:excludes)
 inline constexpr uint32_t kGpuInstFlagEmissive = 1u << 0;
 inline constexpr uint32_t kGpuInstFlagBasisCurves = 1u << 1;
 inline constexpr uint32_t kGpuInstFlagNonOpaqueMaterial = 1u << 2;
+inline constexpr uint32_t kGpuInstFlagGaussianSplat = 1u << 3;
 
 inline constexpr uint32_t kSurfaceCacheTombstone = 0xFFFFFFFEu;
 

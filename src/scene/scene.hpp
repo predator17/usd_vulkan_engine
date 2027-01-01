@@ -70,6 +70,12 @@ struct SceneCamera {
     float orthoHeight = 0.0f;              ///< Orthographic vertical world extent in meters (when isOrthographic)
     bool isOrthographic = false;
 
+    // 2028 zero-cost camera optics socket (thin-lens DoF & shutter motion blur, populated from UsdGeomCamera)
+    float focusDistance = 0.0f; ///< Focus distance in meters (0 = pinhole / unspecified)
+    float fStop = 0.0f;         ///< Lens aperture f-number (0 = pinhole / infinite DoF)
+    double shutterOpen = 0.0;   ///< Camera shutter open offset in timeCodes
+    double shutterClose = 0.0;  ///< Camera shutter close offset in timeCodes
+
     glm::mat4 getViewMatrix() const {
         const float fwdLen = glm::length(forward);
         const glm::vec3 safeFwd = (fwdLen > 1e-6f) ? (forward / fwdLen) : glm::vec3(0.0f, 0.0f, -1.0f);

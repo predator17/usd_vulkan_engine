@@ -6,6 +6,7 @@
 #include "render/gi/gi_types.hpp"
 #include "render/gi/gpu_culling.hpp"
 #include "render/gi/gpu_skinning.hpp"
+#include "render/gi/light_sampling.hpp"
 #include "render/gi/volumetric_pass.hpp"
 #include "render/material_pipeline_cache.hpp"
 #include "render/texture_manager.hpp"
@@ -186,6 +187,20 @@ public:
     vk::Buffer getSubMeshRefBuffer() const { return m_subMeshRefBuffer.getBuffer(); }
     vk::Buffer getUdimTableBuffer() const { return m_udimTableBuffer.getBuffer(); }
 
+    // 2D HDRI Environment Importance-Sampling CDF & Emissive-Triangle Alias Table buffers
+    vk::Buffer getEnvCdfHeaderBuffer() const { return m_envCdfHeaderBuffer.getBuffer(); }
+    vk::Buffer getEnvMarginalCdfBuffer() const { return m_envMarginalCdfBuffer.getBuffer(); }
+    vk::Buffer getEnvCondCdfBuffer() const { return m_envCondCdfBuffer.getBuffer(); }
+    vk::Buffer getEnvPdfTableBuffer() const { return m_envPdfTableBuffer.getBuffer(); }
+    bool isEnvCdfActive() const { return m_envCdfActive; }
+    uint32_t getEnvCdfWidth() const { return m_envCdfWidth; }
+    uint32_t getEnvCdfHeight() const { return m_envCdfHeight; }
+
+    vk::Buffer getEmissiveTriBuffer() const { return m_emissiveTriBuffer.getBuffer(); }
+    vk::Buffer getEmissiveAliasBuffer() const { return m_emissiveAliasBuffer.getBuffer(); }
+    uint32_t getEmissiveTriCount() const { return m_emissiveTriCount; }
+    float getEmissiveTotalPower() const { return m_emissiveTotalPower; }
+
     const TextureManager& getTextureManager() const { return m_textureManager; }
     TextureManager& getTextureManager() { return m_textureManager; }
 
@@ -316,6 +331,11 @@ private:
 
     bool bakeProceduralMaterialX(VulkanContext& context, const std::string& mtlxPath, const std::string& mtlxMatName,
                                  OpenPBRParams& inOutParams, OpenPBRTextureSlots& inOutSlots);
+    bool tryGpuUvBakeMaterialX(VulkanContext& context, const std::string& mtlxPath, const std::string& mtlxMatName,
+                               OpenPBRParams& inOutParams, OpenPBRTextureSlots& inOutSlots);
+    bool rebuildEnvCdf(VulkanContext& context, const std::vector<GpuLight>& activeLights, bool waitIdleIfChanged,
+                       bool& outBufferRecreated);
+    bool rebuildEmissiveAliasTable(VulkanContext& context, const Scene& scene, bool& outBufferRecreated);
 
     void updateSceneBoundsMetrics(const Scene& scene);
 
@@ -368,6 +388,14 @@ private:
     VulkanBuffer m_instanceBuffer;
     VulkanBuffer m_subMeshRefBuffer;
     VulkanBuffer m_udimTableBuffer;
+    VulkanBuffer m_envCdfHeaderBuffer;
+    VulkanBuffer m_envMarginalCdfBuffer;
+    VulkanBuffer m_envCondCdfBuffer;
+    VulkanBuffer m_envPdfTableBuffer;
+    VulkanBuffer m_emissiveTriBuffer;
+    VulkanBuffer m_emissiveAliasBuffer;
+
+    std::vector<GpuOpenPBRMaterial> m_gpuMaterialsCpu;
 
     std::unordered_set<uint32_t> m_activeMaterialTexSlots;
     std::unordered_set<uint32_t> m_activeLightTexSlots;
@@ -383,6 +411,15 @@ private:
     uint64_t m_totalTriangleCount = 0;
     uint64_t m_prototypeTriangleCount = 0;
     int32_t m_domeEnvTexSlot = -1;
+    uint32_t m_envCdfWidth = 0u;
+    uint32_t m_envCdfHeight = 0u;
+    bool m_envCdfActive = false;
+    uint32_t m_emissiveTriCount = 0u;
+    float m_emissiveTotalPower = 0.0f;
+    int32_t m_lastCdfDomeTexSlot = -2;
+    int32_t m_lastCdfDomeLightIndex = -2;
+    glm::vec3 m_lastCdfDomeColor{-1.0f};
+    float m_lastCdfDomeIntensity = -1.0f;
 
     glm::vec3 m_sceneCenter{0.0f, 0.0f, 0.0f};
     float m_sceneExtent = 1.0f;

@@ -715,11 +715,63 @@ TEST_CASE("GUI CLI: Exhaustive CLI Flag Parser, Composite --screenshot-ui & Zero
             REQUIRE(usd_vk::parseCommandLineArgs(3, argvMailbox, optsMailbox, &err));
             REQUIRE(optsMailbox.presentMode == usd_vk::PresentModePreference::Mailbox);
         }
+
+        // Issue #36: RayTracer / PathTracer CLI flags & automatic headless thermal-cap lift
+        {
+            const char* argvRt[] = {
+                "usd_vulkan_engine", "--render-mode", "raytracer", "--rt-bounces", "6", "--rt-ao-samples", "4"};
+            CliOptions optsRt;
+            std::string err;
+            REQUIRE(usd_vk::parseCommandLineArgs(static_cast<int>(std::size(argvRt)), argvRt, optsRt, &err));
+            REQUIRE(optsRt.renderMode == RenderMode::RayTracer);
+            REQUIRE(optsRt.rtMaxBounces == 6u);
+            REQUIRE(optsRt.rtAoSamples == 4u);
+
+            const char* argvPtAuto[] = {"usd_vulkan_engine", "--headless", "--render-mode", "pathtracer",
+                                        "--frames",          "64",         "--spp",         "8",
+                                        "--pt-bounces",      "12",         "--pt-denoiser", "off"};
+            CliOptions optsPtAuto;
+            REQUIRE(
+                usd_vk::parseCommandLineArgs(static_cast<int>(std::size(argvPtAuto)), argvPtAuto, optsPtAuto, &err));
+            REQUIRE(optsPtAuto.renderMode == RenderMode::PathTracer);
+            REQUIRE(optsPtAuto.ptSamplesPerFrame == 8u);
+            REQUIRE(optsPtAuto.ptMaxBounces == 12u);
+            REQUIRE(optsPtAuto.ptDenoiserMode == usd_vk::PathDenoiserMode::Off);
+            // Headless PT without explicit --max-samples auto-lifts thermal cap to frames * spp = 512
+            REQUIRE_FALSE(optsPtAuto.maxAccumulatedSamplesExplicitlySet);
+            REQUIRE(optsPtAuto.maxAccumulatedSamples == 512u);
+
+            const char* argvPtCap[] = {"usd_vulkan_engine", "--headless", "--render-mode", "pt",
+                                       "--frames",          "64",         "--spp",         "8",
+                                       "--max-samples",     "64",         "--pt-denoiser", "svgf"};
+            CliOptions optsPtCap;
+            REQUIRE(usd_vk::parseCommandLineArgs(static_cast<int>(std::size(argvPtCap)), argvPtCap, optsPtCap, &err));
+            REQUIRE(optsPtCap.renderMode == RenderMode::PathTracer);
+            REQUIRE(optsPtCap.maxAccumulatedSamplesExplicitlySet);
+            REQUIRE(optsPtCap.maxAccumulatedSamples == 64u);
+            REQUIRE(optsPtCap.ptDenoiserMode == usd_vk::PathDenoiserMode::SvgfAtrous);
+
+            const char* argvPtUncapped[] = {"usd_vulkan_engine", "--render-mode", "pt", "--max-samples", "0"};
+            CliOptions optsPtUncapped;
+            REQUIRE(usd_vk::parseCommandLineArgs(static_cast<int>(std::size(argvPtUncapped)), argvPtUncapped,
+                                                 optsPtUncapped, &err));
+            REQUIRE(optsPtUncapped.maxAccumulatedSamples == 0u);
+        }
     }
 
     SECTION("Invalid CLI flags & values are rejected cleanly") {
         const std::vector<std::vector<const char*>> badInvocations = {
             {"usd_vulkan_engine", "--unknown-flag"},
+            {"usd_vulkan_engine", "--spp", "0"},
+            {"usd_vulkan_engine", "--spp", "65"},
+            {"usd_vulkan_engine", "--max-samples", "-1"},
+            {"usd_vulkan_engine", "--pt-bounces", "0"},
+            {"usd_vulkan_engine", "--pt-bounces", "33"},
+            {"usd_vulkan_engine", "--rt-bounces", "0"},
+            {"usd_vulkan_engine", "--rt-bounces", "17"},
+            {"usd_vulkan_engine", "--rt-ao-samples", "0"},
+            {"usd_vulkan_engine", "--rt-ao-samples", "17"},
+            {"usd_vulkan_engine", "--pt-denoiser", "bogus"},
             {"usd_vulkan_engine", "--scene", ""},
             {"usd_vulkan_engine", "--scene", "--headless"},
             {"usd_vulkan_engine", "--width"},

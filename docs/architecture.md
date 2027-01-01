@@ -49,8 +49,8 @@ usd_vulkan_engine/
 │   ├── command/                  Pure-C++23 transactional command bus (usd_vk_command: RiskTier, CommandValue,
 │   │                             CommandArgs, CommandParamSchema, CommandDescriptor, CommandResult, ICommand,
 │   │                             CompoundCommand, CallbackCommand, CommandHistory, CommandRegistry)
-│   ├── material/                 OpenPBRParams, 240 B GpuOpenPBRMaterial (bits 0..19 + opacityThreshold / fabric
-│   │                             roughness floor), OpacityClassifier (opacity_classifier.{hpp,cpp}: 3-way
+│   ├── material/                 OpenPBRParams, 304 B GpuOpenPBRMaterial (bits 0..21 + dispersion/coat-rotation/
+│   │                             thin-film/fabric roughness floor), OpacityClassifier (opacity_classifier.{hpp,cpp}: 3-way
 │   │                             SolidGlass / BacklitTranslucent / OpaqueFabric + yarn roughness floor),
 │   │                             MaterialXCompiler (VkShaderGenerator + aligned Set-0 6-MRT
 │   │                             UsdVkGBufferShaderGenerator + bakeProceduralMaps), Material (IOR/translucent
@@ -66,27 +66,33 @@ usd_vulkan_engine/
 │   │   │                         getMutationRevision()), MaterialPipelineCache (6-MRT), Renderer (decoupled
 │   │   │                         OverlayRenderCallback & SwapchainRecreatedCallback + async/sync GPU picking &
 │   │   │                         selection mask + Vulkan §8.2 composite capture + RAII ~Renderer)
-│   │   └── gi/                   Hybrid Hardware-RT Lumen-style GI & GPU Scalability subsystem:
-│   │                             gi_types.hpp, scene_gpu_bridge.{hpp,cpp} (2-slot zero-BAR1 AUTO_PREFER_HOST staging
-│   │                             rings, needsColdSync/syncSceneForFrame/recordPendingFrameUpdates/
-│   │                             commitPendingFrameUpdates/discardPendingFrameUpdates, Pass 0a SceneSync,
-│   │                             m_gpuToSceneInstanceIdx, buildSelectionMaskWords, stageRestingMotionFlush & light
-│   │                             diffing), accel_structure.{hpp,cpp} (in-place TLAS MODE_BUILD_KHR & staggered
-│   │                             periodic clean dynamic BLAS rebuilds), lumen_gi_pipeline.{hpp,cpp} (6-MRT G-Buffer,
-│   │                             FP32 accumulation, Pass 5e SelectionMaskTAAU, picking, post-tonemap outline, RAII),
-│   │                             gpu_culling.{hpp,cpp} (deterministic 3-pass prefix-sum + lazy per-slot staging),
-│   │                             gpu_skinning.{hpp,cpp}, volumetric_pass.{hpp,cpp}, temporal_upscaler.{hpp,cpp},
-│   │                             command_pool_ring.{hpp,cpp}, gpu_profiler.{hpp,cpp}
-│   ├── shaders/                  24 GLSL 460 files (21 compiled SPIR-V stages + 3 shared libraries):
-│   │   ├── openpbr_bsdf.glsl     Shared 8-lobe OpenPBR Surface v1.1.2 BSDF library
+│   │   └── gi/                   3-Gear Unified Hardware-RT OpenPBR Core (LumenGI / RayTracer / PathTracer) & Scalability:
+│   │                             gi_types.hpp, scene_resource_bindings.{hpp,cpp} (Set 0 bindings 0..12),
+│   │                             light_sampling.{hpp,cpp} (2D HDRI CDF & Vose Emissive Alias Table),
+│   │                             scene_gpu_bridge.{hpp,cpp} (2-slot zero-BAR1 AUTO_PREFER_HOST staging rings,
+│   │                             Pass 0a SceneSync, m_gpuToSceneInstanceIdx, GPU UV-bake MaterialX fallback,
+│   │                             stageRestingMotionFlush & light diffing), accel_structure.{hpp,cpp} (static BLAS
+│   │                             compaction, in-place TLAS MODE_BUILD_KHR & staggered clean dynamic BLAS rebuilds),
+│   │                             render_backbone.{hpp,cpp} (shared eStorage 6-MRT G-Buffer + R32_SFLOAT m_gClipDepth
+│   │                             activeDepthView, FP32 accumulators, picking, TAAU, Tonemap, Selection Outline),
+│   │                             render_integrator.hpp, lumen_gi_integrator.{hpp,cpp} (mode-scoped Surface Cache + Hi-Z),
+│   │                             ray_tracer_integrator.{hpp,cpp}, path_tracer_integrator.{hpp,cpp} (FP32 1/N + HW SER
+│   │                             .rgen + thermal idle-sleep), path_denoiser.{hpp,cpp} (MIT SVGF + lazy 0-B AI guide
+│   │                             socket), radiance_cache.hpp, lumen_gi_pipeline.{hpp,cpp} (3-gear orchestrator + RAII),
+│   │                             gpu_culling.{hpp,cpp}, gpu_skinning.{hpp,cpp}, volumetric_pass.{hpp,cpp},
+│   │                             temporal_upscaler.{hpp,cpp}, command_pool_ring.{hpp,cpp}, gpu_profiler.{hpp,cpp}
+│   ├── shaders/                  32 GLSL 460 files (25 compiled SPIR-V stages + 7 shared libraries):
+│   │   ├── openpbr_bsdf.glsl     Shared unbiased 8-lobe OpenPBR Surface v1.1.2 BSDF + MediumStack[4] library
 │   │   ├── basic.{vert,frag}     Baseline solid/wireframe stages w/ 80 B selection highlight push constants (2)
 │   │   ├── gbuffer.{vert,frag}   Deferred 6-MRT G-Buffer (+ m_gObjectId) + UDIM textureGrad + TAAU mip-LOD + motion (2)
 │   │   ├── tonemap.{vert,frag}   ACES / AgX / None linear HDR tonemap + 9 debug views (2)
 │   │   ├── selection_highlight.frag Post-tonemap jitter-compensated 21-tap selection outline + fill overlay (1)
-│   │   └── gi/                   gi_common.glsl, gi_rt_helpers.glsl + 14 compute stages (skel_skin, frustum_cull,
-│   │                             hiz_build, surface_cache_update, lumen_gather, lumen_gather_fallback,
-│   │                             lumen_denoise, lumen_atrous, volumetric_raymarch, temporal_upscale, temporal_rcas,
-│   │                             selection_mask_taau, selection_marquee, selection_ray_pick)
+│   │   ├── gi/                   gi_common.glsl, gi_rt_helpers.glsl + 14 compute stages (skel_skin, frustum_cull,
+│   │   │                         hiz_build, surface_cache_update, lumen_gather, lumen_gather_fallback,
+│   │   │                         lumen_denoise, lumen_atrous, volumetric_raymarch, temporal_upscale, temporal_rcas,
+│   │   │                         selection_mask_taau, selection_marquee, selection_ray_pick)
+│   │   └── rt/                   4 shared libs (rt_hit_eval, rt_light_sampling, hair_bcsdf, path_tracer_core) +
+│   │                             4 stages (ray_tracer.comp, path_tracer.comp, path_tracer.rgen [HW SER], pt_accumulate.comp)
 │   ├── ui/                       Floating Dear ImGui v1.93.1 (ImGuiContext w/ OS user-config imgui.ini + sRGB
 │   │                             linearization + HiDPI, ImGuiRenderer, ImGuiUI w/ SelectionSet Outliner sync,
 │   │                             Edit menu & marquee overlay, imgui_test_hooks)

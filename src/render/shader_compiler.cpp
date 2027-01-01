@@ -20,6 +20,11 @@ shaderc_shader_kind toShadercKind(Shader::Stage stage) {
     case Shader::Stage::TessControl: return shaderc_glsl_tess_control_shader;
     case Shader::Stage::TessEvaluation: return shaderc_glsl_tess_evaluation_shader;
     case Shader::Stage::Compute: return shaderc_glsl_compute_shader;
+    case Shader::Stage::Raygen: return shaderc_glsl_raygen_shader;
+    case Shader::Stage::Miss: return shaderc_glsl_miss_shader;
+    case Shader::Stage::ClosestHit: return shaderc_glsl_closesthit_shader;
+    case Shader::Stage::AnyHit: return shaderc_glsl_anyhit_shader;
+    case Shader::Stage::Intersection: return shaderc_glsl_intersection_shader;
     default: return shaderc_glsl_vertex_shader;
     }
 }
@@ -215,6 +220,11 @@ std::string ShaderCompiler::getStageDefinition(Shader::Stage stage) {
     case Shader::Stage::TessControl: return "#define TESS_CONTROL_STAGE\n";
     case Shader::Stage::TessEvaluation: return "#define TESS_EVALUATION_STAGE\n";
     case Shader::Stage::Compute: return "#define COMPUTE_STAGE\n";
+    case Shader::Stage::Raygen: return "#define RAYGEN_STAGE\n";
+    case Shader::Stage::Miss: return "#define MISS_STAGE\n";
+    case Shader::Stage::ClosestHit: return "#define CLOSEST_HIT_STAGE\n";
+    case Shader::Stage::AnyHit: return "#define ANY_HIT_STAGE\n";
+    case Shader::Stage::Intersection: return "#define INTERSECTION_STAGE\n";
     default: return "";
     }
 }

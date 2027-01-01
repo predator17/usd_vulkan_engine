@@ -1,0 +1,1312 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "camera/camera.hpp"
+#include "glfw_test_fixture.hpp"
+#include "render/gi/gi_types.hpp"
+#include "render/gi/lumen_gi_pipeline.hpp"
+#include "render/gi/path_denoiser.hpp"
+#include "render/renderer.hpp"
+#include "render/vulkan_context.hpp"
+#include "scene/scene.hpp"
+
+#include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <numeric>
+#include <string>
+#include <vector>
+
+using usd_vk::Camera;
+using usd_vk::DebugView;
+using usd_vk::LumenGISettings;
+using usd_vk::LumenGIStats;
+using usd_vk::PathDenoiserMode;
+using usd_vk::Renderer;
+using usd_vk::RenderMode;
+using usd_vk::Scene;
+using usd_vk::SceneCamera;
+using usd_vk::TonemapMode;
+using usd_vk::UpscalerBackend;
+using usd_vk::UpscalerConfig;
+using usd_vk::VisionSnapshotRequest;
+using usd_vk::VulkanContext;
+
+namespace {
+
+std::filesystem::path rtScenePath(const char* filename) {
+    return std::filesystem::path(TEST_DATA_DIR) / "scenes" / filename;
+}
+
+struct RtScopedTempDir {
+    std::filesystem::path dir;
+
+    explicit RtScopedTempDir(const std::string& prefix) {
+        static std::atomic<uint64_t> counter{0};
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        std::error_code ec;
+        const auto base = std::filesystem::temp_directory_path(ec);
+        dir = base / (prefix + "_" + std::to_string(stamp) + "_" + std::to_string(++counter));
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+    }
+
+    ~RtScopedTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+struct RtHeadlessHarness {
+    GLFWwindow* window = nullptr;
+    VulkanContext context;
+    Renderer renderer;
+    Camera camera;
+    float activeFovY = 45.0f;
+    float activeNear = 0.05f;
+    float activeFar = 500.0f;
+
+    bool init(uint32_t width = 512u, uint32_t height = 288u, bool forceDisableRT = false, bool resizable = false) {
+        auto& guard = usd_vk::test::GlfwProcessGuard::instance();
+        if (!guard.isAvailable()) {
+            return false;
+        }
+
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_RESIZABLE, resizable ? GLFW_TRUE : GLFW_FALSE);
+
+        window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height), "RT_PT_Oracle", nullptr, nullptr);
+        if (!window) {
+            cleanup();
+            return false;
+        }
+
+        if (!context.initialize(window, /*enableValidationLayers=*/true)) {
+            cleanup();
+            return false;
+        }
+
+        LumenGISettings settings{};
+        settings.renderMode = RenderMode::LumenGI;
+        settings.debugView = DebugView::Final;
+        settings.tonemapMode = TonemapMode::ACES;
+        settings.forceDisableRT = forceDisableRT;
+        renderer.setGISettings(settings);
+
+        if (!renderer.initialize(context)) {
+            cleanup();
+            return false;
+        }
+        renderer.setCamera(&camera);
+        renderer.setAnimationPlaying(false);
+        return true;
+    }
+
+    void applySceneCamera(const Scene& scene, size_t camIndex = 0) {
+        const auto& cams = scene.getCameras();
+        if (cams.empty()) {
+            camera.frameBounds(scene.getMinBounds(), scene.getMaxBounds(), 45.0f);
+            activeFovY = 45.0f;
+            activeNear = 0.05f;
+            activeFar = 500.0f;
+            renderer.setCameraLens(activeFovY, activeNear, activeFar);
+            return;
+        }
+
+        const size_t idx = std::min(camIndex, cams.size() - 1);
+        const SceneCamera& cam = cams[idx];
+        const glm::vec3 center = 0.5f * (scene.getMinBounds() + scene.getMaxBounds());
+        float focusDist = glm::dot(center - cam.position, cam.forward);
+        if (focusDist < 0.5f) {
+            focusDist = std::max(glm::length(center - cam.position), 2.0f);
+        }
+        focusDist = std::clamp(focusDist, 0.5f, 100.0f);
+
+        camera.setFromPose(cam.position, cam.position + cam.forward * focusDist, cam.up);
+        activeFovY = std::clamp((std::isfinite(cam.fovYDegrees) && cam.fovYDegrees > 1e-3f) ? cam.fovYDegrees : 45.0f,
+                                10.0f, 150.0f);
+        activeNear = std::max(cam.nearClip, 0.01f);
+        activeFar = std::max(cam.farClip, 100.0f);
+        renderer.setCameraLens(activeFovY, activeNear, activeFar);
+        renderer.resetTemporalHistory();
+        renderer.resetPathTracerAccumulation();
+    }
+
+    void renderFrames(uint32_t count, float timeSec = 0.0f) {
+        for (uint32_t i = 0; i < count; ++i) {
+            REQUIRE(renderer.render(context, timeSec));
+        }
+        context.waitIdle();
+    }
+
+    void cleanup() {
+        if (context.isInitialized()) {
+            context.waitIdle();
+            renderer.cleanup(context);
+            context.shutdown();
+        }
+        if (window) {
+            glfwDestroyWindow(window);
+            window = nullptr;
+        }
+    }
+
+    ~RtHeadlessHarness() { cleanup(); }
+};
+
+struct RtRectStats {
+    glm::vec3 mean{0.0f};
+    float meanLum = 0.0f;
+    float maxLum = 0.0f;
+    uint32_t validPixels = 0u;
+    uint32_t nonFinitePixels = 0u;
+};
+
+float rtLuma(float r, float g, float b) {
+    return 0.2126f * r + 0.7152f * g + 0.0722f * b;
+}
+
+RtRectStats analyzeHdrRect(const std::vector<float>& rgba, uint32_t w, uint32_t h, float u0 = 0.0f, float v0 = 0.0f,
+                           float u1 = 1.0f, float v1 = 1.0f) {
+    RtRectStats s{};
+    const uint32_t x0 = static_cast<uint32_t>(std::clamp(u0, 0.0f, 1.0f) * static_cast<float>(w));
+    const uint32_t y0 = static_cast<uint32_t>(std::clamp(v0, 0.0f, 1.0f) * static_cast<float>(h));
+    const uint32_t x1 = static_cast<uint32_t>(std::clamp(u1, 0.0f, 1.0f) * static_cast<float>(w));
+    const uint32_t y1 = static_cast<uint32_t>(std::clamp(v1, 0.0f, 1.0f) * static_cast<float>(h));
+
+    glm::dvec3 rgbSum(0.0);
+    double lumSum = 0.0;
+    for (uint32_t y = y0; y < y1; ++y) {
+        for (uint32_t x = x0; x < x1; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+            const float r = rgba[idx + 0u];
+            const float g = rgba[idx + 1u];
+            const float b = rgba[idx + 2u];
+            if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+                ++s.nonFinitePixels;
+                continue;
+            }
+            rgbSum += glm::dvec3(r, g, b);
+            const float l = rtLuma(r, g, b);
+            lumSum += static_cast<double>(l);
+            s.maxLum = std::max(s.maxLum, l);
+            ++s.validPixels;
+        }
+    }
+    if (s.validPixels > 0u) {
+        const double inv = 1.0 / static_cast<double>(s.validPixels);
+        s.mean = glm::vec3(rgbSum * inv);
+        s.meanLum = static_cast<float>(lumSum * inv);
+    }
+    return s;
+}
+
+double computeHdrRmse(const std::vector<float>& a, const std::vector<float>& b, uint32_t w, uint32_t h,
+                      float u0 = 0.08f, float v0 = 0.08f, float u1 = 0.92f, float v1 = 0.92f,
+                      float clampRefMax = 25.0f) {
+    REQUIRE(a.size() == static_cast<size_t>(w) * h * 4u);
+    REQUIRE(b.size() == a.size());
+
+    const uint32_t x0 = static_cast<uint32_t>(u0 * static_cast<float>(w));
+    const uint32_t y0 = static_cast<uint32_t>(v0 * static_cast<float>(h));
+    const uint32_t x1 = static_cast<uint32_t>(u1 * static_cast<float>(w));
+    const uint32_t y1 = static_cast<uint32_t>(v1 * static_cast<float>(h));
+
+    double sqSum = 0.0;
+    uint64_t count = 0u;
+    for (uint32_t y = y0; y < y1; ++y) {
+        for (uint32_t x = x0; x < x1; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+            const float rRef = b[idx + 0u];
+            const float gRef = b[idx + 1u];
+            const float bRef = b[idx + 2u];
+            if (!std::isfinite(rRef) || !std::isfinite(gRef) || !std::isfinite(bRef)) {
+                continue;
+            }
+            if (std::max({rRef, gRef, bRef}) > clampRefMax) {
+                continue;
+            }
+            for (uint32_t c = 0u; c < 3u; ++c) {
+                const double d = static_cast<double>(a[idx + c]) - static_cast<double>(b[idx + c]);
+                sqSum += d * d;
+            }
+            count += 3u;
+        }
+    }
+    return (count > 0u) ? std::sqrt(sqSum / static_cast<double>(count)) : 0.0;
+}
+
+std::filesystem::path writeTempUsda(const RtScopedTempDir& tmp, const std::string& name, const std::string& content) {
+    const auto p = tmp.dir / name;
+    std::ofstream out(p, std::ios::binary);
+    REQUIRE(out.good());
+    out << content;
+    out.close();
+    return p;
+}
+
+std::string makeBoxMeshUsda(const std::string& name, const std::string& matPath, float hx, float hy, float hz,
+                            const std::string& xformLines) {
+    std::string s;
+    s += "        def Mesh \"" + name + "\" (prepend apiSchemas = [\"MaterialBindingAPI\"])\n";
+    s += "        {\n";
+    s += "            float3[] extent = [(" + std::to_string(-hx) + ", " + std::to_string(-hy) + ", " +
+         std::to_string(-hz) + "), (" + std::to_string(hx) + ", " + std::to_string(hy) + ", " + std::to_string(hz) +
+         ")]\n";
+    s += "            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n";
+    s += "            int[] faceVertexIndices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, "
+         "20, 21, 22, 23]\n";
+    s += "            normal3f[] normals = [(0,0,1),(0,0,1),(0,0,1),(0,0,1), (0,0,-1),(0,0,-1),(0,0,-1),(0,0,-1), "
+         "(0,1,0),(0,1,0),(0,1,0),(0,1,0), (0,-1,0),(0,-1,0),(0,-1,0),(0,-1,0), (1,0,0),(1,0,0),(1,0,0),(1,0,0), "
+         "(-1,0,0),(-1,0,0),(-1,0,0),(-1,0,0)] (interpolation = \"vertex\")\n";
+    s += "            uniform token orientation = \"rightHanded\"\n";
+    auto p = [](float x, float y, float z) {
+        return "(" + std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(z) + ")";
+    };
+    s += "            point3f[] points = [" + p(-hx, -hy, hz) + "," + p(hx, -hy, hz) + "," + p(hx, hy, hz) + "," +
+         p(-hx, hy, hz) + ", " + p(hx, -hy, -hz) + "," + p(-hx, -hy, -hz) + "," + p(-hx, hy, -hz) + "," +
+         p(hx, hy, -hz) + ", " + p(-hx, hy, hz) + "," + p(hx, hy, hz) + "," + p(hx, hy, -hz) + "," + p(-hx, hy, -hz) +
+         ", " + p(-hx, -hy, -hz) + "," + p(hx, -hy, -hz) + "," + p(hx, -hy, hz) + "," + p(-hx, -hy, hz) + ", " +
+         p(hx, -hy, hz) + "," + p(hx, -hy, -hz) + "," + p(hx, hy, -hz) + "," + p(hx, hy, hz) + ", " + p(-hx, -hy, -hz) +
+         "," + p(-hx, -hy, hz) + "," + p(-hx, hy, hz) + "," + p(-hx, hy, -hz) + "]\n";
+    s += "            texCoord2f[] primvars:st = [(0,0),(1,0),(1,1),(0,1), (0,0),(1,0),(1,1),(0,1), "
+         "(0,0),(1,0),(1,1),(0,1), (0,0),(1,0),(1,1),(0,1), (0,0),(1,0),(1,1),(0,1), (0,0),(1,0),(1,1),(0,1)] "
+         "(interpolation = \"vertex\")\n";
+    s += "            uniform token subdivisionScheme = \"none\"\n";
+    s += "            rel material:binding = <" + matPath + ">\n";
+    s += xformLines;
+    s += "        }\n";
+    return s;
+}
+
+} // namespace
+
+// ============================================================================
+// Oracle 1: Empirical O(N^-0.5) Monte Carlo RMSE Convergence (Issue #36)
+// ============================================================================
+
+TEST_CASE("PathTracer empirical O(N^-0.5) RMSE convergence on Cornell Box", "[pathtracer][convergence][lumen_gi]") {
+    RtHeadlessHarness fx;
+    REQUIRE(fx.init(256u, 144u));
+
+    Scene scene;
+    REQUIRE(scene.loadFromFile(rtScenePath("01_cornell_box_gi.usda").string()));
+    fx.renderer.setScene(&scene);
+    fx.applySceneCamera(scene, 0u);
+
+    if (!fx.context.supportsRayTracing()) {
+        // Non-RT fallback verification (Mesa llvmpipe / non-RT GPUs)
+        LumenGISettings s = fx.renderer.getGISettings();
+        s.renderMode = RenderMode::PathTracer;
+        fx.renderer.setGISettings(s);
+        fx.renderFrames(4u);
+
+        uint32_t w = 0u, h = 0u;
+        std::vector<float> hdr;
+        REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+        const auto stats = analyzeHdrRect(hdr, w, h);
+        REQUIRE(stats.nonFinitePixels == 0u);
+        REQUIRE(stats.meanLum > 0.01f);
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
+        return;
+    }
+
+    LumenGISettings s = fx.renderer.getGISettings();
+    s.renderMode = RenderMode::PathTracer;
+    s.debugView = DebugView::Final;
+    s.ptDenoiserMode = PathDenoiserMode::Off;
+    s.ptEnableRussianRoulette = true;
+    s.ptMaxBounces = 6u;
+    s.ptSamplesPerFrame = 16u;
+    s.maxAccumulatedSamples = 4096u;
+    s.ptFireflyClamp = 0.0f;
+    fx.renderer.setGISettings(s);
+    fx.renderer.setPtMisTestMode(0u);
+    fx.renderer.resetPathTracerAccumulation();
+
+    // 1. Accumulate 4096-SPP unbiased reference (256 frames x 16 spp = 4096 spp)
+    fx.renderFrames(256u);
+    REQUIRE(fx.renderer.getPtAccumulatedSamples() == 4096u);
+
+    uint32_t refW = 0u, refH = 0u;
+    std::vector<float> refHdr;
+    REQUIRE(fx.renderer.captureLinearHDR(fx.context, refW, refH, refHdr));
+    const auto refStats = analyzeHdrRect(refHdr, refW, refH);
+    REQUIRE(refStats.nonFinitePixels == 0u);
+    REQUIRE(refStats.meanLum > 0.08f);
+
+    // 2. Run independent progressive sequence and sample RMSE at 16, 64, 256, 1024 SPP
+    fx.renderer.resetPathTracerAccumulation();
+    constexpr std::array<uint32_t, 4> kCheckpoints = {16u, 64u, 256u, 1024u};
+    std::array<double, 4> rmses{};
+
+    uint32_t prevSpp = 0u;
+    for (size_t i = 0; i < kCheckpoints.size(); ++i) {
+        const uint32_t targetSpp = kCheckpoints[i];
+        const uint32_t framesNeeded = (targetSpp - prevSpp) / 16u;
+        fx.renderFrames(framesNeeded);
+        REQUIRE(fx.renderer.getPtAccumulatedSamples() == targetSpp);
+        prevSpp = targetSpp;
+
+        uint32_t w = 0u, h = 0u;
+        std::vector<float> hdr;
+        REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+        REQUIRE(w == refW);
+        REQUIRE(h == refH);
+        const auto curStats = analyzeHdrRect(hdr, w, h);
+        REQUIRE(curStats.nonFinitePixels == 0u);
+        rmses[i] = computeHdrRmse(hdr, refHdr, w, h);
+        spdlog::info("[PT Convergence Oracle] SPP={:4} RMSE={:.6f}", targetSpp, rmses[i]);
+    }
+
+    // Strictly monotonic variance decay
+    REQUIRE(rmses[0] > rmses[1]);
+    REQUIRE(rmses[1] > rmses[2]);
+    REQUIRE(rmses[2] > rmses[3]);
+    REQUIRE(rmses[3] < 0.12);
+
+    // Fit OLS slope of log(RMSE) vs log(SPP): theoretical slope = -0.50
+    double sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumXY = 0.0;
+    for (size_t i = 0; i < kCheckpoints.size(); ++i) {
+        const double x = std::log(static_cast<double>(kCheckpoints[i]));
+        const double y = std::log(std::max(rmses[i], 1e-12));
+        sumX += x;
+        sumY += y;
+        sumXX += x * x;
+        sumXY += x * y;
+    }
+    const double n = static_cast<double>(kCheckpoints.size());
+    const double slope = (n * sumXY - sumX * sumY) / (n * sumXX - sumX * sumX);
+    spdlog::info("[PT Convergence Oracle] Log-Log RMSE slope = {:.4f} (theoretical = -0.50)", slope);
+
+    REQUIRE(slope >= -0.68);
+    REQUIRE(slope <= -0.35);
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Oracle 2: Veach MIS Variance-Reduction & Unbiased Mean Parity Proof
+// ============================================================================
+
+TEST_CASE("PathTracer Veach MIS achieves >4x variance reduction and unbiased mean parity",
+          "[pathtracer][mis][lumen_gi]") {
+    RtHeadlessHarness fx;
+    REQUIRE(fx.init(256u, 144u));
+
+    RtScopedTempDir tmp("usd_vk_veach_mis");
+
+    // Classic Veach 1997 MIS test scene: 4 glossy strips (r = 0.02, 0.06, 0.16, 0.35) reflecting
+    // 4 normalized SphereLights of vastly different radii (0.025, 0.10, 0.32, 0.90).
+    std::string usda = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Scope "Geometry"
+    {
+)";
+    usda +=
+        makeBoxMeshUsda("Plate0_Glossy002", "/World/Looks/Mat_P0", 2.4f, 0.02f, 0.22f,
+                        "            float3 xformOp:translate = (0, 0.35, -0.8)\n"
+                        "            float xformOp:rotateX = 14.1\n"
+                        "            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateX\"]\n");
+    usda +=
+        makeBoxMeshUsda("Plate1_Glossy006", "/World/Looks/Mat_P1", 2.4f, 0.02f, 0.22f,
+                        "            float3 xformOp:translate = (0, 0.20, -0.2)\n"
+                        "            float xformOp:rotateX = 9.7\n"
+                        "            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateX\"]\n");
+    usda +=
+        makeBoxMeshUsda("Plate2_Glossy016", "/World/Looks/Mat_P2", 2.4f, 0.02f, 0.22f,
+                        "            float3 xformOp:translate = (0, 0.05, 0.4)\n"
+                        "            float xformOp:rotateX = 5.8\n"
+                        "            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateX\"]\n");
+    usda +=
+        makeBoxMeshUsda("Plate3_Glossy035", "/World/Looks/Mat_P3", 2.4f, 0.02f, 0.22f,
+                        "            float3 xformOp:translate = (0, -0.10, 1.0)\n"
+                        "            float xformOp:rotateX = 1.9\n"
+                        "            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateX\"]\n");
+    usda += R"(    }
+    def Scope "Looks"
+    {
+        def Material "Mat_P0" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_P0/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.85, 0.85, 0.85)
+                float inputs:base_metalness = 1
+                float inputs:specular_roughness = 0.04
+                token outputs:out
+            }
+        }
+        def Material "Mat_P1" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_P1/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.85, 0.85, 0.85)
+                float inputs:base_metalness = 1
+                float inputs:specular_roughness = 0.10
+                token outputs:out
+            }
+        }
+        def Material "Mat_P2" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_P2/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.85, 0.85, 0.85)
+                float inputs:base_metalness = 1
+                float inputs:specular_roughness = 0.22
+                token outputs:out
+            }
+        }
+        def Material "Mat_P3" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_P3/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.85, 0.85, 0.85)
+                float inputs:base_metalness = 0.15
+                float inputs:specular_roughness = 0.55
+                token outputs:out
+            }
+        }
+    }
+    def Scope "Lights"
+    {
+        def SphereLight "Light0_Tiny" {
+            color3f inputs:color = (1.0, 0.9, 0.8)
+            float inputs:intensity = 120.0
+            bool inputs:normalize = true
+            float inputs:radius = 0.045
+            float3 xformOp:translate = (-0.85, 1.35, 0.65)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+        def SphereLight "Light1_Small" {
+            color3f inputs:color = (0.9, 1.0, 0.85)
+            float inputs:intensity = 30.0
+            bool inputs:normalize = true
+            float inputs:radius = 0.16
+            float3 xformOp:translate = (-0.55, 1.75, -2.5)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+        def SphereLight "Light2_Medium" {
+            color3f inputs:color = (0.85, 0.92, 1.0)
+            float inputs:intensity = 30.0
+            bool inputs:normalize = true
+            float inputs:radius = 0.40
+            float3 xformOp:translate = (0.55, 1.75, -2.5)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+        def SphereLight "Light3_Large" {
+            color3f inputs:color = (1.0, 0.85, 0.95)
+            float inputs:intensity = 40.0
+            bool inputs:normalize = true
+            float inputs:radius = 0.85
+            float3 xformOp:translate = (1.65, 1.75, -2.5)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
+    def Camera "MainCamera"
+    {
+        float2 clippingRange = (0.05, 100)
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 20.25
+        float3 xformOp:translate = (0, 1.5, 4.5)
+        float xformOp:rotateX = -16
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+    }
+}
+)";
+
+    const auto veachPath = writeTempUsda(tmp, "veach_mis.usda", usda);
+    Scene scene;
+    REQUIRE(scene.loadFromFile(veachPath.string()));
+    fx.renderer.setScene(&scene);
+    fx.camera.setFromPose(glm::vec3(0.0f, 1.5f, 4.5f), glm::vec3(0.0f, 0.15f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    fx.renderer.setCameraLens(35.0f, 0.05f, 100.0f);
+
+    if (!fx.context.supportsRayTracing()) {
+        LumenGISettings s = fx.renderer.getGISettings();
+        s.renderMode = RenderMode::PathTracer;
+        fx.renderer.setGISettings(s);
+        fx.renderFrames(4u);
+        REQUIRE(fx.context.getValidationErrorCount() == 0u);
+        return;
+    }
+
+    LumenGISettings s = fx.renderer.getGISettings();
+    s.renderMode = RenderMode::PathTracer;
+    s.debugView = DebugView::Final;
+    s.ptDenoiserMode = PathDenoiserMode::Off;
+    s.ptEnableRussianRoulette = false;
+    s.ptMaxBounces = 2u; // Direct + 1 reflection bounce isolates Veach MIS cleanly
+    s.ptSamplesPerFrame = 4u;
+    s.maxAccumulatedSamples = 1024u;
+    s.ptFireflyClamp = 0.0f;
+    fx.renderer.setGISettings(s);
+
+    auto measureEstimatorVarianceAndMean = [&](uint32_t misMode, double& outMeanVar, double& outMeanLum) {
+        fx.renderer.setPtMisTestMode(misMode);
+        constexpr uint32_t kTrials = 16u;
+        uint32_t w = 0u, h = 0u;
+        std::vector<double> sumLum;
+        std::vector<double> sumLumSq;
+        std::vector<float> hdr;
+
+        for (uint32_t t = 0u; t < kTrials; ++t) {
+            fx.renderer.resetPathTracerAccumulation();
+            fx.renderFrames(1u); // 4 independent SPP per trial
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+            if (sumLum.empty()) {
+                sumLum.assign(static_cast<size_t>(w) * h, 0.0);
+                sumLumSq.assign(static_cast<size_t>(w) * h, 0.0);
+            }
+            for (uint32_t p = 0u; p < w * h; ++p) {
+                const float r = hdr[p * 4u + 0u];
+                const float g = hdr[p * 4u + 1u];
+                const float b = hdr[p * 4u + 2u];
+                REQUIRE(std::isfinite(r));
+                REQUIRE(std::isfinite(g));
+                REQUIRE(std::isfinite(b));
+                const double lum = static_cast<double>(rtLuma(r, g, b));
+                sumLum[p] += lum;
+                sumLumSq[p] += lum * lum;
+            }
+        }
+
+        // Evaluate strictly over the glossy plates band (middle/lower viewport excluding empty black background)
+        const uint32_t x0 = static_cast<uint32_t>(0.08f * static_cast<float>(w));
+        const uint32_t x1 = static_cast<uint32_t>(0.92f * static_cast<float>(w));
+        const uint32_t y0 = static_cast<uint32_t>(0.25f * static_cast<float>(h));
+        const uint32_t y1 = static_cast<uint32_t>(0.90f * static_cast<float>(h));
+
+        double varAccum = 0.0;
+        double lumAccum = 0.0;
+        uint64_t count = 0u;
+        for (uint32_t y = y0; y < y1; ++y) {
+            for (uint32_t x = x0; x < x1; ++x) {
+                const size_t p = static_cast<size_t>(y) * w + x;
+                const double mean = sumLum[p] / static_cast<double>(kTrials);
+                const double var = std::max((sumLumSq[p] - static_cast<double>(kTrials) * mean * mean) /
+                                                static_cast<double>(kTrials - 1u),
+                                            0.0);
+                varAccum += var;
+                lumAccum += mean;
+                ++count;
+            }
+        }
+        outMeanVar = varAccum / static_cast<double>(std::max<uint64_t>(count, 1u));
+        outMeanLum = lumAccum / static_cast<double>(std::max<uint64_t>(count, 1u));
+    };
+
+    double varMis = 0.0, lumMis = 0.0;
+    double varBsdf = 0.0, lumBsdf = 0.0;
+    double varNee = 0.0, lumNee = 0.0;
+    measureEstimatorVarianceAndMean(0u, varMis, lumMis);
+    measureEstimatorVarianceAndMean(1u, varBsdf, lumBsdf);
+    measureEstimatorVarianceAndMean(2u, varNee, lumNee);
+    fx.renderer.setPtMisTestMode(0u);
+
+    spdlog::info(
+        "[Veach MIS Oracle] Var(MIS)={:.6f} (lum={:.4f}), Var(BSDF)={:.6f} (lum={:.4f}), Var(NEE)={:.6f} (lum={:.4f})",
+        varMis, lumMis, varBsdf, lumBsdf, varNee, lumNee);
+
+    REQUIRE(lumMis > 0.02);
+    REQUIRE(varMis > 0.0);
+    // Strict > 4x variance reduction over the better single-strategy estimator
+    REQUIRE(varMis < 0.25 * std::min(varBsdf, varNee));
+
+    // Verify unbiased mean parity on the rough plate (r = 0.40) where all 3 estimators have finite variance
+    s.ptSamplesPerFrame = 16u;
+    fx.renderer.setGISettings(s);
+    auto measureHighSppMean = [&](uint32_t misMode) -> double {
+        fx.renderer.setPtMisTestMode(misMode);
+        fx.renderer.resetPathTracerAccumulation();
+        fx.renderFrames(16u); // 256 SPP
+        uint32_t w = 0u, h = 0u;
+        std::vector<float> hdr;
+        REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+        // Bottom strip covers Plate3 (r = 0.35) + Plate2 (r = 0.16)
+        return static_cast<double>(analyzeHdrRect(hdr, w, h, 0.12f, 0.62f, 0.88f, 0.85f).meanLum);
+    };
+    const double mean256Mis = measureHighSppMean(0u);
+    const double mean256Bsdf = measureHighSppMean(1u);
+    const double mean256Nee = measureHighSppMean(2u);
+    fx.renderer.setPtMisTestMode(0u);
+
+    spdlog::info("[Veach Unbiased Parity 256 SPP] MIS={:.4f}, BSDF={:.4f}, NEE={:.4f}", mean256Mis, mean256Bsdf,
+                 mean256Nee);
+    REQUIRE(mean256Mis > 0.02);
+    REQUIRE(std::abs(mean256Mis - mean256Bsdf) / std::max(mean256Mis, 1e-4) < 0.20);
+    REQUIRE(std::abs(mean256Mis - mean256Nee) / std::max(mean256Mis, 1e-4) < 0.20);
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Oracle 3: Multi-Bounce Mirror-in-Mirror, 4-Wall Beer-Lambert Glass,
+//           Nested Amber Liquid Flask (MediumStack[4]), & Chiang Hair/Fur
+// ============================================================================
+
+TEST_CASE("RayTracer and PathTracer pass mirror, 4-wall glass, nested flask, and hair transport oracles",
+          "[pathtracer][transport][lumen_gi]") {
+    RtHeadlessHarness fx;
+    REQUIRE(fx.init(320u, 180u));
+
+    RtScopedTempDir tmp("usd_vk_rt_transport");
+
+    // ------------------------------------------------------------------------
+    // Sub-test A: Mirror-in-Mirror multi-bounce reflections (PT 6b & RT 4b)
+    // ------------------------------------------------------------------------
+    {
+        std::string mirrorUsda = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Scope "Geometry"
+    {
+)";
+        // Front mirror at z = -1.5 facing +Z; rear mirror at z = +2.8 facing -Z;
+        // bright red emissive panel at z = -1.1 above camera line of sight so bounce 1 hits rear mirror
+        // and bounce 2+ reflects the red emissive panel!
+        mirrorUsda += makeBoxMeshUsda("FrontMirror", "/World/Looks/Mat_Mirror", 1.8f, 1.4f, 0.05f,
+                                      "            float3 xformOp:translate = (0, 0, -1.5)\n"
+                                      "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        mirrorUsda += makeBoxMeshUsda("RearMirror", "/World/Looks/Mat_Mirror", 2.2f, 1.8f, 0.05f,
+                                      "            float3 xformOp:translate = (0, 0, 2.8)\n"
+                                      "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        mirrorUsda += makeBoxMeshUsda("RedBeacon", "/World/Looks/Mat_RedEmissive", 1.5f, 0.6f, 0.05f,
+                                      "            float3 xformOp:translate = (0, 0.0, -1.42)\n"
+                                      "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        // Put the red beacon offset to x = -1.1 facing +Z, and shift camera slightly to x = +0.15 looking slightly
+        // left at FrontMirror so ray hits FrontMirror -> RearMirror -> FrontMirror -> RedBeacon (or FrontMirror -> RearMirror -> RedBeacon)!
+        mirrorUsda = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Scope "Geometry"
+    {
+)";
+        mirrorUsda += makeBoxMeshUsda("FrontMirror", "/World/Looks/Mat_Mirror", 2.0f, 1.5f, 0.05f,
+                                      "            float3 xformOp:translate = (0, 0, -1.5)\n"
+                                      "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        mirrorUsda += makeBoxMeshUsda("RearMirror", "/World/Looks/Mat_Mirror", 2.5f, 1.8f, 0.05f,
+                                      "            float3 xformOp:translate = (0, 0, 2.8)\n"
+                                      "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        // Bright red emissive ring/panel on the front side (z = -1.40, y = 0.0, x = 0.0) EXCEPT keep center of
+        // FrontMirror unobstructed so camera sees FrontMirror -> reflects to RearMirror -> reflects back to RedBeacon!
+        mirrorUsda += makeBoxMeshUsda("RedBeaconLeft", "/World/Looks/Mat_RedEmissive", 0.55f, 1.2f, 0.04f,
+                                      "            float3 xformOp:translate = (-1.2, 0.0, -1.40)\n"
+                                      "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        mirrorUsda += makeBoxMeshUsda("RedBeaconRight", "/World/Looks/Mat_RedEmissive", 0.55f, 1.2f, 0.04f,
+                                      "            float3 xformOp:translate = (1.2, 0.0, -1.40)\n"
+                                      "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        mirrorUsda += R"(    }
+    def Scope "Looks"
+    {
+        def Material "Mat_Mirror" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_Mirror/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 1
+                color3f inputs:base_color = (0.96, 0.96, 0.96)
+                float inputs:base_metalness = 1
+                float inputs:specular_roughness = 0.01
+                token outputs:out
+            }
+        }
+        def Material "Mat_RedEmissive" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_RedEmissive/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:specular_weight = 0
+                color3f inputs:emission_color = (1.0, 0.15, 0.05)
+                float inputs:emission_luminance = 2500
+                token outputs:out
+            }
+        }
+    }
+    def Scope "Lights"
+    {
+        def DistantLight "Fill" {
+            color3f inputs:color = (0.1, 0.1, 0.15)
+            float inputs:intensity = 0.2
+            float xformOp:rotateX = -45
+            uniform token[] xformOpOrder = ["xformOp:rotateX"]
+        }
+    }
+}
+)";
+        const auto mirrorPath = writeTempUsda(tmp, "mirror_in_mirror.usda", mirrorUsda);
+        Scene mirrorScene;
+        REQUIRE(mirrorScene.loadFromFile(mirrorPath.string()));
+        fx.renderer.setScene(&mirrorScene);
+        // Camera sits between mirrors at (0.35, 0, 1.8) looking at FrontMirror center (0.0, 0, -1.5):
+        // Bounce 0 hits FrontMirror (center), Bounce 1 reflects to RearMirror, Bounce 2 reflects to RedBeaconLeft!
+        fx.camera.setFromPose(glm::vec3(0.35f, 0.0f, 1.8f), glm::vec3(0.0f, 0.0f, -1.5f), glm::vec3(0.0f, 1.0f, 0.0f));
+        fx.renderer.setCameraLens(45.0f, 0.05f, 100.0f);
+
+        if (fx.context.supportsRayTracing()) {
+            // Compare 1-bounce PT (sees only dark RearMirror) vs 6-bounce PT (sees multi-bounce RedBeacon!)
+            LumenGISettings s = fx.renderer.getGISettings();
+            s.renderMode = RenderMode::PathTracer;
+            s.ptDenoiserMode = PathDenoiserMode::Off;
+            s.ptSamplesPerFrame = 8u;
+            s.maxAccumulatedSamples = 64u;
+            s.ptMaxBounces = 2u; // primary + 1 reflection = hits RearMirror, stops before hitting RedBeacon
+            fx.renderer.setGISettings(s);
+            fx.renderer.resetPathTracerAccumulation();
+            fx.renderFrames(4u);
+            uint32_t w = 0u, h = 0u;
+            std::vector<float> hdrLowBounce;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdrLowBounce));
+            const auto lowStats = analyzeHdrRect(hdrLowBounce, w, h, 0.35f, 0.30f, 0.65f, 0.70f);
+
+            s.ptMaxBounces = 6u;
+            fx.renderer.setGISettings(s);
+            fx.renderer.resetPathTracerAccumulation();
+            fx.renderFrames(4u);
+            std::vector<float> hdrMultiBounce;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdrMultiBounce));
+            const auto multiStats = analyzeHdrRect(hdrMultiBounce, w, h, 0.35f, 0.30f, 0.65f, 0.70f);
+            REQUIRE(multiStats.nonFinitePixels == 0u);
+            spdlog::info("[Mirror-in-Mirror PT] 2b mean=({:.3f},{:.3f},{:.3f}), 6b mean=({:.3f},{:.3f},{:.3f})",
+                         lowStats.mean.r, lowStats.mean.g, lowStats.mean.b, multiStats.mean.r, multiStats.mean.g,
+                         multiStats.mean.b);
+            REQUIRE(multiStats.mean.r > lowStats.mean.r + 0.5f);
+            REQUIRE(multiStats.mean.r > multiStats.mean.b * 3.0f);
+
+            // Also verify RayTracer (4 bounces) resolves the same multi-bounce red reflection
+            s.renderMode = RenderMode::RayTracer;
+            s.rtMaxBounces = 4u;
+            s.enableDenoise = false;
+            fx.renderer.setGISettings(s);
+            fx.renderFrames(4u);
+            std::vector<float> hdrRt;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdrRt));
+            const auto rtStats = analyzeHdrRect(hdrRt, w, h, 0.35f, 0.30f, 0.65f, 0.70f);
+            REQUIRE(rtStats.nonFinitePixels == 0u);
+            spdlog::info("[Mirror-in-Mirror RT 4b] mean=({:.3f},{:.3f},{:.3f})", rtStats.mean.r, rtStats.mean.g,
+                         rtStats.mean.b);
+            REQUIRE(rtStats.mean.r > 0.5f);
+            REQUIRE(rtStats.mean.r > rtStats.mean.b * 3.0f);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Sub-test B: 4-Wall Green Beer-Lambert Glass & Nested Amber Liquid Flask
+    // ------------------------------------------------------------------------
+    {
+        std::string glassUsda = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1.0
+    upAxis = "Y"
+)
+def Xform "World"
+{
+    def Scope "Geometry"
+    {
+)";
+        // Bright neutral white emissive backdrop behind both refractive test objects
+        glassUsda += makeBoxMeshUsda("WhiteBackdrop", "/World/Looks/Mat_WhiteBacklight", 5.0f, 3.0f, 0.05f,
+                                     "            float3 xformOp:translate = (0, 0, -2.5)\n"
+                                     "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        // Left side (x = -0.95): TWO stacked thick green glass slabs = 4 solid dielectric boundaries
+        glassUsda += makeBoxMeshUsda("GreenGlassSlabFront", "/World/Looks/Mat_GreenGlass", 0.65f, 0.85f, 0.14f,
+                                     "            float3 xformOp:translate = (-0.95, 0, 0.18)\n"
+                                     "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        glassUsda += makeBoxMeshUsda("GreenGlassSlabBack", "/World/Looks/Mat_GreenGlass", 0.65f, 0.85f, 0.14f,
+                                     "            float3 xformOp:translate = (-0.95, 0, -0.22)\n"
+                                     "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        // Right side (x = +0.95): Nested Amber Liquid (IOR 1.33) strictly INSIDE Clear Glass Flask (IOR 1.50)
+        // Tests MediumStack[4] push/pop across 4 nested dielectric boundaries (1.0->1.5->1.33->1.5->1.0)!
+        glassUsda += makeBoxMeshUsda("OuterClearFlask", "/World/Looks/Mat_ClearGlass", 0.65f, 0.85f, 0.32f,
+                                     "            float3 xformOp:translate = (0.95, 0, 0.0)\n"
+                                     "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        glassUsda += makeBoxMeshUsda("InnerAmberLiquid", "/World/Looks/Mat_AmberLiquid", 0.50f, 0.70f, 0.18f,
+                                     "            float3 xformOp:translate = (0.95, 0, 0.0)\n"
+                                     "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+        glassUsda += R"(    }
+    def Scope "Looks"
+    {
+        def Material "Mat_WhiteBacklight" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_WhiteBacklight/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:specular_weight = 0
+                color3f inputs:emission_color = (1.0, 1.0, 1.0)
+                float inputs:emission_luminance = 1200
+                token outputs:out
+            }
+        }
+        def Material "Mat_GreenGlass" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_GreenGlass/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:specular_weight = 1
+                float inputs:specular_roughness = 0.02
+                float inputs:specular_ior = 1.50
+                float inputs:transmission_weight = 1.0
+                color3f inputs:transmission_color = (0.18, 0.94, 0.25)
+                float inputs:transmission_depth = 0.40
+                bool inputs:geometry_thin_walled = false
+                token outputs:out
+            }
+        }
+        def Material "Mat_ClearGlass" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_ClearGlass/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:specular_weight = 1
+                float inputs:specular_roughness = 0.02
+                float inputs:specular_ior = 1.50
+                float inputs:transmission_weight = 1.0
+                color3f inputs:transmission_color = (0.98, 0.98, 0.98)
+                float inputs:transmission_depth = 2.0
+                bool inputs:geometry_thin_walled = false
+                token outputs:out
+            }
+        }
+        def Material "Mat_AmberLiquid" (prepend apiSchemas = ["MaterialXConfigAPI"]) {
+            token outputs:mtlx:surface.connect = </World/Looks/Mat_AmberLiquid/OpenPBRShader.outputs:out>
+            def Shader "OpenPBRShader" {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:specular_weight = 1
+                float inputs:specular_roughness = 0.02
+                float inputs:specular_ior = 1.33
+                float inputs:transmission_weight = 1.0
+                color3f inputs:transmission_color = (0.96, 0.42, 0.06)
+                float inputs:transmission_depth = 0.25
+                bool inputs:geometry_thin_walled = false
+                token outputs:out
+            }
+        }
+    }
+}
+)";
+        const auto glassPath = writeTempUsda(tmp, "glass_and_flask.usda", glassUsda);
+        Scene glassScene;
+        REQUIRE(glassScene.loadFromFile(glassPath.string()));
+        fx.renderer.setScene(&glassScene);
+        fx.camera.setFromPose(glm::vec3(0.0f, 0.0f, 3.8f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+        fx.renderer.setCameraLens(38.0f, 0.05f, 100.0f);
+
+        if (fx.context.supportsRayTracing()) {
+            LumenGISettings s = fx.renderer.getGISettings();
+            s.renderMode = RenderMode::PathTracer;
+            s.ptDenoiserMode = PathDenoiserMode::Off;
+            s.ptMaxBounces = 8u; // >= 5 needed for 4 dielectric walls + backlight
+            s.ptSamplesPerFrame = 8u;
+            s.maxAccumulatedSamples = 64u;
+            fx.renderer.setGISettings(s);
+            fx.renderer.resetPathTracerAccumulation();
+            fx.renderFrames(8u); // 64 SPP
+
+            uint32_t w = 0u, h = 0u;
+            std::vector<float> hdr;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+
+            // Left ROI: 4-wall green Beer-Lambert glass
+            const auto greenStats = analyzeHdrRect(hdr, w, h, 0.24f, 0.36f, 0.38f, 0.64f);
+            // Right ROI: Nested amber liquid inside clear glass flask
+            const auto amberStats = analyzeHdrRect(hdr, w, h, 0.62f, 0.36f, 0.76f, 0.64f);
+            // Center gap: unattenuated white backlight
+            const auto bgStats = analyzeHdrRect(hdr, w, h, 0.47f, 0.36f, 0.53f, 0.64f);
+
+            spdlog::info("[Glass & Nested Flask PT] BG=({:.2f},{:.2f},{:.2f}) Green4Wall=({:.2f},{:.2f},{:.2f}) "
+                         "NestedAmber=({:.2f},{:.2f},{:.2f})",
+                         bgStats.mean.r, bgStats.mean.g, bgStats.mean.b, greenStats.mean.r, greenStats.mean.g,
+                         greenStats.mean.b, amberStats.mean.r, amberStats.mean.g, amberStats.mean.b);
+
+            REQUIRE(greenStats.nonFinitePixels == 0u);
+            REQUIRE(amberStats.nonFinitePixels == 0u);
+            REQUIRE(bgStats.meanLum > 1.0f);
+
+            // 4-wall green Beer-Lambert transmission: bright green, strongly absorbs red & blue
+            REQUIRE(greenStats.mean.g > 0.35f * bgStats.mean.g);
+            REQUIRE(greenStats.mean.g > greenStats.mean.r * 2.0f);
+            REQUIRE(greenStats.mean.g > greenStats.mean.b * 1.8f);
+
+            // Nested amber liquid-in-glass flask (MediumStack[4]): transmits warm amber cleanly (R > G > B)
+            REQUIRE(amberStats.mean.r > 0.35f * bgStats.mean.r);
+            REQUIRE(amberStats.mean.r > amberStats.mean.g * 1.4f);
+            REQUIRE(amberStats.mean.g > amberStats.mean.b * 1.8f);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Sub-test C: Hair / Fur Curves (06_curves_points_volumes.usda) in PT & RT
+    // ------------------------------------------------------------------------
+    {
+        Scene hairScene;
+        REQUIRE(hairScene.loadFromFile(rtScenePath("06_curves_points_volumes.usda").string()));
+        fx.renderer.setScene(&hairScene);
+        fx.applySceneCamera(hairScene, 0u);
+
+        for (RenderMode mode : {RenderMode::RayTracer, RenderMode::PathTracer}) {
+            LumenGISettings s = fx.renderer.getGISettings();
+            s.renderMode = mode;
+            s.ptDenoiserMode = PathDenoiserMode::Off;
+            s.ptSamplesPerFrame = 4u;
+            s.maxAccumulatedSamples = 32u;
+            fx.renderer.setGISettings(s);
+            fx.renderer.resetPathTracerAccumulation();
+            fx.renderFrames(4u);
+
+            uint32_t w = 0u, h = 0u;
+            std::vector<float> hdr;
+            REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+            const auto stats = analyzeHdrRect(hdr, w, h);
+            spdlog::info("[Hair/Curves Mode={}] meanLum={:.4f}, maxLum={:.4f}", static_cast<int>(mode), stats.meanLum,
+                         stats.maxLum);
+            REQUIRE(stats.nonFinitePixels == 0u);
+            REQUIRE(stats.meanLum > 0.02f);
+        }
+    }
+
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Oracle 4: BLAS Compaction, HW SER Gating, Thermal Idle-Sleep, Mode-Scoped
+//           VRAM Release, Lazy AI Guide Buffers & 10x Stress Stability
+// ============================================================================
+
+TEST_CASE("RT/PT lifecycle: BLAS compaction, SER gating, thermal idle-sleep, mode VRAM release, lazy AI guides",
+          "[pathtracer][lifecycle][lumen_gi]") {
+    RtHeadlessHarness fx;
+    REQUIRE(fx.init(640u, 360u, /*forceDisableRT=*/false, /*resizable=*/true));
+
+    Scene scene;
+    REQUIRE(scene.loadFromFile(rtScenePath("01_cornell_box_gi.usda").string()));
+    fx.renderer.setScene(&scene);
+    fx.applySceneCamera(scene, 0u);
+
+    // 1. Verify compiled SER .rgen SPIR-V binary exists and has valid SPIR-V magic (regardless of GPU)
+    {
+        const auto rgenSpv = std::filesystem::path(TEST_SHADER_DIR) / "rt" / "path_tracer.rgen.spv";
+        REQUIRE(std::filesystem::exists(rgenSpv));
+        std::ifstream f(rgenSpv, std::ios::binary);
+        uint32_t magic = 0u;
+        f.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+        REQUIRE(magic == 0x07230203u);
+    }
+
+    // 2. Verify Mode-Scoped VRAM Release (LumenGI -> RayTracer frees > 20 MiB immediately!)
+    {
+        LumenGISettings s = fx.renderer.getGISettings();
+        s.renderMode = RenderMode::LumenGI;
+        fx.renderer.setGISettings(s);
+        fx.renderFrames(3u);
+
+        REQUIRE(fx.renderer.isLumenModeResourcesResident());
+        const uint64_t lumenModeVram = fx.renderer.getGIStats().modeExclusiveVramBytes;
+        const uint64_t vmaInLumen = fx.context.getVmaAllocatedBytes();
+        REQUIRE(lumenModeVram >= 20ull * 1024ull * 1024ull);
+
+        if (fx.context.supportsRayTracing()) {
+            s.renderMode = RenderMode::RayTracer;
+            fx.renderer.setGISettings(s);
+            fx.renderFrames(3u);
+
+            REQUIRE_FALSE(fx.renderer.isLumenModeResourcesResident());
+            const uint64_t rtModeVram = fx.renderer.getGIStats().modeExclusiveVramBytes;
+            const uint64_t vmaInRt = fx.context.getVmaAllocatedBytes();
+            spdlog::info("[Mode-Scoped VRAM] LumenExclusive={:.2f} MiB, VMA Lumen={:.2f} MiB -> RT={:.2f} MiB",
+                         static_cast<double>(lumenModeVram) / (1024.0 * 1024.0),
+                         static_cast<double>(vmaInLumen) / (1024.0 * 1024.0),
+                         static_cast<double>(vmaInRt) / (1024.0 * 1024.0));
+            REQUIRE(rtModeVram == 0ull);
+            REQUIRE(vmaInLumen > vmaInRt + 20ull * 1024ull * 1024ull);
+        }
+    }
+
+    // 3. Static BLAS Compaction, Hardware SER gating & Mandatory Thermal Idle-Sleep
+    if (fx.context.supportsRayTracing()) {
+        LumenGISettings s = fx.renderer.getGISettings();
+        s.renderMode = RenderMode::PathTracer;
+        s.ptSamplesPerFrame = 4u;
+        s.maxAccumulatedSamples = 16u;
+        s.ptDenoiserMode = PathDenoiserMode::SvgfAtrous;
+        fx.renderer.setGISettings(s);
+        fx.renderer.setAnimationPlaying(false);
+        fx.renderer.resetPathTracerAccumulation();
+
+        fx.renderFrames(4u); // Reaches exactly 16 SPP (4 x 4)
+        const LumenGIStats stats = fx.renderer.getGIStats();
+
+        spdlog::info("[BLAS Compaction] count={}, uncompacted={} B, compacted={} B ({:.1f}% saved)",
+                     stats.compactedBlasCount, stats.blasUncompactedBytes, stats.blasCompactedBytes,
+                     (stats.blasUncompactedBytes > 0u)
+                         ? (100.0 * static_cast<double>(stats.blasUncompactedBytes - stats.blasCompactedBytes) /
+                            static_cast<double>(stats.blasUncompactedBytes))
+                         : 0.0);
+        REQUIRE(stats.compactedBlasCount > 0u);
+        REQUIRE(stats.blasUncompactedBytes > 0u);
+        REQUIRE(stats.blasCompactedBytes > 0u);
+        REQUIRE(stats.blasCompactedBytes < stats.blasUncompactedBytes);
+
+        // Hardware SER strict capability gating
+        if (fx.context.hasHardwareSER()) {
+            REQUIRE(fx.renderer.isHardwareSERReady());
+            REQUIRE(fx.renderer.isHardwareSERActive());
+        } else {
+            REQUIRE_FALSE(fx.renderer.isHardwareSERActive());
+        }
+
+        // Thermal idle-sleep verification: dispatch count MUST stay frozen over 8 stationary frames
+        REQUIRE(fx.renderer.getPtAccumulatedSamples() == 16u);
+        REQUIRE(fx.renderer.isPtConvergedIdle());
+        const uint64_t dispatchesAtCap = fx.renderer.getPtDispatchCount();
+        REQUIRE(dispatchesAtCap >= 4u);
+
+        fx.renderFrames(8u);
+        REQUIRE(fx.renderer.isPtConvergedIdle());
+        REQUIRE(fx.renderer.getPtAccumulatedSamples() == 16u);
+        REQUIRE(fx.renderer.getPtDispatchCount() == dispatchesAtCap);
+
+        // Explicit reset wakes PathTracer immediately
+        fx.renderer.resetPathTracerAccumulation();
+        fx.renderFrames(1u);
+        REQUIRE_FALSE(fx.renderer.isPtConvergedIdle());
+        REQUIRE(fx.renderer.getPtAccumulatedSamples() == 4u);
+        REQUIRE(fx.renderer.getPtDispatchCount() == dispatchesAtCap + 1u);
+    }
+
+    // 4. Lazy AiDenoiserGuideBuffers (Phase 2B #37 socket: 0 bytes by default, alloc & release cleanly)
+    {
+        usd_vk::LumenGIPipeline standalone;
+        REQUIRE(standalone.initialize(fx.context, fx.context.getSwapchain().getRenderPass(), vk::Extent2D{320u, 180u}));
+        auto& guides = standalone.getPathDenoiser().getAiGuideBuffers();
+        REQUIRE(standalone.getPathDenoiser().getGuideBufferVramBytes() == 0ull);
+        REQUIRE_FALSE(guides.allocated);
+
+        const uint64_t vmaBefore = fx.context.getVmaAllocatedBytes();
+        REQUIRE(guides.ensureAllocated(fx.context, standalone.getBackbone(), vk::Extent2D{320u, 180u}));
+        REQUIRE(guides.allocated);
+        REQUIRE(guides.getAllocatedBytes() > 0ull);
+        REQUIRE(guides.diffuseAlbedo.valid());
+        REQUIRE(guides.specularAlbedo.valid());
+        REQUIRE(guides.normalRoughness.valid());
+        REQUIRE(guides.motionVectors25D.valid());
+        REQUIRE(guides.primaryHitDistances.valid());
+        REQUIRE(guides.specularMotionVectors.valid());
+        REQUIRE(guides.reactiveMask.valid());
+        REQUIRE(guides.noisyBeauty.valid());
+        REQUIRE(fx.context.getVmaAllocatedBytes() > vmaBefore);
+
+        guides.release(fx.context, standalone.getBackbone());
+        REQUIRE_FALSE(guides.allocated);
+        REQUIRE(guides.getAllocatedBytes() == 0ull);
+        REQUIRE(fx.context.getVmaAllocatedBytes() <= vmaBefore + 4096ull);
+        standalone.cleanup(fx.context);
+    }
+
+    // 5. 10x Mode-Switch + Resize + 0x0 Minimize Stability Stress (0 validation errors, 0 NaNs)
+    {
+        const std::array<RenderMode, 3> cycle = {RenderMode::LumenGI, RenderMode::RayTracer, RenderMode::PathTracer};
+        for (uint32_t iter = 0u; iter < 10u; ++iter) {
+            LumenGISettings s = fx.renderer.getGISettings();
+            s.renderMode = cycle[iter % cycle.size()];
+            s.maxAccumulatedSamples = 16u;
+            fx.renderer.setGISettings(s);
+            fx.renderFrames(2u);
+
+            if (iter == 3u) {
+                fx.renderer.notifyFramebufferResized(0u, 0u);
+                REQUIRE_FALSE(fx.renderer.handleResize(fx.context));
+                REQUIRE(fx.renderer.isMinimized());
+                fx.renderer.notifyFramebufferResized(480u, 270u);
+                REQUIRE(fx.renderer.handleResize(fx.context));
+                REQUIRE_FALSE(fx.renderer.isMinimized());
+            } else if (iter == 7u) {
+                fx.renderer.notifyFramebufferResized(640u, 360u);
+                REQUIRE(fx.renderer.handleResize(fx.context));
+            }
+        }
+        uint32_t w = 0u, h = 0u;
+        std::vector<float> hdr;
+        REQUIRE(fx.renderer.captureLinearHDR(fx.context, w, h, hdr));
+        REQUIRE(analyzeHdrRect(hdr, w, h).nonFinitePixels == 0u);
+    }
+
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
+}
+
+// ============================================================================
+// Oracle 5: Downstream Contracts (#9/#35 Picking & activeDepthView, Sample-0
+//           G-Buffer Lock, #6 <720p TAAU Floor, #17/#18 Tier-A FP32 AOVs,
+//           #10/#15 VisionSnapshotRequest)
+// ============================================================================
+
+TEST_CASE("RT/PT downstream contracts: picking parity, Sample-0 lock, <720p TAAU floor, Tier-A FP32 AOVs",
+          "[pathtracer][contracts][lumen_gi]") {
+    RtHeadlessHarness fx;
+    REQUIRE(fx.init(640u, 360u));
+
+    Scene scene;
+    REQUIRE(scene.loadFromFile(rtScenePath("01_cornell_box_gi.usda").string()));
+    fx.renderer.setScene(&scene);
+    fx.applySceneCamera(scene, 0u);
+
+    // 1. 2028 VisionSnapshotRequest convergence socket contract (#10/#15)
+    {
+        VisionSnapshotRequest req{};
+        REQUIRE(req.convergence.minSamples == 16u);
+        REQUIRE(req.convergence.maxRelativeRmse > 0.0f);
+        REQUIRE(req.convergence.maxWaitMs > 0u);
+    }
+
+    // 2. Picking & activeDepthView parity across LumenGI, RayTracer, PathTracer (#9/#35)
+    {
+        LumenGISettings s = fx.renderer.getGISettings();
+        s.renderMode = RenderMode::LumenGI;
+        fx.renderer.setGISettings(s);
+        fx.renderFrames(3u);
+
+        const vk::ImageView lumenDepthView = fx.renderer.getActiveDepthView();
+        REQUIRE(static_cast<bool>(lumenDepthView));
+        const auto lumenPick = fx.renderer.pickAtNormalizedSync(fx.context, 0.50f, 0.55f);
+        REQUIRE(lumenPick.hit);
+
+        if (fx.context.supportsRayTracing()) {
+            s.renderMode = RenderMode::RayTracer;
+            fx.renderer.setGISettings(s);
+            fx.renderFrames(3u);
+
+            const vk::ImageView rtDepthView = fx.renderer.getActiveDepthView();
+            REQUIRE(static_cast<bool>(rtDepthView));
+            REQUIRE(rtDepthView != lumenDepthView); // Routed to storage R32_SFLOAT m_gClipDepth!
+            const auto rtPick = fx.renderer.pickAtNormalizedSync(fx.context, 0.50f, 0.55f);
+            REQUIRE(rtPick.hit);
+            REQUIRE(rtPick.sceneInstanceIndex == lumenPick.sceneInstanceIndex);
+
+            s.renderMode = RenderMode::PathTracer;
+            s.ptSamplesPerFrame = 2u;
+            s.maxAccumulatedSamples = 32u;
+            fx.renderer.setGISettings(s);
+            fx.renderer.resetPathTracerAccumulation();
+            fx.renderFrames(3u);
+
+            const vk::ImageView ptDepthView = fx.renderer.getActiveDepthView();
+            REQUIRE(ptDepthView == rtDepthView);
+            const auto ptPick = fx.renderer.pickAtNormalizedSync(fx.context, 0.50f, 0.55f);
+            REQUIRE(ptPick.hit);
+            REQUIRE(ptPick.sceneInstanceIndex == lumenPick.sceneInstanceIndex);
+        }
+    }
+
+    // 3. Sample-0 G-Buffer Lock across stationary PathTracer accumulation
+    if (fx.context.supportsRayTracing()) {
+        LumenGISettings s = fx.renderer.getGISettings();
+        s.renderMode = RenderMode::PathTracer;
+        s.debugView = DebugView::Normals;
+        s.ptSamplesPerFrame = 4u;
+        s.maxAccumulatedSamples = 64u;
+        fx.renderer.setGISettings(s);
+        fx.renderer.resetPathTracerAccumulation();
+
+        fx.renderFrames(1u); // Sample 4
+        uint32_t w4 = 0u, h4 = 0u;
+        std::vector<float> normals4;
+        REQUIRE(fx.renderer.captureLinearHDR(fx.context, w4, h4, normals4));
+
+        fx.renderFrames(3u); // Sample 16 (stationary camera)
+        uint32_t w16 = 0u, h16 = 0u;
+        std::vector<float> normals16;
+        REQUIRE(fx.renderer.captureLinearHDR(fx.context, w16, h16, normals16));
+        REQUIRE(w4 == w16);
+        REQUIRE(h4 == h16);
+
+        const double normalRmse = computeHdrRmse(normals4, normals16, w4, h4, 0.05f, 0.05f, 0.95f, 0.95f, 100.0f);
+        spdlog::info("[Sample-0 G-Buffer Lock] Normals RMSE(4 vs 16 SPP) = {:.8f}", normalRmse);
+        REQUIRE(normalRmse < 1e-5);
+
+        s.debugView = DebugView::Final;
+        fx.renderer.setGISettings(s);
+    }
+
+    // 4. #6 <720p Adaptive TAAU Floor preserved in RayTracer (640x360 w/ 0.50 scale -> >= 480x270)
+    {
+        UpscalerConfig up{};
+        up.backend = UpscalerBackend::BuiltinTAAU;
+        up.renderScale = 0.50f;
+        fx.renderer.setUpscalerConfig(up);
+
+        LumenGISettings s = fx.renderer.getGISettings();
+        s.renderMode = RenderMode::RayTracer;
+        fx.renderer.setGISettings(s);
+        fx.renderFrames(3u);
+
+        const vk::Extent2D internalExt = fx.renderer.getInternalRenderExtent();
+        spdlog::info("[#6 <720p TAAU Floor in RT] Display=640x360, scale=0.50 -> Internal={}x{}", internalExt.width,
+                     internalExt.height);
+        REQUIRE(internalExt.width >= 480u);
+        REQUIRE(internalExt.height >= 270u);
+
+        up.backend = UpscalerBackend::None;
+        fx.renderer.setUpscalerConfig(up);
+    }
+
+    // 5. #17/#18 Separated Tier-A FP32 PathTracer AOVs (directEmissive, indirectDiffuse, indirectSpecular)
+    if (fx.context.supportsRayTracing()) {
+        LumenGISettings s = fx.renderer.getGISettings();
+        s.renderMode = RenderMode::PathTracer;
+        s.debugView = DebugView::Final;
+        s.ptDenoiserMode = PathDenoiserMode::Off;
+        s.ptSamplesPerFrame = 4u;
+        s.maxAccumulatedSamples = 32u;
+        fx.renderer.setGISettings(s);
+        fx.renderer.resetPathTracerAccumulation();
+        fx.renderFrames(4u); // 16 SPP
+
+        uint32_t w = 0u, h = 0u;
+        std::vector<float> aovDirect, aovIndDiff, aovIndSpec;
+        REQUIRE(fx.renderer.capturePathTracerTierAFp32(fx.context, w, h, aovDirect, aovIndDiff, aovIndSpec));
+        REQUIRE(w == 640u);
+        REQUIRE(h == 360u);
+
+        const auto stDir = analyzeHdrRect(aovDirect, w, h);
+        const auto stDiff = analyzeHdrRect(aovIndDiff, w, h);
+        const auto stSpec = analyzeHdrRect(aovIndSpec, w, h);
+        spdlog::info("[Tier-A FP32 AOVs] DirectLum={:.4f}, IndDiffLum={:.4f}, IndSpecLum={:.4f}", stDir.meanLum,
+                     stDiff.meanLum, stSpec.meanLum);
+        REQUIRE(stDir.nonFinitePixels == 0u);
+        REQUIRE(stDiff.nonFinitePixels == 0u);
+        REQUIRE(stSpec.nonFinitePixels == 0u);
+        REQUIRE(stDir.meanLum > 0.05f);
+        REQUIRE(stDiff.meanLum > 0.02f);
+        REQUIRE(stSpec.maxLum > 0.05f); // ChromeSphere reflection
+    }
+
+    REQUIRE(fx.context.getValidationErrorCount() == 0u);
+}

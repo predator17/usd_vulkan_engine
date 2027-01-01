@@ -89,11 +89,21 @@ int main(int argc, char* argv[]) {
     usd_vk::Application app;
     app.setMaxFrames(opts.maxFrames);
     app.setPreferredPresentMode(opts.presentMode);
-    app.setRenderMode(opts.renderMode);
-    app.setDebugView(opts.debugView);
-    app.setTonemapMode(opts.tonemapMode);
-    app.setForceDisableRT(opts.forceDisableRT);
-    app.setExposure(opts.exposure);
+    {
+        usd_vk::LumenGISettings giSettings = app.getGISettings();
+        giSettings.renderMode = opts.renderMode;
+        giSettings.debugView = opts.debugView;
+        giSettings.tonemapMode = opts.tonemapMode;
+        giSettings.forceDisableRT = opts.forceDisableRT;
+        giSettings.exposure = opts.exposure;
+        giSettings.ptDenoiserMode = opts.ptDenoiserMode;
+        giSettings.ptSamplesPerFrame = opts.ptSamplesPerFrame;
+        giSettings.maxAccumulatedSamples = opts.maxAccumulatedSamples;
+        giSettings.ptMaxBounces = opts.ptMaxBounces;
+        giSettings.rtMaxBounces = opts.rtMaxBounces;
+        giSettings.rtAoSamples = opts.rtAoSamples;
+        app.setGISettings(giSettings);
+    }
     app.setUpscalerConfig(opts.upscalerConfig);
     app.setGpuSkinningEnabled(opts.gpuSkinning);
     if (opts.disableGpuCulling) {

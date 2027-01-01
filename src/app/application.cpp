@@ -1068,6 +1068,256 @@ void Application::registerCommands() {
                                                      });
         });
     }
+
+    {
+        CommandDescriptor desc{};
+        desc.id = "render.set_mode";
+        desc.title = "Set Render Mode";
+        desc.description = "Switch active rendering gear (lumen, raytracer, pathtracer, openpbr, solid, wireframe)";
+        desc.riskTier = RiskTier::ViewportOnly;
+        desc.undoable = true;
+        desc.params = {
+            CommandParamSchema{.name = "mode",
+                               .type = CommandValueType::String,
+                               .required = true,
+                               .description = "Render mode: lumen, raytracer, pathtracer, openpbr, solid, wireframe",
+                               .defaultValue = {}}};
+
+        m_commandRegistry.registerCommand(
+            std::move(desc), [this](const CommandArgs& args) -> std::unique_ptr<ICommand> {
+                std::string raw = getCommandArgString(args, "mode");
+                std::string lower = raw;
+                std::ranges::transform(lower, lower.begin(),
+                                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                std::optional<RenderMode> parsed;
+                if (lower == "lumen" || lower == "lumengi" || lower == "lumen_gi" || lower == "lumen-gi" ||
+                    lower == "hybrid" || lower == "hybridgi") {
+                    parsed = RenderMode::LumenGI;
+                } else if (lower == "raytracer" || lower == "ray_tracer" || lower == "ray-tracer" || lower == "rt") {
+                    parsed = RenderMode::RayTracer;
+                } else if (lower == "pathtracer" || lower == "path_tracer" || lower == "path-tracer" || lower == "pt") {
+                    parsed = RenderMode::PathTracer;
+                } else if (lower == "openpbr" || lower == "pbr") {
+                    parsed = RenderMode::OpenPBR;
+                } else if (lower == "solid") {
+                    parsed = RenderMode::Solid;
+                } else if (lower == "wireframe" || lower == "wire") {
+                    parsed = RenderMode::Wireframe;
+                }
+
+                auto state = std::make_shared<std::pair<RenderMode, bool>>(getGISettings().renderMode, false);
+                return std::make_unique<CallbackCommand>(
+                    "render.set_mode", "Set Render Mode (" + raw + ")", RiskTier::ViewportOnly,
+                    [this, parsed, raw, state]() -> CommandResult {
+                        if (!parsed.has_value()) {
+                            return CommandResult::failure("Unknown render mode: " + raw);
+                        }
+                        const RenderMode current = getGISettings().renderMode;
+                        if (!state->second) {
+                            state->first = current;
+                            state->second = true;
+                        }
+                        if (current == *parsed) {
+                            return CommandResult::noOp("Render mode unchanged");
+                        }
+                        setRenderMode(*parsed);
+                        return CommandResult::success("Render mode set to " + raw, true);
+                    },
+                    [this, state]() -> CommandResult {
+                        if (!state->second) {
+                            return CommandResult::noOp();
+                        }
+                        setRenderMode(state->first);
+                        return CommandResult::success("Restored previous render mode", true);
+                    });
+            });
+    }
+
+    {
+        CommandDescriptor desc{};
+        desc.id = "render.set_rt_params";
+        desc.title = "Set RT / PT Parameters";
+        desc.description = "Configure Ray Tracer / Path Tracer bounces, SPP, thermal sample cap, Russian Roulette, "
+                           "SER, and firefly clamp";
+        desc.riskTier = RiskTier::ViewportOnly;
+        desc.undoable = true;
+        desc.params = {CommandParamSchema{.name = "rt_max_bounces",
+                                          .type = CommandValueType::Int64,
+                                          .required = false,
+                                          .description = "Ray Tracer max bounces [1..16]",
+                                          .defaultValue = {}},
+                       CommandParamSchema{.name = "rt_ao_samples",
+                                          .type = CommandValueType::Int64,
+                                          .required = false,
+                                          .description = "Ray Tracer RTAO samples [1..16]",
+                                          .defaultValue = {}},
+                       CommandParamSchema{.name = "pt_max_bounces",
+                                          .type = CommandValueType::Int64,
+                                          .required = false,
+                                          .description = "Path Tracer max bounces [1..32]",
+                                          .defaultValue = {}},
+                       CommandParamSchema{.name = "pt_samples_per_frame",
+                                          .type = CommandValueType::Int64,
+                                          .required = false,
+                                          .description = "Path Tracer SPP per frame [1..64]",
+                                          .defaultValue = {}},
+                       CommandParamSchema{.name = "max_accumulated_samples",
+                                          .type = CommandValueType::Int64,
+                                          .required = false,
+                                          .description = "Path Tracer thermal idle cap (0 = uncapped)",
+                                          .defaultValue = {}},
+                       CommandParamSchema{.name = "enable_russian_roulette",
+                                          .type = CommandValueType::Bool,
+                                          .required = false,
+                                          .description = "Enable Path Tracer Russian Roulette",
+                                          .defaultValue = {}},
+                       CommandParamSchema{.name = "use_hardware_ser",
+                                          .type = CommandValueType::Bool,
+                                          .required = false,
+                                          .description = "Enable Hardware SER .rgen when supported",
+                                          .defaultValue = {}},
+                       CommandParamSchema{.name = "firefly_clamp",
+                                          .type = CommandValueType::Double,
+                                          .required = false,
+                                          .description = "Firefly clamp threshold (0 = unbiased)",
+                                          .defaultValue = {}}};
+
+        m_commandRegistry.registerCommand(
+            std::move(desc), [this](const CommandArgs& args) -> std::unique_ptr<ICommand> {
+                auto state = std::make_shared<std::pair<LumenGISettings, bool>>(getGISettings(), false);
+                return std::make_unique<CallbackCommand>(
+                    "render.set_rt_params", "Set RT / PT Parameters", RiskTier::ViewportOnly,
+                    [this, args, state]() -> CommandResult {
+                        const LumenGISettings before = getGISettings();
+                        if (!state->second) {
+                            state->first = before;
+                            state->second = true;
+                        }
+                        LumenGISettings next = before;
+                        if (const auto* v = findCommandArg(args, "rt_max_bounces"); v && v->asInt()) {
+                            next.rtMaxBounces = static_cast<uint32_t>(std::clamp<int64_t>(*v->asInt(), 1, 16));
+                        }
+                        if (const auto* v = findCommandArg(args, "rt_ao_samples"); v && v->asInt()) {
+                            next.rtAoSamples = static_cast<uint32_t>(std::clamp<int64_t>(*v->asInt(), 1, 16));
+                        }
+                        if (const auto* v = findCommandArg(args, "pt_max_bounces"); v && v->asInt()) {
+                            next.ptMaxBounces = static_cast<uint32_t>(std::clamp<int64_t>(*v->asInt(), 1, 32));
+                        }
+                        if (const auto* v = findCommandArg(args, "pt_samples_per_frame"); v && v->asInt()) {
+                            next.ptSamplesPerFrame = static_cast<uint32_t>(std::clamp<int64_t>(*v->asInt(), 1, 64));
+                        }
+                        if (const auto* v = findCommandArg(args, "max_accumulated_samples"); v && v->asInt()) {
+                            next.maxAccumulatedSamples =
+                                static_cast<uint32_t>(std::clamp<int64_t>(*v->asInt(), 0, 1000000));
+                        }
+                        if (const auto* v = findCommandArg(args, "enable_russian_roulette"); v && v->asBool()) {
+                            next.ptEnableRussianRoulette = *v->asBool();
+                        }
+                        if (const auto* v = findCommandArg(args, "use_hardware_ser"); v && v->asBool()) {
+                            next.ptUseHardwareSER = *v->asBool();
+                        }
+                        if (const auto* v = findCommandArg(args, "firefly_clamp"); v && v->asDouble()) {
+                            const double clampVal = *v->asDouble();
+                            if (!std::isfinite(clampVal) || clampVal < 0.0) {
+                                return CommandResult::failure("firefly_clamp must be finite and >= 0");
+                            }
+                            next.ptFireflyClamp = static_cast<float>(std::min(clampVal, 100000.0));
+                        }
+                        const bool changed = (next.rtMaxBounces != before.rtMaxBounces) ||
+                                             (next.rtAoSamples != before.rtAoSamples) ||
+                                             (next.ptMaxBounces != before.ptMaxBounces) ||
+                                             (next.ptSamplesPerFrame != before.ptSamplesPerFrame) ||
+                                             (next.maxAccumulatedSamples != before.maxAccumulatedSamples) ||
+                                             (next.ptEnableRussianRoulette != before.ptEnableRussianRoulette) ||
+                                             (next.ptUseHardwareSER != before.ptUseHardwareSER) ||
+                                             (std::abs(next.ptFireflyClamp - before.ptFireflyClamp) > 1e-6f);
+                        if (!changed) {
+                            return CommandResult::noOp("RT/PT parameters unchanged");
+                        }
+                        setGISettings(next);
+                        return CommandResult::success("Updated RT/PT parameters", true);
+                    },
+                    [this, state]() -> CommandResult {
+                        if (!state->second) {
+                            return CommandResult::noOp();
+                        }
+                        setGISettings(state->first);
+                        return CommandResult::success("Restored RT/PT parameters", true);
+                    });
+            });
+    }
+
+    {
+        CommandDescriptor desc{};
+        desc.id = "render.set_denoiser";
+        desc.title = "Set Path Denoiser";
+        desc.description = "Select Path Tracer live denoiser mode (svgf or off)";
+        desc.riskTier = RiskTier::ViewportOnly;
+        desc.undoable = true;
+        desc.params = {CommandParamSchema{.name = "mode",
+                                          .type = CommandValueType::String,
+                                          .required = true,
+                                          .description = "Denoiser mode: svgf (100% MIT SVGF/A-Trous) or off",
+                                          .defaultValue = {}}};
+
+        m_commandRegistry.registerCommand(
+            std::move(desc), [this](const CommandArgs& args) -> std::unique_ptr<ICommand> {
+                std::string raw = getCommandArgString(args, "mode");
+                std::string lower = raw;
+                std::ranges::transform(lower, lower.begin(),
+                                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                std::optional<PathDenoiserMode> parsed;
+                if (lower == "svgf" || lower == "atrous" || lower == "mit" || lower == "on" || lower == "default") {
+                    parsed = PathDenoiserMode::SvgfAtrous;
+                } else if (lower == "off" || lower == "none" || lower == "raw") {
+                    parsed = PathDenoiserMode::Off;
+                }
+
+                auto state = std::make_shared<std::pair<PathDenoiserMode, bool>>(getGISettings().ptDenoiserMode, false);
+                return std::make_unique<CallbackCommand>(
+                    "render.set_denoiser", "Set Path Denoiser (" + raw + ")", RiskTier::ViewportOnly,
+                    [this, parsed, raw, state]() -> CommandResult {
+                        if (!parsed.has_value()) {
+                            return CommandResult::failure("Unknown path denoiser mode: " + raw);
+                        }
+                        const PathDenoiserMode current = getGISettings().ptDenoiserMode;
+                        if (!state->second) {
+                            state->first = current;
+                            state->second = true;
+                        }
+                        if (current == *parsed) {
+                            return CommandResult::noOp("Path denoiser unchanged");
+                        }
+                        setPathDenoiserMode(*parsed);
+                        return CommandResult::success("Path denoiser set to " + raw, true);
+                    },
+                    [this, state]() -> CommandResult {
+                        if (!state->second) {
+                            return CommandResult::noOp();
+                        }
+                        setPathDenoiserMode(state->first);
+                        return CommandResult::success("Restored previous path denoiser", true);
+                    });
+            });
+    }
+
+    {
+        CommandDescriptor desc{};
+        desc.id = "render.reset_accumulation";
+        desc.title = "Reset Path Tracer Accumulation";
+        desc.description = "Clear progressive Path Tracer sample accumulator and temporal history";
+        desc.riskTier = RiskTier::ViewportOnly;
+        desc.undoable = false;
+
+        m_commandRegistry.registerCommand(std::move(desc), [this](const CommandArgs&) -> std::unique_ptr<ICommand> {
+            return std::make_unique<CallbackCommand>("render.reset_accumulation", "Reset Path Tracer Accumulation",
+                                                     RiskTier::ViewportOnly, [this]() -> CommandResult {
+                                                         resetPathTracerAccumulation();
+                                                         return CommandResult::success("Reset path tracer accumulation",
+                                                                                       true);
+                                                     });
+        });
+    }
 }
 
 void Application::applySelectionItems(std::span<const SelectionItem> items, bool revealInOutliner) {
@@ -1103,6 +1353,20 @@ void Application::setInputLockedForTesting(bool locked) {
     }
 }
 
+void Application::setGISettings(const LumenGISettings& settings) {
+    m_initialGISettings = settings;
+    if (m_renderer) {
+        m_renderer->setGISettings(settings);
+    }
+    if (m_imguiUI) {
+        m_imguiUI->setGISettings(settings);
+    }
+}
+
+const LumenGISettings& Application::getGISettings() const {
+    return m_renderer ? m_renderer->getGISettings() : m_initialGISettings;
+}
+
 void Application::setRenderMode(RenderMode mode) {
     m_initialGISettings.renderMode = mode;
     if (m_renderer) {
@@ -1110,6 +1374,24 @@ void Application::setRenderMode(RenderMode mode) {
     }
     if (m_imguiUI) {
         m_imguiUI->setRenderMode(mode);
+    }
+}
+
+void Application::setPathDenoiserMode(PathDenoiserMode mode) {
+    m_initialGISettings.ptDenoiserMode = mode;
+    if (m_renderer) {
+        m_renderer->setPathDenoiserMode(mode);
+    }
+    if (m_imguiUI) {
+        auto s = m_imguiUI->getGISettings();
+        s.ptDenoiserMode = mode;
+        m_imguiUI->setGISettings(s);
+    }
+}
+
+void Application::resetPathTracerAccumulation() {
+    if (m_renderer) {
+        m_renderer->resetPathTracerAccumulation();
     }
 }
 
@@ -1754,6 +2036,9 @@ bool Application::renderFrameInternal(float fixedDeltaTime, bool pollEvents, boo
 
     bool renderOk = true;
     if (m_renderer && m_context) {
+        const bool animPlaying =
+            m_animPlayer.hasAnimation() && m_animPlayer.isPlaying() && (std::abs(m_animPlayer.getSpeed()) > 1e-6);
+        m_renderer->setAnimationPlaying(animPlaying);
         renderOk = m_renderer->render(*m_context, static_cast<float>(animTime));
     }
 
@@ -1989,6 +2274,8 @@ void Application::setupUICallbacks() {
             m_renderer->pollShaderHotReload(*m_context, /*forceImmediate=*/true);
         }
     });
+
+    m_imguiUI->setResetAccumulationCallback([this]() { resetPathTracerAccumulation(); });
 
     const auto uiStart = static_cast<float>(m_animPlayer.getStartTimeCode());
     const auto uiEnd = static_cast<float>(m_animPlayer.getEndTimeCode());

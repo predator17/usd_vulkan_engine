@@ -167,7 +167,7 @@ void main() {
         roughness = clamp(roughness * rSample, 0.02, 1.0);
     }
     if ((mat.flags.x & GI_MAT_FLAG_OPAQUE_FABRIC) != 0u && metalness < 0.1) {
-        roughness = max(roughness, clamp(mat.subsurfaceColorPad.a, 0.45, 1.0));
+        roughness = max(roughness, clamp(mat.dispersionCoatRotFabric.z, 0.45, 1.0));
     }
 
     // Optional coatRoughnessTex modulation (when specular roughness is untextured and clearcoat dominates)

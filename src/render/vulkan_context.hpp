@@ -80,7 +80,27 @@ public:
 
     uint32_t getApiVersion() const { return m_apiVersion; }
     [[nodiscard]] const std::string& getDeviceName() const noexcept { return m_deviceName; }
+    bool supportsVulkan14() const { return m_supportsVulkan14; }
     bool supportsRayTracing() const { return m_supportsRayTracing; }
+    bool supportsRayTracingPipeline() const { return m_supportsRayTracingPipeline; }
+    bool supportsRayTracingMaintenance1() const { return m_supportsRayTracingMaintenance1; }
+    bool supportsRayTracingPositionFetch() const { return m_supportsRayTracingPositionFetch; }
+    bool hasHardwareSER() const { return m_hasHardwareSER; }
+    bool supportsHardwareSER() const { return m_hasHardwareSER; }
+    bool supportsShaderFloat16() const { return m_supportsShaderFloat16; }
+    bool supportsStorageBuffer16BitAccess() const { return m_supportsStorageBuffer16BitAccess; }
+    bool supportsVulkanMemoryModel() const { return m_supportsVulkanMemoryModel; }
+    bool supportsOpacityMicromap() const { return m_supportsOpacityMicromapKHR || m_supportsOpacityMicromapEXT; }
+    bool supportsOpacityMicromapKHR() const { return m_supportsOpacityMicromapKHR; }
+    bool supportsOpacityMicromapEXT() const { return m_supportsOpacityMicromapEXT; }
+    bool supportsCooperativeVector() const { return m_supportsCooperativeVectorEXT || m_supportsCooperativeVectorNV; }
+    bool supportsCooperativeVectorEXT() const { return m_supportsCooperativeVectorEXT; }
+    bool supportsCooperativeVectorNV() const { return m_supportsCooperativeVectorNV; }
+    bool supportsCooperativeMatrix() const { return m_supportsCooperativeMatrix; }
+    bool supportsDescriptorHeap() const { return m_supportsDescriptorHeap; }
+    uint32_t getShaderGroupHandleSize() const { return m_shaderGroupHandleSize; }
+    uint32_t getShaderGroupHandleAlignment() const { return m_shaderGroupHandleAlignment; }
+    uint32_t getShaderGroupBaseAlignment() const { return m_shaderGroupBaseAlignment; }
     bool supportsDynamicRendering() const { return m_supportsDynamicRendering; }
     bool supportsBufferDeviceAddress() const { return m_supportsBufferDeviceAddress; }
     bool supportsFillModeNonSolid() const { return m_supportsFillModeNonSolid; }
@@ -244,7 +264,24 @@ private:
     bool m_initialized = false;
     bool m_validationEnabled = false;
     bool m_hasDedicatedComputeQueue = false;
+    bool m_supportsVulkan14 = false;
     bool m_supportsRayTracing = false;
+    bool m_supportsRayTracingPipeline = false;
+    bool m_supportsRayTracingMaintenance1 = false;
+    bool m_supportsRayTracingPositionFetch = false;
+    bool m_hasHardwareSER = false;
+    bool m_supportsShaderFloat16 = false;
+    bool m_supportsStorageBuffer16BitAccess = false;
+    bool m_supportsVulkanMemoryModel = false;
+    bool m_supportsOpacityMicromapKHR = false;
+    bool m_supportsOpacityMicromapEXT = false;
+    bool m_supportsCooperativeVectorEXT = false;
+    bool m_supportsCooperativeVectorNV = false;
+    bool m_supportsCooperativeMatrix = false;
+    bool m_supportsDescriptorHeap = false;
+    uint32_t m_shaderGroupHandleSize = 0u;
+    uint32_t m_shaderGroupHandleAlignment = 0u;
+    uint32_t m_shaderGroupBaseAlignment = 0u;
     bool m_supportsDynamicRendering = false;
     bool m_supportsBufferDeviceAddress = false;
     bool m_supportsFillModeNonSolid = false;

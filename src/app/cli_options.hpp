@@ -56,6 +56,13 @@ struct CliOptions {
     RenderMode renderMode = RenderMode::LumenGI;
     DebugView debugView = DebugView::Final;
     TonemapMode tonemapMode = TonemapMode::ACES;
+    PathDenoiserMode ptDenoiserMode = PathDenoiserMode::SvgfAtrous;
+    uint32_t ptSamplesPerFrame = 1u;
+    uint32_t maxAccumulatedSamples = 256u;
+    bool maxAccumulatedSamplesExplicitlySet = false;
+    uint32_t ptMaxBounces = 8u;
+    uint32_t rtMaxBounces = 4u;
+    uint32_t rtAoSamples = 2u;
     PresentModePreference presentMode = PresentModePreference::Auto;
     std::filesystem::path screenshotPath;
     std::filesystem::path screenshotUiPath;

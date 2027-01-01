@@ -71,8 +71,11 @@ void main() {
     vec3 filteredDiff = centerDiff;
     vec3 filteredSpec = centerSpec;
 
+    bool isStochasticMode = (ubo.flags.x == RENDER_MODE_LUMEN_GI) ||
+                            (ubo.flags.x == RENDER_MODE_RAY_TRACER) ||
+                            (ubo.flags.x == RENDER_MODE_PATH_TRACER);
     bool doFilter = ((ubo.flags.z & FRAME_FLAG_DENOISE_ENABLED) != 0u) &&
-                    (ubo.flags.x == RENDER_MODE_LUMEN_GI) &&
+                    isStochasticMode &&
                     (wpDepth.w > 0.0);
 
     if (doFilter) {
@@ -106,9 +109,12 @@ void main() {
         // glossy/satin opaque lacquer (e.g. workbench rough ~ 0.10-0.14) denoises across all 4 À-Trous steps!
         // On micro-fiber curves, restrict direct spatial denoise to stepSize <= 2 so fur tufts & knit rib stay crisp.
         bool filterSpec = (cRough >= 0.05) && !isSmoothClearGlass && ((stepSize < 8) || (cRough >= 0.08));
+        bool isStochasticDirect = (ubo.counts.x > 4u) ||
+                                  (ubo.flags.x == RENDER_MODE_RAY_TRACER) ||
+                                  (ubo.flags.x == RENDER_MODE_PATH_TRACER);
         bool filterDir  = cIsCurve
                               ? ((ubo.counts.x > 0u) && !isSmoothClearGlass && (stepSize <= 2))
-                              : ((ubo.counts.x > 4u) && !isSmoothClearGlass && (cRough >= 0.08 || stepSize <= 2));
+                              : (isStochasticDirect && !isSmoothClearGlass && (cRough >= 0.08 || stepSize <= 2));
 
         float maxRelD    = cIsCurve ? 0.12 : 0.08;
         float normPow    = cIsCurve ? 4.0  : 48.0;

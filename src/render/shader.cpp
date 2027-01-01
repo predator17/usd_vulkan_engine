@@ -243,6 +243,11 @@ vk::ShaderStageFlagBits Shader::getVkStage() const {
     case Stage::TessControl: return vk::ShaderStageFlagBits::eTessellationControl;
     case Stage::TessEvaluation: return vk::ShaderStageFlagBits::eTessellationEvaluation;
     case Stage::Compute: return vk::ShaderStageFlagBits::eCompute;
+    case Stage::Raygen: return vk::ShaderStageFlagBits::eRaygenKHR;
+    case Stage::Miss: return vk::ShaderStageFlagBits::eMissKHR;
+    case Stage::ClosestHit: return vk::ShaderStageFlagBits::eClosestHitKHR;
+    case Stage::AnyHit: return vk::ShaderStageFlagBits::eAnyHitKHR;
+    case Stage::Intersection: return vk::ShaderStageFlagBits::eIntersectionKHR;
     default: return vk::ShaderStageFlagBits::eVertex;
     }
 }
@@ -255,6 +260,11 @@ const char* Shader::getStageExtension(Stage stage) {
     case Stage::TessControl: return ".tesc";
     case Stage::TessEvaluation: return ".tese";
     case Stage::Compute: return ".comp";
+    case Stage::Raygen: return ".rgen";
+    case Stage::Miss: return ".rmiss";
+    case Stage::ClosestHit: return ".rchit";
+    case Stage::AnyHit: return ".rahit";
+    case Stage::Intersection: return ".rint";
     default: return ".vert";
     }
 }
@@ -267,6 +277,11 @@ const char* Shader::getStageName(Stage stage) {
     case Stage::TessControl: return "tess_control";
     case Stage::TessEvaluation: return "tess_evaluation";
     case Stage::Compute: return "compute";
+    case Stage::Raygen: return "raygen";
+    case Stage::Miss: return "miss";
+    case Stage::ClosestHit: return "closest_hit";
+    case Stage::AnyHit: return "any_hit";
+    case Stage::Intersection: return "intersection";
     default: return "unknown";
     }
 }

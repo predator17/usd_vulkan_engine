@@ -1732,15 +1732,15 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
     const uint32_t subdivs = isLinear ? 1u : std::max(subdivisionsPerSegment, 1u);
     const uint32_t stride = std::max(strandStride, 1u);
     const float widthScale = std::sqrt(static_cast<float>(stride));
-    const uint32_t stripsPerStrand = crossRibbon ? 2u : 1u;
     const bool hasColors = colorsData.isValid();
     const bool hasAuthoredNormals = normalsData.isValid();
     const bool hasAuthoredUVs = uvsData.isValid();
     constexpr float kDefaultWidth = 0.02f;
 
-    // Estimate reserve size safely (never over-allocating beyond maxVertices)
-    uint64_t estimatedVerts = 0;
-    uint64_t estimatedTris = 0;
+    // Gate crossRibbon strictly against maxCurveVerticesBudget (maxVertices) so doubling strip
+    // count never truncates half the groom or blows up dynamic BLAS refit budgets!
+    uint64_t singleStripVerts = 0;
+    uint64_t singleStripTris = 0;
     for (size_t i = 0; i < curveVertexCounts.size(); ++i) {
         if ((i % stride) != 0) {
             continue;
@@ -1751,9 +1751,13 @@ bool MeshExtractor::extractBasisCurvesRibbon(const pxr::UsdGeomBasisCurves& usdC
         }
         const uint64_t steps = static_cast<uint64_t>(segs) * subdivs;
         const uint64_t rings = isPeriodic ? steps : (steps + 1u);
-        estimatedVerts += rings * 2u * stripsPerStrand;
-        estimatedTris += steps * 2u * stripsPerStrand;
+        singleStripVerts += rings * 2u;
+        singleStripTris += steps * 2u;
     }
+    const bool effectiveCrossRibbon = crossRibbon && (maxVertices == 0u || (singleStripVerts * 2u <= maxVertices));
+    const uint32_t stripsPerStrand = effectiveCrossRibbon ? 2u : 1u;
+    uint64_t estimatedVerts = singleStripVerts * stripsPerStrand;
+    uint64_t estimatedTris = singleStripTris * stripsPerStrand;
     if (maxVertices > 0 && estimatedVerts > maxVertices) {
         estimatedVerts = maxVertices;
         estimatedTris = maxVertices;

@@ -176,9 +176,13 @@ public:
     [[nodiscard]] bool isMarqueeActive() const noexcept { return m_marqueeActive; }
 
     // Render / GI / Wave 2 GPU / Camera Configuration (callable before or after initialize/loadScene)
+    void setGISettings(const LumenGISettings& settings);
+    const LumenGISettings& getGISettings() const;
     void setRenderMode(RenderMode mode);
     void setDebugView(DebugView view);
     void setTonemapMode(TonemapMode mode);
+    void setPathDenoiserMode(PathDenoiserMode mode);
+    void resetPathTracerAccumulation();
     void setForceDisableRT(bool disable);
     void setExposure(float exposure);
     void setUpscalerConfig(const UpscalerConfig& config);

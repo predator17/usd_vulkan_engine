@@ -511,3 +511,176 @@ TEST_CASE(
     driver.detachTracker();
     app.shutdown();
 }
+
+// ============================================================================
+// Issue #36: RayTracer & PathTracer View Menu, Section 4 Controls & Command Bus
+// ============================================================================
+
+TEST_CASE("GUI Render 3: RayTracer & PathTracer Menu Switching, Command Bus & Section 4 Controls",
+          "[gui][pathtracer][command][widgets]") {
+    Application app;
+    app.setIniPersistenceEnabled(false);
+    app.setInputLockedForTesting(true);
+    REQUIRE(app.initialize("GUI_Test_RT_PT", kGuiWidth, kGuiHeight, /*enableValidationLayers=*/true,
+                           /*headless=*/true));
+    REQUIRE(app.loadScene(scenePath("01_cornell_box_gi.usda").string()));
+
+    GuiHumanDriver driver(app);
+    driver.step(4);
+
+    Renderer* ren = app.getRenderer();
+    VulkanContext* ctx = app.getVulkanContext();
+
+    // 1. Switch to Ray Tracer & Path Tracer via View -> Render Mode menu
+    driver.openMenuPath({"View", "Render Mode", "Ray Tracer (HW RT)"});
+    REQUIRE(ren->getRenderMode() == RenderMode::RayTracer);
+    driver.step(3);
+    {
+        uint32_t w = 0u, h = 0u;
+        std::vector<float> hdr;
+        REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdr));
+        REQUIRE(analyzeHDR(hdr).nonFinite == 0u);
+    }
+
+    driver.openMenuPath({"View", "Render Mode", "Path Tracer (Unbiased PT)"});
+    REQUIRE(ren->getRenderMode() == RenderMode::PathTracer);
+    driver.step(3);
+    {
+        uint32_t w = 0u, h = 0u;
+        std::vector<float> hdr;
+        REQUIRE(ren->captureLinearHDR(*ctx, w, h, hdr));
+        REQUIRE(analyzeHDR(hdr).nonFinite == 0u);
+    }
+
+    // 2. Verify all 4 RiskTier::ViewportOnly Command Bus commands + Undo/Redo + invalid rejection
+    {
+        auto& reg = app.getCommandRegistry();
+        auto& hist = app.getCommandHistory();
+
+        for (const char* cmdId :
+             {"render.set_mode", "render.set_rt_params", "render.set_denoiser", "render.reset_accumulation"}) {
+            const auto* desc = reg.findDescriptor(cmdId);
+            REQUIRE(desc != nullptr);
+            REQUIRE(desc->riskTier == usd_vk::RiskTier::ViewportOnly);
+        }
+
+        // render.set_mode + undo/redo + invalid mode rejection
+        {
+            usd_vk::CommandArgs badArgs;
+            badArgs["mode"] = usd_vk::CommandValue(std::string("nonexistent_mode"));
+            auto badCmd = reg.create("render.set_mode", badArgs);
+            REQUIRE(badCmd != nullptr);
+            REQUIRE_FALSE(hist.execute(std::move(badCmd)).ok);
+
+            usd_vk::CommandArgs args;
+            args["mode"] = usd_vk::CommandValue(std::string("raytracer"));
+            auto cmd = reg.create("render.set_mode", args);
+            REQUIRE(cmd != nullptr);
+            REQUIRE(hist.execute(std::move(cmd)).ok);
+            REQUIRE(ren->getRenderMode() == RenderMode::RayTracer);
+
+            REQUIRE(hist.undo().ok);
+            REQUIRE(ren->getRenderMode() == RenderMode::PathTracer);
+            REQUIRE(hist.redo().ok);
+            REQUIRE(ren->getRenderMode() == RenderMode::RayTracer);
+            REQUIRE(hist.undo().ok);
+            REQUIRE(ren->getRenderMode() == RenderMode::PathTracer);
+        }
+
+        // render.set_rt_params + undo/redo + invalid firefly_clamp rejection
+        {
+            usd_vk::CommandArgs badArgs;
+            badArgs["firefly_clamp"] = usd_vk::CommandValue(-5.0);
+            auto badCmd = reg.create("render.set_rt_params", badArgs);
+            REQUIRE(badCmd != nullptr);
+            REQUIRE_FALSE(hist.execute(std::move(badCmd)).ok);
+
+            const auto before = ren->getGISettings();
+            usd_vk::CommandArgs args;
+            args["rt_max_bounces"] = usd_vk::CommandValue(int64_t{6});
+            args["rt_ao_samples"] = usd_vk::CommandValue(int64_t{4});
+            args["pt_max_bounces"] = usd_vk::CommandValue(int64_t{10});
+            args["pt_samples_per_frame"] = usd_vk::CommandValue(int64_t{4});
+            args["max_accumulated_samples"] = usd_vk::CommandValue(int64_t{64});
+            args["enable_russian_roulette"] = usd_vk::CommandValue(false);
+            args["firefly_clamp"] = usd_vk::CommandValue(20.0);
+            auto cmd = reg.create("render.set_rt_params", args);
+            REQUIRE(cmd != nullptr);
+            REQUIRE(hist.execute(std::move(cmd)).ok);
+
+            const auto after = ren->getGISettings();
+            REQUIRE(after.rtMaxBounces == 6u);
+            REQUIRE(after.rtAoSamples == 4u);
+            REQUIRE(after.ptMaxBounces == 10u);
+            REQUIRE(after.ptSamplesPerFrame == 4u);
+            REQUIRE(after.maxAccumulatedSamples == 64u);
+            REQUIRE_FALSE(after.ptEnableRussianRoulette);
+            REQUIRE(after.ptFireflyClamp == Approx(20.0f));
+
+            REQUIRE(hist.undo().ok);
+            const auto undone = ren->getGISettings();
+            REQUIRE(undone.rtMaxBounces == before.rtMaxBounces);
+            REQUIRE(undone.ptMaxBounces == before.ptMaxBounces);
+            REQUIRE(undone.ptSamplesPerFrame == before.ptSamplesPerFrame);
+            REQUIRE(undone.maxAccumulatedSamples == before.maxAccumulatedSamples);
+
+            REQUIRE(hist.redo().ok);
+            REQUIRE(ren->getGISettings().ptMaxBounces == 10u);
+        }
+
+        // render.set_denoiser + undo/redo + invalid rejection
+        {
+            usd_vk::CommandArgs badArgs;
+            badArgs["mode"] = usd_vk::CommandValue(std::string("dlss_bogus"));
+            auto badCmd = reg.create("render.set_denoiser", badArgs);
+            REQUIRE(badCmd != nullptr);
+            REQUIRE_FALSE(hist.execute(std::move(badCmd)).ok);
+
+            usd_vk::CommandArgs argsOff;
+            argsOff["mode"] = usd_vk::CommandValue(std::string("off"));
+            auto cmdOff = reg.create("render.set_denoiser", argsOff);
+            REQUIRE(cmdOff != nullptr);
+            REQUIRE(hist.execute(std::move(cmdOff)).ok);
+            REQUIRE(ren->getGISettings().ptDenoiserMode == usd_vk::PathDenoiserMode::Off);
+
+            REQUIRE(hist.undo().ok);
+            REQUIRE(ren->getGISettings().ptDenoiserMode == usd_vk::PathDenoiserMode::SvgfAtrous);
+            REQUIRE(hist.redo().ok);
+            REQUIRE(ren->getGISettings().ptDenoiserMode == usd_vk::PathDenoiserMode::Off);
+        }
+
+        // render.reset_accumulation resets PathTracer sample counter cleanly
+        {
+            driver.step(3);
+            if (ctx->supportsRayTracing()) {
+                REQUIRE(ren->getPtAccumulatedSamples() > 0u);
+            }
+            auto resetCmd = reg.create("render.reset_accumulation", {});
+            REQUIRE(resetCmd != nullptr);
+            REQUIRE(hist.execute(std::move(resetCmd)).ok);
+            if (ctx->supportsRayTracing()) {
+                REQUIRE(ren->getPtAccumulatedSamples() == 0u);
+            }
+            driver.step(2);
+            if (ctx->supportsRayTracing()) {
+                REQUIRE(ren->getPtAccumulatedSamples() > 0u);
+            }
+        }
+    }
+
+    // 3. Open Lumen GI Controls + GPU Profiler & interact with Section 4 without window overlap
+    {
+        driver.clickViewCheckbox("Lumen GI & Render Controls");
+        driver.clickViewCheckbox("GPU Profiler & Telemetry");
+        driver.step(3);
+        GuiHumanDriver::requireNoWindowOverlap({"Stats", "Lumen GI Controls", "GPU Profiler & Telemetry"});
+
+        const std::string kWin = "Lumen GI Controls";
+        driver.clickWidget(kWin, "Reset Accumulation");
+        driver.step(2);
+    }
+
+    REQUIRE(ctx->getValidationErrorCount() == 0u);
+    driver.detachTracker();
+    app.shutdown();
+}

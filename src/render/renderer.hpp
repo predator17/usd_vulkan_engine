@@ -66,6 +66,22 @@ struct GpuPickResult {
     uint64_t userTag = 0;
 };
 
+/**
+ * @brief 2028 zero-cost Async Vision Snapshot socket (#10 / #15).
+ *
+ * Allows future AI agent vision loops to request path-traced snapshots that wait for
+ * minimum sample convergence / relative RMSE bounds without stalling interactive UI.
+ */
+struct VisionSnapshotRequest {
+    struct ConvergenceCriteria {
+        uint32_t minSamples = 16u;
+        float maxRelativeRmse = 0.02f;
+        uint32_t maxWaitMs = 5000u;
+    };
+    std::filesystem::path outputPath;
+    ConvergenceCriteria convergence{};
+};
+
 using PickResultCallback = std::function<void(const GpuPickResult&)>;
 
 /**
@@ -191,6 +207,23 @@ public:
 
     usd_vk::LumenGIStats getGIStats() const;
     void resetTemporalHistory();
+    void resetPathTracerAccumulation();
+    void setAnimationPlaying(bool playing);
+    void setPathDenoiserMode(usd_vk::PathDenoiserMode mode);
+    void setPtMisTestMode(uint32_t misMode);
+
+    [[nodiscard]] bool isLumenModeResourcesResident() const;
+    [[nodiscard]] bool isHardwareSERReady() const;
+    [[nodiscard]] bool isHardwareSERActive() const;
+    [[nodiscard]] bool isPtConvergedIdle() const;
+    [[nodiscard]] uint32_t getPtAccumulatedSamples() const;
+    [[nodiscard]] uint64_t getPtDispatchCount() const;
+    [[nodiscard]] vk::ImageView getActiveDepthView() const;
+
+    // Headless / Automated Radiometric & Visual Capture (pre-ImGui)
+    [[nodiscard]] bool capturePathTracerTierAFp32(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
+                                                  std::vector<float>& outDirect, std::vector<float>& outIndirectDiff,
+                                                  std::vector<float>& outIndirectSpec) const;
 
     // Camera lens parameters (synced from authored UsdGeomCamera or default 45 deg)
     void setCameraLens(float fovYDegrees, float nearClip = 0.05f, float farClip = 500.0f);
@@ -396,6 +429,7 @@ private:
     bool m_framebufferResized = false;
     bool m_minimized = false;
     bool m_wireframeMode = false;
+    bool m_animationPlaying = false;
 };
 
 } // namespace usd_vk

@@ -338,9 +338,26 @@ void SceneGpuBridge::cleanup(VulkanContext& context) {
     m_instanceBuffer.cleanup(context);
     m_subMeshRefBuffer.cleanup(context);
     m_udimTableBuffer.cleanup(context);
+    m_envCdfHeaderBuffer.cleanup(context);
+    m_envMarginalCdfBuffer.cleanup(context);
+    m_envCondCdfBuffer.cleanup(context);
+    m_envPdfTableBuffer.cleanup(context);
+    m_emissiveTriBuffer.cleanup(context);
+    m_emissiveAliasBuffer.cleanup(context);
 
     m_materialCache.cleanup(context);
     m_textureManager.cleanup(context);
+
+    m_gpuMaterialsCpu.clear();
+    m_envCdfWidth = 0u;
+    m_envCdfHeight = 0u;
+    m_envCdfActive = false;
+    m_emissiveTriCount = 0u;
+    m_emissiveTotalPower = 0.0f;
+    m_lastCdfDomeTexSlot = -2;
+    m_lastCdfDomeLightIndex = -2;
+    m_lastCdfDomeColor = glm::vec3(-1.0f);
+    m_lastCdfDomeIntensity = -1.0f;
 
     m_drawCommands.clear();
     m_gpuToSceneInstanceIdx.clear();
@@ -567,6 +584,18 @@ uint64_t SceneGpuBridge::getGeometryVramBytes() const {
         total += static_cast<uint64_t>(m_subMeshRefBuffer.getSize());
     if (m_udimTableBuffer.isInitialized())
         total += static_cast<uint64_t>(m_udimTableBuffer.getSize());
+    if (m_envCdfHeaderBuffer.isInitialized())
+        total += static_cast<uint64_t>(m_envCdfHeaderBuffer.getSize());
+    if (m_envMarginalCdfBuffer.isInitialized())
+        total += static_cast<uint64_t>(m_envMarginalCdfBuffer.getSize());
+    if (m_envCondCdfBuffer.isInitialized())
+        total += static_cast<uint64_t>(m_envCondCdfBuffer.getSize());
+    if (m_envPdfTableBuffer.isInitialized())
+        total += static_cast<uint64_t>(m_envPdfTableBuffer.getSize());
+    if (m_emissiveTriBuffer.isInitialized())
+        total += static_cast<uint64_t>(m_emissiveTriBuffer.getSize());
+    if (m_emissiveAliasBuffer.isInitialized())
+        total += static_cast<uint64_t>(m_emissiveAliasBuffer.getSize());
     return total;
 }
 
@@ -577,12 +606,22 @@ bool SceneGpuBridge::uploadDummyBuffers(VulkanContext& context) {
     std::vector<GpuInstanceData> insts(1);
     std::vector<GpuSubMeshRef> refs(1);
     std::vector<GpuUdimTableEntry> udims(1);
+    std::vector<GpuEnvCdfHeader> cdfHdr(1);
+    std::vector<float> dummyFloat = {1.0f};
+    std::vector<GpuEmissiveTri> dummyTris(1);
+    std::vector<GpuAliasEntry> dummyAlias(1);
 
     return uploadStorageBuffer(context, m_materialBuffer, mats) &&
            uploadStorageBuffer(context, m_lightBuffer, lights) &&
            uploadStorageBuffer(context, m_instanceBuffer, insts) &&
            uploadStorageBuffer(context, m_subMeshRefBuffer, refs) &&
-           uploadStorageBuffer(context, m_udimTableBuffer, udims);
+           uploadStorageBuffer(context, m_udimTableBuffer, udims) &&
+           uploadStorageBuffer(context, m_envCdfHeaderBuffer, cdfHdr) &&
+           uploadStorageBuffer(context, m_envMarginalCdfBuffer, dummyFloat) &&
+           uploadStorageBuffer(context, m_envCondCdfBuffer, dummyFloat) &&
+           uploadStorageBuffer(context, m_envPdfTableBuffer, dummyFloat) &&
+           uploadStorageBuffer(context, m_emissiveTriBuffer, dummyTris) &&
+           uploadStorageBuffer(context, m_emissiveAliasBuffer, dummyAlias);
 }
 
 void SceneGpuBridge::cleanupStagingRings(VulkanContext& context) {
@@ -864,6 +903,22 @@ SceneSyncFlags SceneGpuBridge::syncSceneCold(VulkanContext& context, const Scene
             m_instanceBuffer.cleanup(context);
             m_subMeshRefBuffer.cleanup(context);
             m_udimTableBuffer.cleanup(context);
+            m_envCdfHeaderBuffer.cleanup(context);
+            m_envMarginalCdfBuffer.cleanup(context);
+            m_envCondCdfBuffer.cleanup(context);
+            m_envPdfTableBuffer.cleanup(context);
+            m_emissiveTriBuffer.cleanup(context);
+            m_emissiveAliasBuffer.cleanup(context);
+            m_gpuMaterialsCpu.clear();
+            m_envCdfWidth = 0u;
+            m_envCdfHeight = 0u;
+            m_envCdfActive = false;
+            m_emissiveTriCount = 0u;
+            m_emissiveTotalPower = 0.0f;
+            m_lastCdfDomeTexSlot = -2;
+            m_lastCdfDomeLightIndex = -2;
+            m_lastCdfDomeColor = glm::vec3(-1.0f);
+            m_lastCdfDomeIntensity = -1.0f;
             (void)uploadDummyBuffers(context);
 
             m_drawCommands.clear();
@@ -967,6 +1022,13 @@ SceneSyncFlags SceneGpuBridge::syncSceneCold(VulkanContext& context, const Scene
         if (!buildAndUploadInstancesAndTLAS(context, *scene, /*coldUpload=*/true, /*fallbackGeomRebuilt=*/false, 0u,
                                             nullptr, instDescriptorsDirty)) {
             SPDLOG_ERROR("SceneGpuBridge: Failed to rebuild GPU instances/TLAS");
+        }
+        bool cdfRecreated = false;
+        (void)rebuildEnvCdf(context, m_lastUploadedLights, /*waitIdleIfChanged=*/false, cdfRecreated);
+        bool emRecreated = false;
+        (void)rebuildEmissiveAliasTable(context, *scene, emRecreated);
+        if (cdfRecreated || emRecreated) {
+            flags.descriptorsDirty = true;
         }
 
         // Upload initial skinning palettes into all ring slots (cold path already waited idle)
@@ -1108,6 +1170,14 @@ SceneSyncFlags SceneGpuBridge::syncSceneForFrame(VulkanContext& context, const S
         if (lightTexAdded) {
             flags.descriptorsDirty = true;
             flags.bindlessTexturesDirty = true;
+        }
+        if (m_lightsChangedThisSync) {
+            const auto& activeLights =
+                m_pendingUpdate.hasLightUpload ? m_pendingUpdate.pendingUploadedLights : m_lastUploadedLights;
+            bool cdfRecreated = false;
+            if (rebuildEnvCdf(context, activeLights, /*waitIdleIfChanged=*/true, cdfRecreated) && cdfRecreated) {
+                flags.descriptorsDirty = true;
+            }
         }
 
         // Gate unreferenced texture eviction strictly on geomDirty || lightsDirty
@@ -1538,11 +1608,481 @@ void SceneGpuBridge::discardPendingFrameUpdates() {
     }
 }
 
+bool SceneGpuBridge::tryGpuUvBakeMaterialX(VulkanContext& context, const std::string& mtlxPath,
+                                           const std::string& mtlxMatName, OpenPBRParams& inOutParams,
+                                           OpenPBRTextureSlots& inOutSlots) {
+    if (mtlxPath.empty() || !m_mtlxCompiler.isInitialized() || !context.isInitialized() || !context.getDevice()) {
+        return false;
+    }
+
+    const MaterialCompiledArtifact artifact = m_mtlxCompiler.compileUvBakeShader(mtlxPath, mtlxMatName);
+    if (!artifact.hasValidSpirv() || !artifact.samplerBindings.empty()) {
+        return false;
+    }
+
+    constexpr uint32_t kBakeRes = 512u;
+    constexpr uint32_t kMrtCount = 4u;
+    const vk::Device device = context.getDevice();
+    const VmaAllocator allocator = context.getVmaAllocator();
+    const vk::Format mrtFormat = vk::Format::eR32G32B32A32Sfloat;
+    const vk::DeviceSize sliceBytes = static_cast<vk::DeviceSize>(kBakeRes) * kBakeRes * 4u * sizeof(float);
+    const vk::DeviceSize totalStagingBytes = sliceBytes * kMrtCount;
+
+    std::array<VkImage, kMrtCount> images{};
+    std::array<VmaAllocation, kMrtCount> allocs{};
+    std::array<vk::ImageView, kMrtCount> views{};
+    VulkanBuffer readbackBuf;
+    vk::RenderPass renderPass;
+    vk::Framebuffer framebuffer;
+    vk::PipelineLayout pipelineLayout;
+    vk::ShaderModule vertModule;
+    vk::ShaderModule fragModule;
+    vk::Pipeline pipeline;
+
+    auto cleanupBake = [&]() {
+        if (pipeline)
+            device.destroyPipeline(pipeline);
+        if (fragModule)
+            device.destroyShaderModule(fragModule);
+        if (vertModule)
+            device.destroyShaderModule(vertModule);
+        if (pipelineLayout)
+            device.destroyPipelineLayout(pipelineLayout);
+        if (framebuffer)
+            device.destroyFramebuffer(framebuffer);
+        if (renderPass)
+            device.destroyRenderPass(renderPass);
+        for (uint32_t i = 0u; i < kMrtCount; ++i) {
+            if (views[i])
+                device.destroyImageView(views[i]);
+            if (images[i] != VK_NULL_HANDLE)
+                vmaDestroyImage(allocator, images[i], allocs[i]);
+        }
+        readbackBuf.cleanup(context);
+    };
+
+    try {
+        for (uint32_t i = 0u; i < kMrtCount; ++i) {
+            VkImageCreateInfo imgInfo{};
+            imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            imgInfo.imageType = VK_IMAGE_TYPE_2D;
+            imgInfo.format = static_cast<VkFormat>(mrtFormat);
+            imgInfo.extent = {kBakeRes, kBakeRes, 1u};
+            imgInfo.mipLevels = 1u;
+            imgInfo.arrayLayers = 1u;
+            imgInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+            imgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+            imgInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            imgInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+            VmaAllocationCreateInfo allocInfo{};
+            allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            if (vmaCreateImage(allocator, &imgInfo, &allocInfo, &images[i], &allocs[i], nullptr) != VK_SUCCESS) {
+                cleanupBake();
+                return false;
+            }
+
+            vk::ImageViewCreateInfo viewInfo{};
+            viewInfo.setImage(vk::Image(images[i]))
+                .setViewType(vk::ImageViewType::e2D)
+                .setFormat(mrtFormat)
+                .setSubresourceRange(vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 0u, 1u, 0u, 1u));
+            views[i] = device.createImageView(viewInfo);
+        }
+
+        if (!readbackBuf.createVma(context, totalStagingBytes, vk::BufferUsageFlagBits::eTransferDst,
+                                   VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                   VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                                   vk::MemoryPropertyFlagBits::eHostVisible) ||
+            readbackBuf.getMappedData() == nullptr) {
+            cleanupBake();
+            return false;
+        }
+
+        std::array<vk::AttachmentDescription, kMrtCount> attDescs{};
+        std::array<vk::AttachmentReference, kMrtCount> attRefs{};
+        for (uint32_t i = 0u; i < kMrtCount; ++i) {
+            attDescs[i]
+                .setFormat(mrtFormat)
+                .setSamples(vk::SampleCountFlagBits::e1)
+                .setLoadOp(vk::AttachmentLoadOp::eClear)
+                .setStoreOp(vk::AttachmentStoreOp::eStore)
+                .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
+                .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare)
+                .setInitialLayout(vk::ImageLayout::eUndefined)
+                .setFinalLayout(vk::ImageLayout::eTransferSrcOptimal);
+            attRefs[i].setAttachment(i).setLayout(vk::ImageLayout::eColorAttachmentOptimal);
+        }
+
+        vk::SubpassDescription subpass{};
+        subpass.setPipelineBindPoint(vk::PipelineBindPoint::eGraphics)
+            .setColorAttachmentCount(kMrtCount)
+            .setPColorAttachments(attRefs.data());
+
+        vk::SubpassDependency dep{};
+        dep.setSrcSubpass(0u)
+            .setDstSubpass(VK_SUBPASS_EXTERNAL)
+            .setSrcStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput)
+            .setDstStageMask(vk::PipelineStageFlagBits::eTransfer)
+            .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite)
+            .setDstAccessMask(vk::AccessFlagBits::eTransferRead);
+
+        vk::RenderPassCreateInfo rpInfo{};
+        rpInfo.setAttachmentCount(kMrtCount)
+            .setPAttachments(attDescs.data())
+            .setSubpassCount(1u)
+            .setPSubpasses(&subpass)
+            .setDependencyCount(1u)
+            .setPDependencies(&dep);
+        renderPass = device.createRenderPass(rpInfo);
+
+        vk::FramebufferCreateInfo fbInfo{};
+        fbInfo.setRenderPass(renderPass)
+            .setAttachmentCount(kMrtCount)
+            .setPAttachments(views.data())
+            .setWidth(kBakeRes)
+            .setHeight(kBakeRes)
+            .setLayers(1u);
+        framebuffer = device.createFramebuffer(fbInfo);
+
+        vk::PipelineLayoutCreateInfo plInfo{};
+        pipelineLayout = device.createPipelineLayout(plInfo);
+
+        vk::ShaderModuleCreateInfo vsInfo{};
+        vsInfo.setCodeSize(artifact.vertexSpirv.size() * sizeof(uint32_t)).setPCode(artifact.vertexSpirv.data());
+        vertModule = device.createShaderModule(vsInfo);
+
+        vk::ShaderModuleCreateInfo fsInfo{};
+        fsInfo.setCodeSize(artifact.fragmentSpirv.size() * sizeof(uint32_t)).setPCode(artifact.fragmentSpirv.data());
+        fragModule = device.createShaderModule(fsInfo);
+
+        std::array<vk::PipelineShaderStageCreateInfo, 2> stages{};
+        stages[0].setStage(vk::ShaderStageFlagBits::eVertex).setModule(vertModule).setPName("main");
+        stages[1].setStage(vk::ShaderStageFlagBits::eFragment).setModule(fragModule).setPName("main");
+
+        vk::PipelineVertexInputStateCreateInfo viInfo{};
+        vk::PipelineInputAssemblyStateCreateInfo iaInfo{};
+        iaInfo.setTopology(vk::PrimitiveTopology::eTriangleList);
+
+        vk::Viewport vp{0.0f, 0.0f, static_cast<float>(kBakeRes), static_cast<float>(kBakeRes), 0.0f, 1.0f};
+        vk::Rect2D scissor{{0, 0}, {kBakeRes, kBakeRes}};
+        vk::PipelineViewportStateCreateInfo vpState{};
+        vpState.setViewportCount(1u).setPViewports(&vp).setScissorCount(1u).setPScissors(&scissor);
+
+        vk::PipelineRasterizationStateCreateInfo rsInfo{};
+        rsInfo.setPolygonMode(vk::PolygonMode::eFill)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setFrontFace(vk::FrontFace::eCounterClockwise)
+            .setLineWidth(1.0f);
+
+        vk::PipelineMultisampleStateCreateInfo msInfo{};
+        msInfo.setRasterizationSamples(vk::SampleCountFlagBits::e1);
+
+        std::array<vk::PipelineColorBlendAttachmentState, kMrtCount> blendAtts{};
+        for (auto& ba : blendAtts) {
+            ba.setColorWriteMask(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                                 vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
+        }
+        vk::PipelineColorBlendStateCreateInfo cbInfo{};
+        cbInfo.setAttachmentCount(kMrtCount).setPAttachments(blendAtts.data());
+
+        vk::GraphicsPipelineCreateInfo gpInfo{};
+        gpInfo.setStageCount(static_cast<uint32_t>(stages.size()))
+            .setPStages(stages.data())
+            .setPVertexInputState(&viInfo)
+            .setPInputAssemblyState(&iaInfo)
+            .setPViewportState(&vpState)
+            .setPRasterizationState(&rsInfo)
+            .setPMultisampleState(&msInfo)
+            .setPColorBlendState(&cbInfo)
+            .setLayout(pipelineLayout)
+            .setRenderPass(renderPass)
+            .setSubpass(0u);
+        auto pipeRes = device.createGraphicsPipeline(nullptr, gpInfo);
+        if (pipeRes.result != vk::Result::eSuccess) {
+            cleanupBake();
+            return false;
+        }
+        pipeline = pipeRes.value;
+
+        auto cmdScope = context.acquireSingleTimeCommands();
+        if (!cmdScope) {
+            cleanupBake();
+            return false;
+        }
+        vk::CommandBuffer cmd = cmdScope.get();
+
+        std::array<vk::ClearValue, kMrtCount> clearVals{};
+        for (auto& cv : clearVals) {
+            cv.color = vk::ClearColorValue(std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f});
+        }
+        vk::RenderPassBeginInfo rpBegin{};
+        rpBegin.setRenderPass(renderPass)
+            .setFramebuffer(framebuffer)
+            .setRenderArea({{0, 0}, {kBakeRes, kBakeRes}})
+            .setClearValueCount(kMrtCount)
+            .setPClearValues(clearVals.data());
+        cmd.beginRenderPass(rpBegin, vk::SubpassContents::eInline);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+        cmd.draw(3u, 1u, 0u, 0u);
+        cmd.endRenderPass();
+
+        for (uint32_t i = 0u; i < kMrtCount; ++i) {
+            vk::BufferImageCopy region{};
+            region.setBufferOffset(static_cast<vk::DeviceSize>(i) * sliceBytes)
+                .setImageSubresource(vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0u, 0u, 1u))
+                .setImageExtent({kBakeRes, kBakeRes, 1u});
+            cmd.copyImageToBuffer(vk::Image(images[i]), vk::ImageLayout::eTransferSrcOptimal, readbackBuf.getBuffer(),
+                                  1u, &region);
+        }
+
+        if (!cmdScope.submitAndWait()) {
+            cleanupBake();
+            return false;
+        }
+
+        (void)vmaInvalidateAllocation(allocator, readbackBuf.getAllocation(), 0u, totalStagingBytes);
+        const auto* allFloats = static_cast<const float*>(readbackBuf.getMappedData());
+        const size_t pxCount = static_cast<size_t>(kBakeRes) * kBakeRes;
+        const float* mrt0 = allFloats + 0u * pxCount * 4u; // (baseColor*baseWeight, metalness)
+        const float* mrt1 = allFloats + 1u * pxCount * 4u; // (tsNormal*0.5+0.5, roughness)
+        const float* mrt2 = allFloats + 2u * pxCount * 4u; // (emissiveRadiance, opacity)
+        const float* mrt3 = allFloats + 3u * pxCount * 4u; // (transWeight, coatRoughness, fuzzWeight, coatWeight)
+
+        auto checkChannelStats = [&](const float* buf, uint32_t compOffset, uint32_t compCount, float& outMaxSpread,
+                                     float& outMaxVal, double& outMean0) {
+            float mn[4] = {1e30f, 1e30f, 1e30f, 1e30f};
+            float mx[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
+            double sum0 = 0.0;
+            for (size_t i = 0; i < pxCount; ++i) {
+                const float* p = buf + i * 4u + compOffset;
+                for (uint32_t c = 0u; c < compCount; ++c) {
+                    const float v = std::isfinite(p[c]) ? p[c] : 0.0f;
+                    mn[c] = std::min(mn[c], v);
+                    mx[c] = std::max(mx[c], v);
+                }
+                sum0 += std::isfinite(p[0]) ? static_cast<double>(p[0]) : 0.0;
+            }
+            outMaxSpread = 0.0f;
+            outMaxVal = 0.0f;
+            for (uint32_t c = 0u; c < compCount; ++c) {
+                outMaxSpread = std::max(outMaxSpread, mx[c] - mn[c]);
+                outMaxVal = std::max(outMaxVal, mx[c]);
+            }
+            outMean0 = sum0 / static_cast<double>(pxCount);
+        };
+
+        auto packScalarRgba8 = [&](const float* buf, uint32_t comp) -> std::vector<uint8_t> {
+            std::vector<uint8_t> out(pxCount * 4u);
+            for (size_t i = 0; i < pxCount; ++i) {
+                const float v = buf[i * 4u + comp];
+                const uint8_t b =
+                    static_cast<uint8_t>(std::lround(std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f) * 255.0f));
+                out[i * 4u + 0u] = b;
+                out[i * 4u + 1u] = b;
+                out[i * 4u + 2u] = b;
+                out[i * 4u + 3u] = 255u;
+            }
+            return out;
+        };
+
+        const std::string keyBase = "mtlx_gpubake:" + mtlxPath + "|" + mtlxMatName + "|" + artifact.contentHashHex;
+        bool uploadedAny = false;
+
+        float spread = 0.0f, maxVal = 0.0f;
+        double mean0 = 0.0;
+
+        // 1. Base color
+        checkChannelStats(mrt0, 0u, 3u, spread, maxVal, mean0);
+        if (spread > 2e-3f) {
+            std::vector<float> rgba(pxCount * 4u);
+            for (size_t i = 0; i < pxCount; ++i) {
+                rgba[i * 4u + 0u] = std::max(std::isfinite(mrt0[i * 4u + 0u]) ? mrt0[i * 4u + 0u] : 0.0f, 0.0f);
+                rgba[i * 4u + 1u] = std::max(std::isfinite(mrt0[i * 4u + 1u]) ? mrt0[i * 4u + 1u] : 0.0f, 0.0f);
+                rgba[i * 4u + 2u] = std::max(std::isfinite(mrt0[i * 4u + 2u]) ? mrt0[i * 4u + 2u] : 0.0f, 0.0f);
+                rgba[i * 4u + 3u] = 1.0f;
+            }
+            TextureCreateParams tp{};
+            tp.colorSpace = TextureColorSpace::Linear;
+            tp.generateMipmaps = true;
+            tp.debugName = "mtlx_gpubake_albedo_" + mtlxMatName;
+            const uint32_t slot = m_textureManager.createTextureRGBAFloat(context, kBakeRes, kBakeRes, rgba.data(), tp,
+                                                                          keyBase + "|albedo");
+            if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
+                inOutSlots.baseColorTex = static_cast<int32_t>(slot);
+                inOutParams.baseColor = glm::vec3(1.0f);
+                inOutParams.baseWeight = 1.0f;
+                uploadedAny = true;
+            }
+        }
+
+        // 2. Metalness
+        checkChannelStats(mrt0, 3u, 1u, spread, maxVal, mean0);
+        if (spread > 2e-3f) {
+            auto rgba8 = packScalarRgba8(mrt0, 3u);
+            TextureCreateParams tp{};
+            tp.colorSpace = TextureColorSpace::Linear;
+            tp.generateMipmaps = true;
+            tp.debugName = "mtlx_gpubake_metal_" + mtlxMatName;
+            const uint32_t slot =
+                m_textureManager.createTextureRGBA8(context, kBakeRes, kBakeRes, rgba8.data(), tp, keyBase + "|metal");
+            if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
+                inOutSlots.metallicTex = static_cast<int32_t>(slot);
+                inOutParams.baseMetalness = 1.0f;
+                uploadedAny = true;
+            }
+        }
+
+        // 3. Tangent-space normal
+        checkChannelStats(mrt1, 0u, 3u, spread, maxVal, mean0);
+        if (spread > 4e-3f) {
+            std::vector<uint8_t> rgba8(pxCount * 4u);
+            for (size_t i = 0; i < pxCount; ++i) {
+                for (uint32_t c = 0u; c < 3u; ++c) {
+                    const float v = mrt1[i * 4u + c];
+                    rgba8[i * 4u + c] =
+                        static_cast<uint8_t>(std::lround(std::clamp(std::isfinite(v) ? v : 0.5f, 0.0f, 1.0f) * 255.0f));
+                }
+                rgba8[i * 4u + 3u] = 255u;
+            }
+            TextureCreateParams tp{};
+            tp.colorSpace = TextureColorSpace::Linear;
+            tp.generateMipmaps = true;
+            tp.isNormalMap = true;
+            tp.debugName = "mtlx_gpubake_normal_" + mtlxMatName;
+            const uint32_t slot =
+                m_textureManager.createTextureRGBA8(context, kBakeRes, kBakeRes, rgba8.data(), tp, keyBase + "|normal");
+            if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
+                inOutSlots.normalTex = static_cast<int32_t>(slot);
+                uploadedAny = true;
+            }
+        }
+
+        // 4. Roughness
+        checkChannelStats(mrt1, 3u, 1u, spread, maxVal, mean0);
+        if (spread > 2e-3f) {
+            auto rgba8 = packScalarRgba8(mrt1, 3u);
+            TextureCreateParams tp{};
+            tp.colorSpace = TextureColorSpace::Linear;
+            tp.generateMipmaps = true;
+            tp.debugName = "mtlx_gpubake_rough_" + mtlxMatName;
+            const uint32_t slot =
+                m_textureManager.createTextureRGBA8(context, kBakeRes, kBakeRes, rgba8.data(), tp, keyBase + "|rough");
+            if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
+                inOutSlots.roughnessTex = static_cast<int32_t>(slot);
+                inOutParams.specularRoughness = 1.0f;
+                uploadedAny = true;
+            }
+        }
+
+        // 5. Emission
+        checkChannelStats(mrt2, 0u, 3u, spread, maxVal, mean0);
+        if (spread > 2e-3f && maxVal > 1e-4f) {
+            std::vector<float> rgba(pxCount * 4u);
+            for (size_t i = 0; i < pxCount; ++i) {
+                rgba[i * 4u + 0u] = std::max(std::isfinite(mrt2[i * 4u + 0u]) ? mrt2[i * 4u + 0u] : 0.0f, 0.0f);
+                rgba[i * 4u + 1u] = std::max(std::isfinite(mrt2[i * 4u + 1u]) ? mrt2[i * 4u + 1u] : 0.0f, 0.0f);
+                rgba[i * 4u + 2u] = std::max(std::isfinite(mrt2[i * 4u + 2u]) ? mrt2[i * 4u + 2u] : 0.0f, 0.0f);
+                rgba[i * 4u + 3u] = 1.0f;
+            }
+            TextureCreateParams tp{};
+            tp.colorSpace = TextureColorSpace::Linear;
+            tp.generateMipmaps = true;
+            tp.debugName = "mtlx_gpubake_emissive_" + mtlxMatName;
+            const uint32_t slot = m_textureManager.createTextureRGBAFloat(context, kBakeRes, kBakeRes, rgba.data(), tp,
+                                                                          keyBase + "|emissive");
+            if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
+                inOutSlots.emissionTex = static_cast<int32_t>(slot);
+                inOutParams.emissionColor = glm::vec3(1.0f);
+                inOutParams.emissionLuminance = 100.0f; // 100 nits * 0.01 = 1.0 scene radiance multiplier
+                uploadedAny = true;
+            }
+        }
+
+        // 6. Opacity
+        checkChannelStats(mrt2, 3u, 1u, spread, maxVal, mean0);
+        if (spread > 2e-3f) {
+            auto rgba8 = packScalarRgba8(mrt2, 3u);
+            TextureCreateParams tp{};
+            tp.colorSpace = TextureColorSpace::Linear;
+            tp.generateMipmaps = true;
+            tp.debugName = "mtlx_gpubake_opacity_" + mtlxMatName;
+            const uint32_t slot = m_textureManager.createTextureRGBA8(context, kBakeRes, kBakeRes, rgba8.data(), tp,
+                                                                      keyBase + "|opacity");
+            if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
+                inOutSlots.opacityTex = static_cast<int32_t>(slot);
+                inOutParams.opacity = 1.0f;
+                uploadedAny = true;
+            }
+        }
+
+        // 7. Transmission weight
+        checkChannelStats(mrt3, 0u, 1u, spread, maxVal, mean0);
+        if (spread > 2e-3f) {
+            auto rgba8 = packScalarRgba8(mrt3, 0u);
+            TextureCreateParams tp{};
+            tp.colorSpace = TextureColorSpace::Linear;
+            tp.generateMipmaps = true;
+            tp.debugName = "mtlx_gpubake_trans_" + mtlxMatName;
+            const uint32_t slot =
+                m_textureManager.createTextureRGBA8(context, kBakeRes, kBakeRes, rgba8.data(), tp, keyBase + "|trans");
+            if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
+                inOutSlots.transmissionTex = static_cast<int32_t>(slot);
+                inOutParams.transmissionWeight = 1.0f;
+                uploadedAny = true;
+            }
+        }
+
+        // 8. Coat roughness & average fuzz weight
+        checkChannelStats(mrt3, 1u, 1u, spread, maxVal, mean0);
+        if (spread > 2e-3f) {
+            auto rgba8 = packScalarRgba8(mrt3, 1u);
+            TextureCreateParams tp{};
+            tp.colorSpace = TextureColorSpace::Linear;
+            tp.generateMipmaps = true;
+            tp.debugName = "mtlx_gpubake_coatrough_" + mtlxMatName;
+            const uint32_t slot = m_textureManager.createTextureRGBA8(context, kBakeRes, kBakeRes, rgba8.data(), tp,
+                                                                      keyBase + "|coatrough");
+            if (slot != TextureManager::kInvalidSlot && slot < m_maxBindlessTextures) {
+                inOutSlots.coatRoughnessTex = static_cast<int32_t>(slot);
+                inOutParams.coatRoughness = 1.0f;
+                uploadedAny = true;
+            }
+        }
+        checkChannelStats(mrt3, 2u, 1u, spread, maxVal, mean0);
+        if (mean0 > 1e-3 && inOutParams.fuzzWeight <= 1e-4f) {
+            inOutParams.fuzzWeight = static_cast<float>(std::clamp(mean0, 0.0, 1.0));
+        }
+
+        cleanupBake();
+        if (uploadedAny) {
+            SPDLOG_INFO("SceneGpuBridge: GPU UV-baked MaterialX procedural graph '{}' ({}x{}, albedo={}, metal={}, "
+                        "rough={}, normal={}, emissive={}, opacity={}, trans={}, coatRough={})",
+                        mtlxMatName, kBakeRes, kBakeRes, inOutSlots.baseColorTex, inOutSlots.metallicTex,
+                        inOutSlots.roughnessTex, inOutSlots.normalTex, inOutSlots.emissionTex, inOutSlots.opacityTex,
+                        inOutSlots.transmissionTex, inOutSlots.coatRoughnessTex);
+            return true;
+        }
+        return false;
+    } catch (const std::exception& e) {
+        SPDLOG_WARN("SceneGpuBridge: GPU UV-bake exception for '{}': {} (falling back to CPU bake)", mtlxMatName,
+                    e.what());
+        cleanupBake();
+        return false;
+    }
+}
+
 bool SceneGpuBridge::bakeProceduralMaterialX(VulkanContext& context, const std::string& mtlxPath,
                                              const std::string& mtlxMatName, OpenPBRParams& inOutParams,
                                              OpenPBRTextureSlots& inOutSlots) {
     if (mtlxPath.empty() || !m_mtlxCompiler.isInitialized()) {
         return false;
+    }
+
+    // Prefer exact GPU MaterialX UV-bake shader (covers full MaterialX 1.39 stdlib); fall back cleanly to CPU bake
+    if (tryGpuUvBakeMaterialX(context, mtlxPath, mtlxMatName, inOutParams, inOutSlots)) {
+        return true;
     }
 
     constexpr uint32_t kBakeRes = 256u;
@@ -2014,6 +2554,17 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
             st.slots.opacityTex =
                 loadTexSlot(st.params.opacityTex, usdMat.opacityTextureInfo, TextureColorSpace::Linear, false);
         }
+        if (st.slots.transmissionColorTex == kUnboundTextureSlot && !st.params.transmissionColorTex.empty()) {
+            st.slots.transmissionColorTex =
+                loadTexSlot(st.params.transmissionColorTex, UsdTextureInfo{}, TextureColorSpace::SRGB, true);
+        }
+        if (st.slots.specularColorTex == kUnboundTextureSlot && !st.params.specularColorTex.empty()) {
+            st.slots.specularColorTex =
+                loadTexSlot(st.params.specularColorTex, UsdTextureInfo{}, TextureColorSpace::SRGB, true);
+        }
+        if (st.slots.iorTex == kUnboundTextureSlot && !st.params.iorTex.empty()) {
+            st.slots.iorTex = loadTexSlot(st.params.iorTex, UsdTextureInfo{}, TextureColorSpace::Linear, false);
+        }
 
         recordActiveTexSlot(st.slots.baseColorTex, udimEntries, m_activeMaterialTexSlots);
         recordActiveTexSlot(st.slots.metallicTex, udimEntries, m_activeMaterialTexSlots);
@@ -2023,6 +2574,9 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         recordActiveTexSlot(st.slots.coatRoughnessTex, udimEntries, m_activeMaterialTexSlots);
         recordActiveTexSlot(st.slots.transmissionTex, udimEntries, m_activeMaterialTexSlots);
         recordActiveTexSlot(st.slots.opacityTex, udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.transmissionColorTex, udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.specularColorTex, udimEntries, m_activeMaterialTexSlots);
+        recordActiveTexSlot(st.slots.iorTex, udimEntries, m_activeMaterialTexSlots);
 
         GpuOpenPBRMaterial gpuMat =
             packGpuOpenPBRMaterial(st.params, st.slots, st.shaderPipelineId, static_cast<uint32_t>(i));
@@ -2057,9 +2611,9 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
         if (matIsBasisCurves[i] != 0u) {
             gpuMat.flags.x |= kGiMatFlagBasisCurves;
         }
-        if (st.opaqueFabricRoughnessFloor > 0.0f && (gpuMat.flags.x & kOpenPBRFlagAlphaCutout) == 0u) {
+        if (st.opaqueFabricRoughnessFloor > 0.0f) {
             gpuMat.flags.x |= kGiMatFlagOpaqueFabric;
-            gpuMat.subsurfaceColorPad.a = std::clamp(st.opaqueFabricRoughnessFloor, 0.45f, 1.0f);
+            gpuMat.dispersionCoatRotFabric.z = std::clamp(st.opaqueFabricRoughnessFloor, 0.45f, 1.0f);
         }
 
         // Pack per-slot UsdUVTexture channel swizzles (R=0, G=1, B=2, A=3) into flags.x bits 8..17
@@ -2096,8 +2650,194 @@ bool SceneGpuBridge::rebuildMaterials(VulkanContext& context, const Scene& scene
                     m_udimSetCount, m_udimTileCount, m_textureManager.getTextureCount());
     }
 
+    m_gpuMaterialsCpu = gpuMaterials;
+
     return uploadStorageBuffer(context, m_materialBuffer, gpuMaterials) &&
            uploadStorageBuffer(context, m_udimTableBuffer, udimEntries);
+}
+
+bool SceneGpuBridge::rebuildEnvCdf(VulkanContext& context, const std::vector<GpuLight>& activeLights,
+                                   bool waitIdleIfChanged, bool& outBufferRecreated) {
+    outBufferRecreated = false;
+    int32_t domeIdx = -1;
+    int32_t envSlot = -1;
+    glm::vec3 domeColor(1.0f);
+    float domeIntensity = 1.0f;
+
+    for (size_t i = 0; i < activeLights.size(); ++i) {
+        const uint32_t lType = static_cast<uint32_t>(std::lround(activeLights[i].positionType.w));
+        if (lType == 4u) { // LIGHT_TYPE_DOME
+            domeIdx = static_cast<int32_t>(i);
+            envSlot = static_cast<int32_t>(std::floor(activeLights[i].extra.y + 0.5f));
+            domeColor = glm::vec3(activeLights[i].colorParam);
+            domeIntensity = activeLights[i].directionIntensity.w;
+            break;
+        }
+    }
+
+    const bool sameDome = (domeIdx == m_lastCdfDomeLightIndex) && (envSlot == m_lastCdfDomeTexSlot) &&
+                          (glm::length(domeColor - m_lastCdfDomeColor) < 1e-5f) &&
+                          (std::abs(domeIntensity - m_lastCdfDomeIntensity) < 1e-5f) &&
+                          m_envCdfHeaderBuffer.isInitialized();
+    if (sameDome) {
+        return true;
+    }
+
+    if (waitIdleIfChanged) {
+        context.waitIdle();
+    }
+
+    EnvCdfBuildResult res{};
+    if (domeIdx >= 0) {
+        if (envSlot >= 0) {
+            uint32_t rbW = 0u, rbH = 0u;
+            std::vector<float> rbPixels;
+            if (m_textureManager.readbackTextureRgbaFloat(context, static_cast<uint32_t>(envSlot), 256u, 128u, rbW, rbH,
+                                                          rbPixels)) {
+                res = buildEnvCdfFromRgba32f(rbPixels.data(), rbW, rbH, 256u, 128u, domeIdx, domeColor, domeIntensity);
+            }
+        }
+        if (!res.valid) {
+            res = buildStudioDomeCdf(domeColor, domeIntensity, domeIdx, 128u, 64u);
+        }
+    }
+
+    auto uploadChecked = [&](VulkanBuffer& buf, const auto& vec) -> bool {
+        const vk::Buffer oldHandle = buf.getBuffer();
+        const bool ok = uploadStorageBuffer(context, buf, vec);
+        if (buf.getBuffer() != oldHandle) {
+            outBufferRecreated = true;
+        }
+        return ok;
+    };
+
+    bool ok = true;
+    if (res.valid) {
+        std::vector<GpuEnvCdfHeader> hdrs = {res.header};
+        ok = uploadChecked(m_envCdfHeaderBuffer, hdrs) && uploadChecked(m_envMarginalCdfBuffer, res.marginalCdf) &&
+             uploadChecked(m_envCondCdfBuffer, res.condCdf) && uploadChecked(m_envPdfTableBuffer, res.pdfTable);
+        m_envCdfWidth = res.header.width;
+        m_envCdfHeight = res.header.height;
+        m_envCdfActive = ok;
+        if (ok) {
+            SPDLOG_INFO("SceneGpuBridge: Built 2D DomeLight importance-sampling CDF ({}x{}, domeIdx={}, envSlot={})",
+                        m_envCdfWidth, m_envCdfHeight, domeIdx, envSlot);
+        }
+    } else {
+        std::vector<GpuEnvCdfHeader> hdrs(1);
+        std::vector<float> dummy = {1.0f};
+        ok = uploadChecked(m_envCdfHeaderBuffer, hdrs) && uploadChecked(m_envMarginalCdfBuffer, dummy) &&
+             uploadChecked(m_envCondCdfBuffer, dummy) && uploadChecked(m_envPdfTableBuffer, dummy);
+        m_envCdfWidth = 0u;
+        m_envCdfHeight = 0u;
+        m_envCdfActive = false;
+    }
+
+    m_lastCdfDomeLightIndex = domeIdx;
+    m_lastCdfDomeTexSlot = envSlot;
+    m_lastCdfDomeColor = domeColor;
+    m_lastCdfDomeIntensity = domeIntensity;
+    return ok;
+}
+
+bool SceneGpuBridge::rebuildEmissiveAliasTable(VulkanContext& context, const Scene& scene, bool& outBufferRecreated) {
+    outBufferRecreated = false;
+    const auto& sceneProtos = scene.getPrototypes();
+    const auto& sceneInstances = scene.getInstances();
+
+    constexpr size_t kMaxEmissiveTris = 65536u;
+    std::vector<GpuEmissiveTri> emissiveTris;
+    emissiveTris.reserve(1024u);
+
+    auto bitCastF = [](uint32_t u) -> float {
+        float f = 0.0f;
+        std::memcpy(&f, &u, sizeof(float));
+        return f;
+    };
+
+    for (const auto& dc : m_drawCommands) {
+        if (dc.materialIndex >= m_gpuMaterialsCpu.size()) {
+            continue;
+        }
+        const auto& mat = m_gpuMaterialsCpu[dc.materialIndex];
+        const float nits = mat.emissionColorLuminance.a;
+        const glm::vec3 emCol = glm::max(glm::vec3(mat.emissionColorLuminance), glm::vec3(0.0f));
+        const glm::vec3 rad = emCol * std::max(nits, 0.0f) * 0.01f;
+        const float lum = 0.2126f * rad.r + 0.7152f * rad.g + 0.0722f * rad.b;
+        if (lum <= 1e-4f) {
+            continue;
+        }
+        if (dc.prototypeId >= sceneProtos.size() || dc.instanceId >= m_gpuToSceneInstanceIdx.size()) {
+            continue;
+        }
+        const uint32_t sceneInstIdx = m_gpuToSceneInstanceIdx[dc.instanceId];
+        if (sceneInstIdx >= sceneInstances.size()) {
+            continue;
+        }
+        const Mesh& mesh = sceneProtos[dc.prototypeId];
+        const auto& verts = mesh.getVertices();
+        const auto& indices = mesh.getIndices();
+        const glm::mat4& model = sceneInstances[sceneInstIdx].transform;
+
+        const uint32_t triCount = dc.indexCount / 3u;
+        const uint32_t subTriBase = dc.indexOffset / 3u;
+        for (uint32_t t = 0u; t < triCount; ++t) {
+            if (emissiveTris.size() >= kMaxEmissiveTris) {
+                break;
+            }
+            const uint32_t idxBase = dc.indexOffset + t * 3u;
+            if (idxBase + 2u >= indices.size()) {
+                break;
+            }
+            const uint32_t i0 = indices[idxBase + 0u];
+            const uint32_t i1 = indices[idxBase + 1u];
+            const uint32_t i2 = indices[idxBase + 2u];
+            if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) {
+                continue;
+            }
+            const glm::vec3 p0 = glm::vec3(model * glm::vec4(verts[i0], 1.0f));
+            const glm::vec3 p1 = glm::vec3(model * glm::vec4(verts[i1], 1.0f));
+            const glm::vec3 p2 = glm::vec3(model * glm::vec4(verts[i2], 1.0f));
+            const float area = 0.5f * glm::length(glm::cross(p1 - p0, p2 - p0));
+            if (!std::isfinite(area) || area <= 1e-8f) {
+                continue;
+            }
+            GpuEmissiveTri et{};
+            et.v0Area = glm::vec4(p0, area);
+            et.v1Inst = glm::vec4(p1, bitCastF(dc.instanceId));
+            et.v2Sub = glm::vec4(p2, bitCastF(dc.subMeshRefIndex));
+            et.radiancePrim = glm::vec4(rad, bitCastF(subTriBase + t));
+            emissiveTris.push_back(et);
+        }
+        if (emissiveTris.size() >= kMaxEmissiveTris) {
+            break;
+        }
+    }
+
+    std::vector<GpuAliasEntry> aliasEntries;
+    float totalPower = 0.0f;
+    if (!emissiveTris.empty()) {
+        (void)buildEmissiveAliasTable(emissiveTris, aliasEntries, totalPower);
+    }
+
+    auto uploadChecked = [&](VulkanBuffer& buf, const auto& vec) -> bool {
+        const vk::Buffer oldHandle = buf.getBuffer();
+        const bool ok = uploadStorageBuffer(context, buf, vec);
+        if (buf.getBuffer() != oldHandle) {
+            outBufferRecreated = true;
+        }
+        return ok;
+    };
+
+    const bool ok =
+        uploadChecked(m_emissiveTriBuffer, emissiveTris) && uploadChecked(m_emissiveAliasBuffer, aliasEntries);
+    m_emissiveTriCount = (ok && !aliasEntries.empty()) ? static_cast<uint32_t>(emissiveTris.size()) : 0u;
+    m_emissiveTotalPower = (ok && !aliasEntries.empty()) ? totalPower : 0.0f;
+    if (m_emissiveTriCount > 0u) {
+        SPDLOG_INFO("SceneGpuBridge: Built Emissive-Triangle Alias Table ({} triangles, totalPower={:.2f})",
+                    m_emissiveTriCount, m_emissiveTotalPower);
+    }
+    return ok;
 }
 
 bool SceneGpuBridge::buildAndUploadLights(VulkanContext& context, const Scene& scene, bool coldUpload,

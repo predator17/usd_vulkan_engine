@@ -94,6 +94,7 @@ public:
     using MultithreadedRecordingCallback = std::function<void(bool)>;
     using ShaderHotReloadCallback = std::function<void(bool)>;
     using ManualShaderReloadCallback = std::function<void()>;
+    using ResetAccumulationCallback = std::function<void()>;
 
     static constexpr float kCompactViewportWidth = 960.0f;
     static constexpr float kCompactViewportHeight = 540.0f;
@@ -146,6 +147,7 @@ public:
     void setMultithreadedRecordingCallback(MultithreadedRecordingCallback cb) { m_mtRecordingCallback = std::move(cb); }
     void setShaderHotReloadCallback(ShaderHotReloadCallback cb) { m_shaderHotReloadCallback = std::move(cb); }
     void setManualShaderReloadCallback(ManualShaderReloadCallback cb) { m_manualShaderReloadCallback = std::move(cb); }
+    void setResetAccumulationCallback(ResetAccumulationCallback cb) { m_resetAccumulationCallback = std::move(cb); }
 
     // Rendering / GI state
     void setWireframeMode(bool wireframe);
@@ -349,6 +351,7 @@ private:
     MultithreadedRecordingCallback m_mtRecordingCallback;
     ShaderHotReloadCallback m_shaderHotReloadCallback;
     ManualShaderReloadCallback m_manualShaderReloadCallback;
+    ResetAccumulationCallback m_resetAccumulationCallback;
 
     // Playback & display state
     bool m_playing = false;

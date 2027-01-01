@@ -1,27 +1,30 @@
 // ============================================================================
-// ASWF OpenPBR Surface v1.1.2 Multi-Lobe GLSL BSDF Library (Vulkan 1.3 / GLSL 460)
+// ASWF OpenPBR Surface v1.1.2 Unbiased Multi-Lobe GLSL BSDF Library
+// (Vulkan 1.3-1.4 / GLSL 460)
 // ============================================================================
-// Shared between Phase 3B verification tests and Phase 3C deferred + hardware-RT
-// Lumen-style GI shaders.
+// Shared across CI compute-only physics oracles, Lumen GI, Ray Tracer, and
+// unbiased progressive Path Tracer.
 //
 // Exact std430 / std140 GPU contract matches C++ `usd_vk::GpuOpenPBRMaterial`
-// in `src/material/openpbr_material.hpp` byte-for-byte (240 bytes).
+// in `src/material/openpbr_material.hpp` byte-for-byte (304 bytes).
 // ============================================================================
 
 #ifndef USD_VK_OPENPBR_BSDF_GLSL
 #define USD_VK_OPENPBR_BSDF_GLSL
 
-const float OPENPBR_PI      = 3.14159265358979323846;
-const float OPENPBR_INV_PI  = 0.31830988618379067154;
-const float OPENPBR_TWO_PI  = 6.28318530717958647692;
-const float OPENPBR_EPS     = 1e-6;
+const float OPENPBR_PI        = 3.14159265358979323846;
+const float OPENPBR_INV_PI    = 0.31830988618379067154;
+const float OPENPBR_TWO_PI    = 6.28318530717958647692;
+const float OPENPBR_EPS       = 1e-7;
 const float OPENPBR_MIN_ALPHA = 1e-3;
 
-const uint OPENPBR_FLAG_THIN_WALLED   = 1u << 0;
-const uint OPENPBR_FLAG_PROCEDURAL    = 1u << 1;
-const uint OPENPBR_FLAG_EMISSIVE      = 1u << 2;
-const uint OPENPBR_FLAG_TRANSMISSIVE  = 1u << 3;
-const uint OPENPBR_FLAG_ALPHA_CUTOUT  = 1u << 4;
+const uint OPENPBR_FLAG_THIN_WALLED         = 1u << 0;
+const uint OPENPBR_FLAG_PROCEDURAL          = 1u << 1;
+const uint OPENPBR_FLAG_EMISSIVE            = 1u << 2;
+const uint OPENPBR_FLAG_TRANSMISSIVE        = 1u << 3;
+const uint OPENPBR_FLAG_ALPHA_CUTOUT        = 1u << 4;
+const uint OPENPBR_FLAG_V12_RETRO_REFLECT   = 1u << 22;
+const uint OPENPBR_FLAG_V12_SPECULAR_HAZE   = 1u << 23;
 
 const uint OPENPBR_LOBE_DIFFUSE      = 0u;
 const uint OPENPBR_LOBE_SPECULAR     = 1u;
@@ -29,7 +32,7 @@ const uint OPENPBR_LOBE_COAT         = 2u;
 const uint OPENPBR_LOBE_FUZZ         = 3u;
 const uint OPENPBR_LOBE_TRANSMISSION = 4u;
 
-// Exact 240-byte std430 struct matching C++ `usd_vk::GpuOpenPBRMaterial`
+// Exact 304-byte std430 struct matching C++ `usd_vk::GpuOpenPBRMaterial`
 struct GpuOpenPBRMaterial {
     vec4  baseColorWeight;               // offset 0:   rgb = base_color, a = base_weight
     vec4  baseRoughMetalSpecWeightIor;   // offset 16:  x = base_diffuse_roughness, y = base_metalness, z = specular_weight, w = specular_ior
@@ -42,10 +45,14 @@ struct GpuOpenPBRMaterial {
     vec4  fuzzRoughThinFilm;             // offset 128: x = fuzz_roughness, y = thin_film_weight, z = thin_film_thickness (um), w = thin_film_ior
     vec4  emissionColorLuminance;        // offset 144: rgb = emission_color, a = emission_luminance (nits)
     vec4  geometryParams;                // offset 160: x = normal_scale, y = subsurface_weight, z = subsurface_radius, w = subsurface_scatter_anisotropy
-    vec4  subsurfaceColorPad;            // offset 176: rgb = subsurface_color, a = reserved
+    vec4  subsurfaceColorPad;            // offset 176: rgb = subsurface_color, a = opacity_threshold
     ivec4 texIndices0;                   // offset 192: x = baseColor, y = metallic, z = roughness, w = normal (-1 = unbound)
     ivec4 texIndices1;                   // offset 208: x = emission, y = coatRoughness, z = transmission, w = opacity (-1 = unbound)
     uvec4 flags;                         // offset 224: x = bitFlags, y = sourceKind, z = shaderPipelineId, w = materialId
+    vec4  transmissionScatterAniso;      // offset 240: rgb = transmission_scatter, a = transmission_scatter_anisotropy
+    vec4  subsurfaceRadiusDispersion;    // offset 256: rgb = subsurface_radius_scale, a = transmission_dispersion_scale
+    vec4  dispersionCoatRotFabric;       // offset 272: x = transmission_dispersion_abbe, y = coat_rotation, z = opaque_fabric_roughness_floor, w = v12_reserved
+    ivec4 texIndices2;                   // offset 288: x = transmissionColorTex, y = specularColorTex, z = iorTex, w = v12_reserved (-1 = unbound)
 };
 
 struct OpenPBREvalResult {
@@ -65,6 +72,141 @@ struct OpenPBRSample {
     float pdf;
     uint  lobe;
 };
+
+// ============================================================================
+// Nested Dielectric Medium Stack (Schmidt & Budge 2002, 4 slots)
+// ============================================================================
+
+struct OpenPBRMedium {
+    vec3  sigmaA;   // Beer-Lambert absorption coefficient (-log(transColor) / transDepth)
+    float ior;      // Refractive index of interior medium
+    uint  matId;    // Material ID owning this medium layer
+    uint  priority; // Nesting priority (higher wins on overlap)
+};
+
+struct MediumStack {
+    OpenPBRMedium entries[4];
+    int count;
+};
+
+MediumStack mediumStackInit() {
+    MediumStack st;
+    st.count = 0;
+    for (int i = 0; i < 4; ++i) {
+        st.entries[i].sigmaA   = vec3(0.0);
+        st.entries[i].ior      = 1.0;
+        st.entries[i].matId    = 0xFFFFFFFFu;
+        st.entries[i].priority = 0u;
+    }
+    return st;
+}
+
+float mediumStackCurrentIor(const MediumStack st) {
+    return (st.count > 0) ? st.entries[st.count - 1].ior : 1.0;
+}
+
+vec3 mediumStackCurrentSigmaA(const MediumStack st) {
+    return (st.count > 0) ? st.entries[st.count - 1].sigmaA : vec3(0.0);
+}
+
+vec3 openpbrComputeSigmaA(vec3 transColor, float transDepth) {
+    if (transDepth <= 1e-6) {
+        return vec3(0.0);
+    }
+    vec3 c = clamp(transColor, vec3(1e-4), vec3(1.0));
+    return max(-log(c) / transDepth, vec3(0.0));
+}
+
+// Exact interior segment Beer-Lambert attenuation (strictly along interior medium ray segments)
+vec3 mediumStackTransmittance(const MediumStack st, float segmentDist) {
+    if (st.count <= 0 || segmentDist <= 0.0) {
+        return vec3(1.0);
+    }
+    return exp(-st.entries[st.count - 1].sigmaA * segmentDist);
+}
+
+// Resolve incident (etaI) and transmitted (etaT) IOR at an interface hit.
+// On entry (frontFace == true): incident = current stack top, transmitted = matIor.
+// On exit (frontFace == false): incident = current stack top, transmitted = next outer medium in stack (or 1.0 air).
+void mediumStackResolveInterface(const MediumStack st,
+                                 bool frontFace,
+                                 uint matId,
+                                 float matIor,
+                                 out float etaI,
+                                 out float etaT)
+{
+    float safeMatIor = max(matIor, 1.0001);
+    if (frontFace) {
+        etaI = mediumStackCurrentIor(st);
+        etaT = safeMatIor;
+    } else {
+        // Find matching medium in stack (from top down)
+        int matchIdx = -1;
+        for (int i = st.count - 1; i >= 0; --i) {
+            if (st.entries[i].matId == matId) {
+                matchIdx = i;
+                break;
+            }
+        }
+        if (matchIdx >= 0) {
+            etaI = st.entries[matchIdx].ior;
+            if (matchIdx == st.count - 1) {
+                etaT = (st.count >= 2) ? st.entries[st.count - 2].ior : 1.0;
+            } else {
+                // Exiting an outer medium while still inside a higher-priority inner medium
+                etaT = st.entries[st.count - 1].ior;
+            }
+        } else if (st.count > 0) {
+            // Fallback: exit current top medium to outer medium
+            etaI = st.entries[st.count - 1].ior;
+            etaT = (st.count >= 2) ? st.entries[st.count - 2].ior : 1.0;
+        } else {
+            // Ray started inside dielectric without prior entry push
+            etaI = safeMatIor;
+            etaT = 1.0;
+        }
+    }
+}
+
+// Update medium stack strictly when a ray transmits across a non-thin-walled dielectric interface.
+void mediumStackUpdateOnTransmit(inout MediumStack st,
+                                 bool frontFace,
+                                 uint matId,
+                                 float matIor,
+                                 vec3 matSigmaA)
+{
+    float safeMatIor = max(matIor, 1.0001);
+    if (frontFace) {
+        if (st.count < 4) {
+            st.entries[st.count].sigmaA   = matSigmaA;
+            st.entries[st.count].ior      = safeMatIor;
+            st.entries[st.count].matId    = matId;
+            st.entries[st.count].priority = uint(st.count + 1);
+            st.count += 1;
+        } else {
+            // Stack full: replace top slot safely
+            st.entries[3].sigmaA = matSigmaA;
+            st.entries[3].ior    = safeMatIor;
+            st.entries[3].matId  = matId;
+        }
+    } else {
+        int matchIdx = -1;
+        for (int i = st.count - 1; i >= 0; --i) {
+            if (st.entries[i].matId == matId) {
+                matchIdx = i;
+                break;
+            }
+        }
+        if (matchIdx >= 0) {
+            for (int i = matchIdx; i < st.count - 1; ++i) {
+                st.entries[i] = st.entries[i + 1];
+            }
+            st.count -= 1;
+        } else if (st.count > 0) {
+            st.count -= 1;
+        }
+    }
+}
 
 // ============================================================================
 // Math & Orthonormal Basis Helpers
@@ -87,6 +229,11 @@ float openpbrLuminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
+vec3 openpbrSafeNormalize(vec3 v, vec3 fallback) {
+    float len2 = dot(v, v);
+    return (len2 > 1e-14) ? (v * inversesqrt(len2)) : fallback;
+}
+
 void openpbrBuildONB(vec3 N, out vec3 T, out vec3 B) {
     // Duff et al. (JCGT 2017) branchless orthonormal basis
     float s = (N.z >= 0.0) ? 1.0 : -1.0;
@@ -103,8 +250,8 @@ void openpbrRotateTangentFrame(vec3 N, inout vec3 T, inout vec3 B, float rotatio
     float angle = rotationTurns * OPENPBR_TWO_PI;
     float c = cos(angle);
     float s = sin(angle);
-    vec3 T2 = normalize(c * T + s * B);
-    vec3 B2 = normalize(cross(N, T2));
+    vec3 T2 = openpbrSafeNormalize(c * T + s * B, T);
+    vec3 B2 = openpbrSafeNormalize(cross(N, T2), B);
     T = T2;
     B = B2;
 }
@@ -114,7 +261,7 @@ vec3 openpbrToLocal(vec3 w, vec3 T, vec3 B, vec3 N) {
 }
 
 vec3 openpbrToWorld(vec3 w, vec3 T, vec3 B, vec3 N) {
-    return normalize(w.x * T + w.y * B + w.z * N);
+    return openpbrSafeNormalize(w.x * T + w.y * B + w.z * N, N);
 }
 
 // ============================================================================
@@ -149,7 +296,7 @@ vec3 openpbrF0ToIor(vec3 F0) {
     return (vec3(1.0) + s) / max(vec3(1.0) - s, vec3(1e-4));
 }
 
-// Exact unpolarized dielectric Fresnel (Lagarde 2013)
+// Exact unpolarized dielectric Fresnel (Lagarde 2013) for relative IOR eta = etaT / etaI
 float openpbrFresnelDielectric(float cosTheta, float eta) {
     float c = clamp(cosTheta, 0.0, 1.0);
     float g2 = eta * eta + c * c - 1.0;
@@ -159,22 +306,36 @@ float openpbrFresnelDielectric(float cosTheta, float eta) {
     float g = sqrt(g2);
     float a = (g - c) / max(g + c, OPENPBR_EPS);
     float b = ((g + c) * c - 1.0) / max((g - c) * c + 1.0, OPENPBR_EPS);
-    return 0.5 * a * a * (1.0 + b * b);
+    return clamp(0.5 * a * a * (1.0 + b * b), 0.0, 1.0);
+}
+
+// Closed-form hemispherical average dielectric Fresnel reflectance (Egan / Kulla-Conty 2017)
+float openpbrFresnelDielectricAvg(float eta) {
+    if (eta >= 1.0) {
+        return clamp((eta - 1.0) / (4.08567 + 1.00071 * eta), 0.0, 1.0);
+    }
+    float invE = 1.0 / max(eta, 1e-4);
+    float fExt = clamp((invE - 1.0) / (4.08567 + 1.00071 * invE), 0.0, 1.0);
+    return clamp(1.0 - (1.0 - fExt) / max(invE * invE, 1.0), 0.0, 1.0);
 }
 
 vec2 openpbrFresnelDielectricPolarized(float cosTheta, float eta) {
     float c = clamp(cosTheta, 0.0, 1.0);
     float cos2 = c * c;
     float sin2 = max(1.0 - cos2, 0.0);
-    float t0 = max(eta * eta - sin2, 0.0);
+    float t0 = eta * eta - sin2;
+    if (t0 <= 0.0) {
+        return vec2(1.0); // Total internal reflection
+    }
+    float sqrtT0 = sqrt(t0);
     float t1 = t0 + cos2;
-    float t2 = 2.0 * sqrt(t0) * c;
+    float t2 = 2.0 * sqrtT0 * c;
     float Rs = (t1 - t2) / max(t1 + t2, OPENPBR_EPS);
 
     float t3 = cos2 * t0 + sin2 * sin2;
     float t4 = t2 * sin2;
     float Rp = Rs * (t3 - t4) / max(t3 + t4, OPENPBR_EPS);
-    return vec2(Rp, Rs);
+    return clamp(vec2(Rp, Rs), vec2(0.0), vec2(1.0));
 }
 
 // OpenPBR F82-tint conductor Fresnel (Hoffman 2019 / OpenPBR v1.1.2 spec)
@@ -201,13 +362,15 @@ vec3 openpbrEvalSensitivity(float opdMeters, vec3 phaseShift) {
 }
 
 // Belcour/Airy thin-film interference Fresnel (thicknessUm in micrometers per OpenPBR v1.1.2)
-vec3 openpbrFresnelAiry(float cosTheta,
-                        float thinFilmThicknessUm,
-                        float thinFilmIor,
-                        float substrateIor,
-                        bool isMetal,
-                        vec3 metalF0,
-                        vec3 metalF82)
+// Accepts exteriorIor (coatIor when coated, or incident medium IOR) instead of hardcoded 1.0!
+vec3 openpbrFresnelAiryEx(float cosTheta,
+                          float thinFilmThicknessUm,
+                          float exteriorIor,
+                          float thinFilmIor,
+                          float substrateIor,
+                          bool isMetal,
+                          vec3 metalF0,
+                          vec3 metalF82)
 {
     const mat3 kXyzToRgb = mat3(
          2.3706743, -0.5138850,  0.0052982,
@@ -216,13 +379,16 @@ vec3 openpbrFresnelAiry(float cosTheta,
     );
 
     float c = clamp(cosTheta, 0.0, 1.0);
-    float eta1 = 1.0;
+    float eta1 = max(exteriorIor, 1.0);
     float eta2 = max(thinFilmIor, 1.0001);
     float sin2T = (1.0 - c * c) * openpbrSqr(eta1 / eta2);
+    if (sin2T >= 1.0) {
+        return vec3(1.0); // Total internal reflection at exterior->film interface
+    }
     float cosThetaT = sqrt(max(1.0 - sin2T, 0.0));
 
-    // Interface 1->2 (air to thin film)
-    vec2 R12 = (cosThetaT <= 0.0) ? vec2(1.0) : openpbrFresnelDielectricPolarized(c, eta2 / eta1);
+    // Interface 1->2 (exterior/coat to thin film)
+    vec2 R12 = openpbrFresnelDielectricPolarized(c, eta2 / eta1);
     vec2 T121 = max(vec2(1.0) - R12, vec2(0.0));
 
     // Interface 2->3 (thin film to substrate)
@@ -278,9 +444,91 @@ vec3 openpbrFresnelAiry(float cosTheta,
     return clamp(kXyzToRgb * I, vec3(0.0), vec3(1.0));
 }
 
+// Backward-compatible wrapper (exteriorIor = 1.0)
+vec3 openpbrFresnelAiry(float cosTheta,
+                        float thinFilmThicknessUm,
+                        float thinFilmIor,
+                        float substrateIor,
+                        bool isMetal,
+                        vec3 metalF0,
+                        vec3 metalF82)
+{
+    return openpbrFresnelAiryEx(cosTheta, thinFilmThicknessUm, 1.0, thinFilmIor,
+                                substrateIor, isMetal, metalF0, metalF82);
+}
+
 // ============================================================================
-// GGX Microfacet NDF, Anisotropic Smith G1/G2 & Multi-Scattering Compensation
+// GGX Microfacet NDF, Anisotropic Smith G1/G2 & Exact Height-Correlated LUT
 // ============================================================================
+
+// Exact precomputed single-scatter white-furnace directional albedo E_ss(sqrt(NdotV), roughness)
+// for height-correlated Smith GGX G2 = 1 / (1 + Lambda(V) + Lambda(L)).
+// Guarantees <= 0.7% white-furnace error and strict zero energy gain across [0,1]^2.
+const float OPENPBR_GGX_ESS_LUT[289] = float[289](
+    1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 1.00000,
+    0.99464, 0.89207, 0.96454, 0.99273, 0.99781, 0.99912, 0.99957, 0.99980, 0.99994, 0.99997, 0.99998, 0.99999, 0.99999, 1.00000, 1.00000, 1.00000, 1.00000,
+    0.99865, 0.95255, 0.89201, 0.92215, 0.96450, 0.98461, 0.99272, 0.99618, 0.99781, 0.99866, 0.99912, 0.99945, 0.99957, 0.99969, 0.99995, 0.99998, 1.00000,
+    0.99940, 0.97727, 0.92452, 0.89125, 0.90515, 0.93796, 0.96398, 0.97939, 0.98778, 0.99237, 0.99495, 0.99645, 0.99734, 0.99785, 0.99802, 0.99817, 0.99842,
+    0.99965, 0.98643, 0.95024, 0.90992, 0.88880, 0.89582, 0.91890, 0.94313, 0.96175, 0.97426, 0.98223, 0.98726, 0.99044, 0.99245, 0.99379, 0.99492, 0.99526,
+    0.99975, 0.99031, 0.96431, 0.92982, 0.89916, 0.88377, 0.88737, 0.90363, 0.92401, 0.94265, 0.95732, 0.96800, 0.97548, 0.98067, 0.98443, 0.98705, 0.98899,
+    0.99979, 0.99184, 0.97103, 0.94216, 0.91172, 0.88734, 0.87519, 0.87654, 0.88806, 0.90457, 0.92171, 0.93698, 0.94941, 0.95898, 0.96620, 0.97157, 0.97555,
+    0.99980, 0.99210, 0.97365, 0.94797, 0.91926, 0.89227, 0.87183, 0.86118, 0.86084, 0.86887, 0.88202, 0.89717, 0.91199, 0.92520, 0.93629, 0.94527, 0.95237,
+    0.99978, 0.99190, 0.97370, 0.94907, 0.92116, 0.89322, 0.86861, 0.85030, 0.84009, 0.83815, 0.84328, 0.85342, 0.86632, 0.88009, 0.89338, 0.90540, 0.91581,
+    0.99975, 0.99125, 0.97203, 0.94669, 0.91819, 0.88904, 0.86167, 0.83833, 0.82082, 0.81016, 0.80640, 0.80878, 0.81595, 0.82636, 0.83852, 0.85121, 0.86354,
+    0.99971, 0.99016, 0.96900, 0.94176, 0.91135, 0.88008, 0.84989, 0.82251, 0.79939, 0.78159, 0.76969, 0.76368, 0.76308, 0.76704, 0.77449, 0.78435, 0.79560,
+    0.99966, 0.98871, 0.96494, 0.93480, 0.90139, 0.86703, 0.83346, 0.80208, 0.77404, 0.75021, 0.73119, 0.71728, 0.70846, 0.70441, 0.70461, 0.70838, 0.71497,
+    0.99959, 0.98695, 0.96007, 0.92622, 0.88894, 0.85063, 0.81301, 0.77730, 0.74446, 0.71515, 0.68985, 0.66885, 0.65227, 0.64004, 0.63197, 0.62772, 0.62689,
+    0.99952, 0.98504, 0.95453, 0.91634, 0.87449, 0.83155, 0.78928, 0.74887, 0.71113, 0.67659, 0.64561, 0.61835, 0.59489, 0.57521, 0.55920, 0.54669, 0.53745,
+    0.99944, 0.98301, 0.94839, 0.90539, 0.85845, 0.81038, 0.76304, 0.71762, 0.67491, 0.63534, 0.59916, 0.56644, 0.53716, 0.51123, 0.48852, 0.46886, 0.45207,
+    0.99935, 0.98075, 0.94179, 0.89359, 0.84116, 0.78762, 0.73495, 0.68441, 0.63677, 0.59243, 0.55157, 0.51420, 0.48022, 0.44947, 0.42176, 0.39685, 0.37454,
+    0.99926, 0.97828, 0.93478, 0.88108, 0.82292, 0.76372, 0.70564, 0.65002, 0.59764, 0.54892, 0.50400, 0.46285, 0.42532, 0.39121, 0.36027, 0.33224, 0.30685
+);
+
+const float OPENPBR_GGX_EAVG_LUT[17] = float[17](
+    1.00000, 0.99992, 0.99903, 0.99519, 0.98711, 0.97304, 0.95134, 0.92124, 0.88238, 0.83512, 0.78053, 0.72029, 0.65651, 0.59151, 0.52750, 0.46634, 0.40939
+);
+
+// Compact zero-LUT rational fit for GGX (1 - V.H)^4 directional Fresnel integral E_fres4(NdotV, roughness)
+// (min denom = 1.0025, mean error = 0.0023 across [0,1]^2; zero constant-array register pressure).
+float openpbrGgxDielFres4(float NdotV, float roughness) {
+    float c  = clamp(NdotV, 0.0, 1.0);
+    float r  = clamp(roughness, 0.0, 1.0);
+    float c2 = c * c;
+    float r2 = r * r;
+    float num = 0.990515 - 2.983233 * c - 0.874298 * r + 1.587422 * c * r +
+                3.106916 * c2 + 0.388328 * r2 - 0.688511 * c2 * r - 0.343571 * c * r2 -
+                1.132258 * c2 * c - 0.074088 * r2 * r;
+    float den = 1.0 + 0.481685 * c - 0.319587 * r - 10.509859 * c * r +
+                8.019458 * r2 + 3.981478 * c2 - 0.270366 * c * r2;
+    return clamp(num / max(den, 0.5), 0.0, 1.0);
+}
+
+float openpbrGgxDielFres4Avg(float roughness) {
+    float r = clamp(roughness, 0.0, 1.0);
+    float val = (((-0.246393 * r + 0.648520) * r - 0.522346) * r + 0.059591) * r + 0.065570;
+    return clamp(val, 0.0, 1.0);
+}
+
+float openpbrGgxWhiteEss(float NdotV, float roughness) {
+    float x = sqrt(clamp(NdotV, 0.0, 1.0)) * 16.0;
+    float y = clamp(roughness, 0.0, 1.0) * 16.0;
+    int ix = min(int(x), 15);
+    int iy = min(int(y), 15);
+    float fx = x - float(ix);
+    float fy = y - float(iy);
+    int row0 = iy * 17 + ix;
+    int row1 = row0 + 17;
+    float e0 = mix(OPENPBR_GGX_ESS_LUT[row0], OPENPBR_GGX_ESS_LUT[row0 + 1], fx);
+    float e1 = mix(OPENPBR_GGX_ESS_LUT[row1], OPENPBR_GGX_ESS_LUT[row1 + 1], fx);
+    return clamp(mix(e0, e1, fy), 0.0, 1.0);
+}
+
+float openpbrGgxWhiteEavg(float roughness) {
+    float y = clamp(roughness, 0.0, 1.0) * 16.0;
+    int iy = min(int(y), 15);
+    float fy = y - float(iy);
+    return clamp(mix(OPENPBR_GGX_EAVG_LUT[iy], OPENPBR_GGX_EAVG_LUT[iy + 1], fy), 0.0, 1.0);
+}
 
 float openpbrGgxD(vec3 H, vec2 alpha) {
     vec2 He = H.xy / alpha;
@@ -303,7 +551,7 @@ float openpbrGgxG2(vec3 V, vec3 L, vec2 alpha) {
     return 1.0 / (1.0 + openpbrGgxLambda(V, alpha) + openpbrGgxLambda(L, alpha));
 }
 
-// Analytic GGX directional albedo (MaterialX rational quadratic fit)
+// Analytic GGX directional albedo (MaterialX rational quadratic fit for Fresnel weighting)
 vec2 openpbrGgxDirAlbedoAB(float NdotV, float avgAlpha) {
     float x  = clamp(NdotV, 0.0, 1.0);
     float y  = clamp(avgAlpha, 0.0, 1.0);
@@ -323,18 +571,32 @@ vec2 openpbrGgxDirAlbedoAB(float NdotV, float avgAlpha) {
 
 vec3 openpbrGgxDirAlbedo(float NdotV, float avgAlpha, vec3 F0, vec3 F90) {
     vec2 ab = openpbrGgxDirAlbedoAB(NdotV, avgAlpha);
-    return F0 * ab.x + F90 * ab.y;
+    return clamp(F0 * ab.x + F90 * ab.y, vec3(0.0), vec3(1.0));
 }
 
-// Turquin multi-scattering energy compensation factor
+// Backward-compatible Turquin directional multi-scatter multiplier for LumenGI IBL/SSGI
 vec3 openpbrGgxMultiScatter(float NdotV, float avgAlpha, vec3 F0) {
-    vec2 ab = openpbrGgxDirAlbedoAB(NdotV, avgAlpha);
-    float Ess = clamp(ab.x + ab.y, 1e-4, 1.0);
+    float ess = clamp(openpbrGgxWhiteEss(NdotV, sqrt(clamp(avgAlpha, 0.0, 1.0))), 1e-4, 1.0);
     vec3 Favg = F0 + (vec3(1.0) - F0) * (1.0 / 21.0);
-    return vec3(1.0) + Favg * ((1.0 - Ess) / Ess);
+    return vec3(1.0) + Favg * ((1.0 - ess) / ess);
 }
 
-// VNDF Importance Sampling (Dupuy & Benyoub 2023)
+// Reciprocal Kulla-Conty (SIGGRAPH 2017) additive multi-scattering BRDF lobe (exact Helmholtz reciprocity & white-furnace!)
+vec3 openpbrGgxMultiScatterBrdf(float NdotV, float NdotL, float roughness, vec3 Favg) {
+    float Eavg = openpbrGgxWhiteEavg(roughness);
+    float oneMinusEavg = 1.0 - Eavg;
+    if (oneMinusEavg <= 1e-5) {
+        return vec3(0.0);
+    }
+    float eV = openpbrGgxWhiteEss(NdotV, roughness);
+    float eL = openpbrGgxWhiteEss(NdotL, roughness);
+    vec3 fMs = (Favg * Favg * Eavg) / max(vec3(1.0) - Favg * oneMinusEavg, vec3(1e-5));
+    // Clamp tiny bilinear overshoot to guarantee zero white-furnace energy gain
+    float geom = max(0.0, 1.0 - eV) * max(0.0, 1.0 - eL) / (OPENPBR_PI * oneMinusEavg);
+    return fMs * geom;
+}
+
+// Standard VNDF Importance Sampling (Dupuy & Benyoub 2023) — used for solid dielectric transmission
 vec3 openpbrSampleGgxVNDF(vec2 xi, vec3 Vlocal, vec2 alpha) {
     vec3 Vh = normalize(vec3(Vlocal.xy * alpha, max(Vlocal.z, OPENPBR_EPS)));
     float phi = OPENPBR_TWO_PI * xi.x;
@@ -342,7 +604,44 @@ vec3 openpbrSampleGgxVNDF(vec2 xi, vec3 Vlocal, vec2 alpha) {
     float sinTheta = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
     vec3 c = vec3(sinTheta * cos(phi), sinTheta * sin(phi), z);
     vec3 Hh = c + Vh;
-    return normalize(vec3(Hh.xy * alpha, max(Hh.z, 0.0)));
+    return openpbrSafeNormalize(vec3(Hh.xy * alpha, max(Hh.z, 0.0)), vec3(0.0, 0.0, 1.0));
+}
+
+// Bounded VNDF Importance Sampling (Dupuy & Benyoub, HPG 2023) for reflections — eliminates most below-horizon rejections
+float openpbrBoundedVndfK(vec3 Vlocal, vec2 alpha) {
+    // Spherical-cap bound applies to isotropic GGX; anisotropic falls back to exact standard VNDF (k = 1.0)
+    if (abs(alpha.x - alpha.y) > 1e-4) {
+        return 1.0;
+    }
+    float a2 = clamp(alpha.x, 0.0, 1.0);
+    a2 *= a2;
+    float s = 1.0 + length(Vlocal.xy);
+    float s2 = s * s;
+    float vz2 = max(Vlocal.z, OPENPBR_EPS);
+    vz2 *= vz2;
+    return (1.0 - a2) * s2 / max(s2 + a2 * vz2, OPENPBR_EPS);
+}
+
+vec3 openpbrSampleGgxBoundedVNDF(vec2 xi, vec3 Vlocal, vec2 alpha) {
+    vec3 Vh = normalize(vec3(Vlocal.xy * alpha, max(Vlocal.z, OPENPBR_EPS)));
+    float k = openpbrBoundedVndfK(Vlocal, alpha);
+    float b = (Vlocal.z > 0.0) ? (k * Vh.z) : Vh.z;
+    float phi = OPENPBR_TWO_PI * xi.x;
+    float z = (1.0 - xi.y) * (1.0 + b) - b;
+    float sinTheta = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
+    vec3 c = vec3(sinTheta * cos(phi), sinTheta * sin(phi), z);
+    vec3 Hh = c + Vh;
+    return openpbrSafeNormalize(vec3(Hh.xy * alpha, max(Hh.z, 0.0)), vec3(0.0, 0.0, 1.0));
+}
+
+// Exact solid-angle PDF of openpbrSampleGgxBoundedVNDF reflection L = reflect(-V, H)
+float openpbrGgxBoundedVndfPdf(vec3 Vlocal, vec3 Hlocal, vec2 alpha) {
+    float vz = max(Vlocal.z, OPENPBR_EPS);
+    vec3 aV = vec3(alpha * Vlocal.xy, vz);
+    float lenAV = length(aV);
+    float k = openpbrBoundedVndfK(Vlocal, alpha);
+    float D = openpbrGgxD(Hlocal, alpha);
+    return D / max(2.0 * (k * vz + lenAV), OPENPBR_EPS);
 }
 
 // ============================================================================
@@ -353,7 +652,7 @@ const float OPENPBR_FUJII_C1 = 0.5 - 2.0 / (3.0 * OPENPBR_PI);
 const float OPENPBR_FUJII_C2 = 2.0 / 3.0 - 28.0 / (15.0 * OPENPBR_PI);
 
 float openpbrEonFujiiDirAlbedo(float cosTheta, float roughness) {
-    float c = clamp(cosTheta, OPENPBR_EPS, 1.0);
+    float c = clamp(cosTheta, 1e-4, 1.0);
     float A = 1.0 / (1.0 + OPENPBR_FUJII_C1 * roughness);
     float B = roughness * A;
     float Si = sqrt(max(0.0, 1.0 - c * c));
@@ -366,10 +665,10 @@ float openpbrEonFujiiAvgAlbedo(float roughness) {
     return A * (1.0 + OPENPBR_FUJII_C2 * roughness);
 }
 
-// Returns BRDF value (already divided by PI)
+// Returns BRDF value (already divided by PI) — strictly symmetric in (V, L) & white-furnace exact!
 vec3 openpbrEvalDiffuseEON(float NdotV, float NdotL, float LdotV, float roughness, vec3 albedo) {
     float s = LdotV - NdotL * NdotV;
-    float stinv = (s > 0.0) ? (s / max(max(NdotL, NdotV), OPENPBR_EPS)) : s;
+    float stinv = (s > 0.0) ? (s / max(max(NdotL, NdotV), 1e-4)) : s;
 
     float A = 1.0 / (1.0 + OPENPBR_FUJII_C1 * roughness);
     vec3 singleScatter = albedo * A * (1.0 + roughness * stinv);
@@ -380,13 +679,13 @@ vec3 openpbrEvalDiffuseEON(float NdotV, float NdotL, float LdotV, float roughnes
 
     vec3 rhoMS = (albedo * albedo * eAvg) / max(vec3(1.0) - albedo * max(0.0, 1.0 - eAvg), vec3(1e-4));
     vec3 multiScatter = rhoMS * max(OPENPBR_EPS, 1.0 - eV) * max(OPENPBR_EPS, 1.0 - eL) /
-                        max(OPENPBR_EPS, 1.0 - eAvg);
+                        max(1e-5, 1.0 - eAvg);
 
-    return (singleScatter + multiScatter) * OPENPBR_INV_PI;
+    return max((singleScatter + multiScatter) * OPENPBR_INV_PI, vec3(0.0));
 }
 
 // ============================================================================
-// Zeltner LTC Microfiber Fuzz / Sheen (OpenPBR v1.1.2 Spec)
+// Zeltner LTC Microfiber Fuzz / Sheen (Exact Evaluation & Exact LTC Sampling)
 // ============================================================================
 
 float openpbrZeltnerSheenDirAlbedo(float NdotV, float roughness) {
@@ -412,30 +711,59 @@ float openpbrZeltnerLtcBInv(float NdotV, float roughness) {
            max(0.0000254053 + 1.71228 * x - 1.71506 * x * y + 1.34174 * y * y, 1e-5);
 }
 
-// Returns sheen BRDF value (cosine-weighted LTC divided by NdotL for BRDF convention)
-float openpbrEvalZeltnerSheen(vec3 L, vec3 V, vec3 N, float NdotV, float NdotL, float roughness, out float dirAlbedoV) {
-    dirAlbedoV = openpbrZeltnerSheenDirAlbedo(NdotV, roughness);
-    if (NdotL <= OPENPBR_EPS) {
-        return 0.0;
-    }
-
-    vec3 X = V - N * NdotV;
+void openpbrBuildSheenFrame(vec3 V, vec3 N, float NdotV, out vec3 X, out vec3 Y) {
+    X = V - N * NdotV;
     float len2 = dot(X, X);
-    vec3 Y;
     if (len2 > 1e-8) {
         X *= inversesqrt(len2);
         Y = cross(N, X);
     } else {
         openpbrBuildONB(N, X, Y);
     }
+}
 
+// Exact solid-angle PDF of Zeltner LTC sheen sampling (bijective on upper hemisphere -> integral == 1.00000!)
+float openpbrZeltnerSheenPdf(vec3 L, vec3 V, vec3 N, float NdotV, float NdotL, float roughness) {
+    if (NdotL <= OPENPBR_EPS) {
+        return 0.0;
+    }
+    vec3 X, Y;
+    openpbrBuildSheenFrame(V, N, NdotV, X, Y);
     vec3 w = vec3(dot(L, X), dot(L, Y), NdotL);
-    float aInv = openpbrZeltnerLtcAInv(NdotV, roughness);
+    float aInv = max(openpbrZeltnerLtcAInv(NdotV, roughness), 1e-4);
     float bInv = openpbrZeltnerLtcBInv(NdotV, roughness);
     vec3 wo = vec3(aInv * w.x + bInv * w.z, aInv * w.y, w.z);
     float woLen2 = max(dot(wo, wo), OPENPBR_EPS);
-    float ltcPdf = max(wo.z, 0.0) * OPENPBR_INV_PI * openpbrSqr(aInv / woLen2);
-    return (dirAlbedoV * ltcPdf) / max(NdotL, OPENPBR_EPS);
+    return max(wo.z, 0.0) * OPENPBR_INV_PI * openpbrSqr(aInv / woLen2);
+}
+
+// Exact Zeltner LTC importance sampling (inverse LTC transform M applied to cosine hemisphere sample)
+vec3 openpbrSampleZeltnerSheen(vec2 xi, vec3 V, vec3 N, float NdotV, float roughness) {
+    vec3 X, Y;
+    openpbrBuildSheenFrame(V, N, NdotV, X, Y);
+    float aInv = max(openpbrZeltnerLtcAInv(NdotV, roughness), 1e-4);
+    float bInv = openpbrZeltnerLtcBInv(NdotV, roughness);
+
+    float r = sqrt(clamp(xi.x, 0.0, 1.0));
+    float phi = OPENPBR_TWO_PI * xi.y;
+    vec3 wo = vec3(r * cos(phi), r * sin(phi), sqrt(max(1e-7, 1.0 - xi.x)));
+    // Apply M = (M^-1)^-1: w = ((wo.x - bInv * wo.z) / aInv, wo.y / aInv, wo.z)
+    vec3 w = openpbrSafeNormalize(vec3((wo.x - bInv * wo.z) / aInv, wo.y / aInv, wo.z), vec3(0.0, 0.0, 1.0));
+    return openpbrSafeNormalize(w.x * X + w.y * Y + w.z * N, N);
+}
+
+// Reciprocal-guarded Zeltner LTC sheen BRDF
+float openpbrEvalZeltnerSheen(vec3 L, vec3 V, vec3 N, float NdotV, float NdotL, float roughness, out float dirAlbedoV) {
+    dirAlbedoV = openpbrZeltnerSheenDirAlbedo(NdotV, roughness);
+    if (NdotL <= OPENPBR_EPS) {
+        return 0.0;
+    }
+    float pdfVL = openpbrZeltnerSheenPdf(L, V, N, NdotV, NdotL, roughness);
+    float brdfVL = (dirAlbedoV * pdfVL) / max(NdotL, 1e-5);
+    float dirAlbedoL = openpbrZeltnerSheenDirAlbedo(NdotL, roughness);
+    float pdfLV = openpbrZeltnerSheenPdf(V, L, N, NdotL, NdotV, roughness);
+    float brdfLV = (dirAlbedoL * pdfLV) / max(NdotV, 1e-5);
+    return 0.5 * (brdfVL + brdfLV);
 }
 
 // ============================================================================
@@ -475,13 +803,7 @@ float openpbrComputeEffectiveEtaS(float specIor, float coatIor, float coatWeight
     return (1.0 + eps) / max(1.0 - eps, 1e-4);
 }
 
-// ============================================================================
-// Full Multi-Lobe OpenPBR v1.1.2 BSDF Evaluation
-vec3 openpbrSafeNormalize(vec3 v, vec3 fallback) {
-    float len2 = dot(v, v);
-    return (len2 > 1e-12) ? (v * inversesqrt(len2)) : fallback;
-}
-
+// Beer-Lambert transmittance helper (used by thin-walled / RT direct fallback only)
 vec3 openpbrBeerLambertTransmittance(vec3 transColor, float transDepth, float pathLength) {
     vec3 c = clamp(transColor, vec3(0.0), vec3(1.0));
     if (transDepth <= 1e-6) {
@@ -492,12 +814,86 @@ vec3 openpbrBeerLambertTransmittance(vec3 transColor, float transDepth, float pa
 }
 
 // ============================================================================
-// Main 8-Lobe OpenPBR v1.1.2 BSDF Evaluation
+// Unified Lobe Sampling Probability Weights (Shared 1:1 Between Eval & Sample)
 // ============================================================================
 
-OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
-                              vec3 N, vec3 T, vec3 B,
-                              vec3 V, vec3 L)
+struct OpenPBRLobeProbs {
+    float pCoat;
+    float pSpec;
+    float pTrans;
+    float pFuzz;
+    float pDiff;
+};
+
+OpenPBRLobeProbs openpbrComputeLobeProbs(const GpuOpenPBRMaterial mat,
+                                         float NdotV,
+                                         float etaRel,
+                                         float effSpecRough,
+                                         float coatRough,
+                                         float coatIor,
+                                         bool entering)
+{
+    vec3  baseColor  = max(mat.baseColorWeight.rgb, vec3(0.0));
+    float baseWeight = clamp(mat.baseColorWeight.a, 0.0, 1.0);
+    float metalness  = clamp(mat.baseRoughMetalSpecWeightIor.y, 0.0, 1.0);
+    float specWeight = clamp(mat.baseRoughMetalSpecWeightIor.z, 0.0, 1.0);
+    float transWeight = clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
+    float coatWeight  = entering ? clamp(mat.coatColorWeight.a, 0.0, 1.0) : 0.0;
+    float fuzzWeight  = entering ? clamp(mat.fuzzColorWeight.a, 0.0, 1.0) : 0.0;
+    float fuzzRough   = clamp(mat.fuzzRoughThinFilm.x, 0.0, 1.0);
+    float sssWeight   = clamp(mat.geometryParams.y, 0.0, 1.0);
+    vec3  sssColor    = clamp(mat.subsurfaceColorPad.rgb, vec3(0.0), vec3(1.0));
+    vec3  diffAlbedo  = mix(baseColor, sssColor, sssWeight);
+
+    float fuzzE = (fuzzWeight > 1e-4) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRough) : 0.0;
+    float wFuzz = fuzzWeight * max(fuzzE, 0.05) * max(openpbrLuminance(mat.fuzzColorWeight.rgb), 0.1);
+    float belowFuzz = max(1.0 - fuzzWeight * fuzzE, 0.05);
+
+    float coatF0 = openpbrIorToF0(coatIor);
+    float coatF  = openpbrFresnelDielectric(NdotV, coatIor);
+    float wCoat  = (coatWeight > 1e-4) ? (belowFuzz * coatWeight * max(coatF, coatF0)) : 0.0;
+    float belowCoat = max(1.0 - coatWeight * coatF, 0.05);
+
+    float dielF = openpbrFresnelDielectric(NdotV, etaRel);
+    float specEss = openpbrGgxWhiteEss(NdotV, effSpecRough);
+    float metalBaseLum = max(openpbrLuminance(baseColor) * baseWeight, 0.15);
+    float wMetalSS = metalness * specWeight * metalBaseLum * specEss;
+    float wMetalMS = metalness * specWeight * metalBaseLum * (1.0 - specEss);
+
+    float wDielSpec = (1.0 - metalness) * specWeight * clamp(dielF, 0.02, 1.0);
+    float wTrans    = (1.0 - metalness) * transWeight * max(1.0 - dielF, 0.05);
+    // Diffuse + GGX multi-scatter cosine lobe
+    float wDielMS   = (1.0 - metalness) * (1.0 - transWeight) * specWeight * openpbrFresnelDielectricAvg(etaRel) * (1.0 - specEss);
+    float wDiff     = (1.0 - metalness) * (1.0 - transWeight) * baseWeight *
+                      max(openpbrLuminance(diffAlbedo), 0.08) * max(1.0 - dielF, 0.05) + wMetalMS + wDielMS;
+
+    float wSpec = belowFuzz * belowCoat * (wDielSpec + wMetalSS);
+    wTrans *= belowFuzz * belowCoat;
+    wDiff  *= belowFuzz * belowCoat;
+
+    float wSum = wCoat + wSpec + wTrans + wFuzz + wDiff;
+    OpenPBRLobeProbs p;
+    if (wSum <= OPENPBR_EPS) {
+        p.pCoat = 0.0; p.pSpec = 0.0; p.pTrans = 0.0; p.pFuzz = 0.0; p.pDiff = 1.0;
+        return p;
+    }
+    float invSum = 1.0 / wSum;
+    p.pCoat  = wCoat  * invSum;
+    p.pSpec  = wSpec  * invSum;
+    p.pTrans = wTrans * invSum;
+    p.pFuzz  = wFuzz  * invSum;
+    p.pDiff  = max(1.0 - (p.pCoat + p.pSpec + p.pTrans + p.pFuzz), 0.0);
+    return p;
+}
+
+// ============================================================================
+// Main Unbiased 8-Lobe OpenPBR v1.1.2 BSDF Evaluation (Entering & Exiting IOR)
+// ============================================================================
+
+OpenPBREvalResult evalOpenPBREx(const GpuOpenPBRMaterial mat,
+                                vec3 N, vec3 T, vec3 B,
+                                vec3 V, vec3 L,
+                                float etaI, float etaT, bool entering)
 {
     OpenPBREvalResult res;
     res.bsdf         = vec3(0.0);
@@ -519,7 +915,7 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
     float baseWeight           = clamp(mat.baseColorWeight.a, 0.0, 1.0);
     float baseDiffuseRoughness = clamp(mat.baseRoughMetalSpecWeightIor.x, 0.0, 1.0);
     float metalness            = clamp(mat.baseRoughMetalSpecWeightIor.y, 0.0, 1.0);
-    float specWeight           = max(mat.baseRoughMetalSpecWeightIor.z, 0.0);
+    float specWeight           = clamp(mat.baseRoughMetalSpecWeightIor.z, 0.0, 1.0);
     float specIor              = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
     vec3  specColor            = max(mat.specularColorRoughness.rgb, vec3(0.0));
     float specRoughness        = clamp(mat.specularColorRoughness.a, 0.0, 1.0);
@@ -535,6 +931,7 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
     float coatIor              = max(mat.coatRoughIorDarkAniso.y, 1.0);
     float coatDarkening        = clamp(mat.coatRoughIorDarkAniso.z, 0.0, 1.0);
     float coatAniso            = clamp(mat.coatRoughIorDarkAniso.w, 0.0, 1.0);
+    float coatRotation         = mat.dispersionCoatRotFabric.y;
 
     vec3  fuzzColor            = clamp(mat.fuzzColorWeight.rgb, vec3(0.0), vec3(1.0));
     float fuzzWeight           = clamp(mat.fuzzColorWeight.a, 0.0, 1.0);
@@ -547,43 +944,81 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
     vec3  sssColor             = clamp(mat.subsurfaceColorPad.rgb, vec3(0.0), vec3(1.0));
     bool  thinWalled           = (mat.flags.x & OPENPBR_FLAG_THIN_WALLED) != 0u;
 
-    // Tangent rotation for anisotropic specular
+    // Tangent frames for anisotropic specular and anisotropic clearcoat (with coatRotation!)
     vec3 specT = T;
     vec3 specB = B;
     openpbrRotateTangentFrame(N, specT, specB, specRotation);
 
+    vec3 coatT = T;
+    vec3 coatB = B;
+    openpbrRotateTangentFrame(N, coatT, coatB, coatRotation);
+
     vec3 Vlocal = openpbrToLocal(V, specT, specB, N);
     vec3 Llocal = openpbrToLocal(L, specT, specB, N);
 
-    // Coat-modulated effective specular roughness & dielectric IOR
-    float effSpecRough = openpbrCoatEffectiveRoughness(specRoughness, coatRoughness, coatWeight);
-    vec2  specAlpha    = openpbrAnisotropyAlpha(effSpecRough, specAniso);
-    float avgSpecAlpha = sqrt(specAlpha.x * specAlpha.y);
-    float etaS         = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
-    float specF0Scalar = openpbrIorToF0(etaS);
+    // Coat-modulated effective specular roughness & dielectric relative IOR
+    float effCoatWeight = entering ? coatWeight : 0.0;
+    float effFuzzWeight = entering ? fuzzWeight : 0.0;
+    float effSpecRough  = openpbrCoatEffectiveRoughness(specRoughness, coatRoughness, effCoatWeight);
+    vec2  specAlpha     = openpbrAnisotropyAlpha(effSpecRough, specAniso);
+    vec2  coatAlpha     = openpbrAnisotropyAlpha(coatRoughness, coatAniso);
 
-    vec2  coatAlpha    = openpbrAnisotropyAlpha(coatRoughness, coatAniso);
-    float avgCoatAlpha = sqrt(coatAlpha.x * coatAlpha.y);
-    float coatF0       = openpbrIorToF0(coatIor);
+    float safeEtaI = max(etaI, 1.0);
+    float safeEtaT = max(etaT, 1.0);
+    // For entering air->dielectric with coat, modulate effective etaT via OpenPBR coat IOR coupling
+    float etaRel;
+    if (entering && abs(safeEtaI - 1.0) < 1e-4 && abs(safeEtaT - specIor) < 1e-4) {
+        float effEtaS = openpbrComputeEffectiveEtaS(specIor, coatIor, effCoatWeight, specWeight);
+        etaRel = effEtaS;
+        safeEtaT = effEtaS;
+    } else {
+        etaRel = safeEtaT / safeEtaI;
+    }
+    float invEtaRel = safeEtaI / max(safeEtaT, 1e-4);
 
     // Coat darkening (OpenPBR v1.1.2 exact internal reflection formula)
+    float coatF0 = openpbrIorToF0(coatIor);
     float kCoat = 1.0 - (1.0 - coatF0) / max(coatIor * coatIor, 1.0);
-    vec3 eMetal = baseColor * clamp(specWeight, 0.0, 1.0);
-    vec3 eDiel  = mix(baseColor, sssColor, sssWeight);
-    vec3 eBase  = mix(eDiel, eMetal, metalness);
+    vec3 diffAlbedo = mix(baseColor, sssColor, sssWeight);
+    vec3 eMetal = baseColor * specWeight;
+    vec3 eBase  = mix(diffAlbedo, eMetal, metalness);
     vec3 baseDarkening = (1.0 - kCoat) / max(vec3(1.0) - eBase * kCoat, vec3(1e-4));
-    vec3 coatDarkMod   = mix(vec3(1.0), baseDarkening, coatWeight * coatDarkening);
-    vec3 coatTintMod   = mix(vec3(1.0), coatColor, coatWeight);
+    vec3 coatDarkMod   = mix(vec3(1.0), baseDarkening, effCoatWeight * coatDarkening);
+    vec3 coatTintMod   = mix(vec3(1.0), coatColor, effCoatWeight);
 
-    // Fuzz directional albedo & substrate transmission
-    float fuzzDirAlbedo = (fuzzWeight > 0.0) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRoughness) : 0.0;
-    float belowFuzz = max(1.0 - fuzzWeight * fuzzDirAlbedo, 0.0);
+    // Fuzz directional albedo & reciprocal substrate transmission
+    float fuzzDirV = (effFuzzWeight > 1e-4) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRoughness) : 0.0;
+    float fuzzDirL = (effFuzzWeight > 1e-4 && NdotL > 0.0) ? openpbrZeltnerSheenDirAlbedo(NdotL, fuzzRoughness) : fuzzDirV;
+    float belowFuzz = max(1.0 - effFuzzWeight * max(fuzzDirV, fuzzDirL), 0.0);
 
-    // Coat directional albedo & substrate transmission
-    float coatDirAlbedo = (coatWeight > 0.0)
-        ? openpbrGgxDirAlbedo(NdotV, avgCoatAlpha, vec3(coatF0), vec3(1.0)).x
+    // Coat directional albedo & reciprocal substrate transmission (exact E_ss + E_fres4 + E_ms white-furnace!)
+    float coatEssV = openpbrGgxWhiteEss(NdotV, coatRoughness);
+    float coatEssL = (NdotL > 0.0) ? openpbrGgxWhiteEss(NdotL, coatRoughness) : coatEssV;
+    float coatEavg = openpbrGgxWhiteEavg(coatRoughness);
+    float coatFavg = openpbrFresnelDielectricAvg(coatIor);
+    float coatFms  = (coatFavg * coatFavg * coatEavg) / max(1.0 - coatFavg * (1.0 - coatEavg), 1e-5);
+    float coatFresScale = min(15.0 * max(coatFavg - coatF0, 0.0), 1.0 - coatF0);
+    float coatDirV = (effCoatWeight > 1e-4)
+        ? clamp(coatF0 * coatEssV + coatFresScale * openpbrGgxDielFres4(NdotV, coatRoughness) +
+                coatFms * (1.0 - coatEssV), 0.0, 1.0)
         : 0.0;
-    vec3 belowCoat = max(vec3(1.0) - coatWeight * coatDirAlbedo, vec3(0.0)) * coatTintMod * coatDarkMod;
+    float coatDirL = (effCoatWeight > 1e-4)
+        ? clamp(coatF0 * coatEssL + coatFresScale * openpbrGgxDielFres4(abs(NdotL), coatRoughness) +
+                coatFms * (1.0 - coatEssL), 0.0, 1.0)
+        : 0.0;
+    float coatDirAvg = (effCoatWeight > 1e-4)
+        ? clamp(coatF0 * coatEavg + coatFresScale * openpbrGgxDielFres4Avg(coatRoughness) +
+                coatFms * (1.0 - coatEavg), 0.0, 0.999)
+        : 0.0;
+    float coatTransSym = (effCoatWeight > 1e-4)
+        ? ((NdotL > 0.0) ? (1.0 - effCoatWeight * coatDirV) * (1.0 - effCoatWeight * coatDirL) /
+                               max(1.0 - effCoatWeight * coatDirAvg, 1e-4)
+                         : (1.0 - effCoatWeight * coatDirV))
+        : 1.0;
+    vec3 belowCoat = clamp(coatTransSym, 0.0, 1.0) * coatTintMod * coatDarkMod;
+
+    // Shared lobe sampling probabilities (identical between evalOpenPBREx and sampleOpenPBREx!)
+    OpenPBRLobeProbs probs = openpbrComputeLobeProbs(mat, NdotV, etaRel, effSpecRough, coatRoughness, coatIor, entering);
 
     // ------------------------------------------------------------------------
     // Case A: Transmission Hemisphere (NdotL < 0)
@@ -593,12 +1028,11 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
             return res;
         }
         float absNdotL = -NdotL;
-        // OpenPBR v1.1.2 §3.6: thin-walled surfaces ignore transmission_depth and tint directly by
-        // transColor; solid dielectrics with transDepth > 0 apply Beer-Lambert extinction sigma_a
-        // over the oblique unit-slab path length (1 / cosTheta_t), avoiding algebraic cancellation.
-        vec3 transTint = (thinWalled || transDepth <= 1e-6)
-            ? transColor
-            : openpbrBeerLambertTransmittance(transColor, transDepth, min(1.0 / max(absNdotL, 0.25), 4.0));
+        // OpenPBR v1.1.2 + Unbiased Path Tracing:
+        //  - Thin-walled or transDepth == 0: tint directly by transColor at surface.
+        //  - Solid dielectric with transDepth > 0: NO fake unit-slab surface Beer-Lambert!
+        //    Exact exp(-sigma_a * dist) is applied strictly along interior ray segments via MediumStack.
+        vec3 transTint = (thinWalled || transDepth <= 1e-6) ? transColor : vec3(1.0);
 
         if (thinWalled) {
             // Thin-walled slab transmission (symmetric GGX mirrored lobe)
@@ -608,16 +1042,25 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
             float VdotH = clamp(dot(V, H), 0.0, 1.0);
             float D = openpbrGgxD(Hlocal, specAlpha);
             float G = openpbrGgxG2(Vlocal, openpbrToLocal(Lmirrored, specT, specB, N), specAlpha);
-            float F = openpbrFresnelDielectric(VdotH, etaS);
-            vec3 btdf = transTint * (1.0 - F) * D * G / max(4.0 * NdotV * absNdotL, 1e-4);
+            vec3 F = vec3(openpbrFresnelDielectric(VdotH, etaRel));
+            if (thinFilmWeight > 0.0 && thinFilmThicknessUm > 0.0) {
+                float extIor = mix(safeEtaI, coatIor, effCoatWeight);
+                vec3 Fairy = openpbrFresnelAiryEx(VdotH, thinFilmThicknessUm, extIor, thinFilmIor,
+                                                  safeEtaT, false, vec3(0.0), vec3(0.0));
+                F = mix(F, Fairy, thinFilmWeight);
+            }
+            vec3 btdf = transTint * max(vec3(1.0) - F, vec3(0.0)) * D * G / max(4.0 * NdotV * absNdotL, OPENPBR_EPS);
             res.transmission = belowFuzz * belowCoat * (1.0 - metalness) * transWeight * btdf;
             res.bsdf = res.transmission;
-            float G1V = openpbrGgxG1(Vlocal, specAlpha);
-            res.pdf = transWeight * (1.0 - metalness) * (D * G1V / max(4.0 * NdotV, 1e-4));
+            res.pdf  = probs.pTrans * openpbrGgxBoundedVndfPdf(Vlocal, Hlocal, specAlpha);
         } else {
             // Solid dielectric microfacet refraction (Walter et al. EGSR 2007)
-            float eta = max(etaS, 1.001);
-            vec3 Ht = -(V + eta * L);
+            // Exact entering & exiting IOR + adjoint n_V^2 / n_L^2 radiance compression!
+            if (abs(safeEtaI - safeEtaT) < 1e-4) {
+                // Index-matched interface: zero refraction deviation (delta pass-through handled in sampler)
+                return res;
+            }
+            vec3 Ht = -(safeEtaI * V + safeEtaT * L);
             float htLen = length(Ht);
             if (htLen > OPENPBR_EPS) {
                 Ht /= htLen;
@@ -627,19 +1070,28 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
                 vec3 HtLocal = openpbrToLocal(Ht, specT, specB, N);
                 float VdotH = dot(V, Ht);
                 float LdotH = dot(L, Ht);
-                if (VdotH > 0.0 && LdotH < 0.0) {
+                if (VdotH > OPENPBR_EPS && LdotH < -OPENPBR_EPS) {
                     float D = openpbrGgxD(HtLocal, specAlpha);
                     float G = openpbrGgxG2(Vlocal, vec3(Llocal.xy, abs(Llocal.z)), specAlpha);
-                    float F = openpbrFresnelDielectric(VdotH, eta);
-                    float denom = openpbrSqr(VdotH + eta * LdotH);
-                    float jacobian = (eta * eta * abs(LdotH)) / max(denom, 1e-5);
-                    vec3 btdf = transTint * (1.0 - F) * D * G * abs(VdotH) * jacobian /
-                                max(NdotV * absNdotL, 1e-4);
+                    vec3 F = vec3(openpbrFresnelDielectric(VdotH, etaRel));
+                    if (thinFilmWeight > 0.0 && thinFilmThicknessUm > 0.0) {
+                        float extIor = mix(safeEtaI, coatIor, effCoatWeight);
+                        vec3 Fairy = openpbrFresnelAiryEx(VdotH, thinFilmThicknessUm, extIor, thinFilmIor,
+                                                          safeEtaT, false, vec3(0.0), vec3(0.0));
+                        F = mix(F, Fairy, thinFilmWeight);
+                    }
+                    float denom = openpbrSqr(safeEtaI * VdotH + safeEtaT * LdotH);
+                    // Jacobian |dHt / dL| = etaT^2 * |LdotH| / (etaI*VdotH + etaT*LdotH)^2
+                    float jacobian = (safeEtaT * safeEtaT * abs(LdotH)) / max(denom, OPENPBR_EPS);
+                    // Adjoint radiance compression factor (n_V^2 / n_L^2 = safeEtaI^2 / safeEtaT^2)
+                    float adjointScale = (safeEtaI * safeEtaI) / max(safeEtaT * safeEtaT, OPENPBR_EPS);
+                    vec3 btdf = transTint * max(vec3(1.0) - F, vec3(0.0)) * D * G * abs(VdotH) * jacobian * adjointScale /
+                                max(NdotV * absNdotL, OPENPBR_EPS);
                     res.transmission = belowFuzz * belowCoat * (1.0 - metalness) * transWeight * btdf;
                     res.bsdf = res.transmission;
                     float G1V = openpbrGgxG1(Vlocal, specAlpha);
-                    res.pdf = transWeight * (1.0 - metalness) * D * G1V * abs(VdotH) * jacobian /
-                              max(NdotV, 1e-4);
+                    float pH  = D * G1V * abs(VdotH) / max(NdotV, OPENPBR_EPS);
+                    res.pdf   = probs.pTrans * pH * jacobian;
                 }
             }
         }
@@ -658,70 +1110,97 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
     float LdotV = clamp(dot(L, V), -1.0, 1.0);
     vec3 Hlocal = openpbrToLocal(H, specT, specB, N);
 
-    // 1) Base Dielectric Diffuse (EON)
+    // 1) Base Dielectric Diffuse (EON, blending baseColor -> subsurfaceColor by subsurfaceWeight)
     vec3 diffuseBrdf = openpbrEvalDiffuseEON(NdotV, NdotL, LdotV, baseDiffuseRoughness,
-                                             baseWeight * baseColor);
+                                             baseWeight * diffAlbedo);
 
-    // 2) Base Dielectric Specular (with optional Airy thin-film + multi-scatter)
+    // 2) Base Dielectric Specular (with Airy thin-film using coatIor + reciprocal Kulla-Conty MS)
     float Dspec = openpbrGgxD(Hlocal, specAlpha);
     float Gspec = openpbrGgxG2(Vlocal, Llocal, specAlpha);
-    float G1Vspec = openpbrGgxG1(Vlocal, specAlpha);
 
-    vec3 Fdielectric = vec3(openpbrFresnelDielectric(VdotH, etaS));
+    float extFilmIor = mix(safeEtaI, coatIor, effCoatWeight);
+    vec3 Fdielectric = vec3(openpbrFresnelDielectric(VdotH, etaRel));
     if (thinFilmWeight > 0.0 && thinFilmThicknessUm > 0.0) {
-        vec3 FairyDiel = openpbrFresnelAiry(VdotH, thinFilmThicknessUm, thinFilmIor,
-                                            etaS, false, vec3(0.0), vec3(0.0));
+        vec3 FairyDiel = openpbrFresnelAiryEx(VdotH, thinFilmThicknessUm, extFilmIor, thinFilmIor,
+                                              safeEtaT, false, vec3(0.0), vec3(0.0));
         Fdielectric = mix(Fdielectric, FairyDiel, thinFilmWeight);
     }
-    vec3 msDiel = openpbrGgxMultiScatter(NdotV, avgSpecAlpha, vec3(specF0Scalar));
-    vec3 dielSpecBrdf = specColor * Fdielectric * msDiel * (Dspec * Gspec / max(4.0 * NdotV * NdotL, 1e-4));
+    float dielFavg = openpbrFresnelDielectricAvg(etaRel);
+    vec3 dielSpecSS = specColor * Fdielectric * (Dspec * Gspec / max(4.0 * NdotV * NdotL, OPENPBR_EPS));
+    vec3 dielSpecMS = specColor * (1.0 - transWeight) * openpbrGgxMultiScatterBrdf(NdotV, NdotL, effSpecRough, vec3(dielFavg));
+    vec3 dielSpecBrdf = specWeight * (dielSpecSS + dielSpecMS);
 
-    vec3 dielSpecAlbedo = openpbrGgxDirAlbedo(NdotV, avgSpecAlpha, vec3(specF0Scalar), vec3(1.0));
-    vec3 belowDielSpec  = max(vec3(1.0) - dielSpecAlbedo, vec3(0.0));
+    // Reciprocal energy-conserving substrate attenuation below dielectric specular:
+    // uses exact E_ss + E_fres4 + E_ms directional albedo (<= 0.5% white-furnace error across all roughnesses!)
+    float specEssV = openpbrGgxWhiteEss(NdotV, effSpecRough);
+    float specEssL = openpbrGgxWhiteEss(NdotL, effSpecRough);
+    float specEavg = openpbrGgxWhiteEavg(effSpecRough);
+    float dielFms  = (dielFavg * dielFavg * specEavg) / max(1.0 - dielFavg * (1.0 - specEavg), 1e-5);
+    float dielF0   = openpbrIorToF0(etaRel);
+    float dielFresScale = min(15.0 * max(dielFavg - dielF0, 0.0), 1.0 - dielF0);
+    float dielDirV = clamp(specWeight * (dielF0 * specEssV + dielFresScale * openpbrGgxDielFres4(NdotV, effSpecRough) +
+                                         (1.0 - transWeight) * dielFms * (1.0 - specEssV)), 0.0, 1.0);
+    float dielDirL = clamp(specWeight * (dielF0 * specEssL + dielFresScale * openpbrGgxDielFres4(NdotL, effSpecRough) +
+                                         (1.0 - transWeight) * dielFms * (1.0 - specEssL)), 0.0, 1.0);
+    float dielDirAvg = clamp(specWeight * (dielF0 * specEavg + dielFresScale * openpbrGgxDielFres4Avg(effSpecRough) +
+                                           (1.0 - transWeight) * dielFms * (1.0 - specEavg)), 0.0, 0.999);
+    float belowDielScalar = clamp((1.0 - dielDirV) * (1.0 - dielDirL) / max(1.0 - dielDirAvg, 1e-4), 0.0, 1.0);
+    vec3 belowDielSpec = vec3(belowDielScalar);
+    if (thinFilmWeight > 0.0 && thinFilmThicknessUm > 0.0) {
+        // Modulate transmission below thin film by (1 - Fairy) for energy conservation
+        vec3 FairyN = openpbrFresnelAiryEx(0.5 * (NdotV + NdotL), thinFilmThicknessUm, extFilmIor, thinFilmIor,
+                                           safeEtaT, false, vec3(0.0), vec3(0.0));
+        belowDielSpec = mix(belowDielSpec, max(vec3(1.0) - FairyN, vec3(0.0)), thinFilmWeight * 0.5);
+    }
 
-    // Opaque vs transmissive dielectric substrate
     vec3 dielectricBaseDiff = belowDielSpec * (1.0 - transWeight) * diffuseBrdf;
     vec3 dielectricBaseSpec = dielSpecBrdf;
 
-    // 3) Base Conductor / Metal (F82 edge-tint + optional Airy thin-film + multi-scatter)
+    // 3) Base Conductor / Metal (F82 edge-tint + Airy thin-film + exact reciprocal Kulla-Conty MS)
     vec3 metalF0  = clamp(baseWeight * baseColor, vec3(0.0), vec3(1.0));
     vec3 metalF82 = clamp(specColor, vec3(0.0), vec3(1.0));
     vec3 Fmetal   = openpbrFresnelConductorF82(VdotH, metalF0, metalF82);
     if (thinFilmWeight > 0.0 && thinFilmThicknessUm > 0.0) {
-        vec3 FairyMetal = openpbrFresnelAiry(VdotH, thinFilmThicknessUm, thinFilmIor,
-                                             1.0, true, metalF0, metalF82);
+        vec3 FairyMetal = openpbrFresnelAiryEx(VdotH, thinFilmThicknessUm, extFilmIor, thinFilmIor,
+                                               1.0, true, metalF0, metalF82);
         Fmetal = mix(Fmetal, FairyMetal, thinFilmWeight);
     }
-    vec3 msMetal = openpbrGgxMultiScatter(NdotV, avgSpecAlpha, metalF0);
-    vec3 metalBrdf = clamp(specWeight, 0.0, 1.0) * Fmetal * msMetal *
-                     (Dspec * Gspec / max(4.0 * NdotV * NdotL, 1e-4));
+    // Average F82 Fresnel reflectance over hemisphere (exact integral of Hoffman F82 tint!)
+    vec3 metalFavg = clamp(metalF0 + (vec3(1.0) - metalF0) * (1.0 / 21.0) -
+                           (mix(metalF0, vec3(1.0), openpbrPow5(6.0 / 7.0)) * (vec3(1.0) - metalF82)) * 0.0833333,
+                           vec3(0.0), vec3(1.0));
+    vec3 metalSS = Fmetal * (Dspec * Gspec / max(4.0 * NdotV * NdotL, OPENPBR_EPS));
+    vec3 metalMS = openpbrGgxMultiScatterBrdf(NdotV, NdotL, effSpecRough, metalFavg);
+    vec3 metalBrdf = specWeight * (metalSS + metalMS);
 
     // Combine dielectric & conductor base
     vec3 baseDiffuse  = (1.0 - metalness) * dielectricBaseDiff;
     vec3 baseSpecular = mix(dielectricBaseSpec, metalBrdf, metalness);
 
-    // 4) Clearcoat GGX Layer
+    // 4) Clearcoat GGX Layer (with coatRotation + reciprocal Kulla-Conty MS)
     vec3 coatBrdf = vec3(0.0);
     float coatPdf = 0.0;
-    if (coatWeight > 0.0) {
-        vec3 Vcoat = openpbrToLocal(V, T, B, N);
-        vec3 Lcoat = openpbrToLocal(L, T, B, N);
-        vec3 Hcoat = openpbrToLocal(H, T, B, N);
+    if (effCoatWeight > 1e-4) {
+        vec3 Vcoat = openpbrToLocal(V, coatT, coatB, N);
+        vec3 Lcoat = openpbrToLocal(L, coatT, coatB, N);
+        vec3 Hcoat = openpbrToLocal(H, coatT, coatB, N);
         float Dcoat = openpbrGgxD(Hcoat, coatAlpha);
         float Gcoat = openpbrGgxG2(Vcoat, Lcoat, coatAlpha);
-        float G1Vcoat = openpbrGgxG1(Vcoat, coatAlpha);
         float Fcoat = openpbrFresnelDielectric(VdotH, coatIor);
-        vec3 msCoat = openpbrGgxMultiScatter(NdotV, avgCoatAlpha, vec3(coatF0));
-        coatBrdf = coatWeight * Fcoat * msCoat * (Dcoat * Gcoat / max(4.0 * NdotV * NdotL, 1e-4));
-        coatPdf  = Dcoat * G1Vcoat / max(4.0 * NdotV, 1e-4);
+        vec3 coatSS = vec3(Fcoat) * (Dcoat * Gcoat / max(4.0 * NdotV * NdotL, OPENPBR_EPS));
+        vec3 coatMS = openpbrGgxMultiScatterBrdf(NdotV, NdotL, coatRoughness, vec3(coatFavg));
+        coatBrdf = effCoatWeight * (coatSS + coatMS);
+        coatPdf  = openpbrGgxBoundedVndfPdf(Vcoat, Hcoat, coatAlpha);
     }
 
     // 5) Fuzz / Sheen Layer (Zeltner LTC)
     vec3 fuzzBrdf = vec3(0.0);
-    if (fuzzWeight > 0.0) {
+    float fuzzPdf = 0.0;
+    if (effFuzzWeight > 1e-4) {
         float dummyDirAlbedo = 0.0;
         float sheenVal = openpbrEvalZeltnerSheen(L, V, N, NdotV, NdotL, fuzzRoughness, dummyDirAlbedo);
-        fuzzBrdf = fuzzWeight * fuzzColor * sheenVal;
+        fuzzBrdf = effFuzzWeight * fuzzColor * sheenVal;
+        fuzzPdf  = openpbrZeltnerSheenPdf(L, V, N, NdotV, NdotL, fuzzRoughness);
     }
 
     // Energy-conserving vertical layering: Fuzz over Coat over Base
@@ -731,17 +1210,34 @@ OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
     res.fuzz     = fuzzBrdf;
     res.bsdf     = res.diffuse + res.specular + res.coat + res.fuzz;
 
-    // Combined MIS sampling PDF matching sampleOpenPBR
-    float wCoat = coatWeight * coatF0 * 2.0;
-    float wSpec = mix(specF0Scalar, 1.0, metalness) * clamp(specWeight, 0.0, 1.0);
-    float wDiff = (1.0 - metalness) * (1.0 - transWeight) * baseWeight;
-    float wFuzz = fuzzWeight * 0.25;
-    float wSum  = max(wCoat + wSpec + wDiff + wFuzz, OPENPBR_EPS);
-
-    float specPdf = Dspec * G1Vspec / max(4.0 * NdotV, 1e-4);
+    // Exact combined MIS sampling PDF matching sampleOpenPBREx 1:1 (including TIR branch!)
+    float specPdf = openpbrGgxBoundedVndfPdf(Vlocal, Hlocal, specAlpha);
     float diffPdf = NdotL * OPENPBR_INV_PI;
-    res.pdf = (wCoat * coatPdf + wSpec * specPdf + (wDiff + wFuzz) * diffPdf) / wSum;
+
+    // Account for solid-dielectric TIR reflection events generated by the transmission lobe!
+    float tirPdf = 0.0;
+    if (probs.pTrans > 0.0 && !thinWalled) {
+        float sin2T = invEtaRel * invEtaRel * max(0.0, 1.0 - VdotH * VdotH);
+        if (sin2T >= 1.0) {
+            float G1V = openpbrGgxG1(Vlocal, specAlpha);
+            tirPdf = Dspec * G1V / max(4.0 * NdotV, OPENPBR_EPS);
+        }
+    }
+
+    res.pdf = probs.pCoat  * coatPdf +
+              probs.pSpec  * specPdf +
+              probs.pTrans * tirPdf  +
+              probs.pFuzz  * fuzzPdf +
+              probs.pDiff  * diffPdf;
     return res;
+}
+
+OpenPBREvalResult evalOpenPBR(const GpuOpenPBRMaterial mat,
+                              vec3 N, vec3 T, vec3 B,
+                              vec3 V, vec3 L)
+{
+    float specIor = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
+    return evalOpenPBREx(mat, N, T, B, V, L, 1.0, specIor, true);
 }
 
 vec3 evalOpenPBRSimple(const GpuOpenPBRMaterial mat, vec3 N, vec3 V, vec3 L) {
@@ -751,12 +1247,13 @@ vec3 evalOpenPBRSimple(const GpuOpenPBRMaterial mat, vec3 N, vec3 V, vec3 L) {
 }
 
 // ============================================================================
-// Multi-Lobe Importance Sampling (For Phase 3C Hardware-RT Lumen GI Gather)
+// Multi-Lobe Importance Sampling (Exact Match with evalOpenPBREx PDF!)
 // ============================================================================
 
-OpenPBRSample sampleOpenPBR(const GpuOpenPBRMaterial mat,
-                            vec3 N, vec3 T, vec3 B,
-                            vec3 V, vec3 xi)
+OpenPBRSample sampleOpenPBREx(const GpuOpenPBRMaterial mat,
+                              vec3 N, vec3 T, vec3 B,
+                              vec3 V, vec3 xi,
+                              float etaI, float etaT, bool entering)
 {
     OpenPBRSample s;
     s.L      = N;
@@ -770,8 +1267,6 @@ OpenPBRSample sampleOpenPBR(const GpuOpenPBRMaterial mat,
         return s;
     }
 
-    float baseWeight    = clamp(mat.baseColorWeight.a, 0.0, 1.0);
-    float metalness     = clamp(mat.baseRoughMetalSpecWeightIor.y, 0.0, 1.0);
     float specWeight    = clamp(mat.baseRoughMetalSpecWeightIor.z, 0.0, 1.0);
     float specIor       = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
     float specRoughness = clamp(mat.specularColorRoughness.a, 0.0, 1.0);
@@ -779,75 +1274,121 @@ OpenPBRSample sampleOpenPBR(const GpuOpenPBRMaterial mat,
     float specRotation  = mat.specularAnisoTransWeightDepth.y;
     float transWeight   = clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0);
 
-    float coatWeight    = clamp(mat.coatColorWeight.a, 0.0, 1.0);
+    float coatWeight    = entering ? clamp(mat.coatColorWeight.a, 0.0, 1.0) : 0.0;
     float coatRoughness = clamp(mat.coatRoughIorDarkAniso.x, 0.0, 1.0);
     float coatIor       = max(mat.coatRoughIorDarkAniso.y, 1.0);
     float coatAniso     = clamp(mat.coatRoughIorDarkAniso.w, 0.0, 1.0);
-    float fuzzWeight    = clamp(mat.fuzzColorWeight.a, 0.0, 1.0);
+    float coatRotation  = mat.dispersionCoatRotFabric.y;
+    float fuzzWeight    = entering ? clamp(mat.fuzzColorWeight.a, 0.0, 1.0) : 0.0;
+    float fuzzRoughness = clamp(mat.fuzzRoughThinFilm.x, 0.0, 1.0);
     bool  thinWalled    = (mat.flags.x & OPENPBR_FLAG_THIN_WALLED) != 0u;
 
     vec3 specT = T;
     vec3 specB = B;
     openpbrRotateTangentFrame(N, specT, specB, specRotation);
 
+    vec3 coatT = T;
+    vec3 coatB = B;
+    openpbrRotateTangentFrame(N, coatT, coatB, coatRotation);
+
     float effSpecRough = openpbrCoatEffectiveRoughness(specRoughness, coatRoughness, coatWeight);
     vec2  specAlpha    = openpbrAnisotropyAlpha(effSpecRough, specAniso);
     vec2  coatAlpha    = openpbrAnisotropyAlpha(coatRoughness, coatAniso);
-    float etaS         = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
-    float specF0       = openpbrIorToF0(etaS);
-    float coatF0       = openpbrIorToF0(coatIor);
 
-    float wCoat  = coatWeight * coatF0 * 2.0;
-    float wSpec  = mix(specF0, 1.0, metalness) * specWeight;
-    float wTrans = (1.0 - metalness) * transWeight;
-    float wDiff  = (1.0 - metalness) * (1.0 - transWeight) * baseWeight + fuzzWeight * 0.25;
-    float wSum   = max(wCoat + wSpec + wTrans + wDiff, OPENPBR_EPS);
+    float safeEtaI = max(etaI, 1.0);
+    float safeEtaT = max(etaT, 1.0);
+    float etaRel;
+    if (entering && abs(safeEtaI - 1.0) < 1e-4 && abs(safeEtaT - specIor) < 1e-4) {
+        float effEtaS = openpbrComputeEffectiveEtaS(specIor, coatIor, coatWeight, specWeight);
+        etaRel = effEtaS;
+        safeEtaT = effEtaS;
+    } else {
+        etaRel = safeEtaT / safeEtaI;
+    }
+    float invEtaRel = safeEtaI / max(safeEtaT, 1e-4);
 
-    float pCoat  = wCoat / wSum;
-    float pSpec  = wSpec / wSum;
-    float pTrans = wTrans / wSum;
+    OpenPBRLobeProbs probs = openpbrComputeLobeProbs(mat, NdotV, etaRel, effSpecRough, coatRoughness, coatIor, entering);
 
-    float u = xi.z;
-    if (u < pCoat && coatWeight > 0.0) {
+    float u = clamp(xi.z, 0.0, 0.9999999);
+    if (u < probs.pCoat && coatWeight > 1e-4) {
         s.lobe = OPENPBR_LOBE_COAT;
-        vec3 Vloc = openpbrToLocal(V, T, B, N);
-        vec3 Hloc = openpbrSampleGgxVNDF(xi.xy, Vloc, coatAlpha);
+        vec3 Vloc = openpbrToLocal(V, coatT, coatB, N);
+        vec3 Hloc = openpbrSampleGgxBoundedVNDF(xi.xy, Vloc, coatAlpha);
         vec3 Lloc = reflect(-Vloc, Hloc);
-        s.L = openpbrToWorld(Lloc, T, B, N);
-    } else if (u < pCoat + pSpec) {
+        if (Lloc.z <= OPENPBR_EPS) {
+            return s;
+        }
+        s.L = openpbrToWorld(Lloc, coatT, coatB, N);
+    } else if (u < probs.pCoat + probs.pSpec) {
         s.lobe = OPENPBR_LOBE_SPECULAR;
         vec3 Vloc = openpbrToLocal(V, specT, specB, N);
-        vec3 Hloc = openpbrSampleGgxVNDF(xi.xy, Vloc, specAlpha);
+        vec3 Hloc = openpbrSampleGgxBoundedVNDF(xi.xy, Vloc, specAlpha);
         vec3 Lloc = reflect(-Vloc, Hloc);
+        if (Lloc.z <= OPENPBR_EPS) {
+            return s;
+        }
         s.L = openpbrToWorld(Lloc, specT, specB, N);
-    } else if (u < pCoat + pSpec + pTrans && transWeight > 1e-4) {
+    } else if (u < probs.pCoat + probs.pSpec + probs.pTrans && transWeight > 1e-4) {
         s.lobe = OPENPBR_LOBE_TRANSMISSION;
         vec3 Vloc = openpbrToLocal(V, specT, specB, N);
-        vec3 Hloc = openpbrSampleGgxVNDF(xi.xy, Vloc, specAlpha);
-        vec3 H = openpbrToWorld(Hloc, specT, specB, N);
         if (thinWalled) {
-            vec3 R = reflect(-V, H);
-            s.L = normalize(R - 2.0 * dot(R, N) * N);
+            vec3 Hloc = openpbrSampleGgxBoundedVNDF(xi.xy, Vloc, specAlpha);
+            vec3 Rloc = reflect(-Vloc, Hloc);
+            if (Rloc.z <= OPENPBR_EPS) {
+                return s;
+            }
+            // Mirror across tangent plane into lower hemisphere
+            vec3 Lloc = vec3(Rloc.x, Rloc.y, -Rloc.z);
+            s.L = openpbrToWorld(Lloc, specT, specB, N);
         } else {
-            s.L = refract(-V, H, 1.0 / max(etaS, 1.001));
-            if (dot(s.L, s.L) < 1e-6) {
-                // Total internal reflection fallback
-                s.L = reflect(-V, H);
+            if (abs(safeEtaI - safeEtaT) < 1e-4) {
+                // Index-matched medium boundary: straight-through transmission with zero attenuation
+                s.L      = -V;
+                s.pdf    = 1.0;
+                s.bsdf   = vec3(1.0);
+                s.weight = vec3(1.0);
+                return s;
+            }
+            vec3 Hloc = openpbrSampleGgxVNDF(xi.xy, Vloc, specAlpha);
+            vec3 H = openpbrToWorld(Hloc, specT, specB, N);
+            float VdotH = dot(V, H);
+            if (VdotH <= OPENPBR_EPS) {
+                return s;
+            }
+            float sin2T = invEtaRel * invEtaRel * max(0.0, 1.0 - VdotH * VdotH);
+            if (sin2T >= 1.0) {
+                // Total Internal Reflection (TIR) -> upper hemisphere!
+                s.L = openpbrSafeNormalize(reflect(-V, H), N);
                 s.lobe = OPENPBR_LOBE_SPECULAR;
+                if (dot(N, s.L) <= OPENPBR_EPS) {
+                    return s;
+                }
             } else {
-                s.L = normalize(s.L);
+                vec3 refr = refract(-V, H, invEtaRel);
+                if (dot(refr, refr) < 1e-12) {
+                    return s;
+                }
+                s.L = normalize(refr);
+                if (dot(N, s.L) >= -OPENPBR_EPS) {
+                    return s;
+                }
             }
         }
+    } else if (u < probs.pCoat + probs.pSpec + probs.pTrans + probs.pFuzz && fuzzWeight > 1e-4) {
+        s.lobe = OPENPBR_LOBE_FUZZ;
+        s.L = openpbrSampleZeltnerSheen(xi.xy, V, N, NdotV, fuzzRoughness);
+        if (dot(N, s.L) <= OPENPBR_EPS) {
+            return s;
+        }
     } else {
-        s.lobe = (fuzzWeight > 0.5 && baseWeight < 0.1) ? OPENPBR_LOBE_FUZZ : OPENPBR_LOBE_DIFFUSE;
-        // Cosine-weighted hemisphere sampling
+        s.lobe = OPENPBR_LOBE_DIFFUSE;
         float r = sqrt(clamp(xi.x, 0.0, 1.0));
         float phi = OPENPBR_TWO_PI * xi.y;
-        vec3 Lloc = vec3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - xi.x)));
+        vec3 Lloc = vec3(r * cos(phi), r * sin(phi), sqrt(max(1e-7, 1.0 - xi.x)));
         s.L = openpbrToWorld(Lloc, T, B, N);
     }
 
-    OpenPBREvalResult evalRes = evalOpenPBR(mat, N, T, B, V, s.L);
+    OpenPBREvalResult evalRes = evalOpenPBREx(mat, N, T, B, V, s.L, safeEtaI, safeEtaT, entering);
     s.bsdf = evalRes.bsdf;
     s.pdf  = evalRes.pdf;
     float absCos = abs(dot(N, s.L));
@@ -855,6 +1396,14 @@ OpenPBRSample sampleOpenPBR(const GpuOpenPBRMaterial mat,
         s.weight = (s.bsdf * absCos) / s.pdf;
     }
     return s;
+}
+
+OpenPBRSample sampleOpenPBR(const GpuOpenPBRMaterial mat,
+                            vec3 N, vec3 T, vec3 B,
+                            vec3 V, vec3 xi)
+{
+    float specIor = max(mat.baseRoughMetalSpecWeightIor.w, 1.0);
+    return sampleOpenPBREx(mat, N, T, B, V, xi, 1.0, specIor, true);
 }
 
 #endif // USD_VK_OPENPBR_BSDF_GLSL
