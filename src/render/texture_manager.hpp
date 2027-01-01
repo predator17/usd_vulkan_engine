@@ -1,12 +1,16 @@
 #pragma once
 
+#include "render/texture_pixel_ops.hpp"
+
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -335,11 +339,28 @@ private:
     uint32_t uploadDecodedExr(VulkanContext& context, DecodedExrResult& decoded, const TextureCreateParams& params,
                               const std::string& sourcePath);
 
-    uint32_t uploadImageInternal(VulkanContext& context, uint32_t width, uint32_t height, vk::Format format,
-                                 const void* pixelData, vk::DeviceSize byteSize, bool isHDR, bool isSRGB,
-                                 const TextureCreateParams& params, const std::string& sourcePath,
-                                 uint32_t originalWidthOverride = 0u, uint32_t originalHeightOverride = 0u,
-                                 uint32_t preDroppedMips = 0u);
+    struct MipByteSlice {
+        std::span<const std::byte> bytes;
+        uint32_t width = 0u;
+        uint32_t height = 0u;
+    };
+
+    struct UploadMetadata {
+        uint32_t originalWidth = 0u;
+        uint32_t originalHeight = 0u;
+        uint32_t preDroppedMips = 0u;
+    };
+
+    template <UncompressedPixelFormat Fmt>
+    uint32_t uploadTypedImage(VulkanContext& context, uint32_t width, uint32_t height,
+                              std::span<const PixelScalar_t<Fmt>> pixels, const TextureCreateParams& params,
+                              const std::string& sourcePath, const UploadMetadata& meta);
+
+    uint32_t uploadPreparedMipsInternal(VulkanContext& context, uint32_t width, uint32_t height, vk::Format format,
+                                        std::span<const MipByteSlice> cpuMips, uint32_t totalMipLevels, bool useGpuBlit,
+                                        bool supportsLinearFilter, bool isHDR, bool isSRGB,
+                                        const TextureCreateParams& params, const std::string& sourcePath,
+                                        uint32_t originalWidth, uint32_t originalHeight, uint32_t totalDroppedMips);
 
     uint32_t uploadCompressedInternal(VulkanContext& context, const ParsedCompressedImage& parsed,
                                       const TextureCreateParams& params, const std::string& sourcePath);
