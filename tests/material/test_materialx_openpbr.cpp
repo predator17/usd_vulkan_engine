@@ -1209,6 +1209,225 @@ void main() {
     return sampled;
 }
 
+// Reusable compute shader reader that samples every texel center of a GPU texture mip level
+class GpuTextureGridReader {
+public:
+    bool initialize(VulkanContext& ctx) {
+        const std::string compSrc = R"GLSL(
+#version 460
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D uTex;
+layout(std430, set = 0, binding = 1) writeonly buffer OutBuf { vec4 texels[]; };
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    float lod;
+} pc;
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x < pc.width && y < pc.height) {
+        vec2 uv = (vec2(float(x), float(y)) + vec2(0.5)) / vec2(float(pc.width), float(pc.height));
+        texels[y * pc.width + x] = textureLod(uTex, uv, pc.lod);
+    }
+}
+)GLSL";
+        auto compiled =
+            ShaderCompiler::compileGLSL(compSrc, Shader::Stage::Compute, "sample_tex_grid_test.comp", {}, false);
+        if (!compiled.success) {
+            return false;
+        }
+
+        m_device = ctx.getDevice();
+        vk::ShaderModuleCreateInfo smci{{}, compiled.spirvCode.size() * sizeof(uint32_t), compiled.spirvCode.data()};
+        vk::ShaderModule sm;
+        if (m_device.createShaderModule(&smci, nullptr, &sm) != vk::Result::eSuccess) {
+            return false;
+        }
+
+        const std::array<vk::DescriptorSetLayoutBinding, 2> bindings = {{
+            {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
+            {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+        }};
+        vk::DescriptorSetLayoutCreateInfo dslInfo{{}, static_cast<uint32_t>(bindings.size()), bindings.data()};
+        if (m_device.createDescriptorSetLayout(&dslInfo, nullptr, &m_dsl) != vk::Result::eSuccess) {
+            m_device.destroyShaderModule(sm);
+            return false;
+        }
+
+        vk::PushConstantRange pcRange{vk::ShaderStageFlagBits::eCompute, 0u, 12u};
+        vk::PipelineLayoutCreateInfo plInfo{{}, 1u, &m_dsl, 1u, &pcRange};
+        if (m_device.createPipelineLayout(&plInfo, nullptr, &m_layout) != vk::Result::eSuccess) {
+            m_device.destroyShaderModule(sm);
+            cleanup();
+            return false;
+        }
+
+        vk::ComputePipelineCreateInfo cpci{};
+        cpci.setStage(vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eCompute, sm, "main"});
+        cpci.setLayout(m_layout);
+        auto [pRes, pipe] = m_device.createComputePipeline(nullptr, cpci);
+        m_device.destroyShaderModule(sm);
+        if (pRes != vk::Result::eSuccess) {
+            cleanup();
+            return false;
+        }
+        m_pipeline = pipe;
+
+        const std::array<vk::DescriptorPoolSize, 2> poolSizes = {{
+            {vk::DescriptorType::eCombinedImageSampler, 1u},
+            {vk::DescriptorType::eStorageBuffer, 1u},
+        }};
+        vk::DescriptorPoolCreateInfo poolInfo{{}, 1u, static_cast<uint32_t>(poolSizes.size()), poolSizes.data()};
+        if (m_device.createDescriptorPool(&poolInfo, nullptr, &m_pool) != vk::Result::eSuccess) {
+            cleanup();
+            return false;
+        }
+        return true;
+    }
+
+    std::vector<glm::vec4> readMip(VulkanContext& ctx, const GpuTexture& tex, uint32_t mipLevel = 0u) {
+        const uint32_t mipW = std::max(1u, tex.width >> mipLevel);
+        const uint32_t mipH = std::max(1u, tex.height >> mipLevel);
+        const size_t texelCount = static_cast<size_t>(mipW) * static_cast<size_t>(mipH);
+        const vk::DeviceSize byteSize = static_cast<vk::DeviceSize>(texelCount * sizeof(glm::vec4));
+
+        VulkanBuffer outBuf;
+        REQUIRE(outBuf.createVma(ctx, byteSize,
+                                 vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc,
+                                 VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE));
+
+        m_device.resetDescriptorPool(m_pool);
+        vk::DescriptorSetAllocateInfo allocInfo{m_pool, 1u, &m_dsl};
+        vk::DescriptorSet dset;
+        REQUIRE(m_device.allocateDescriptorSets(&allocInfo, &dset) == vk::Result::eSuccess);
+
+        vk::DescriptorImageInfo imgInfo{tex.sampler, tex.view, vk::ImageLayout::eShaderReadOnlyOptimal};
+        vk::DescriptorBufferInfo bufInfo{outBuf.getBuffer(), 0u, byteSize};
+        std::array<vk::WriteDescriptorSet, 2> writes{};
+        writes[0]
+            .setDstSet(dset)
+            .setDstBinding(0u)
+            .setDescriptorCount(1u)
+            .setDescriptorType(vk::DescriptorType::eCombinedImageSampler)
+            .setPImageInfo(&imgInfo);
+        writes[1]
+            .setDstSet(dset)
+            .setDstBinding(1u)
+            .setDescriptorCount(1u)
+            .setDescriptorType(vk::DescriptorType::eStorageBuffer)
+            .setPBufferInfo(&bufInfo);
+        m_device.updateDescriptorSets(static_cast<uint32_t>(writes.size()), writes.data(), 0u, nullptr);
+
+        struct PushData {
+            uint32_t width;
+            uint32_t height;
+            float lod;
+        } pc{mipW, mipH, static_cast<float>(mipLevel)};
+
+        vk::CommandBuffer cmd = ctx.beginSingleTimeCommands();
+        REQUIRE(static_cast<bool>(cmd));
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, m_pipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, m_layout, 0u, 1u, &dset, 0u, nullptr);
+        cmd.pushConstants(m_layout, vk::ShaderStageFlagBits::eCompute, 0u, sizeof(PushData), &pc);
+        cmd.dispatch(mipW, mipH, 1u);
+
+        vk::BufferMemoryBarrier barrier{};
+        barrier.setSrcAccessMask(vk::AccessFlagBits::eShaderWrite)
+            .setDstAccessMask(vk::AccessFlagBits::eTransferRead)
+            .setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+            .setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+            .setBuffer(outBuf.getBuffer())
+            .setOffset(0u)
+            .setSize(byteSize);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eTransfer, {}, 0u,
+                            nullptr, 1u, &barrier, 0u, nullptr);
+        REQUIRE(ctx.endSingleTimeCommands(cmd));
+
+        std::vector<glm::vec4> out(texelCount, glm::vec4(0.0f));
+        REQUIRE(outBuf.readback(ctx, out.data(), static_cast<size_t>(byteSize)));
+        outBuf.cleanup(ctx);
+        return out;
+    }
+
+    void cleanup() {
+        if (!m_device) {
+            return;
+        }
+        if (m_pool) {
+            m_device.destroyDescriptorPool(m_pool);
+            m_pool = vk::DescriptorPool();
+        }
+        if (m_pipeline) {
+            m_device.destroyPipeline(m_pipeline);
+            m_pipeline = vk::Pipeline();
+        }
+        if (m_layout) {
+            m_device.destroyPipelineLayout(m_layout);
+            m_layout = vk::PipelineLayout();
+        }
+        if (m_dsl) {
+            m_device.destroyDescriptorSetLayout(m_dsl);
+            m_dsl = vk::DescriptorSetLayout();
+        }
+        m_device = vk::Device();
+    }
+
+    ~GpuTextureGridReader() { cleanup(); }
+
+private:
+    vk::Device m_device;
+    vk::DescriptorSetLayout m_dsl;
+    vk::PipelineLayout m_layout;
+    vk::Pipeline m_pipeline;
+    vk::DescriptorPool m_pool;
+};
+
+bool writeSingleChannelScalarExr(const fs::path& path, int width, int height, const std::vector<float>& plane,
+                                 bool saveAsHalf) {
+    if (width <= 0 || height <= 0 || plane.size() != static_cast<size_t>(width) * static_cast<size_t>(height)) {
+        return false;
+    }
+
+    EXRHeader header{};
+    InitEXRHeader(&header);
+    EXRImage image{};
+    InitEXRImage(&image);
+
+    float* ptr = const_cast<float*>(plane.data());
+    image.num_channels = 1;
+    image.width = width;
+    image.height = height;
+    image.images = reinterpret_cast<unsigned char**>(&ptr);
+
+    EXRChannelInfo chInfo{};
+    std::memcpy(chInfo.name, "rgb.R", 6u);
+    int pixelType = TINYEXR_PIXELTYPE_FLOAT;
+    int reqPixelType = saveAsHalf ? TINYEXR_PIXELTYPE_HALF : TINYEXR_PIXELTYPE_FLOAT;
+
+    header.num_channels = 1;
+    header.channels = &chInfo;
+    header.pixel_types = &pixelType;
+    header.requested_pixel_types = &reqPixelType;
+    header.compression_type = TINYEXR_COMPRESSIONTYPE_ZIP;
+
+    const char* err = nullptr;
+    const int ret = SaveEXRImageToFile(&image, &header, path.string().c_str(), &err);
+    if (err) {
+        FreeEXRErrorMessage(err);
+    }
+    return ret == TINYEXR_SUCCESS;
+}
+
+float srgbDecodeChannel(float s) {
+    return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+}
+
+float srgbEncodeChannel(float c) {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+}
+
 } // namespace
 
 TEST_CASE("TextureManager streams BC7/BC6H DDS DX10 & KTX2 directly to GPU and samples cleanly",
@@ -1425,6 +1644,496 @@ TEST_CASE("TextureManager resolves UDIM tiles and enforces VRAM budget mip clamp
     texMgr.cleanup(vkFixture.context);
     REQUIRE(texMgr.getVramUsageBytes() == 0u);
     REQUIRE(vkFixture.context.getValidationErrorCount() == 0);
+}
+
+TEST_CASE("TextureManager GPU texel readback: all 6 uncompressed formats with valueScale/valueBias and mip cap",
+          "[material][texture][readback][vulkan]") {
+    usd_vk::test::ScopedVulkanTestContext vkFixture(256, 256, true, "tex_typed_readback_test");
+    SKIP_IF_NO_DISPLAY(vkFixture);
+    REQUIRE(vkFixture.ready());
+
+    TextureManager texMgr;
+    REQUIRE(texMgr.initialize(vkFixture.context));
+    // Cap 8x8 uploads down to 4x4 (1 dropped top mip) to exercise residency clamping end-to-end
+    texMgr.setMaxTextureDimension(4u);
+
+    GpuTextureGridReader reader;
+    REQUIRE(reader.initialize(vkFixture.context));
+
+    TempDirGuard tmpDir("usd_vk_tex_readback");
+
+    // 1. Rgba8Unorm: spatially varying 8x8 with non-commuting scale/bias + extraSkipMips=1 inside uploadTypedImage
+    {
+        std::vector<uint8_t> rgba8(8u * 8u * 4u, 0u);
+        for (uint32_t y = 0; y < 8u; ++y) {
+            for (uint32_t x = 0; x < 8u; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * 8u + x) * 4u;
+                rgba8[idx + 0u] = static_cast<uint8_t>((23u + x * 31u + y * 17u) % 256u);
+                rgba8[idx + 1u] = static_cast<uint8_t>((41u + x * 19u + y * 29u) % 256u);
+                rgba8[idx + 2u] = static_cast<uint8_t>((180u + x * 13u + y * 23u) % 256u);
+                rgba8[idx + 3u] = static_cast<uint8_t>((60u + x * 21u + y * 11u) % 256u);
+            }
+        }
+        // Top-left 2x2 block in R = {0, 0, 200, 255}: with scale=2.0, bias=-0.6:
+        //   Transform-first -> {0, 0, 247, 255} -> avg = 126 (~0.494)
+        //   Wrong-order downsample-first -> avg 114 -> transform = 75 (~0.294)
+        rgba8[(0u * 8u + 0u) * 4u + 0u] = 0u;
+        rgba8[(0u * 8u + 1u) * 4u + 0u] = 0u;
+        rgba8[(1u * 8u + 0u) * 4u + 0u] = 200u;
+        rgba8[(1u * 8u + 1u) * 4u + 0u] = 255u;
+
+        TextureCreateParams tp{};
+        tp.colorSpace = TextureColorSpace::Linear;
+        tp.generateMipmaps = true;
+        tp.valueScale = {2.0f, 0.5f, -1.0f, 1.2f};
+        tp.valueBias = {-0.6f, 0.25f, 1.0f, -0.1f};
+        tp.debugName = "readback_rgba8_unorm";
+
+        const uint32_t slot = texMgr.createTextureRGBA8(vkFixture.context, 8u, 8u, rgba8.data(), tp);
+        REQUIRE(slot != TextureManager::kInvalidSlot);
+        const GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        REQUIRE(tex->format == vk::Format::eR8G8B8A8Unorm);
+        REQUIRE(tex->originalWidth == 8u);
+        REQUIRE(tex->originalHeight == 8u);
+        REQUIRE(tex->width == 4u);
+        REQUIRE(tex->height == 4u);
+        REQUIRE(tex->firstResidentMip == 1u);
+        REQUIRE(tex->mipLevels == 3u);
+
+        // Independent CPU expected bytes: transform 8x8 -> box downsample 4x4
+        std::vector<uint8_t> transformed(8u * 8u * 4u, 0u);
+        for (size_t i = 0; i < 64u; ++i) {
+            for (size_t c = 0; c < 4u; ++c) {
+                const float v = std::clamp(
+                    static_cast<float>(rgba8[i * 4u + c]) / 255.0f * tp.valueScale[c] + tp.valueBias[c], 0.0f, 1.0f);
+                transformed[i * 4u + c] = static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
+            }
+        }
+
+        const std::vector<glm::vec4> gpuMip0 = reader.readMip(vkFixture.context, *tex, 0u);
+        REQUIRE(gpuMip0.size() == 16u);
+        for (uint32_t y = 0; y < 4u; ++y) {
+            for (uint32_t x = 0; x < 4u; ++x) {
+                const glm::vec4& got = gpuMip0[static_cast<size_t>(y) * 4u + x];
+                for (size_t c = 0; c < 4u; ++c) {
+                    const uint32_t sum =
+                        static_cast<uint32_t>(transformed[(static_cast<size_t>(y * 2u) * 8u + x * 2u) * 4u + c]) +
+                        static_cast<uint32_t>(transformed[(static_cast<size_t>(y * 2u) * 8u + x * 2u + 1u) * 4u + c]) +
+                        static_cast<uint32_t>(transformed[(static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u) * 4u + c]) +
+                        static_cast<uint32_t>(
+                            transformed[(static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u + 1u) * 4u + c]);
+                    const uint8_t rounded = static_cast<uint8_t>((sum + 2u) / 4u);
+                    const float expected = static_cast<float>(rounded) / 255.0f;
+                    REQUIRE(got[static_cast<glm::length_t>(c)] == Catch::Approx(expected).margin(0.01f));
+                }
+            }
+        }
+        // Explicit non-commuting order assertion on GPU texel (0,0).r (~126/255 = 0.494, NOT ~75/255 = 0.294)
+        REQUIRE(gpuMip0[0].r == Catch::Approx(126.0f / 255.0f).margin(0.01f));
+    }
+
+    // 2. Rgba8Srgb: hardware sRGB decode + linear-space valueScale/valueBias + extraSkipMips=1
+    {
+        std::vector<uint8_t> rgba8(8u * 8u * 4u, 0u);
+        for (uint32_t y = 0; y < 8u; ++y) {
+            for (uint32_t x = 0; x < 8u; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * 8u + x) * 4u;
+                rgba8[idx + 0u] = static_cast<uint8_t>(40u + x * 28u);
+                rgba8[idx + 1u] = static_cast<uint8_t>(60u + y * 24u);
+                rgba8[idx + 2u] = static_cast<uint8_t>(220u - x * 20u);
+                rgba8[idx + 3u] = static_cast<uint8_t>(80u + y * 20u);
+            }
+        }
+
+        TextureCreateParams tp{};
+        tp.colorSpace = TextureColorSpace::SRGB;
+        tp.generateMipmaps = true;
+        tp.valueScale = {1.5f, 0.5f, 0.8f, 0.75f};
+        tp.valueBias = {-0.05f, 0.10f, 0.05f, 0.15f};
+        tp.debugName = "readback_rgba8_srgb";
+
+        const uint32_t slot = texMgr.createTextureRGBA8(vkFixture.context, 8u, 8u, rgba8.data(), tp);
+        REQUIRE(slot != TextureManager::kInvalidSlot);
+        const GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        REQUIRE(tex->format == vk::Format::eR8G8B8A8Srgb);
+        REQUIRE(tex->width == 4u);
+        REQUIRE(tex->height == 4u);
+        REQUIRE(tex->firstResidentMip == 1u);
+        REQUIRE(tex->mipLevels == 3u);
+
+        std::vector<uint8_t> transformed(8u * 8u * 4u, 0u);
+        for (size_t i = 0; i < 64u; ++i) {
+            for (size_t c = 0; c < 4u; ++c) {
+                float v = static_cast<float>(rgba8[i * 4u + c]) / 255.0f;
+                if (c < 3u) {
+                    v = srgbDecodeChannel(v);
+                }
+                v = std::clamp(v * tp.valueScale[c] + tp.valueBias[c], 0.0f, 1.0f);
+                if (c < 3u) {
+                    v = srgbEncodeChannel(v);
+                }
+                transformed[i * 4u + c] = static_cast<uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
+            }
+        }
+
+        const std::vector<glm::vec4> gpuMip0 = reader.readMip(vkFixture.context, *tex, 0u);
+        REQUIRE(gpuMip0.size() == 16u);
+        glm::vec4 mip0Mean(0.0f);
+        for (uint32_t y = 0; y < 4u; ++y) {
+            for (uint32_t x = 0; x < 4u; ++x) {
+                const glm::vec4& got = gpuMip0[static_cast<size_t>(y) * 4u + x];
+                mip0Mean += got;
+                for (size_t c = 0; c < 4u; ++c) {
+                    const uint32_t sum =
+                        static_cast<uint32_t>(transformed[(static_cast<size_t>(y * 2u) * 8u + x * 2u) * 4u + c]) +
+                        static_cast<uint32_t>(transformed[(static_cast<size_t>(y * 2u) * 8u + x * 2u + 1u) * 4u + c]) +
+                        static_cast<uint32_t>(transformed[(static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u) * 4u + c]) +
+                        static_cast<uint32_t>(
+                            transformed[(static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u + 1u) * 4u + c]);
+                    const uint8_t rounded = static_cast<uint8_t>((sum + 2u) / 4u);
+                    const float byteNorm = static_cast<float>(rounded) / 255.0f;
+                    const float expected = (c < 3u) ? srgbDecodeChannel(byteNorm) : byteNorm;
+                    REQUIRE(got[static_cast<glm::length_t>(c)] == Catch::Approx(expected).margin(0.015f));
+                }
+            }
+        }
+        mip0Mean *= (1.0f / 16.0f);
+        // Verify spatial gradient survived end-to-end and GPU mip 2 (1x1) matches linear mean of mip 0
+        REQUIRE(gpuMip0[3].r > gpuMip0[0].r + 0.3f);
+        const std::vector<glm::vec4> gpuMip2 = reader.readMip(vkFixture.context, *tex, 2u);
+        REQUIRE(gpuMip2.size() == 1u);
+        REQUIRE(gpuMip2[0].r == Catch::Approx(mip0Mean.r).margin(0.025f));
+        REQUIRE(gpuMip2[0].g == Catch::Approx(mip0Mean.g).margin(0.025f));
+        REQUIRE(gpuMip2[0].b == Catch::Approx(mip0Mean.b).margin(0.025f));
+        REQUIRE(gpuMip2[0].a == Catch::Approx(mip0Mean.a).margin(0.025f));
+    }
+
+    // 2b. Rgba8Unorm Normal Map: ignores valueScale/valueBias and masks (0,0,0) gutters on GPU
+    {
+        std::vector<uint8_t> nrm(8u * 8u * 4u, 0u);
+        for (uint32_t y = 0; y < 8u; ++y) {
+            for (uint32_t x = 0; x < 8u; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * 8u + x) * 4u;
+                if (x < 4u && y < 4u) {
+                    // 3 tilted (+1,0,0) + 1 (0,0,0) gutter per 2x2 cell
+                    const bool isGutter = ((x & 1u) == 1u && (y & 1u) == 1u);
+                    nrm[idx + 0u] = isGutter ? 0u : 255u;
+                    nrm[idx + 1u] = isGutter ? 0u : 128u;
+                    nrm[idx + 2u] = isGutter ? 0u : 128u;
+                    nrm[idx + 3u] = 255u;
+                } else {
+                    // All-gutter region -> remapped to flat (128, 128, 255)
+                    nrm[idx + 0u] = 0u;
+                    nrm[idx + 1u] = 0u;
+                    nrm[idx + 2u] = 0u;
+                    nrm[idx + 3u] = 255u;
+                }
+            }
+        }
+        TextureCreateParams tp{};
+        tp.colorSpace = TextureColorSpace::Linear;
+        tp.generateMipmaps = true;
+        tp.isNormalMap = true;
+        tp.valueScale = {4.0f, -2.0f, 0.2f, 2.0f};
+        tp.valueBias = {0.5f, 0.5f, -0.5f, 0.0f};
+        tp.debugName = "readback_rgba8_normal_gutter";
+
+        const uint32_t slot = texMgr.createTextureRGBA8(vkFixture.context, 8u, 8u, nrm.data(), tp);
+        REQUIRE(slot != TextureManager::kInvalidSlot);
+        const GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        REQUIRE(tex->width == 4u);
+        REQUIRE(tex->firstResidentMip == 1u);
+
+        const std::vector<glm::vec4> gpuMip0 = reader.readMip(vkFixture.context, *tex, 0u);
+        REQUIRE(gpuMip0.size() == 16u);
+        // Top-left 2x2 texels: gutter masked -> pure (+1, 0, 0) = (1.0, ~0.5, ~0.5)
+        REQUIRE(gpuMip0[0].r == Catch::Approx(1.0f).margin(0.01f));
+        REQUIRE(gpuMip0[0].g == Catch::Approx(128.0f / 255.0f).margin(0.01f));
+        REQUIRE(gpuMip0[0].b == Catch::Approx(128.0f / 255.0f).margin(0.01f));
+        // Bottom-right texel: all-gutter -> flat (0.5, 0.5, 1.0)
+        REQUIRE(gpuMip0[15].r == Catch::Approx(128.0f / 255.0f).margin(0.01f));
+        REQUIRE(gpuMip0[15].g == Catch::Approx(128.0f / 255.0f).margin(0.01f));
+        REQUIRE(gpuMip0[15].b == Catch::Approx(1.0f).margin(0.01f));
+    }
+
+    // 3. Rgba16F: spatially varying HDR 8x8 -> 4x4 cap + valueScale/valueBias + clampNonNegative
+    {
+        std::vector<float> rgba(8u * 8u * 4u, 0.0f);
+        for (uint32_t y = 0; y < 8u; ++y) {
+            for (uint32_t x = 0; x < 8u; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * 8u + x) * 4u;
+                rgba[idx + 0u] = -0.5f + 0.4f * static_cast<float>(x);
+                rgba[idx + 1u] = 0.2f + 0.25f * static_cast<float>(y);
+                rgba[idx + 2u] = 2.0f - 0.3f * static_cast<float>(x) + 0.2f * static_cast<float>(y);
+                rgba[idx + 3u] = 0.5f + 0.05f * static_cast<float>(x + y);
+            }
+        }
+
+        TextureCreateParams tp{};
+        tp.colorSpace = TextureColorSpace::Linear;
+        tp.preferFloat32 = false;
+        tp.generateMipmaps = true;
+        tp.clampNonNegative = true;
+        tp.valueScale = {1.5f, 0.5f, 2.0f, 1.0f};
+        tp.valueBias = {-0.25f, 0.40f, -0.50f, 0.0f};
+        tp.debugName = "readback_rgba16f";
+
+        const uint32_t slot = texMgr.createTextureRGBAFloat(vkFixture.context, 8u, 8u, rgba.data(), tp);
+        REQUIRE(slot != TextureManager::kInvalidSlot);
+        const GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        REQUIRE(tex->format == vk::Format::eR16G16B16A16Sfloat);
+        REQUIRE(tex->originalWidth == 8u);
+        REQUIRE(tex->width == 4u);
+        REQUIRE(tex->height == 4u);
+        REQUIRE(tex->firstResidentMip == 1u);
+        REQUIRE(tex->mipLevels == 3u);
+
+        const std::vector<glm::vec4> gpuMip0 = reader.readMip(vkFixture.context, *tex, 0u);
+        REQUIRE(gpuMip0.size() == 16u);
+        for (uint32_t y = 0; y < 4u; ++y) {
+            for (uint32_t x = 0; x < 4u; ++x) {
+                const glm::vec4& got = gpuMip0[static_cast<size_t>(y) * 4u + x];
+                for (size_t c = 0; c < 4u; ++c) {
+                    const float avg = 0.25f * (rgba[(static_cast<size_t>(y * 2u) * 8u + x * 2u) * 4u + c] +
+                                               rgba[(static_cast<size_t>(y * 2u) * 8u + x * 2u + 1u) * 4u + c] +
+                                               rgba[(static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u) * 4u + c] +
+                                               rgba[(static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u + 1u) * 4u + c]);
+                    const float expected = std::max(avg * tp.valueScale[c] + tp.valueBias[c], 0.0f);
+                    REQUIRE(got[static_cast<glm::length_t>(c)] == Catch::Approx(expected).margin(0.015f));
+                }
+            }
+        }
+        // Negative R clamped to 0.0 at x=0, while HDR R > 2.5 preserved at x=3
+        REQUIRE(gpuMip0[0].r == 0.0f);
+        REQUIRE(gpuMip0[3].r > 2.5f);
+    }
+
+    // 4. Rgba32F: spatially varying 8x8 -> 4x4 cap + unclamped signed & >65504 HDR float32 precision + mip 2 check
+    {
+        std::vector<float> rgba(8u * 8u * 4u, 0.0f);
+        for (uint32_t y = 0; y < 8u; ++y) {
+            for (uint32_t x = 0; x < 8u; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * 8u + x) * 4u;
+                rgba[idx + 0u] = -2.0f + 0.75f * static_cast<float>(x) + 0.25f * static_cast<float>(y);
+                rgba[idx + 1u] = 100.0f + 10.0f * static_cast<float>(x) + 3.0f * static_cast<float>(y);
+                rgba[idx + 2u] = 0.125f * static_cast<float>(x) - 0.5f * static_cast<float>(y);
+                rgba[idx + 3u] = 0.25f + 0.1f * static_cast<float>(x);
+            }
+        }
+
+        TextureCreateParams tp{};
+        tp.colorSpace = TextureColorSpace::Linear;
+        tp.preferFloat32 = true;
+        tp.generateMipmaps = true;
+        tp.clampNonNegative = false;
+        tp.valueScale = {1.25f, 1000.0f, -0.5f, 0.75f};
+        tp.valueBias = {0.125f, 500.0f, 1.0f, 0.25f};
+        tp.debugName = "readback_rgba32f";
+
+        const uint32_t slot = texMgr.createTextureRGBAFloat(vkFixture.context, 8u, 8u, rgba.data(), tp);
+        REQUIRE(slot != TextureManager::kInvalidSlot);
+        const GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        REQUIRE(tex->format == vk::Format::eR32G32B32A32Sfloat);
+        REQUIRE(tex->originalWidth == 8u);
+        REQUIRE(tex->width == 4u);
+        REQUIRE(tex->height == 4u);
+        REQUIRE(tex->firstResidentMip == 1u);
+        REQUIRE(tex->mipLevels == 3u);
+
+        const std::vector<glm::vec4> gpuMip0 = reader.readMip(vkFixture.context, *tex, 0u);
+        REQUIRE(gpuMip0.size() == 16u);
+        glm::vec4 expectedMean(0.0f);
+        for (uint32_t y = 0; y < 4u; ++y) {
+            for (uint32_t x = 0; x < 4u; ++x) {
+                const glm::vec4& got = gpuMip0[static_cast<size_t>(y) * 4u + x];
+                for (size_t c = 0; c < 4u; ++c) {
+                    const float avg = 0.25f * (rgba[(static_cast<size_t>(y * 2u) * 8u + x * 2u) * 4u + c] +
+                                               rgba[(static_cast<size_t>(y * 2u) * 8u + x * 2u + 1u) * 4u + c] +
+                                               rgba[(static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u) * 4u + c] +
+                                               rgba[(static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u + 1u) * 4u + c]);
+                    const float expected = avg * tp.valueScale[c] + tp.valueBias[c];
+                    expectedMean[static_cast<glm::length_t>(c)] += expected;
+                    REQUIRE(got[static_cast<glm::length_t>(c)] == Catch::Approx(expected).epsilon(1e-4f).margin(1e-3f));
+                }
+            }
+        }
+        // Negative R and >100,000 G confirm genuine float32 upload (not fp16!)
+        REQUIRE(gpuMip0[0].r < -1.0f);
+        REQUIRE(gpuMip0[15].g > 150000.0f);
+
+        expectedMean *= (1.0f / 16.0f);
+        const std::vector<glm::vec4> gpuMip2 = reader.readMip(vkFixture.context, *tex, 2u);
+        REQUIRE(gpuMip2.size() == 1u);
+        for (glm::length_t c = 0; c < 4; ++c) {
+            REQUIRE(gpuMip2[0][c] == Catch::Approx(expectedMean[c]).epsilon(1e-3f).margin(1e-2f));
+        }
+    }
+
+    // 5. R16F: single-channel 8x8 EXR -> 4x4 cap + valueScale[0]/valueBias[0] + clampUnitRange + R->RRR1 swizzle
+    {
+        std::vector<float> plane(8u * 8u, 0.0f);
+        for (uint32_t y = 0; y < 8u; ++y) {
+            for (uint32_t x = 0; x < 8u; ++x) {
+                plane[static_cast<size_t>(y) * 8u + x] =
+                    0.05f + 0.09f * static_cast<float>(x) + 0.035f * static_cast<float>(y);
+            }
+        }
+        const fs::path r16ExrPath = tmpDir.path / "scalar_r16f_8x8.exr";
+        REQUIRE(writeSingleChannelScalarExr(r16ExrPath, 8, 8, plane, /*saveAsHalf=*/true));
+
+        TextureCreateParams tp{};
+        tp.colorSpace = TextureColorSpace::Linear;
+        tp.preferFloat32 = false;
+        tp.generateMipmaps = true;
+        tp.clampUnitRange = true;
+        // Channels 1..3 deliberately hostile to verify scalar path reads ONLY channel 0
+        tp.valueScale = {2.0f, 99.0f, -99.0f, 0.0f};
+        tp.valueBias = {-0.40f, 99.0f, -99.0f, 99.0f};
+        tp.debugName = "readback_r16f";
+
+        const uint32_t slot = texMgr.loadTexture(vkFixture.context, r16ExrPath, tp);
+        REQUIRE(slot != TextureManager::kInvalidSlot);
+        const GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        REQUIRE(tex->format == vk::Format::eR16Sfloat);
+        REQUIRE(tex->originalWidth == 8u);
+        REQUIRE(tex->width == 4u);
+        REQUIRE(tex->height == 4u);
+        REQUIRE(tex->firstResidentMip == 1u);
+
+        const std::vector<glm::vec4> gpuMip0 = reader.readMip(vkFixture.context, *tex, 0u);
+        REQUIRE(gpuMip0.size() == 16u);
+        for (uint32_t y = 0; y < 4u; ++y) {
+            for (uint32_t x = 0; x < 4u; ++x) {
+                const float avg = 0.25f * (plane[static_cast<size_t>(y * 2u) * 8u + x * 2u] +
+                                           plane[static_cast<size_t>(y * 2u) * 8u + x * 2u + 1u] +
+                                           plane[static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u] +
+                                           plane[static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u + 1u]);
+                const float expected = std::clamp(avg * tp.valueScale[0] + tp.valueBias[0], 0.0f, 1.0f);
+                const glm::vec4& got = gpuMip0[static_cast<size_t>(y) * 4u + x];
+                REQUIRE(got.r == Catch::Approx(expected).margin(0.01f));
+                REQUIRE(got.g == Catch::Approx(expected).margin(0.01f));
+                REQUIRE(got.b == Catch::Approx(expected).margin(0.01f));
+                REQUIRE(got.a == Catch::Approx(1.0f).margin(1e-4f));
+            }
+        }
+        REQUIRE(gpuMip0[0].r == 0.0f);
+        REQUIRE(gpuMip0[15].r == Catch::Approx(1.0f).margin(0.01f));
+    }
+
+    // 6. R32F: single-channel 8x8 fp32 EXR -> 4x4 cap + valueScale[0]/valueBias[0] + clampNonNegative + R->RRR1 swizzle
+    {
+        std::vector<float> plane(8u * 8u, 0.0f);
+        for (uint32_t y = 0; y < 8u; ++y) {
+            for (uint32_t x = 0; x < 8u; ++x) {
+                plane[static_cast<size_t>(y) * 8u + x] =
+                    0.10f + 0.25f * static_cast<float>(x) + 0.15f * static_cast<float>(y);
+            }
+        }
+        const fs::path r32ExrPath = tmpDir.path / "scalar_r32f_8x8.exr";
+        REQUIRE(writeSingleChannelScalarExr(r32ExrPath, 8, 8, plane, /*saveAsHalf=*/false));
+
+        TextureCreateParams tp{};
+        tp.colorSpace = TextureColorSpace::Linear;
+        tp.preferFloat32 = true;
+        tp.generateMipmaps = true;
+        tp.clampNonNegative = true;
+        tp.valueScale = {1.5f, -50.0f, 50.0f, 0.0f};
+        tp.valueBias = {-0.60f, 50.0f, -50.0f, 1.0f};
+        tp.debugName = "readback_r32f";
+
+        const uint32_t slot = texMgr.loadTexture(vkFixture.context, r32ExrPath, tp);
+        REQUIRE(slot != TextureManager::kInvalidSlot);
+        const GpuTexture* tex = texMgr.getTexture(slot);
+        REQUIRE(tex != nullptr);
+        const auto r32Props = vkFixture.context.getPhysicalDevice().getFormatProperties(vk::Format::eR32Sfloat);
+        const auto r32Req = vk::FormatFeatureFlagBits::eSampledImage |
+                            vk::FormatFeatureFlagBits::eSampledImageFilterLinear | vk::FormatFeatureFlagBits::eBlitSrc |
+                            vk::FormatFeatureFlagBits::eBlitDst;
+        if ((r32Props.optimalTilingFeatures & r32Req) == r32Req) {
+            REQUIRE(tex->format == vk::Format::eR32Sfloat);
+        } else {
+            REQUIRE(tex->format == vk::Format::eR32G32B32A32Sfloat);
+        }
+        REQUIRE(tex->originalWidth == 8u);
+        REQUIRE(tex->width == 4u);
+        REQUIRE(tex->height == 4u);
+        REQUIRE(tex->firstResidentMip == 1u);
+        REQUIRE(tex->mipLevels >= 1u);
+
+        const std::vector<glm::vec4> gpuMip0 = reader.readMip(vkFixture.context, *tex, 0u);
+        REQUIRE(gpuMip0.size() == 16u);
+        for (uint32_t y = 0; y < 4u; ++y) {
+            for (uint32_t x = 0; x < 4u; ++x) {
+                const float avg = 0.25f * (plane[static_cast<size_t>(y * 2u) * 8u + x * 2u] +
+                                           plane[static_cast<size_t>(y * 2u) * 8u + x * 2u + 1u] +
+                                           plane[static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u] +
+                                           plane[static_cast<size_t>(y * 2u + 1u) * 8u + x * 2u + 1u]);
+                const float expected = std::max(avg * tp.valueScale[0] + tp.valueBias[0], 0.0f);
+                const glm::vec4& got = gpuMip0[static_cast<size_t>(y) * 4u + x];
+                REQUIRE(got.r == Catch::Approx(expected).margin(1e-3f));
+                REQUIRE(got.g == Catch::Approx(expected).margin(1e-3f));
+                REQUIRE(got.b == Catch::Approx(expected).margin(1e-3f));
+                REQUIRE(got.a == Catch::Approx(1.0f).margin(1e-4f));
+            }
+        }
+        REQUIRE(gpuMip0[0].r == 0.0f);
+        REQUIRE(gpuMip0[15].r > 3.0f);
+    }
+
+    // 7. End-to-end NaN/+Inf/-Inf sanitization on GPU for Rgba16F and Rgba32F
+    {
+        const float qNan = std::numeric_limits<float>::quiet_NaN();
+        const float pInf = std::numeric_limits<float>::infinity();
+        const float nInf = -std::numeric_limits<float>::infinity();
+
+        std::vector<float> poisoned(4u * 4u * 4u, 0.5f);
+        poisoned[0] = qNan;
+        poisoned[1] = pInf;
+        poisoned[2] = nInf;
+        poisoned[3] = 0.75f;
+
+        TextureCreateParams tp{};
+        tp.colorSpace = TextureColorSpace::Linear;
+        tp.generateMipmaps = false;
+        tp.valueScale = {qNan, 1.0f, 2.0f, 1.0f};
+        tp.valueBias = {0.0f, pInf, 0.25f, 0.0f};
+
+        for (bool useF32 : {false, true}) {
+            tp.preferFloat32 = useF32;
+            tp.debugName = useF32 ? "readback_nan_rgba32f" : "readback_nan_rgba16f";
+            const uint32_t slot = texMgr.createTextureRGBAFloat(vkFixture.context, 4u, 4u, poisoned.data(), tp);
+            REQUIRE(slot != TextureManager::kInvalidSlot);
+            const GpuTexture* tex = texMgr.getTexture(slot);
+            REQUIRE(tex != nullptr);
+
+            const std::vector<glm::vec4> gpuMip0 = reader.readMip(vkFixture.context, *tex, 0u);
+            REQUIRE(gpuMip0.size() == 16u);
+            for (const glm::vec4& px : gpuMip0) {
+                REQUIRE(std::isfinite(px.r));
+                REQUIRE(std::isfinite(px.g));
+                REQUIRE(std::isfinite(px.b));
+                REQUIRE(std::isfinite(px.a));
+                REQUIRE(px.r == 0.0f); // scale=NaN sanitized cleanly
+                REQUIRE(px.g == 0.0f); // bias=+Inf sanitized cleanly
+            }
+            // Texel (0,0) had B=-Inf (sanitized to 0.0 before transform -> 0.0*2 + 0.25 = 0.25);
+            // Texel (1,0) had finite B=0.5 -> 0.5*2 + 0.25 = 1.25
+            REQUIRE(gpuMip0[0].b == Catch::Approx(0.25f).margin(0.01f));
+            REQUIRE(gpuMip0[1].b == Catch::Approx(1.25f).margin(0.01f));
+        }
+    }
+
+    reader.cleanup();
+    texMgr.cleanup(vkFixture.context);
+    REQUIRE(texMgr.getVramUsageBytes() == 0u);
+    REQUIRE(texMgr.getTextureCount() == 0u);
+    REQUIRE(vkFixture.context.getValidationErrorCount() == 0u);
 }
 
 // ============================================================================
