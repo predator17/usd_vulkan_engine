@@ -211,7 +211,8 @@ Renderer::Renderer(Renderer&& other) noexcept
       m_descriptorsDirty(std::exchange(other.m_descriptorsDirty, true)),
       m_framebufferResized(std::exchange(other.m_framebufferResized, false)),
       m_minimized(std::exchange(other.m_minimized, false)),
-      m_wireframeMode(std::exchange(other.m_wireframeMode, false)) {}
+      m_wireframeMode(std::exchange(other.m_wireframeMode, false)),
+      m_animationPlaying(std::exchange(other.m_animationPlaying, false)) {}
 
 Renderer& Renderer::operator=(Renderer&& other) noexcept {
     if (this != &other) {
@@ -306,6 +307,7 @@ Renderer& Renderer::operator=(Renderer&& other) noexcept {
         m_framebufferResized = std::exchange(other.m_framebufferResized, false);
         m_minimized = std::exchange(other.m_minimized, false);
         m_wireframeMode = std::exchange(other.m_wireframeMode, false);
+        m_animationPlaying = std::exchange(other.m_animationPlaying, false);
     }
     return *this;
 }
@@ -389,6 +391,7 @@ bool Renderer::initialize(VulkanContext& context) {
         return false;
     }
     m_giPipeline->setSelectionOutlineEnabled(m_selectionOutlineEnabled);
+    m_giPipeline->setAnimationPlaying(m_animationPlaying);
 
     m_gpuProfiler = std::make_unique<usd_vk::GpuProfiler>();
     if (!m_gpuProfiler->initialize(context, MAX_FRAMES_IN_FLIGHT, 64u, /*useComputeQueue=*/false)) {
@@ -910,10 +913,16 @@ void Renderer::setWireframeMode(bool enabled) {
 
 void Renderer::setGISettings(const usd_vk::LumenGISettings& settings) {
     const bool rtToggleChanged = (m_giSettings.forceDisableRT != settings.forceDisableRT);
-    const bool modeChanged = (m_giSettings.renderMode != settings.renderMode) ||
-                             (m_giSettings.enableSSGI != settings.enableSSGI) ||
-                             (m_giSettings.enableSurfaceCache != settings.enableSurfaceCache) ||
-                             (m_giSettings.enableDenoise != settings.enableDenoise);
+    const bool modeChanged =
+        (m_giSettings.renderMode != settings.renderMode) || (m_giSettings.enableSSGI != settings.enableSSGI) ||
+        (m_giSettings.enableSurfaceCache != settings.enableSurfaceCache) ||
+        (m_giSettings.enableDenoise != settings.enableDenoise) ||
+        (m_giSettings.rtMaxBounces != settings.rtMaxBounces) || (m_giSettings.rtAoSamples != settings.rtAoSamples) ||
+        (m_giSettings.ptMaxBounces != settings.ptMaxBounces) ||
+        (m_giSettings.ptEnableRussianRoulette != settings.ptEnableRussianRoulette) ||
+        (m_giSettings.ptUseHardwareSER != settings.ptUseHardwareSER) ||
+        (m_giSettings.ptDenoiserMode != settings.ptDenoiserMode) ||
+        (std::abs(m_giSettings.ptFireflyClamp - settings.ptFireflyClamp) > 1e-6f);
 
     m_giSettings = settings;
     if (settings.renderMode != usd_vk::RenderMode::Wireframe) {
@@ -1258,17 +1267,29 @@ usd_vk::LumenGIStats Renderer::getGIStats() const {
         stats.prototypeTriangleCount = m_sceneBridge->getPrototypeTriangleCount();
         stats.geometryVramBytes = m_sceneBridge->getGeometryVramBytes();
         stats.accelStructVramBytes = m_sceneBridge->getAccelStructures().getTotalAccelStructureBytes();
+        stats.blasUncompactedBytes = m_sceneBridge->getAccelStructures().getBlasUncompactedBytes();
+        stats.blasCompactedBytes = m_sceneBridge->getAccelStructures().getBlasCompactedBytes();
+        stats.compactedBlasCount = m_sceneBridge->getAccelStructures().getCompactedBlasCount();
         stats.tlasAllocationCount = m_sceneBridge->getAccelStructures().getTlasAllocationCount();
         stats.tlasInPlaceRebuildCount = m_sceneBridge->getAccelStructures().getTlasInPlaceRebuildCount();
         stats.blasRefitCount = m_sceneBridge->getAccelStructures().getBlasRefitCount();
         stats.blasPeriodicRebuildCount = m_sceneBridge->getAccelStructures().getBlasPeriodicRebuildCount();
         stats.lightUploadCount = m_sceneBridge->getLightUploadCount();
         stats.instanceMappingRevision = m_sceneBridge->getInstanceMappingRevision();
+        stats.emissiveTriangleCount = m_sceneBridge->getEmissiveTriCount();
+        stats.envCdfActive = m_sceneBridge->isEnvCdfActive();
         stats.rtActive = isRayTracingActive();
         stats.surfaceCacheCellSize = m_sceneBridge->getSurfaceCacheCellSize();
     }
+    stats.hardwareSERSupported = (m_context != nullptr) && m_context->hasHardwareSER();
+    stats.ptMaxAccumulatedSamples = m_giSettings.maxAccumulatedSamples;
     if (m_giPipeline) {
         stats.frameIndex = m_giPipeline->getAccumulatedFrameIndex();
+        stats.modeExclusiveVramBytes = m_giPipeline->getModeExclusiveVramBytes();
+        stats.ptAccumulatedSamples = m_giPipeline->getPtAccumulatedSamples();
+        stats.ptDispatchCount = m_giPipeline->getPtDispatchCount();
+        stats.ptConvergedIdle = m_giPipeline->isPtConvergedIdle();
+        stats.hardwareSERActive = m_giPipeline->isHardwareSERActive();
     }
     return stats;
 }
@@ -1277,6 +1298,74 @@ void Renderer::resetTemporalHistory() {
     if (m_giPipeline) {
         m_giPipeline->resetTemporalHistory();
     }
+}
+
+void Renderer::resetPathTracerAccumulation() {
+    if (m_giPipeline) {
+        m_giPipeline->resetPathTracerAccumulation();
+    }
+}
+
+void Renderer::setAnimationPlaying(bool playing) {
+    m_animationPlaying = playing;
+    if (m_giPipeline) {
+        m_giPipeline->setAnimationPlaying(playing);
+    }
+}
+
+void Renderer::setPathDenoiserMode(usd_vk::PathDenoiserMode mode) {
+    if (m_giSettings.ptDenoiserMode != mode) {
+        m_giSettings.ptDenoiserMode = mode;
+        resetTemporalHistory();
+    }
+}
+
+void Renderer::setPtMisTestMode(uint32_t misMode) {
+    if (m_giPipeline) {
+        m_giPipeline->setPtMisTestMode(misMode);
+    }
+}
+
+bool Renderer::isLumenModeResourcesResident() const {
+    return m_giPipeline && m_giPipeline->isLumenModeResourcesResident();
+}
+
+bool Renderer::isHardwareSERReady() const {
+    return m_giPipeline && m_giPipeline->isHardwareSERReady();
+}
+
+bool Renderer::isHardwareSERActive() const {
+    return m_giPipeline && m_giPipeline->isHardwareSERActive();
+}
+
+bool Renderer::forceEnableSerRgenForTest(VulkanContext& context) {
+    return m_giPipeline && m_giPipeline->enableSerPipelineForTest(context);
+}
+
+bool Renderer::isPtConvergedIdle() const {
+    return m_giPipeline && m_giPipeline->isPtConvergedIdle();
+}
+
+uint32_t Renderer::getPtAccumulatedSamples() const {
+    return m_giPipeline ? m_giPipeline->getPtAccumulatedSamples() : 0u;
+}
+
+uint64_t Renderer::getPtDispatchCount() const {
+    return m_giPipeline ? m_giPipeline->getPtDispatchCount() : 0ull;
+}
+
+vk::ImageView Renderer::getActiveDepthView() const {
+    return m_giPipeline ? m_giPipeline->getActiveDepthView() : vk::ImageView();
+}
+
+bool Renderer::capturePathTracerTierAFp32(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
+                                          std::vector<float>& outDirect, std::vector<float>& outIndirectDiff,
+                                          std::vector<float>& outIndirectSpec) const {
+    if (!m_initialized || !m_giPipeline) {
+        return false;
+    }
+    return m_giPipeline->capturePathTracerTierAFp32(context, outWidth, outHeight, outDirect, outIndirectDiff,
+                                                    outIndirectSpec);
 }
 
 void Renderer::setCameraLens(float fovYDegrees, float nearClip, float farClip) {
@@ -1732,9 +1821,12 @@ usd_vk::GpuFrameUniforms Renderer::buildGIFrameUniforms(vk::Extent2D renderExten
     outUnjitteredViewProj = unjitteredVP;
 
     // Apply 16-phase Halton (2, 3) sub-pixel camera jitter ONLY when TemporalUpscaler is active
+    // and NOT during stationary progressive PathTracer accumulation (which owns Sample-0 center lock
+    // + R2 sub-pixel anti-aliasing).
     ubo.proj = projUnjittered;
     glm::vec2 currJitterUV{0.0f, 0.0f};
-    if (m_giPipeline && m_giPipeline->isUpscalerActive()) {
+    const bool stationaryPathTracer = (m_giSettings.renderMode == RenderMode::PathTracer && !m_animationPlaying);
+    if (m_giPipeline && m_giPipeline->isUpscalerActive() && !stationaryPathTracer) {
         const uint32_t frameIdx = m_giPipeline->getAccumulatedFrameIndex();
         const glm::vec2 jitterPx = TemporalUpscaler::computeJitterPixels(frameIdx);
         currJitterUV = glm::vec2(jitterPx.x / rw, jitterPx.y / rh);

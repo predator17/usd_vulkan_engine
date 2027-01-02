@@ -25,6 +25,8 @@ const char* renderModeName(RenderMode mode) {
     case RenderMode::Wireframe: return "Wireframe";
     case RenderMode::OpenPBR: return "OpenPBR (Direct + Env)";
     case RenderMode::LumenGI: return "Lumen GI (Hybrid RT)";
+    case RenderMode::RayTracer: return "Ray Tracer (HW RT)";
+    case RenderMode::PathTracer: return "Path Tracer (Unbiased PT)";
     }
     return "Lumen GI (Hybrid RT)";
 }
@@ -460,10 +462,8 @@ void ImGuiUI::renderMainMenuBar() {
 
         if (ImGui::BeginMenu("Render Mode")) {
             const RenderMode modes[] = {
-                RenderMode::LumenGI,
-                RenderMode::OpenPBR,
-                RenderMode::Solid,
-                RenderMode::Wireframe,
+                RenderMode::LumenGI, RenderMode::RayTracer, RenderMode::PathTracer,
+                RenderMode::OpenPBR, RenderMode::Solid,     RenderMode::Wireframe,
             };
             for (RenderMode mode : modes) {
                 const bool selected = (m_giSettings.renderMode == mode);
@@ -826,6 +826,129 @@ void ImGuiUI::renderGIControls() {
             ImGui::SameLine();
             ImGui::TextDisabled("(%u) %s", m_telemetry.shaderReloadCount, m_telemetry.shaderReloadStatus.c_str());
         }
+
+        // --- Section 4: Ray Tracer & Path Tracer (Phase 1 + 2A) ---
+        if (ImGui::CollapsingHeader("Ray Tracer & Path Tracer (RT / PT)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            bool rtPtChanged = false;
+
+            const RenderMode modeChoices[6] = {
+                RenderMode::LumenGI, RenderMode::RayTracer, RenderMode::PathTracer,
+                RenderMode::OpenPBR, RenderMode::Solid,     RenderMode::Wireframe,
+            };
+            const char* modeLabels[6] = {
+                "Lumen GI (Hybrid RT)",
+                "Ray Tracer (HW RT)",
+                "Path Tracer (Unbiased PT)",
+                "OpenPBR (Direct + Env)",
+                "Solid",
+                "Wireframe",
+            };
+            int activeModeIdx = 0;
+            for (int i = 0; i < 6; ++i) {
+                if (modeChoices[i] == m_giSettings.renderMode) {
+                    activeModeIdx = i;
+                    break;
+                }
+            }
+            if (ImGui::Combo("Lighting Gear", &activeModeIdx, modeLabels, 6)) {
+                const RenderMode nextMode = modeChoices[std::clamp(activeModeIdx, 0, 5)];
+                const bool prevWireframe = m_wireframeMode;
+                setRenderMode(nextMode);
+                if (m_wireframeCallback && prevWireframe != m_wireframeMode) {
+                    m_wireframeCallback(m_wireframeMode);
+                }
+                if (m_renderModeCallback) {
+                    m_renderModeCallback(m_giSettings.renderMode);
+                }
+            }
+
+            int rtBounces = std::clamp(static_cast<int>(m_giSettings.rtMaxBounces), 1, 16);
+            if (ImGui::SliderInt("RT Max Bounces", &rtBounces, 1, 16, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                m_giSettings.rtMaxBounces = static_cast<uint32_t>(std::clamp(rtBounces, 1, 16));
+                rtPtChanged = true;
+            }
+
+            int rtAoSamples = std::clamp(static_cast<int>(m_giSettings.rtAoSamples), 1, 8);
+            if (ImGui::SliderInt("RT AO Samples", &rtAoSamples, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                m_giSettings.rtAoSamples = static_cast<uint32_t>(std::clamp(rtAoSamples, 1, 8));
+                rtPtChanged = true;
+            }
+
+            ImGui::Separator();
+
+            int ptBounces = std::clamp(static_cast<int>(m_giSettings.ptMaxBounces), 1, 32);
+            if (ImGui::SliderInt("PT Max Bounces", &ptBounces, 1, 32, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                m_giSettings.ptMaxBounces = static_cast<uint32_t>(std::clamp(ptBounces, 1, 32));
+                rtPtChanged = true;
+            }
+
+            int ptSpp = std::clamp(static_cast<int>(m_giSettings.ptSamplesPerFrame), 1, 16);
+            if (ImGui::SliderInt("PT Samples / Frame", &ptSpp, 1, 16, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                m_giSettings.ptSamplesPerFrame = static_cast<uint32_t>(std::clamp(ptSpp, 1, 16));
+                rtPtChanged = true;
+            }
+
+            int maxSamples = std::clamp(static_cast<int>(m_giSettings.maxAccumulatedSamples), 0, 4096);
+            if (ImGui::SliderInt("PT Thermal Cap (SPP)", &maxSamples, 0, 4096, maxSamples == 0 ? "Uncapped" : "%d SPP",
+                                 ImGuiSliderFlags_AlwaysClamp)) {
+                m_giSettings.maxAccumulatedSamples = static_cast<uint32_t>(std::max(maxSamples, 0));
+                rtPtChanged = true;
+            }
+
+            if (ImGui::Checkbox("PT Russian Roulette", &m_giSettings.ptEnableRussianRoulette)) {
+                rtPtChanged = true;
+            }
+
+            if (!m_giStats.hardwareSERSupported) {
+                ImGui::BeginDisabled();
+            }
+            if (ImGui::Checkbox("PT Hardware SER (.rgen)", &m_giSettings.ptUseHardwareSER)) {
+                rtPtChanged = true;
+            }
+            if (!m_giStats.hardwareSERSupported) {
+                ImGui::EndDisabled();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%s)", m_giStats.hardwareSERActive
+                                            ? "Active"
+                                            : (m_giStats.hardwareSERSupported ? "Ready" : "Compute Fallback"));
+
+            const char* denoiserLabels[2] = {"MIT SVGF / A-Trous", "Off (Raw Unbiased)"};
+            int denoiserIdx = (m_giSettings.ptDenoiserMode == PathDenoiserMode::Off) ? 1 : 0;
+            if (ImGui::Combo("PT Live Denoiser", &denoiserIdx, denoiserLabels, 2)) {
+                m_giSettings.ptDenoiserMode = (denoiserIdx == 1) ? PathDenoiserMode::Off : PathDenoiserMode::SvgfAtrous;
+                rtPtChanged = true;
+            }
+
+            if (m_giSettings.renderMode == RenderMode::PathTracer) {
+                const uint32_t cap = m_giStats.ptMaxAccumulatedSamples;
+                const float frac =
+                    (cap > 0u)
+                        ? std::clamp(static_cast<float>(m_giStats.ptAccumulatedSamples) / static_cast<float>(cap), 0.0f,
+                                     1.0f)
+                        : 1.0f;
+                char overlay[96]{};
+                if (m_giStats.ptConvergedIdle) {
+                    std::snprintf(overlay, sizeof(overlay), "[CONVERGED IDLE] %u / %u SPP",
+                                  m_giStats.ptAccumulatedSamples, cap);
+                } else if (cap > 0u) {
+                    std::snprintf(overlay, sizeof(overlay), "%u / %u SPP", m_giStats.ptAccumulatedSamples, cap);
+                } else {
+                    std::snprintf(overlay, sizeof(overlay), "%u SPP (Uncapped)", m_giStats.ptAccumulatedSamples);
+                }
+                ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), overlay);
+            }
+
+            if (ImGui::Button("Reset Accumulation")) {
+                if (m_resetAccumulationCallback) {
+                    m_resetAccumulationCallback();
+                }
+            }
+
+            if (rtPtChanged && m_giSettingsCallback) {
+                m_giSettingsCallback(m_giSettings);
+            }
+        }
     }
     ImGui::End();
 }
@@ -1139,8 +1262,26 @@ void ImGuiUI::renderGpuProfiler() {
                     m_telemetry.textureResidency.residentTextureCount, m_telemetry.textureResidency.droppedMipLevels);
 
         ImGui::Separator();
-        ImGui::Text("Hardware RT: %s",
-                    !m_rayTracingSupported ? "Unavailable" : (m_giStats.rtActive ? "Active (RTX)" : "Fallback"));
+        ImGui::Text("Hardware RT: %s | HW SER: %s",
+                    !m_rayTracingSupported ? "Unavailable" : (m_giStats.rtActive ? "Active (RTX)" : "Fallback"),
+                    m_giStats.hardwareSERActive ? "Active"
+                                                : (m_giStats.hardwareSERSupported ? "Supported" : "Compute"));
+        if (m_giStats.blasUncompactedBytes > 0u && m_giStats.compactedBlasCount > 0u) {
+            const double origMiB = static_cast<double>(m_giStats.blasUncompactedBytes) / (1024.0 * 1024.0);
+            const double compMiB = static_cast<double>(m_giStats.blasCompactedBytes) / (1024.0 * 1024.0);
+            const double savedPct =
+                100.0 * (1.0 - (static_cast<double>(m_giStats.blasCompactedBytes) /
+                                static_cast<double>(std::max<uint64_t>(m_giStats.blasUncompactedBytes, 1ull))));
+            ImGui::Text("BLAS Compact: %.2f -> %.2f MiB (%.1f%% saved, %u)", origMiB, compMiB, savedPct,
+                        m_giStats.compactedBlasCount);
+        }
+        const double modePoolMiB = static_cast<double>(m_giStats.modeExclusiveVramBytes) / (1024.0 * 1024.0);
+        ImGui::Text("Mode Pool VRAM: %.2f MiB | Emissive Tris: %u | Env CDF: %s", modePoolMiB,
+                    m_giStats.emissiveTriangleCount, m_giStats.envCdfActive ? "ON" : "OFF");
+        if (m_giSettings.renderMode == RenderMode::PathTracer) {
+            ImGui::Text("PT Progress: %u / %u SPP %s", m_giStats.ptAccumulatedSamples,
+                        m_giStats.ptMaxAccumulatedSamples, m_giStats.ptConvergedIdle ? "[CONVERGED IDLE]" : "");
+        }
         ImGui::Text("Async Compute: %s (%s queue)", m_asyncComputeEnabled ? "ON" : "OFF",
                     m_telemetry.dedicatedAsyncCompute ? "Dedicated" : "Shared");
         ImGui::Text("MT Recording: %s (%u workers)", m_mtRecordingEnabled ? "ON" : "OFF",
@@ -1539,7 +1680,12 @@ void ImGuiUI::renderStats() {
         ImGui::Text("FPS: %.1f | GPU: %.2f ms (GI #%u)", ImGui::GetIO().Framerate, m_telemetry.totalGpuMs,
                     m_giStats.frameIndex);
         ImGui::Text("Anim: %.1f / %.1f (%s)", m_currentFrame, m_endFrame, m_playing ? "Playing" : "Paused");
-        ImGui::Text("Mode: %s", renderModeName(m_giSettings.renderMode));
+        if (m_giSettings.renderMode == RenderMode::PathTracer) {
+            ImGui::Text("Mode: Path Tracer (%u/%u%s)", m_giStats.ptAccumulatedSamples,
+                        m_giStats.ptMaxAccumulatedSamples, m_giStats.ptConvergedIdle ? " IDLE" : "");
+        } else {
+            ImGui::Text("Mode: %s", renderModeName(m_giSettings.renderMode));
+        }
         ImGui::Text("Tonemap: %s (Exp %.2f)", tonemapModeName(m_giSettings.tonemapMode), m_giSettings.exposure);
         if (m_giSettings.debugView != DebugView::Final) {
             ImGui::Text("Debug: %s", debugViewName(m_giSettings.debugView));

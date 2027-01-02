@@ -12,6 +12,20 @@ namespace usd_vk {
 
 class VulkanContext;
 
+enum class BlasGeometryKind : uint8_t {
+    Triangles = 0,
+    BasisCurvesRibbon = 1,
+    CustomAabb = 2,          // 2028 socket: UsdVolParticleField3DGaussianSplat (3DGRT/3DGUT) custom-AABB BLAS
+    LinearSweptSpheresNV = 3 // 2028 socket: Blackwell VK_NV_ray_tracing_linear_swept_spheres
+};
+
+struct BlasAabbBuildInput {
+    vk::DeviceAddress aabbBufferAddress = 0;
+    uint32_t aabbCount = 0;
+    uint32_t stride = 24; // sizeof(VkAabbPositionsKHR)
+    bool opaque = true;
+};
+
 struct BlasSubMeshBuildInput {
     vk::DeviceAddress vertexBufferAddress = 0;
     vk::DeviceAddress indexBufferAddress = 0;
@@ -21,6 +35,8 @@ struct BlasSubMeshBuildInput {
     uint32_t indexCount = 0;
     bool opaque = true;
     bool allowUpdate = false;
+    BlasGeometryKind geometryKind = BlasGeometryKind::Triangles;
+    BlasAabbBuildInput aabbInput{};
 };
 
 struct TlasInstanceInput {
@@ -135,6 +151,9 @@ public:
     uint64_t getTlasInPlaceRebuildCount() const { return m_tlasInPlaceRebuildCount; }
     uint64_t getBlasRefitCount() const { return m_blasRefitCount; }
     uint64_t getBlasPeriodicRebuildCount() const { return m_blasPeriodicRebuildCount; }
+    uint64_t getBlasUncompactedBytes() const { return m_blasUncompactedBytes; }
+    uint64_t getBlasCompactedBytes() const { return m_blasCompactedBytes; }
+    uint32_t getCompactedBlasCount() const { return m_compactedBlasCount; }
 
 private:
     struct AccelStructureEntry {
@@ -164,8 +183,11 @@ private:
         PFN_vkDestroyAccelerationStructureKHR destroyAS = nullptr;
         PFN_vkCmdBuildAccelerationStructuresKHR cmdBuildAS = nullptr;
         PFN_vkGetAccelerationStructureDeviceAddressKHR getDeviceAddr = nullptr;
+        PFN_vkCmdWriteAccelerationStructuresPropertiesKHR cmdWriteProperties = nullptr;
+        PFN_vkCmdCopyAccelerationStructureKHR cmdCopyAS = nullptr;
 
         bool loaded() const { return getBuildSizes && createAS && destroyAS && cmdBuildAS && getDeviceAddr; }
+        bool supportsCompaction() const { return cmdWriteProperties != nullptr && cmdCopyAS != nullptr; }
     };
 
     bool loadDispatchTable(vk::Device device);
@@ -210,6 +232,9 @@ private:
     uint64_t m_tlasInPlaceRebuildCount = 0u;
     uint64_t m_blasRefitCount = 0u;
     uint64_t m_blasPeriodicRebuildCount = 0u;
+    uint64_t m_blasUncompactedBytes = 0u;
+    uint64_t m_blasCompactedBytes = 0u;
+    uint32_t m_compactedBlasCount = 0u;
 
     bool m_initialized = false;
     bool m_rtActive = false;

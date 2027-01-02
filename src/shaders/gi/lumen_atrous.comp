@@ -71,8 +71,11 @@ void main() {
     vec3 filteredDiff = centerDiff;
     vec3 filteredSpec = centerSpec;
 
+    bool isStochasticMode = (ubo.flags.x == RENDER_MODE_LUMEN_GI) ||
+                            (ubo.flags.x == RENDER_MODE_RAY_TRACER) ||
+                            (ubo.flags.x == RENDER_MODE_PATH_TRACER);
     bool doFilter = ((ubo.flags.z & FRAME_FLAG_DENOISE_ENABLED) != 0u) &&
-                    (ubo.flags.x == RENDER_MODE_LUMEN_GI) &&
+                    isStochasticMode &&
                     (wpDepth.w > 0.0);
 
     if (doFilter) {
@@ -106,9 +109,12 @@ void main() {
         // glossy/satin opaque lacquer (e.g. workbench rough ~ 0.10-0.14) denoises across all 4 À-Trous steps!
         // On micro-fiber curves, restrict direct spatial denoise to stepSize <= 2 so fur tufts & knit rib stay crisp.
         bool filterSpec = (cRough >= 0.05) && !isSmoothClearGlass && ((stepSize < 8) || (cRough >= 0.08));
+        bool isStochasticDirect = (ubo.counts.x > 4u) ||
+                                  (ubo.flags.x == RENDER_MODE_RAY_TRACER) ||
+                                  (ubo.flags.x == RENDER_MODE_PATH_TRACER);
         bool filterDir  = cIsCurve
                               ? ((ubo.counts.x > 0u) && !isSmoothClearGlass && (stepSize <= 2))
-                              : ((ubo.counts.x > 4u) && !isSmoothClearGlass && (cRough >= 0.08 || stepSize <= 2));
+                              : (isStochasticDirect && !isSmoothClearGlass && (cRough >= 0.08 || stepSize <= 2));
 
         float maxRelD    = cIsCurve ? 0.12 : 0.08;
         float normPow    = cIsCurve ? 4.0  : 48.0;
@@ -275,7 +281,10 @@ void main() {
 
     float giIntensity = max(ubo.giParams0.x, 0.0);
     // Primary refractive glass transmission is carried in filteredSpec; do NOT scale see-through glass by giIntensity (P0-4)
-    float specGiScale = mix(giIntensity, 1.0, clamp(transWeight, 0.0, 1.0));
+    // In authentic RayTracer / PathTracer modes, specular & live-SVGF specular stay physically 1:1 unscaled.
+    float specGiScale = (ubo.flags.x == RENDER_MODE_RAY_TRACER || ubo.flags.x == RENDER_MODE_PATH_TRACER)
+                            ? 1.0
+                            : mix(giIntensity, 1.0, clamp(transWeight, 0.0, 1.0));
     vec3 indirectDiffContrib = diffWeight * filteredDiff * giIntensity;
     vec3 indirectSpecContrib = filteredSpec * specGiScale;
     vec3 totalIndirect       = indirectDiffContrib + indirectSpecContrib;
@@ -296,8 +305,13 @@ void main() {
     } else if (debugView == DEBUG_VIEW_REFLECTIONS) {
         finalOut = indirectSpecContrib;
     } else if (debugView == DEBUG_VIEW_SURFACE_CACHE) {
-        vec3 geoN = octDecodeNormal(motGeo.zw);
-        finalOut = lookupSurfaceCacheTotalDebug(wpDepth.xyz, geoN);
+        // Surface Cache pools are released (bound to 64B dummy SSBO) outside LumenGI; never index cacheCells OOB!
+        if (ubo.flags.x == RENDER_MODE_LUMEN_GI) {
+            vec3 geoN = octDecodeNormal(motGeo.zw);
+            finalOut = lookupSurfaceCacheTotalDebug(wpDepth.xyz, geoN);
+        } else {
+            finalOut = totalIndirect;
+        }
     } else if (debugView == DEBUG_VIEW_MOTION_VECTORS) {
         finalOut = vec3(abs(motGeo.xy) * 20.0, 0.0);
     }

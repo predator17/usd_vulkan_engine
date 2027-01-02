@@ -108,6 +108,7 @@ function(add_usd_vk_core_test test_name)
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
     )
     add_test(NAME ${test_name}
@@ -139,6 +140,7 @@ function(add_usd_vk_usd_test test_name)
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
     )
     add_test(NAME ${test_name}
@@ -173,6 +175,7 @@ function(add_usd_vk_command_test test_name)
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
     )
     add_test(NAME ${test_name}
@@ -248,6 +251,7 @@ function(add_usd_vk_render_test test_name)
     )
     target_compile_definitions(${test_name} PRIVATE
         TEST_SHADER_DIR="${TEST_SHADER_DIR}"
+        TEST_SHADER_SOURCE_DIR="${PROJECT_SOURCE_DIR}/src/shaders"
         TEST_DATA_DIR="${TEST_DATA_DIR}"
     )
     add_dependencies(${test_name} shaders)
@@ -366,8 +370,13 @@ file(GLOB MATERIAL_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/m
 file(GLOB RENDER_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/render/*.cpp")
 file(GLOB GUI_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gui/*.cpp")
 
-set(LUMEN_GI_TEST_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/render/test_lumen_gi.cpp")
-list(REMOVE_ITEM RENDER_TEST_SOURCES "${LUMEN_GI_TEST_SOURCE}")
+set(LUMEN_GI_TEST_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/render/test_lumen_gi.cpp"
+)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/render/test_rt_and_pathtracer.cpp")
+    list(APPEND LUMEN_GI_TEST_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/render/test_rt_and_pathtracer.cpp")
+endif()
+list(REMOVE_ITEM RENDER_TEST_SOURCES ${LUMEN_GI_TEST_SOURCES})
 
 if(CORE_TEST_SOURCES)
     add_usd_vk_core_test(usd_vk_core_tests ${CORE_TEST_SOURCES})
@@ -391,8 +400,8 @@ if(RENDER_TEST_SOURCES)
     add_usd_vk_render_test(usd_vk_render_tests ${RENDER_TEST_SOURCES})
 endif()
 
-if(EXISTS "${LUMEN_GI_TEST_SOURCE}")
-    add_usd_vk_lumen_gi_test(usd_vk_lumen_gi_tests "${LUMEN_GI_TEST_SOURCE}")
+if(LUMEN_GI_TEST_SOURCES)
+    add_usd_vk_lumen_gi_test(usd_vk_lumen_gi_tests ${LUMEN_GI_TEST_SOURCES})
 endif()
 
 if(GUI_TEST_SOURCES)
@@ -405,5 +414,5 @@ message(STATUS "  USD tests:      ${USD_TEST_SOURCES}")
 message(STATUS "  Command tests:  ${COMMAND_TEST_SOURCES}")
 message(STATUS "  Material tests: ${MATERIAL_TEST_SOURCES}")
 message(STATUS "  Render tests:   ${RENDER_TEST_SOURCES}")
-message(STATUS "  Lumen GI tests: ${LUMEN_GI_TEST_SOURCE}")
+message(STATUS "  Lumen GI tests: ${LUMEN_GI_TEST_SOURCES}")
 message(STATUS "  GUI tests:      ${GUI_TEST_SOURCES}")

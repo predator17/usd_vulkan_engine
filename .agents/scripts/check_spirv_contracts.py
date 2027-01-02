@@ -73,6 +73,9 @@ GLSL_STRUCT_TO_CPP_ALIAS: Dict[str, str] = {
     "UpscalePush": "UpscalePushConstants",
     "RcasPush": "RcasPushConstants",
     "VolumetricUniforms": "VolumetricUniformData",
+    "RayTracerPush": "RayTracerPushConstants",
+    "PathTracerPush": "PathTracerPushConstants",
+    "PtAccumPush": "PtAccumPushConstants",
 }
 
 # Shader-specific UBO block aliases (basic.{vert,frag} uses FrameUniforms=144B, Lumen shaders use GpuFrameUniforms=512B)
@@ -126,6 +129,15 @@ SSBO_PRIMITIVE_BUFFER_CONTRACTS: Dict[str, List[Dict[str, Any]]] = {
     ],
     "CacheIndPrev": [
         {"name": "cacheIndirectPrev", "rel_offset": 0, "glsl_type": "float4", "elem_bytes": 16, "runtime_array": True, "cpp_note": "vec4[] surface cache prev indirect radiance"},
+    ],
+    "EnvMarginalCdfBuffer": [
+        {"name": "envMarginalCdf", "rel_offset": 0, "glsl_type": "float", "elem_bytes": 4, "runtime_array": True, "cpp_note": "float[] 2D HDRI marginal row CDF"},
+    ],
+    "EnvCondCdfBuffer": [
+        {"name": "envCondCdf", "rel_offset": 0, "glsl_type": "float", "elem_bytes": 4, "runtime_array": True, "cpp_note": "float[] 2D HDRI conditional column CDF"},
+    ],
+    "EnvPdfTableBuffer": [
+        {"name": "envPdfTable", "rel_offset": 0, "glsl_type": "float", "elem_bytes": 4, "runtime_array": True, "cpp_note": "float[] 2D HDRI texel solid-angle PDF table"},
     ],
 }
 
@@ -200,7 +212,7 @@ VK_HPP_TO_C_DESCRIPTOR_TYPE: Dict[str, str] = {
     "eAccelerationStructureKHR": "VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR",
 }
 
-# Shaders sharing LumenGIPipeline::m_sceneSetLayout at Descriptor Set 0
+# Shaders sharing RenderBackbone::m_sceneSetLayout at Descriptor Set 0
 LUMEN_SET0_SHADERS = frozenset(
     {
         "gbuffer.vert",
@@ -211,6 +223,10 @@ LUMEN_SET0_SHADERS = frozenset(
         "gi/lumen_atrous.comp",
         "gi/surface_cache_update.comp",
         "gi/selection_ray_pick.comp",
+        "rt/ray_tracer.comp",
+        "rt/path_tracer.comp",
+        "rt/path_tracer.rgen",
+        "rt/pt_accumulate.comp",
     }
 )
 
@@ -890,28 +906,33 @@ def parse_cpp_pipeline_push_sizes(
                 return cpp_struct_sizes[sname][0]
         return None
 
-    # 1. LumenGIPipeline::makeCompute({layouts}, <pushBytes>, "src/shaders/<rel>", ...)
-    lumen_cpp = repo_root / "src/render/gi/lumen_gi_pipeline.cpp"
-    if lumen_cpp.is_file():
-        txt = _strip_cpp_comments(lumen_cpp.read_text(encoding="utf-8"))
-        make_re = re.compile(
-            r'makeCompute\s*\(\s*\{[^}]*\}\s*,\s*([^,\n]+)\s*,\s*"src/shaders/([^"]+)"',
-            re.S,
-        )
-        for m in make_re.finditer(txt):
-            sz = eval_size_expr(m.group(1))
-            if sz is not None:
-                ln = txt[: m.start()].count("\n") + 1
-                result[m.group(2)] = (sz, f"src/render/gi/lumen_gi_pipeline.cpp:{ln}")
+    # 1. RenderBackbone & LumenGIIntegrator makeCompute({layouts}, <pushBytes>, "src/shaders/<rel>", ...)
+    for comp_rel in ("src/render/gi/render_backbone.cpp", "src/render/gi/lumen_gi_integrator.cpp"):
+        comp_cpp = repo_root / comp_rel
+        if comp_cpp.is_file():
+            txt = _strip_cpp_comments(comp_cpp.read_text(encoding="utf-8"))
+            make_re = re.compile(
+                r'makeCompute\s*\(\s*\{[^}]*\}\s*,\s*([^,\n]+)\s*,\s*"src/shaders/([^"]+)"',
+                re.S,
+            )
+            for m in make_re.finditer(txt):
+                sz = eval_size_expr(m.group(1))
+                if sz is not None:
+                    ln = txt[: m.start()].count("\n") + 1
+                    result[m.group(2)] = (sz, f"{comp_rel}:{ln}")
 
-        # Graphics pipelines in lumen_gi_pipeline.cpp (anchored on method definitions)
+    backbone_rel = "src/render/gi/render_backbone.cpp"
+    backbone_cpp = repo_root / backbone_rel
+    if backbone_cpp.is_file():
+        txt = _strip_cpp_comments(backbone_cpp.read_text(encoding="utf-8"))
+        # Graphics pipelines in render_backbone.cpp (anchored on method definitions)
         gfx_patterns = [
-            ("tonemap.frag", r"bool\s+LumenGIPipeline::createTonemapPipeline\b(.*?)\nbool\s+LumenGIPipeline::"),
+            ("tonemap.frag", r"bool\s+RenderBackbone::createTonemapPipeline\b(.*?)\nbool\s+RenderBackbone::"),
             (
                 "selection_highlight.frag",
-                r"bool\s+LumenGIPipeline::createSelectionHighlightPipeline\b(.*?)\nbool\s+LumenGIPipeline::",
+                r"bool\s+RenderBackbone::createSelectionHighlightPipeline\b(.*?)\n(?:bool|void)\s+RenderBackbone::",
             ),
-            ("gbuffer.vert", r"bool\s+LumenGIPipeline::createPipelines\b(.*?)\n\s*auto\s+makeCompute\b"),
+            ("gbuffer.vert", r"bool\s+RenderBackbone::createSharedPipelines\b(.*?)\n\s*auto\s+makeCompute\b"),
         ]
         for shader_rel, fn_pat in gfx_patterns:
             fm = re.search(fn_pat, txt, re.S)
@@ -922,7 +943,7 @@ def parse_cpp_pipeline_push_sizes(
                     if sz is not None:
                         abs_pos = fm.start(1) + pc_m.start()
                         ln = txt[:abs_pos].count("\n") + 1
-                        result[shader_rel] = (sz, f"src/render/gi/lumen_gi_pipeline.cpp:{ln}")
+                        result[shader_rel] = (sz, f"{backbone_rel}:{ln}")
 
     # 2. Standalone passes: parse ACTUAL vk::PushConstantRange size passed to vkCreatePipelineLayout
     def extract_push_size_near_shader(
@@ -974,6 +995,10 @@ def parse_cpp_pipeline_push_sizes(
         ("gi/skel_skin.comp", "src/render/gi/gpu_skinning.cpp", 1000, 200),
         ("gi/temporal_upscale.comp", "src/render/gi/temporal_upscaler.cpp", 700, 100),
         ("gi/temporal_rcas.comp", "src/render/gi/temporal_upscaler.cpp", 700, 100),
+        ("rt/ray_tracer.comp", "src/render/gi/ray_tracer_integrator.cpp", 700, 100),
+        ("rt/path_tracer.comp", "src/render/gi/path_tracer_integrator.cpp", 700, 100),
+        ("rt/pt_accumulate.comp", "src/render/gi/path_tracer_integrator.cpp", 700, 100),
+        ("rt/path_tracer.rgen", "src/render/gi/path_tracer_integrator.cpp", 700, 100),
     ]
     for shader_rel, cpp_rel, win_b, win_a in standalone_sources:
         parsed = extract_push_size_near_shader(cpp_rel, shader_rel, win_b, win_a)
@@ -1010,7 +1035,8 @@ def _parse_descriptor_count_expr(expr: str, consts: Dict[str, int]) -> Any:
 
 
 def _parse_local_stage_vars(fn_body: str) -> Dict[str, Set[str]]:
-    """Extract local stage flag helper variables like `const auto allStages = vk::ShaderStageFlagBits::eVertex | ...;`."""
+    """Extract local stage flag helper variables like `const auto allStages = vk::ShaderStageFlagBits::eVertex | ...;`
+    including conditional `|=` additions (e.g. `allStages |= vk::ShaderStageFlagBits::eRaygenKHR;`)."""
     local_vars: Dict[str, Set[str]] = {}
     for m in re.finditer(
         r"\b(?:const\s+)?(?:auto|vk::ShaderStageFlags)\s+([A-Za-z_]\w*)\s*=\s*([^;]+);",
@@ -1023,6 +1049,11 @@ def _parse_local_stage_vars(fn_body: str) -> Dict[str, Set[str]]:
             resolved = _parse_stage_flags_expr(rhs, local_vars)
             if resolved:
                 local_vars[var_name] = resolved
+    for m in re.finditer(r"\b([A-Za-z_]\w*)\s*\|=\s*([^;]+);", fn_body, re.S):
+        var_name = m.group(1)
+        rhs = m.group(2)
+        if var_name in local_vars and "vk::ShaderStageFlagBits::" in rhs:
+            local_vars[var_name] = set(local_vars[var_name]) | _parse_stage_flags_expr(rhs, local_vars)
     return local_vars
 
 
@@ -1063,13 +1094,13 @@ def parse_cpp_all_descriptor_layouts(
     layouts: Dict[str, Dict[int, Dict[str, Any]]] = {}
     shader_layouts: Dict[str, Tuple[List[str], str]] = {}
 
-    # 1. LumenGIPipeline (`src/render/gi/lumen_gi_pipeline.cpp` -> 11 layouts, 12 shaders)
-    lumen_rel = "src/render/gi/lumen_gi_pipeline.cpp"
-    lumen_cpp = repo_root / lumen_rel
-    if lumen_cpp.is_file():
-        txt = _strip_cpp_comments(lumen_cpp.read_text(encoding="utf-8"))
+    # 1. RenderBackbone (`src/render/gi/render_backbone.cpp` -> shared layouts & pipelines)
+    backbone_rel = "src/render/gi/render_backbone.cpp"
+    backbone_cpp = repo_root / backbone_rel
+    if backbone_cpp.is_file():
+        txt = _strip_cpp_comments(backbone_cpp.read_text(encoding="utf-8"))
         fn_m = re.search(
-            r"bool\s+LumenGIPipeline::createDescriptorLayoutsAndPool\b(.*?)\nbool\s+LumenGIPipeline::",
+            r"bool\s+RenderBackbone::createDescriptorLayoutsAndPool\b(.*?)\nbool\s+RenderBackbone::",
             txt,
             re.S,
         )
@@ -1094,7 +1125,7 @@ def parse_cpp_all_descriptor_layouts(
                     )
                 if not target_m:
                     continue
-                layout_name = f"LumenGIPipeline::{target_m.group(1)}"
+                layout_name = f"RenderBackbone::{target_m.group(1)}"
                 layouts[layout_name] = _parse_aggregate_binding_entries(vec_body, local_stages, consts)
 
         make_re = re.compile(
@@ -1102,16 +1133,16 @@ def parse_cpp_all_descriptor_layouts(
             re.S,
         )
         for m in make_re.finditer(txt):
-            set_names = [f"LumenGIPipeline::{tok.strip()}" for tok in m.group(1).split(",") if tok.strip()]
+            set_names = [f"RenderBackbone::{tok.strip()}" for tok in m.group(1).split(",") if tok.strip()]
             ln = txt[: m.start()].count("\n") + 1
-            shader_layouts[m.group(2)] = (set_names, f"{lumen_rel}:{ln}")
+            shader_layouts[m.group(2)] = (set_names, f"{backbone_rel}:{ln}")
 
         gfx_layout_patterns = [
-            (["gbuffer.vert", "gbuffer.frag"], r"bool\s+LumenGIPipeline::createPipelines\b(.*?)\n\s*auto\s+makeCompute\b"),
-            (["tonemap.frag"], r"bool\s+LumenGIPipeline::createTonemapPipeline\b(.*?)\nbool\s+LumenGIPipeline::"),
+            (["gbuffer.vert", "gbuffer.frag"], r"bool\s+RenderBackbone::createSharedPipelines\b(.*?)\n\s*auto\s+makeCompute\b"),
+            (["tonemap.frag"], r"bool\s+RenderBackbone::createTonemapPipeline\b(.*?)\nbool\s+RenderBackbone::"),
             (
                 ["selection_highlight.frag"],
-                r"bool\s+LumenGIPipeline::createSelectionHighlightPipeline\b(.*?)\nbool\s+LumenGIPipeline::",
+                r"bool\s+RenderBackbone::createSelectionHighlightPipeline\b(.*?)\n(?:bool|void)\s+RenderBackbone::",
             ),
         ]
         for shader_rels, fn_pat in gfx_layout_patterns:
@@ -1123,7 +1154,133 @@ def parse_cpp_all_descriptor_layouts(
                 abs_pos = fm.start(1) + sl_m.start()
                 ln = txt[:abs_pos].count("\n") + 1
                 for srel in shader_rels:
-                    shader_layouts[srel] = ([f"LumenGIPipeline::{sl_m.group(1)}"], f"{lumen_rel}:{ln}")
+                    shader_layouts[srel] = ([f"RenderBackbone::{sl_m.group(1)}"], f"{backbone_rel}:{ln}")
+
+    # 1b. LumenGIIntegrator (`src/render/gi/lumen_gi_integrator.cpp`)
+    lumen_int_rel = "src/render/gi/lumen_gi_integrator.cpp"
+    lumen_int_cpp = repo_root / lumen_int_rel
+    if lumen_int_cpp.is_file():
+        txt = _strip_cpp_comments(lumen_int_cpp.read_text(encoding="utf-8"))
+        fn_m = re.search(
+            r"bool\s+LumenGIIntegrator::createDescriptorLayoutsAndPool\b(.*?)\nbool\s+LumenGIIntegrator::",
+            txt,
+            re.S,
+        )
+        if fn_m:
+            fn_body = fn_m.group(1)
+            local_stages = _parse_local_stage_vars(fn_body)
+            vec_re = re.compile(
+                r"std::vector<vk::DescriptorSetLayoutBinding>\s+(\w+)\s*=\s*\{(.*?)\}\s*;",
+                re.S,
+            )
+            vec_matches = list(vec_re.finditer(fn_body))
+            for idx, vm in enumerate(vec_matches):
+                var_name = vm.group(1)
+                vec_body = vm.group(2)
+                tail_end = vec_matches[idx + 1].start() if idx + 1 < len(vec_matches) else len(fn_body)
+                tail = fn_body[vm.end() : tail_end]
+                target_m = re.search(rf"makeLayout\s*\(\s*{re.escape(var_name)}\s*,\s*(m_\w+SetLayout)\s*\)", tail)
+                if target_m:
+                    layouts[f"LumenGIIntegrator::{target_m.group(1)}"] = _parse_aggregate_binding_entries(
+                        vec_body, local_stages, consts
+                    )
+
+        make_re = re.compile(
+            r'makeCompute\s*\(\s*\{([^}]*)\}\s*,\s*[^,\n]+\s*,\s*"src/shaders/([^"]+)"',
+            re.S,
+        )
+        for m in make_re.finditer(txt):
+            set_names: List[str] = []
+            for raw_tok in m.group(1).split(","):
+                tok = raw_tok.strip()
+                if not tok:
+                    continue
+                if tok == "sceneSetLayout":
+                    set_names.append("RenderBackbone::m_sceneSetLayout")
+                else:
+                    set_names.append(f"LumenGIIntegrator::{tok}")
+            ln = txt[: m.start()].count("\n") + 1
+            shader_layouts[m.group(2)] = (set_names, f"{lumen_int_rel}:{ln}")
+
+    # 1c. RayTracerIntegrator (`src/render/gi/ray_tracer_integrator.cpp` -> rt/ray_tracer.comp)
+    rt_int_rel = "src/render/gi/ray_tracer_integrator.cpp"
+    rt_int_cpp = repo_root / rt_int_rel
+    if rt_int_cpp.is_file():
+        txt = _strip_cpp_comments(rt_int_cpp.read_text(encoding="utf-8"))
+        fn_m = re.search(
+            r"bool\s+RayTracerIntegrator::createDescriptorsAndPipeline\b(.*?)\n(?:bool|void)\s+RayTracerIntegrator::",
+            txt,
+            re.S,
+        )
+        if fn_m:
+            fn_body = fn_m.group(1)
+            local_stages = _parse_local_stage_vars(fn_body)
+            for vm in re.finditer(r"std::vector<vk::DescriptorSetLayoutBinding>\s+\w+\s*=\s*\{(.*?)\}\s*;", fn_body, re.S):
+                tail = fn_body[vm.end() : vm.end() + 400]
+                target_m = re.search(r"createDescriptorSetLayout\s*\([^,]+,\s*nullptr\s*,\s*&(m_\w+SetLayout)\s*\)", tail)
+                if target_m:
+                    layouts[f"RayTracerIntegrator::{target_m.group(1)}"] = _parse_aggregate_binding_entries(
+                        vm.group(1), local_stages, consts
+                    )
+            sl_m = re.search(r"std::array<vk::DescriptorSetLayout\s*,\s*\d+>\s+\w+\s*=\s*\{([^}]+)\}\s*;", fn_body)
+            if sl_m and '"src/shaders/rt/ray_tracer.comp"' in fn_body:
+                set_names = []
+                for tok in (t.strip() for t in sl_m.group(1).split(",") if t.strip()):
+                    if "getSceneSetLayout" in tok:
+                        set_names.append("RenderBackbone::m_sceneSetLayout")
+                    else:
+                        set_names.append(f"RayTracerIntegrator::{tok}")
+                abs_pos = fn_m.start(1) + sl_m.start()
+                ln = txt[:abs_pos].count("\n") + 1
+                shader_layouts["rt/ray_tracer.comp"] = (set_names, f"{rt_int_rel}:{ln}")
+
+    # 1d. PathTracerIntegrator (`src/render/gi/path_tracer_integrator.cpp` -> path_tracer.{comp,rgen}, pt_accumulate.comp)
+    pt_int_rel = "src/render/gi/path_tracer_integrator.cpp"
+    pt_int_cpp = repo_root / pt_int_rel
+    if pt_int_cpp.is_file():
+        txt = _strip_cpp_comments(pt_int_cpp.read_text(encoding="utf-8"))
+        fn_m = re.search(
+            r"bool\s+PathTracerIntegrator::createDescriptorsAndPipelines\b(.*?)\n(?:bool|void)\s+PathTracerIntegrator::",
+            txt,
+            re.S,
+        )
+        if fn_m:
+            fn_body = fn_m.group(1)
+            local_stages = _parse_local_stage_vars(fn_body)
+            vec_re = re.compile(
+                r"std::vector<vk::DescriptorSetLayoutBinding>\s+\w+\s*=\s*\{(.*?)\}\s*;",
+                re.S,
+            )
+            vec_matches = list(vec_re.finditer(fn_body))
+            for idx, vm in enumerate(vec_matches):
+                tail_end = vec_matches[idx + 1].start() if idx + 1 < len(vec_matches) else len(fn_body)
+                tail = fn_body[vm.end() : tail_end]
+                target_m = re.search(r"createDescriptorSetLayout\s*\([^,]+,\s*nullptr\s*,\s*&(m_\w+SetLayout)\s*\)", tail)
+                if target_m:
+                    layouts[f"PathTracerIntegrator::{target_m.group(1)}"] = _parse_aggregate_binding_entries(
+                        vm.group(1), local_stages, consts
+                    )
+
+        for sh in ("rt/path_tracer.comp", "rt/pt_accumulate.comp", "rt/path_tracer.rgen"):
+            sh_pos = txt.find(f'"src/shaders/{sh}"')
+            if sh_pos == -1:
+                continue
+            seg_start = max(0, sh_pos - 700)
+            seg = txt[seg_start:sh_pos]
+            sl_matches = list(
+                re.finditer(r"std::array<vk::DescriptorSetLayout\s*,\s*\d+>\s+\w+\s*=\s*\{([^}]+)\}\s*;", seg)
+            )
+            if sl_matches:
+                last_sl = sl_matches[-1]
+                set_names = []
+                for tok in (t.strip() for t in last_sl.group(1).split(",") if t.strip()):
+                    if "getSceneSetLayout" in tok:
+                        set_names.append("RenderBackbone::m_sceneSetLayout")
+                    else:
+                        set_names.append(f"PathTracerIntegrator::{tok}")
+                abs_pos = seg_start + last_sl.start()
+                ln = txt[:abs_pos].count("\n") + 1
+                shader_layouts[sh] = (set_names, f"{pt_int_rel}:{ln}")
 
     # 2. Renderer (`src/render/renderer.cpp` -> basic.vert, basic.frag)
     renderer_rel = "src/render/renderer.cpp"

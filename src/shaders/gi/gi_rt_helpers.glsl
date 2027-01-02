@@ -508,7 +508,7 @@ bool traceClosestHit(vec3 origin,
         rough = clamp(rough * rS, 0.02, 1.0);
     }
     if ((hit.mat.flags.x & GI_MAT_FLAG_OPAQUE_FABRIC) != 0u && metal < 0.1) {
-        rough = max(rough, clamp(hit.mat.subsurfaceColorPad.a, 0.45, 1.0));
+        rough = max(rough, clamp(hit.mat.dispersionCoatRotFabric.z, 0.45, 1.0));
     }
     hit.mat.specularColorRoughness.a = rough;
     hit.roughness = rough;

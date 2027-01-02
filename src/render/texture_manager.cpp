@@ -1280,11 +1280,10 @@ uint32_t TextureManager::uploadPreparedMipsInternal(VulkanContext& context, uint
     }
     (void)vmaFlushAllocation(m_allocator, staging.getAllocation(), 0, totalStagingBytes);
 
-    // Create VMA-backed VkImage
-    vk::ImageUsageFlags imageUsage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled;
-    if (useGpuBlit) {
-        imageUsage |= vk::ImageUsageFlagBits::eTransferSrc;
-    }
+    // Create VMA-backed VkImage (include eTransferSrc so HDRI CDF readback & GPU mip blits always validate)
+    vk::ImageUsageFlags imageUsage =
+        vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled;
+    (void)useGpuBlit;
     vk::ImageCreateInfo imageInfo{};
     imageInfo.setImageType(vk::ImageType::e2D);
     imageInfo.setExtent(vk::Extent3D{width, height, 1u});
@@ -3014,6 +3013,169 @@ const GpuTexture* TextureManager::getTexture(uint32_t slot) const {
         return nullptr;
     }
     return &m_textures[slot];
+}
+
+bool TextureManager::readbackTextureRgbaFloat(VulkanContext& context, uint32_t slot, uint32_t maxWidth,
+                                              uint32_t maxHeight, uint32_t& outWidth, uint32_t& outHeight,
+                                              std::vector<float>& outRgbaFloat) const {
+    outWidth = 0u;
+    outHeight = 0u;
+    outRgbaFloat.clear();
+
+    const GpuTexture* tex = getTexture(slot);
+    if (!tex || !tex->valid() || tex->isCompressed || !context.isInitialized()) {
+        return false;
+    }
+
+    uint32_t bpp = 0u;
+    switch (tex->format) {
+    case vk::Format::eR32G32B32A32Sfloat: bpp = 16u; break;
+    case vk::Format::eR16G16B16A16Sfloat: bpp = 8u; break;
+    case vk::Format::eR8G8B8A8Unorm:
+    case vk::Format::eR8G8B8A8Srgb:
+    case vk::Format::eR32Sfloat: bpp = 4u; break;
+    case vk::Format::eR16Sfloat: bpp = 2u; break;
+    default: return false;
+    }
+
+    // Choose highest mip whose dimensions fit within maxWidth x maxHeight
+    uint32_t mip = 0u;
+    uint32_t mipW = std::max(tex->width, 1u);
+    uint32_t mipH = std::max(tex->height, 1u);
+    while (mip + 1u < tex->mipLevels && (mipW > maxWidth || mipH > maxHeight)) {
+        ++mip;
+        mipW = std::max(1u, tex->width >> mip);
+        mipH = std::max(1u, tex->height >> mip);
+    }
+
+    const vk::DeviceSize copyBytes =
+        static_cast<vk::DeviceSize>(mipW) * static_cast<vk::DeviceSize>(mipH) * static_cast<vk::DeviceSize>(bpp);
+    VulkanBuffer staging;
+    if (!staging.createVma(context, copyBytes, vk::BufferUsageFlagBits::eTransferDst, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                           VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                           vk::MemoryPropertyFlagBits::eHostVisible) ||
+        staging.getMappedData() == nullptr) {
+        return false;
+    }
+
+    {
+        auto cmdScope = context.acquireSingleTimeCommands();
+        if (!cmdScope) {
+            staging.cleanup(context);
+            return false;
+        }
+        vk::CommandBuffer cmd = cmdScope.get();
+
+        vk::ImageMemoryBarrier toSrc{};
+        toSrc.setOldLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+        toSrc.setNewLayout(vk::ImageLayout::eTransferSrcOptimal);
+        toSrc.setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+        toSrc.setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED);
+        toSrc.setImage(tex->image);
+        toSrc.setSubresourceRange(vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, mip, 1u, 0u, 1u});
+        toSrc.setSrcAccessMask(vk::AccessFlagBits::eShaderRead);
+        toSrc.setDstAccessMask(vk::AccessFlagBits::eTransferRead);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eTransfer, {}, 0u, nullptr, 0u, nullptr, 1u, &toSrc);
+
+        vk::BufferImageCopy region{};
+        region.setBufferOffset(0u);
+        region.setBufferRowLength(0u);
+        region.setBufferImageHeight(0u);
+        region.setImageSubresource(vk::ImageSubresourceLayers{vk::ImageAspectFlagBits::eColor, mip, 0u, 1u});
+        region.setImageOffset(vk::Offset3D{0, 0, 0});
+        region.setImageExtent(vk::Extent3D{mipW, mipH, 1u});
+        cmd.copyImageToBuffer(tex->image, vk::ImageLayout::eTransferSrcOptimal, staging.getBuffer(), 1u, &region);
+
+        vk::ImageMemoryBarrier toRead = toSrc;
+        toRead.setOldLayout(vk::ImageLayout::eTransferSrcOptimal);
+        toRead.setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+        toRead.setSrcAccessMask(vk::AccessFlagBits::eTransferRead);
+        toRead.setDstAccessMask(vk::AccessFlagBits::eShaderRead);
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                            vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader, {},
+                            0u, nullptr, 0u, nullptr, 1u, &toRead);
+
+        if (!cmdScope.submitAndWait()) {
+            staging.cleanup(context);
+            return false;
+        }
+    }
+
+    (void)vmaInvalidateAllocation(context.getVmaAllocator(), staging.getAllocation(), 0u, copyBytes);
+
+    const size_t pixelCount = static_cast<size_t>(mipW) * static_cast<size_t>(mipH);
+    outRgbaFloat.resize(pixelCount * 4u, 0.0f);
+
+    auto halfToFloat = [](uint16_t h) -> float {
+        const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16u;
+        const uint32_t exp = (static_cast<uint32_t>(h) >> 10u) & 0x1Fu;
+        const uint32_t mant = static_cast<uint32_t>(h) & 0x03FFu;
+        uint32_t bits = 0u;
+        if (exp == 0u) {
+            if (mant != 0u) {
+                float v = std::ldexp(static_cast<float>(mant), -24);
+                return sign ? -v : v;
+            }
+            bits = sign;
+        } else if (exp == 31u) {
+            bits = sign | 0x7F800000u | (mant << 13u);
+        } else {
+            bits = sign | ((exp + 112u) << 23u) | (mant << 13u);
+        }
+        float f = 0.0f;
+        std::memcpy(&f, &bits, sizeof(float));
+        return f;
+    };
+    auto srgbByteToLinear = [](uint8_t b) -> float {
+        const float s = static_cast<float>(b) * (1.0f / 255.0f);
+        return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+    };
+
+    const void* raw = staging.getMappedData();
+    if (tex->format == vk::Format::eR32G32B32A32Sfloat) {
+        std::memcpy(outRgbaFloat.data(), raw, static_cast<size_t>(copyBytes));
+    } else if (tex->format == vk::Format::eR16G16B16A16Sfloat) {
+        const auto* src = static_cast<const uint16_t*>(raw);
+        for (size_t i = 0; i < pixelCount * 4u; ++i) {
+            outRgbaFloat[i] = halfToFloat(src[i]);
+        }
+    } else if (tex->format == vk::Format::eR8G8B8A8Srgb) {
+        const auto* src = static_cast<const uint8_t*>(raw);
+        for (size_t i = 0; i < pixelCount; ++i) {
+            outRgbaFloat[i * 4u + 0u] = srgbByteToLinear(src[i * 4u + 0u]);
+            outRgbaFloat[i * 4u + 1u] = srgbByteToLinear(src[i * 4u + 1u]);
+            outRgbaFloat[i * 4u + 2u] = srgbByteToLinear(src[i * 4u + 2u]);
+            outRgbaFloat[i * 4u + 3u] = static_cast<float>(src[i * 4u + 3u]) * (1.0f / 255.0f);
+        }
+    } else if (tex->format == vk::Format::eR8G8B8A8Unorm) {
+        const auto* src = static_cast<const uint8_t*>(raw);
+        for (size_t i = 0; i < pixelCount * 4u; ++i) {
+            outRgbaFloat[i] = static_cast<float>(src[i]) * (1.0f / 255.0f);
+        }
+    } else if (tex->format == vk::Format::eR32Sfloat) {
+        const auto* src = static_cast<const float*>(raw);
+        for (size_t i = 0; i < pixelCount; ++i) {
+            outRgbaFloat[i * 4u + 0u] = src[i];
+            outRgbaFloat[i * 4u + 1u] = src[i];
+            outRgbaFloat[i * 4u + 2u] = src[i];
+            outRgbaFloat[i * 4u + 3u] = 1.0f;
+        }
+    } else if (tex->format == vk::Format::eR16Sfloat) {
+        const auto* src = static_cast<const uint16_t*>(raw);
+        for (size_t i = 0; i < pixelCount; ++i) {
+            const float v = halfToFloat(src[i]);
+            outRgbaFloat[i * 4u + 0u] = v;
+            outRgbaFloat[i * 4u + 1u] = v;
+            outRgbaFloat[i * 4u + 2u] = v;
+            outRgbaFloat[i * 4u + 3u] = 1.0f;
+        }
+    }
+
+    staging.cleanup(context);
+    outWidth = mipW;
+    outHeight = mipH;
+    return true;
 }
 
 std::vector<vk::DescriptorImageInfo> TextureManager::getDescriptorImageInfos(uint32_t padToSlotCount,

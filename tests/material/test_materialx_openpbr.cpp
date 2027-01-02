@@ -158,7 +158,7 @@ OpenPBRParams makeAllEightLobesOpenPBR() {
 // ============================================================================
 
 TEST_CASE("OpenPBR v1.1.2 GPU POD layout and packing", "[material][openpbr]") {
-    REQUIRE(sizeof(GpuOpenPBRMaterial) == 240);
+    REQUIRE(sizeof(GpuOpenPBRMaterial) == 304);
     REQUIRE(sizeof(GpuOpenPBRMaterial) % 16 == 0);
     REQUIRE(std::is_trivially_copyable_v<GpuOpenPBRMaterial>);
     REQUIRE(std::is_standard_layout_v<GpuOpenPBRMaterial>);
@@ -167,10 +167,17 @@ TEST_CASE("OpenPBR v1.1.2 GPU POD layout and packing", "[material][openpbr]") {
     GpuOpenPBRMaterial defaultGpu{};
     REQUIRE(defaultGpu.texIndices0 == glm::ivec4(-1, -1, -1, -1));
     REQUIRE(defaultGpu.texIndices1 == glm::ivec4(-1, -1, -1, -1));
+    REQUIRE(defaultGpu.texIndices2 == glm::ivec4(-1, -1, -1, -1));
 
     OpenPBRParams params = makeAllEightLobesOpenPBR();
     params.thinWalled = true;
     params.hasProceduralGraph = true;
+    params.coatRotation = 0.375f;
+    params.transmissionDispersionScale = 0.6f;
+    params.transmissionDispersionAbbe = 32.0f;
+    params.transmissionScatter = glm::vec3(0.2f, 0.4f, 0.6f);
+    params.transmissionScatterAnisotropy = 0.35f;
+    params.subsurfaceRadiusScale = glm::vec3(1.2f, 0.6f, 0.3f);
     params.sourceKind = MaterialSourceKind::MaterialXGraph;
 
     OpenPBRTextureSlots slots{};
@@ -178,6 +185,9 @@ TEST_CASE("OpenPBR v1.1.2 GPU POD layout and packing", "[material][openpbr]") {
     slots.normalTex = 5;
     slots.coatRoughnessTex = 6;
     slots.opacityTex = 7;
+    slots.transmissionColorTex = 8;
+    slots.specularColorTex = 9;
+    slots.iorTex = 10;
 
     GpuOpenPBRMaterial packed = packGpuOpenPBRMaterial(params, slots, 11u, 42u);
 
@@ -201,6 +211,14 @@ TEST_CASE("OpenPBR v1.1.2 GPU POD layout and packing", "[material][openpbr]") {
     REQUIRE(packed.emissionColorLuminance.w == Catch::Approx(12.5f));
     REQUIRE(packed.texIndices0 == glm::ivec4(4, -1, -1, 5));
     REQUIRE(packed.texIndices1 == glm::ivec4(-1, 6, -1, 7));
+    REQUIRE(packed.texIndices2 == glm::ivec4(8, 9, 10, -1));
+    REQUIRE(packed.transmissionScatterAniso.x == Catch::Approx(0.2f));
+    REQUIRE(packed.transmissionScatterAniso.w == Catch::Approx(0.35f));
+    REQUIRE(packed.subsurfaceRadiusDispersion.x == Catch::Approx(1.2f));
+    REQUIRE(packed.subsurfaceRadiusDispersion.w == Catch::Approx(0.6f));
+    REQUIRE(packed.dispersionCoatRotFabric.x == Catch::Approx(32.0f));
+    REQUIRE(packed.dispersionCoatRotFabric.y == Catch::Approx(0.375f));
+    REQUIRE(packed.dispersionCoatRotFabric.z == Catch::Approx(0.0f));
 
     REQUIRE((packed.flags.x & kOpenPBRFlagThinWalled) != 0u);
     REQUIRE((packed.flags.x & kOpenPBRFlagProcedural) != 0u);

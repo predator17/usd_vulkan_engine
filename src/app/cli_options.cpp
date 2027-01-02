@@ -121,6 +121,14 @@ bool parseRenderMode(std::string_view raw, RenderMode& out) {
         out = RenderMode::LumenGI;
         return true;
     }
+    if (s == "raytracer" || s == "ray_tracer" || s == "ray-tracer" || s == "rt") {
+        out = RenderMode::RayTracer;
+        return true;
+    }
+    if (s == "pathtracer" || s == "path_tracer" || s == "path-tracer" || s == "pt") {
+        out = RenderMode::PathTracer;
+        return true;
+    }
     if (s == "openpbr" || s == "pbr") {
         out = RenderMode::OpenPBR;
         return true;
@@ -131,6 +139,19 @@ bool parseRenderMode(std::string_view raw, RenderMode& out) {
     }
     if (s == "wireframe" || s == "wire") {
         out = RenderMode::Wireframe;
+        return true;
+    }
+    return false;
+}
+
+bool parsePathDenoiserMode(std::string_view raw, PathDenoiserMode& out) {
+    const std::string s = toLowerCopy(raw);
+    if (s == "svgf" || s == "atrous" || s == "mit" || s == "on" || s == "default") {
+        out = PathDenoiserMode::SvgfAtrous;
+        return true;
+    }
+    if (s == "off" || s == "none" || s == "raw") {
+        out = PathDenoiserMode::Off;
         return true;
     }
     return false;
@@ -444,7 +465,13 @@ void printCliUsage(const char* programName, std::ostream& out) {
         << "  --frames <N>              Exit cleanly after rendering N frames (0 = unlimited)\n"
         << "  --max-frames <N>          Alias for --frames\n"
         << "  --no-validation           Disable Vulkan validation layers\n"
-        << "  --render-mode <mode>      lumen (default), openpbr, solid, wireframe\n"
+        << "  --render-mode <mode>      lumen (default), raytracer, pathtracer, openpbr, solid, wireframe\n"
+        << "  --spp <N>                 Path Tracer samples per frame in [1, 64] (default: 1)\n"
+        << "  --max-samples <N>         Path Tracer thermal idle cap in samples (0 = uncapped, default: 256)\n"
+        << "  --pt-bounces <N>          Path Tracer max path depth in [1, 32] (default: 8)\n"
+        << "  --rt-bounces <N>          Ray Tracer max reflection/refraction bounces in [1, 16] (default: 4)\n"
+        << "  --rt-ao-samples <N>       Ray Tracer RTAO samples per pixel in [1, 16] (default: 2)\n"
+        << "  --pt-denoiser <mode>      Path Tracer live denoiser: svgf (default MIT SVGF), off\n"
         << "  --debug-view <view>       final, albedo, normals, roughness_metallic, direct,\n"
         << "                            indirect, reflections, surface_cache, motion\n"
         << "  --tonemap <mode>          aces (default), agx, none\n"
@@ -592,6 +619,47 @@ bool parseCommandLineArgs(int argc, const char* const* argv, CliOptions& opts, s
                 reportCliError("Invalid --render-mode value", outError);
                 return false;
             }
+        } else if (arg == "--spp" && i + 1 < argc) {
+            int val = 0;
+            if (!parsePositiveInt(argv[++i], val) || val > 64) {
+                reportCliError("Invalid --spp value (expected 1..64)", outError);
+                return false;
+            }
+            opts.ptSamplesPerFrame = static_cast<uint32_t>(val);
+        } else if (arg == "--max-samples" && i + 1 < argc) {
+            uint64_t val = 0;
+            if (!parseNonNegativeUint64(argv[++i], val) || val > 1000000u) {
+                reportCliError("Invalid --max-samples value (expected 0..1000000)", outError);
+                return false;
+            }
+            opts.maxAccumulatedSamples = static_cast<uint32_t>(val);
+            opts.maxAccumulatedSamplesExplicitlySet = true;
+        } else if (arg == "--pt-bounces" && i + 1 < argc) {
+            int val = 0;
+            if (!parsePositiveInt(argv[++i], val) || val > 32) {
+                reportCliError("Invalid --pt-bounces value (expected 1..32)", outError);
+                return false;
+            }
+            opts.ptMaxBounces = static_cast<uint32_t>(val);
+        } else if (arg == "--rt-bounces" && i + 1 < argc) {
+            int val = 0;
+            if (!parsePositiveInt(argv[++i], val) || val > 16) {
+                reportCliError("Invalid --rt-bounces value (expected 1..16)", outError);
+                return false;
+            }
+            opts.rtMaxBounces = static_cast<uint32_t>(val);
+        } else if (arg == "--rt-ao-samples" && i + 1 < argc) {
+            int val = 0;
+            if (!parsePositiveInt(argv[++i], val) || val > 16) {
+                reportCliError("Invalid --rt-ao-samples value (expected 1..16)", outError);
+                return false;
+            }
+            opts.rtAoSamples = static_cast<uint32_t>(val);
+        } else if (arg == "--pt-denoiser" && i + 1 < argc) {
+            if (!parsePathDenoiserMode(argv[++i], opts.ptDenoiserMode)) {
+                reportCliError("Invalid --pt-denoiser value (expected: svgf, off)", outError);
+                return false;
+            }
         } else if (arg == "--debug-view" && i + 1 < argc) {
             if (!parseDebugView(argv[++i], opts.debugView)) {
                 reportCliError("Invalid --debug-view value", outError);
@@ -688,6 +756,14 @@ bool parseCommandLineArgs(int argc, const char* const* argv, CliOptions& opts, s
     if (opts.headless && !opts.framesExplicitlySet &&
         (!opts.screenshotPath.empty() || !opts.screenshotUiPath.empty() || !opts.exrOutPath.empty())) {
         opts.maxFrames = 24;
+    }
+
+    if (opts.headless && opts.renderMode == RenderMode::PathTracer && !opts.maxAccumulatedSamplesExplicitlySet &&
+        opts.maxFrames > 0u) {
+        const uint64_t requestedSamples = opts.maxFrames * static_cast<uint64_t>(opts.ptSamplesPerFrame);
+        if (requestedSamples > opts.maxAccumulatedSamples) {
+            opts.maxAccumulatedSamples = static_cast<uint32_t>(std::min<uint64_t>(requestedSamples, 1000000ull));
+        }
     }
 
     return true;

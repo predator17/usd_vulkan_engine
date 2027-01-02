@@ -25,9 +25,11 @@ const uint  GI_MAT_CHAN_SHIFT_COAT_ROUGH    = 14u;
 const uint  GI_MAT_CHAN_SHIFT_TRANSMISSION  = 16u;
 
 const uint  GI_MAT_FLAG_BASIS_CURVES        = (1u << 18); // Material used by OpenUSD BasisCurves / micro-fiber strands
-const uint  GI_MAT_FLAG_OPAQUE_FABRIC       = (1u << 19); // OpaqueFabric knit/cloth: subsurfaceColorPad.a holds matte roughness floor for zeroed knit pores
+const uint  GI_MAT_FLAG_OPAQUE_FABRIC       = (1u << 19); // OpaqueFabric knit/cloth: dispersionCoatRotFabric.z holds matte roughness floor
+const uint  GI_MAT_CHAN_SHIFT_IOR           = 20u;
 const uint  GPU_INST_FLAG_BASIS_CURVES      = (1u << 1);  // GpuInstanceData.meta.w bit 1: BasisCurves instance
 const uint  GPU_INST_FLAG_NON_OPAQUE_MAT    = (1u << 2);  // GpuInstanceData.meta.w bit 2: >=1 non-opaque submesh material
+const uint  GPU_INST_FLAG_GAUSSIAN_SPLAT    = (1u << 3);  // GpuInstanceData.meta.w bit 3: 2028 socket (UsdVolParticleField3DGaussianSplat)
 const uint  CURVE_MATID_BIT                 = 0x00800000u; // Bit 23 in gEmissiveMatId.a / historyGeo.w (normal positive float, <= 8.3M mats)
 
 float packMatIdCurve(uint matIdPlusOne, bool isCurve) {
@@ -55,10 +57,12 @@ const uint FRAME_FLAG_RESET_HISTORY   = 1u << 4;
 const uint FRAME_FLAG_SCENE_DYNAMIC   = 1u << 5;
 const uint FRAME_FLAG_LIGHTS_CHANGED  = 1u << 6;
 
-const uint RENDER_MODE_SOLID     = 0u;
-const uint RENDER_MODE_WIREFRAME = 1u;
-const uint RENDER_MODE_OPENPBR   = 2u;
-const uint RENDER_MODE_LUMEN_GI  = 3u;
+const uint RENDER_MODE_SOLID       = 0u;
+const uint RENDER_MODE_WIREFRAME   = 1u;
+const uint RENDER_MODE_OPENPBR     = 2u;
+const uint RENDER_MODE_LUMEN_GI    = 3u;
+const uint RENDER_MODE_RAY_TRACER  = 4u;
+const uint RENDER_MODE_PATH_TRACER = 5u;
 
 const uint DEBUG_VIEW_FINAL              = 0u;
 const uint DEBUG_VIEW_ALBEDO             = 1u;
@@ -125,6 +129,27 @@ struct GpuSurfaceCacheCell {
     vec4  worldPosMat;  // xyz=worldPos, w=uintBitsToFloat(materialIndex)
     vec4  normalRough;  // xyz=worldNormal, w=roughness
     vec4  emissivePad;  // rgb=linear scene emission radiance, a=0
+};
+
+struct GpuEnvCdfHeader {
+    uint  width;
+    uint  height;
+    float totalWeight;
+    int   domeLightIndex;
+};
+
+struct GpuEmissiveTri {
+    vec4 v0Area;       // xyz = world v0, w = area
+    vec4 v1Inst;       // xyz = world v1, w = uintBitsToFloat(gpuInstId)
+    vec4 v2Sub;        // xyz = world v2, w = uintBitsToFloat(subMeshRefIndex)
+    vec4 radiancePrim; // rgb = linear scene radiance, w = uintBitsToFloat(primId)
+};
+
+struct GpuAliasEntry {
+    float prob;
+    uint  alias;
+    float pdfArea;
+    float selectionProb;
 };
 
 struct GpuFrameUniforms {

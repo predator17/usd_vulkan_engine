@@ -752,22 +752,34 @@ public:
                                    emLumExpr + ", 0.0) * 0.01)",
                                stage);
             shadergen.emitLine("float _mxOpacity = clamp(" + opacityExpr + ", 0.0, 1.0)", stage);
+            // Honor GI_MAT_FLAG_OPAQUE_FABRIC (bit 19) using dedicated dispersionCoatRotFabric.z floor
             shadergen.emitLine(
-                "bool _mxIsGlass = ((mat.flags.x & 8u) != 0u) || (mat.specularAnisoTransWeightDepth.z > 0.05)", stage);
-            shadergen.emitLine("bool _mxIsCutout = !_mxIsGlass && ((mat.flags.x & 16u) != 0u)", stage);
+                "if ((mat.flags.x & 524288u) != 0u && _mxMetalness < 0.1) { _mxRoughness = max(_mxRoughness, "
+                "clamp(mat.dispersionCoatRotFabric.z, 0.45, 1.0)); }",
+                stage, false);
+            shadergen.emitLine("bool _mxIsBacklit = (mat.flags.x & 64u) != 0u", stage);
+            shadergen.emitLine("bool _mxIsGlass = !_mxIsBacklit && (((mat.flags.x & 8u) != 0u) || "
+                               "(mat.specularAnisoTransWeightDepth.z > 0.05) || (mat.texIndices1.z >= 0))",
+                               stage);
+            shadergen.emitLine("bool _mxIsCutout = !_mxIsGlass && !_mxIsBacklit && ((mat.flags.x & 16u) != 0u)", stage);
             shadergen.emitLine("if (_mxIsCutout) { float _mxCutoff = (mat.subsurfaceColorPad.a > 1e-4) ? "
                                "mat.subsurfaceColorPad.a : 0.25; if (_mxOpacity < _mxCutoff) { discard; } }",
                                stage, false);
             shadergen.emitLine("float _mxPackedMetalOrTrans = _mxMetalness", stage);
             shadergen.emitLine("if (_mxIsGlass && _mxMetalness < 0.1) { float _mxEffTrans = "
                                "max(clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0), 1.0 - _mxOpacity); if "
-                               "(_mxEffTrans > 0.02) { _mxPackedMetalOrTrans = -clamp(_mxEffTrans, 0.0, 1.0); } }",
+                               "(_mxEffTrans > 0.02) { _mxPackedMetalOrTrans = -clamp(_mxEffTrans, 0.0, 1.0); } } "
+                               "else if (_mxIsBacklit && _mxMetalness < 0.1 && _mxOpacity < 0.99) { "
+                               "_mxPackedMetalOrTrans = -clamp(max(1.0 - _mxOpacity, 0.03), 0.03, 0.99); }",
                                stage, false);
+            shadergen.emitLine("uint _mxMatIdPacked = ((matIdx + 1u) & 0x007FFFFFu) | "
+                               "(((mat.flags.x & 262144u) != 0u) ? 0x00800000u : 0u)",
+                               stage);
             shadergen.emitLine("outWorldPosDepth = vec4(inWorldPos, linearDepth)", stage);
             shadergen.emitLine("outNormalRough   = vec4(_mxN, _mxRoughness)", stage);
             shadergen.emitLine("outAlbedoMetal   = vec4(_usdVkSanitizeColor(_mxBaseColor), _mxPackedMetalOrTrans)",
                                stage);
-            shadergen.emitLine("outEmissiveMatId = vec4(_mxEmissive, uintBitsToFloat(matIdx + 1u))", stage);
+            shadergen.emitLine("outEmissiveMatId = vec4(_mxEmissive, uintBitsToFloat(_mxMatIdPacked))", stage);
             shadergen.emitLine("outMotionGeoNorm = vec4(motion, _usdVkOctEncodeNormal(geoN))", stage);
             shadergen.emitLine("outObjectId      = uvec2(instIdx + 1u, inTriBase + uint(gl_PrimitiveID))", stage);
             shadergen.emitLine("vec4 " + node.getOutput()->getVariable() + " = vec4(_mxBaseColor, _mxOpacity)", stage);
@@ -775,15 +787,66 @@ public:
     }
 };
 
+class UsdVkUvBakePackNodeImpl : public mx::ShaderNodeImpl {
+public:
+    static mx::ShaderNodeImplPtr create() { return std::make_shared<UsdVkUvBakePackNodeImpl>(); }
+
+    bool isEditable(const mx::ShaderInput&) const override { return false; }
+
+    void emitFunctionCall(const mx::ShaderNode& node, mx::GenContext& context, mx::ShaderStage& stage) const override {
+        DEFINE_SHADER_STAGE(stage, mx::Stage::PIXEL) {
+            const mx::ShaderGenerator& shadergen = context.getShaderGenerator();
+            const std::string baseColorExpr = shadergen.getUpstreamResult(node.getInput("base_color"), context);
+            const std::string baseWeightExpr = shadergen.getUpstreamResult(node.getInput("base_weight"), context);
+            const std::string metalExpr = shadergen.getUpstreamResult(node.getInput("metalness"), context);
+            const std::string roughExpr = shadergen.getUpstreamResult(node.getInput("roughness"), context);
+            const std::string normalExpr = shadergen.getUpstreamResult(node.getInput("normal"), context);
+            const std::string emColorExpr = shadergen.getUpstreamResult(node.getInput("emission_color"), context);
+            const std::string emLumExpr = shadergen.getUpstreamResult(node.getInput("emission_luminance"), context);
+            const std::string opacityExpr = shadergen.getUpstreamResult(node.getInput("opacity"), context);
+            const std::string transExpr = shadergen.getUpstreamResult(node.getInput("transmission_weight"), context);
+            const std::string coatRoughExpr = shadergen.getUpstreamResult(node.getInput("coat_roughness"), context);
+            const std::string fuzzExpr = shadergen.getUpstreamResult(node.getInput("fuzz_weight"), context);
+            const std::string coatWExpr = shadergen.getUpstreamResult(node.getInput("coat_weight"), context);
+
+            shadergen.emitLine("vec3 _bakeAlbedo = _usdVkSanitizeColor(max(" + baseColorExpr + ", vec3(0.0)) * clamp(" +
+                                   baseWeightExpr + ", 0.0, 1.0))",
+                               stage);
+            shadergen.emitLine("float _bakeMetal = clamp(" + metalExpr + ", 0.0, 1.0)", stage);
+            shadergen.emitLine("float _bakeRough = clamp(" + roughExpr + ", 0.02, 1.0)", stage);
+            shadergen.emitLine("vec3 _bakeRawN = " + normalExpr, stage);
+            shadergen.emitLine("float _bakeNLen = length(_bakeRawN)", stage);
+            shadergen.emitLine("vec3 _bakeN = (_bakeNLen > 1e-5) ? (_bakeRawN / _bakeNLen) : vec3(0.0, 0.0, 1.0)",
+                               stage);
+            shadergen.emitLine("vec3 _bakeTsN = clamp(_bakeN * 0.5 + 0.5, vec3(0.0), vec3(1.0))", stage);
+            shadergen.emitLine("vec3 _bakeEm = _usdVkSanitizeColor(max(" + emColorExpr + ", vec3(0.0)) * max(" +
+                                   emLumExpr + ", 0.0) * 0.01)",
+                               stage);
+            shadergen.emitLine("float _bakeOp = clamp(" + opacityExpr + ", 0.0, 1.0)", stage);
+            shadergen.emitLine("float _bakeTrans = clamp(" + transExpr + ", 0.0, 1.0)", stage);
+            shadergen.emitLine("float _bakeCoatR = clamp(" + coatRoughExpr + ", 0.02, 1.0)", stage);
+            shadergen.emitLine("float _bakeFuzz = clamp(" + fuzzExpr + ", 0.0, 1.0)", stage);
+            shadergen.emitLine("float _bakeCoatW = clamp(" + coatWExpr + ", 0.0, 1.0)", stage);
+            shadergen.emitLine("outBakeAlbedoMetal    = vec4(_bakeAlbedo, _bakeMetal)", stage);
+            shadergen.emitLine("outBakeNormalRough    = vec4(_bakeTsN, _bakeRough)", stage);
+            shadergen.emitLine("outBakeEmissiveOpac   = vec4(_bakeEm, _bakeOp)", stage);
+            shadergen.emitLine("outBakeTransCoatFuzz  = vec4(_bakeTrans, _bakeCoatR, _bakeFuzz, _bakeCoatW)", stage);
+            shadergen.emitLine("vec4 " + node.getOutput()->getVariable() + " = vec4(_bakeAlbedo, _bakeOp)", stage);
+        }
+    }
+};
+
 class UsdVkGBufferShaderGenerator : public mx::VkShaderGenerator {
 public:
-    explicit UsdVkGBufferShaderGenerator(mx::TypeSystemPtr typeSystem) : mx::VkShaderGenerator(std::move(typeSystem)) {
+    explicit UsdVkGBufferShaderGenerator(mx::TypeSystemPtr typeSystem, bool uvBakeMode = false)
+        : mx::VkShaderGenerator(std::move(typeSystem)), m_uvBakeMode(uvBakeMode) {
         registerImplementation("IM_usd_vk_gbuffer_pack_genglsl", UsdVkGBufferPackNodeImpl::create);
+        registerImplementation("IM_usd_vk_uvbake_pack_genglsl", UsdVkUvBakePackNodeImpl::create);
     }
 
-    static mx::ShaderGeneratorPtr create(mx::TypeSystemPtr typeSystem = nullptr) {
-        return std::make_shared<UsdVkGBufferShaderGenerator>(typeSystem ? std::move(typeSystem)
-                                                                        : mx::TypeSystem::create());
+    static mx::ShaderGeneratorPtr create(mx::TypeSystemPtr typeSystem = nullptr, bool uvBakeMode = false) {
+        return std::make_shared<UsdVkGBufferShaderGenerator>(
+            typeSystem ? std::move(typeSystem) : mx::TypeSystem::create(), uvBakeMode);
     }
 
     const std::string& getVersion() const override {
@@ -792,7 +855,169 @@ public:
     }
 
 protected:
+    bool m_uvBakeMode = false;
+
+    void emitUvBakePixelStage(const mx::ShaderGraph& graph, mx::GenContext& context, mx::ShaderStage& stage) const {
+        mx::HwResourceBindingContextPtr resourceBindingCtx = getResourceBindingContext(context);
+        if (resourceBindingCtx) {
+            resourceBindingCtx->initialize();
+        }
+
+        emitString("#version 460\n\n"
+                   "layout(location = 0) in vec2 inUV;\n"
+                   "layout(location = 0) out vec4 outBakeAlbedoMetal;\n"
+                   "layout(location = 1) out vec4 outBakeNormalRough;\n"
+                   "layout(location = 2) out vec4 outBakeEmissiveOpac;\n"
+                   "layout(location = 3) out vec4 outBakeTransCoatFuzz;\n\n"
+                   "vec3 _usdVkSanitizeColor(vec3 c) {\n"
+                   "    bvec3 n = isnan(c);\n"
+                   "    bvec3 inf = isinf(c);\n"
+                   "    bvec3 bad = bvec3(n.x || inf.x, n.y || inf.y, n.z || inf.z);\n"
+                   "    c = mix(c, vec3(0.0), bad);\n"
+                   "    return max(c, vec3(0.0));\n"
+                   "}\n\n",
+                   stage);
+
+        emitTypeDefinitions(context, stage);
+        emitConstants(context, stage);
+
+        std::unordered_set<std::string> emittedNames;
+        auto mapBakeUniform = [](const std::string& var) -> std::string {
+            if (var == mx::HW::WORLD_MATRIX || var == mx::HW::T_WORLD_MATRIX || var == mx::HW::WORLD_INVERSE_MATRIX ||
+                var == mx::HW::T_WORLD_INVERSE_MATRIX || var == mx::HW::WORLD_TRANSPOSE_MATRIX ||
+                var == mx::HW::T_WORLD_TRANSPOSE_MATRIX || var == mx::HW::WORLD_INVERSE_TRANSPOSE_MATRIX ||
+                var == mx::HW::T_WORLD_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::VIEW_MATRIX ||
+                var == mx::HW::T_VIEW_MATRIX || var == mx::HW::WORLD_VIEW_MATRIX ||
+                var == mx::HW::T_WORLD_VIEW_MATRIX || var == mx::HW::VIEW_INVERSE_MATRIX ||
+                var == mx::HW::T_VIEW_INVERSE_MATRIX || var == mx::HW::VIEW_TRANSPOSE_MATRIX ||
+                var == mx::HW::T_VIEW_TRANSPOSE_MATRIX || var == mx::HW::VIEW_INVERSE_TRANSPOSE_MATRIX ||
+                var == mx::HW::T_VIEW_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::PROJ_MATRIX ||
+                var == mx::HW::T_PROJ_MATRIX || var == mx::HW::PROJ_INVERSE_MATRIX ||
+                var == mx::HW::T_PROJ_INVERSE_MATRIX || var == mx::HW::PROJ_TRANSPOSE_MATRIX ||
+                var == mx::HW::T_PROJ_TRANSPOSE_MATRIX || var == mx::HW::PROJ_INVERSE_TRANSPOSE_MATRIX ||
+                var == mx::HW::T_PROJ_INVERSE_TRANSPOSE_MATRIX || var == mx::HW::VIEW_PROJECTION_MATRIX ||
+                var == mx::HW::T_VIEW_PROJECTION_MATRIX || var == mx::HW::WORLD_VIEW_PROJECTION_MATRIX ||
+                var == mx::HW::T_WORLD_VIEW_PROJECTION_MATRIX) {
+                return "mat4(1.0)";
+            }
+            if (var == mx::HW::VIEW_POSITION || var == mx::HW::T_VIEW_POSITION) {
+                return "vec3(0.0, 0.0, 2.0)";
+            }
+            if (var == mx::HW::VIEW_DIRECTION || var == mx::HW::T_VIEW_DIRECTION) {
+                return "vec3(0.0, 0.0, -1.0)";
+            }
+            if (var == mx::HW::TIME || var == mx::HW::T_TIME || var == mx::HW::FRAME || var == mx::HW::T_FRAME) {
+                return "0.0";
+            }
+            if (var == mx::HW::ALPHA_THRESHOLD || var == mx::HW::T_ALPHA_THRESHOLD) {
+                return "0.25";
+            }
+            return {};
+        };
+
+        for (const auto& [blockKey, blockPtr] : stage.getUniformBlocks()) {
+            if (!blockPtr || blockPtr->empty() || blockPtr->getName() == mx::HW::LIGHT_DATA) {
+                continue;
+            }
+            for (const mx::ShaderPort* port : blockPtr->getVariableOrder()) {
+                if (!port) {
+                    continue;
+                }
+                const std::string& varName = port->getVariable();
+                if (!emittedNames.insert(varName).second) {
+                    continue;
+                }
+                if (port->getType() == mx::Type::FILENAME) {
+                    // UV-bake expects pure procedural graphs; external sampler graphs fail cleanly -> CPU fallback
+                    emitLine("layout(set = 0, binding = 0) uniform sampler2D " + varName, stage);
+                    continue;
+                }
+                if (const std::string mapped = mapBakeUniform(varName); !mapped.empty()) {
+                    std::string defLine = "#define ";
+                    defLine.append(varName).append(" ").append(mapped);
+                    emitLine(defLine, stage, false);
+                    continue;
+                }
+                const std::string typeName = _syntax->getTypeName(port->getType());
+                const std::string valStr = port->getValue()
+                                               ? _syntax->getValue(port->getType(), *port->getValue(), true)
+                                               : _syntax->getDefaultValue(port->getType(), true);
+                std::string constLine = "const ";
+                constLine.append(typeName).append(" ").append(varName).append(" = ").append(valStr);
+                emitLine(constLine, stage);
+            }
+        }
+        emitLineBreak(stage);
+
+        const mx::VariableBlock& vertexData = stage.getInputBlock(mx::HW::VERTEX_DATA);
+        if (!vertexData.empty()) {
+            emitLine("struct " + vertexData.getName(), stage, false);
+            emitScopeBegin(stage);
+            emitVariableDeclarations(vertexData, mx::EMPTY_STRING, mx::Syntax::SEMICOLON, context, stage, false);
+            emitScopeEnd(stage, true);
+            emitLine(vertexData.getName() + " " + vertexData.getInstance(), stage);
+            emitLineBreak(stage);
+        }
+
+        emitLibraryInclude("stdlib/genglsl/lib/mx_math.glsl", context, stage);
+        emitLineBreak(stage);
+        if (context.getOptions().fileTextureVerticalFlip) {
+            _tokenSubstitutions[mx::ShaderGenerator::T_FILE_TRANSFORM_UV] = "mx_transform_uv_vflip.glsl";
+        } else {
+            _tokenSubstitutions[mx::ShaderGenerator::T_FILE_TRANSFORM_UV] = "mx_transform_uv.glsl";
+        }
+        emitFunctionDefinitions(graph, context, stage);
+
+        setFunctionName("main", stage);
+        emitLine("void main()", stage, false);
+        emitFunctionBodyBegin(graph, context, stage);
+        emitString("    vec3 bakePos = vec3(inUV * 2.0 - 1.0, 0.0);\n"
+                   "    vec3 bakeN   = vec3(0.0, 0.0, 1.0);\n"
+                   "    vec3 bakeT   = vec3(1.0, 0.0, 0.0);\n"
+                   "    vec3 bakeB   = vec3(0.0, 1.0, 0.0);\n",
+                   stage);
+
+        if (!vertexData.empty()) {
+            const std::string prefix = vertexData.getInstance() + ".";
+            for (size_t i = 0; i < vertexData.size(); ++i) {
+                const mx::ShaderPort* port = vertexData[i];
+                if (!port) {
+                    continue;
+                }
+                const std::string& var = port->getVariable();
+                const std::string key = (!var.empty() && var[0] == '$') ? var.substr(1) : var;
+                const std::string typeName = _syntax->getTypeName(port->getType());
+                std::string rhs;
+                if (key == mx::HW::POSITION_OBJECT || key.rfind("position", 0) == 0) {
+                    rhs = "bakePos";
+                } else if (key == mx::HW::NORMAL_OBJECT || key.rfind("normal", 0) == 0) {
+                    rhs = "bakeN";
+                } else if (key.rfind("tangent", 0) == 0) {
+                    rhs = "bakeT";
+                } else if (key.rfind("bitangent", 0) == 0) {
+                    rhs = "bakeB";
+                } else if (key.rfind("texcoord", 0) == 0) {
+                    rhs = (typeName == "vec3") ? "vec3(inUV, 0.0)" : "inUV";
+                } else if (key.rfind("color", 0) == 0) {
+                    rhs = (typeName == "vec4") ? "vec4(1.0)" : ((typeName == "vec3") ? "vec3(1.0)" : "1.0");
+                } else {
+                    rhs = _syntax->getDefaultValue(port->getType(), true);
+                }
+                std::string assignLine = prefix;
+                assignLine.append(var).append(" = ").append(rhs);
+                emitLine(assignLine, stage);
+            }
+        }
+
+        emitFunctionCalls(graph, context, stage);
+        emitFunctionBodyEnd(graph, context, stage);
+    }
+
     void emitPixelStage(const mx::ShaderGraph& graph, mx::GenContext& context, mx::ShaderStage& stage) const override {
+        if (m_uvBakeMode) {
+            emitUvBakePixelStage(graph, context, stage);
+            return;
+        }
         mx::HwResourceBindingContextPtr resourceBindingCtx = getResourceBindingContext(context);
         if (resourceBindingCtx) {
             resourceBindingCtx->initialize();
@@ -857,6 +1082,10 @@ struct GpuOpenPBRMaterial {
     ivec4 texIndices0;
     ivec4 texIndices1;
     uvec4 flags;
+    vec4  transmissionScatterAniso;
+    vec4  subsurfaceRadiusDispersion;
+    vec4  dispersionCoatRotFabric;
+    ivec4 texIndices2;
 };
 
 layout(location = 0) in vec3 inWorldPos;
@@ -2129,12 +2358,20 @@ std::string MaterialXCompiler::compileSurfaceEvalGLSL(const OpenPBRParams& param
     ss << "    m.geometryParams                = vec4(" << formatFloatGlsl(gpu.geometryParams.x) << ", "
        << formatFloatGlsl(gpu.geometryParams.y) << ", " << formatFloatGlsl(gpu.geometryParams.z) << ", "
        << formatFloatGlsl(gpu.geometryParams.w) << ");\n";
-    ss << "    m.subsurfaceColorPad            = vec4(" << formatVec3Glsl(glm::vec3(gpu.subsurfaceColorPad))
-       << ", 0.0);\n";
+    ss << "    m.subsurfaceColorPad            = vec4(" << formatVec3Glsl(glm::vec3(gpu.subsurfaceColorPad)) << ", "
+       << formatFloatGlsl(gpu.subsurfaceColorPad.w) << ");\n";
     ss << "    m.texIndices0                   = ivec4(-1, -1, -1, -1);\n";
     ss << "    m.texIndices1                   = ivec4(-1, -1, -1, -1);\n";
     ss << "    m.flags                         = uvec4(" << gpu.flags.x << "u, " << gpu.flags.y << "u, " << gpu.flags.z
        << "u, " << gpu.flags.w << "u);\n";
+    ss << "    m.transmissionScatterAniso      = vec4(" << formatVec3Glsl(glm::vec3(gpu.transmissionScatterAniso))
+       << ", " << formatFloatGlsl(gpu.transmissionScatterAniso.w) << ");\n";
+    ss << "    m.subsurfaceRadiusDispersion    = vec4(" << formatVec3Glsl(glm::vec3(gpu.subsurfaceRadiusDispersion))
+       << ", " << formatFloatGlsl(gpu.subsurfaceRadiusDispersion.w) << ");\n";
+    ss << "    m.dispersionCoatRotFabric       = vec4(" << formatFloatGlsl(gpu.dispersionCoatRotFabric.x) << ", "
+       << formatFloatGlsl(gpu.dispersionCoatRotFabric.y) << ", " << formatFloatGlsl(gpu.dispersionCoatRotFabric.z)
+       << ", " << formatFloatGlsl(gpu.dispersionCoatRotFabric.w) << ");\n";
+    ss << "    m.texIndices2                   = ivec4(-1, -1, -1, -1);\n";
     ss << "    return m;\n";
     ss << "}\n";
     return ss.str();
@@ -2882,6 +3119,228 @@ MaterialCompiledArtifact MaterialXCompiler::compileGBufferFromXml(const std::str
     } catch (const std::exception& e) {
         artifact.errorMessage = std::string("Failed to parse MaterialX XML string: ") + e.what();
         SPDLOG_ERROR("MaterialXCompiler::compileGBufferFromXml: {}", artifact.errorMessage);
+        return artifact;
+    }
+}
+
+MaterialCompiledArtifact MaterialXCompiler::compileUvBakeShader(const std::filesystem::path& mtlxFilePath,
+                                                                const std::string& materialName,
+                                                                const CompileOptions& opts) const {
+    MaterialCompiledArtifact artifact{};
+    artifact.sourcePath = mtlxFilePath.string();
+
+    std::error_code ec;
+    if (mtlxFilePath.empty() || !std::filesystem::exists(mtlxFilePath, ec) || ec) {
+        artifact.errorMessage = "MaterialX file not found: " + mtlxFilePath.string();
+        return artifact;
+    }
+
+    std::ifstream in(mtlxFilePath, std::ios::binary);
+    if (!in.is_open()) {
+        artifact.errorMessage = "Failed to open MaterialX file: " + mtlxFilePath.string();
+        return artifact;
+    }
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    const std::string rawXml = buffer.str();
+    const uint64_t xmlHash = hashString64(rawXml);
+
+    std::lock_guard<std::mutex> lock(m_impl->compileMutex);
+    if (!m_impl->initialized || !m_impl->stdLib) {
+        artifact.errorMessage = "MaterialXCompiler is not initialized";
+        return artifact;
+    }
+
+    try {
+        mx::DocumentPtr userDoc = mx::createDocument();
+        userDoc->importLibrary(m_impl->stdLib);
+
+        mx::FileSearchPath readSearchPath;
+        const std::filesystem::path baseDir = mtlxFilePath.parent_path();
+        if (!baseDir.empty()) {
+            readSearchPath.append(mx::FilePath(baseDir.string()));
+        }
+        readSearchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
+        mx::readFromXmlString(userDoc, rawXml, readSearchPath);
+
+        std::vector<mx::TypedElementPtr> renderables = mx::findRenderableElements(userDoc);
+        mx::TypedElementPtr targetElement;
+        if (!renderables.empty()) {
+            if (materialName.empty()) {
+                targetElement = renderables.front();
+            } else {
+                for (const auto& elem : renderables) {
+                    if (elem && elem->getName() == materialName) {
+                        targetElement = elem;
+                        break;
+                    }
+                }
+                if (!targetElement) {
+                    if (mx::ElementPtr byName = userDoc->getChild(materialName)) {
+                        targetElement = byName->asA<mx::TypedElement>();
+                    }
+                }
+            }
+        }
+        if (!targetElement) {
+            artifact.errorMessage = "No renderable material found in '" + mtlxFilePath.string() + "'";
+            return artifact;
+        }
+        artifact.materialName = targetElement->getName();
+
+        mx::NodePtr surfaceNode = findSurfaceShaderForElement(targetElement);
+        if (!surfaceNode) {
+            artifact.errorMessage = "Material '" + artifact.materialName + "' has no surface shader";
+            return artifact;
+        }
+
+        if (extractParamsFromSurfaceNode(surfaceNode, artifact.materialName, mtlxFilePath.string(), baseDir,
+                                         artifact.extractedOpenPBR)) {
+            artifact.hasExtractedOpenPBR = true;
+        }
+
+        if (!userDoc->getNodeDef("ND_usd_vk_uvbake_pack")) {
+            mx::NodeDefPtr bakeDef = userDoc->addNodeDef("ND_usd_vk_uvbake_pack", "color4", "usd_vk_uvbake_pack");
+            bakeDef->addInput("base_color", "color3")->setValue(mx::Color3(0.8f, 0.8f, 0.8f));
+            bakeDef->addInput("base_weight", "float")->setValue(1.0f);
+            bakeDef->addInput("metalness", "float")->setValue(0.0f);
+            bakeDef->addInput("roughness", "float")->setValue(0.3f);
+            {
+                mx::InputPtr nInp = bakeDef->addInput("normal", "vector3");
+                nInp->setDefaultGeomPropString("Nworld");
+            }
+            bakeDef->addInput("emission_color", "color3")->setValue(mx::Color3(0.0f, 0.0f, 0.0f));
+            bakeDef->addInput("emission_luminance", "float")->setValue(0.0f);
+            bakeDef->addInput("opacity", "float")->setValue(1.0f);
+            bakeDef->addInput("transmission_weight", "float")->setValue(0.0f);
+            bakeDef->addInput("coat_roughness", "float")->setValue(0.0f);
+            bakeDef->addInput("fuzz_weight", "float")->setValue(0.0f);
+            bakeDef->addInput("coat_weight", "float")->setValue(0.0f);
+        }
+        if (!userDoc->getImplementation("IM_usd_vk_uvbake_pack_genglsl")) {
+            mx::ImplementationPtr impl = userDoc->addImplementation("IM_usd_vk_uvbake_pack_genglsl");
+            impl->setNodeDefString("ND_usd_vk_uvbake_pack");
+            impl->setTarget("genglsl");
+        }
+
+        const std::string bakeNodeName = "__usd_vk_uvbake_" + sanitizeIdentifier(artifact.materialName, "mat");
+        if (mx::NodePtr existing = userDoc->getNode(bakeNodeName)) {
+            userDoc->removeNode(bakeNodeName);
+        }
+        mx::NodePtr bakeNode = userDoc->addNode("usd_vk_uvbake_pack", bakeNodeName, "color4");
+        bakeNode->setNodeDefString("ND_usd_vk_uvbake_pack");
+
+        const std::string& surfCat = surfaceNode->getCategory();
+        if (surfCat == "UsdPreviewSurface") {
+            wireSurfaceInputToGBufferNode(surfaceNode, "diffuseColor", bakeNode, "base_color", "color3");
+            wireSurfaceInputToGBufferNode(surfaceNode, "metallic", bakeNode, "metalness", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "roughness", bakeNode, "roughness", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "normal", bakeNode, "normal", "vector3");
+            wireSurfaceInputToGBufferNode(surfaceNode, "emissiveColor", bakeNode, "emission_color", "color3");
+            bakeNode->getInput("emission_luminance")->setValue(100.0f);
+            wireSurfaceInputToGBufferNode(surfaceNode, "opacity", bakeNode, "opacity", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "clearcoat", bakeNode, "coat_weight", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "clearcoatRoughness", bakeNode, "coat_roughness", "float");
+        } else if (surfCat == "standard_surface") {
+            wireSurfaceInputToGBufferNode(surfaceNode, "base_color", bakeNode, "base_color", "color3");
+            wireSurfaceInputToGBufferNode(surfaceNode, "base", bakeNode, "base_weight", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "metalness", bakeNode, "metalness", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "specular_roughness", bakeNode, "roughness", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "normal", bakeNode, "normal", "vector3");
+            wireSurfaceInputToGBufferNode(surfaceNode, "emission_color", bakeNode, "emission_color", "color3");
+            wireSurfaceInputToGBufferNode(surfaceNode, "transmission", bakeNode, "transmission_weight", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "coat", bakeNode, "coat_weight", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "coat_roughness", bakeNode, "coat_roughness", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "sheen", bakeNode, "fuzz_weight", "float");
+        } else {
+            wireSurfaceInputToGBufferNode(surfaceNode, "base_color", bakeNode, "base_color", "color3");
+            wireSurfaceInputToGBufferNode(surfaceNode, "base_weight", bakeNode, "base_weight", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "base_metalness", bakeNode, "metalness", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "specular_roughness", bakeNode, "roughness", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "geometry_normal", bakeNode, "normal", "vector3");
+            wireSurfaceInputToGBufferNode(surfaceNode, "emission_color", bakeNode, "emission_color", "color3");
+            wireSurfaceInputToGBufferNode(surfaceNode, "emission_luminance", bakeNode, "emission_luminance", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "geometry_opacity", bakeNode, "opacity", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "transmission_weight", bakeNode, "transmission_weight", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "coat_roughness", bakeNode, "coat_roughness", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "fuzz_weight", bakeNode, "fuzz_weight", "float");
+            wireSurfaceInputToGBufferNode(surfaceNode, "coat_weight", bakeNode, "coat_weight", "float");
+        }
+
+        mx::ShaderGeneratorPtr generator = UsdVkGBufferShaderGenerator::create(nullptr, /*uvBakeMode=*/true);
+        mx::DefaultColorManagementSystemPtr cms = mx::DefaultColorManagementSystem::create(generator->getTarget());
+        if (cms) {
+            cms->loadLibrary(m_impl->stdLib);
+            generator->setColorManagementSystem(cms);
+        }
+
+        mx::GenContext genCtx(generator);
+        mx::FileSearchPath codeSearchPath;
+        codeSearchPath.append(mx::FilePath(m_impl->stdlibRootDir.string()));
+        codeSearchPath.append(mx::FilePath(m_impl->stdlibLibrariesDir.string()));
+        if (!baseDir.empty()) {
+            codeSearchPath.append(mx::FilePath(baseDir.string()));
+        }
+        genCtx.registerSourceCodeSearchPath(codeSearchPath);
+        generator->registerTypeDefs(userDoc);
+
+        mx::VkResourceBindingContextPtr vkBindingCtx = mx::VkResourceBindingContext::create(0);
+        genCtx.pushUserData(mx::HW::USER_DATA_BINDING_CONTEXT, vkBindingCtx);
+        genCtx.getOptions().targetColorSpaceOverride = opts.targetColorSpace;
+        genCtx.getOptions().shaderInterfaceType = mx::SHADER_INTERFACE_REDUCED;
+
+        const std::string shaderName = sanitizeIdentifier(artifact.materialName, "mtlx_uvbake");
+        mx::ShaderPtr mxShader = generator->generate(shaderName + "_uvbake", bakeNode, genCtx);
+        if (!mxShader) {
+            artifact.errorMessage =
+                "UsdVkGBufferShaderGenerator(uvBake) returned null for '" + artifact.materialName + "'";
+            return artifact;
+        }
+
+        const mx::ShaderStage& pixelStage = mxShader->getStage(mx::Stage::PIXEL);
+        artifact.vertexGlsl =
+            "#version 460\n"
+            "layout(location = 0) out vec2 outUV;\n"
+            "void main() {\n"
+            "    vec2 pos = vec2((gl_VertexIndex == 1) ? 3.0 : -1.0, (gl_VertexIndex == 2) ? 3.0 : -1.0);\n"
+            "    outUV = pos * 0.5 + 0.5;\n"
+            "    gl_Position = vec4(pos, 0.0, 1.0);\n"
+            "}\n";
+        artifact.fragmentGlsl = pixelStage.getSourceCode();
+        if (artifact.fragmentGlsl.empty()) {
+            artifact.errorMessage = "Empty UV-bake fragment GLSL";
+            return artifact;
+        }
+
+        std::set<std::string> seenTextures;
+        extractStageReflection(pixelStage, generator->getSyntax(), "pixel", artifact, seenTextures);
+
+        uint64_t combinedHash = hashString64("uvbake_mrt_v1|", xmlHash);
+        combinedHash = hashString64(artifact.materialName, combinedHash);
+        combinedHash = hashString64(artifact.fragmentGlsl, combinedHash);
+        artifact.contentHash = combinedHash;
+        artifact.contentHashHex = formatHashHex(combinedHash);
+
+        if (opts.compileToSpirv) {
+            std::string stageErr;
+            if (!m_impl->compileGlslStageToSpirv(artifact.vertexGlsl, ShaderStageKind::Vertex,
+                                                 shaderName + "_uvbake.vert", opts.optimizeSpirv, artifact.vertexSpirv,
+                                                 stageErr)) {
+                artifact.errorMessage = "UV-bake vertex SPIR-V compile failed: " + stageErr;
+                return artifact;
+            }
+            if (!m_impl->compileGlslStageToSpirv(artifact.fragmentGlsl, ShaderStageKind::Fragment,
+                                                 shaderName + "_uvbake.frag", opts.optimizeSpirv,
+                                                 artifact.fragmentSpirv, stageErr)) {
+                artifact.errorMessage = "UV-bake fragment SPIR-V compile failed: " + stageErr;
+                return artifact;
+            }
+        }
+
+        artifact.success = true;
+        return artifact;
+    } catch (const std::exception& e) {
+        artifact.errorMessage = std::string("compileUvBakeShader failed: ") + e.what();
         return artifact;
     }
 }

@@ -16,7 +16,13 @@ set(RENDER_SOURCES
     texture_manager.cpp
     material_pipeline_cache.cpp
     gi/accel_structure.cpp
+    gi/light_sampling.cpp
     gi/scene_gpu_bridge.cpp
+    gi/path_denoiser.cpp
+    gi/render_backbone.cpp
+    gi/lumen_gi_integrator.cpp
+    gi/ray_tracer_integrator.cpp
+    gi/path_tracer_integrator.cpp
     gi/lumen_gi_pipeline.cpp
     gi/gpu_profiler.cpp
     gi/gpu_culling.cpp
@@ -41,7 +47,16 @@ set(RENDER_HEADERS
     material_pipeline_cache.hpp
     gi/gi_types.hpp
     gi/accel_structure.hpp
+    gi/light_sampling.hpp
+    gi/radiance_cache.hpp
+    gi/scene_resource_bindings.hpp
     gi/scene_gpu_bridge.hpp
+    gi/render_integrator.hpp
+    gi/path_denoiser.hpp
+    gi/render_backbone.hpp
+    gi/lumen_gi_integrator.hpp
+    gi/ray_tracer_integrator.hpp
+    gi/path_tracer_integrator.hpp
     gi/lumen_gi_pipeline.hpp
     gi/gpu_profiler.hpp
     gi/gpu_culling.hpp

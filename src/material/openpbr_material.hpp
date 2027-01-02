@@ -24,6 +24,9 @@ inline constexpr uint32_t kOpenPBRFlagTransmissive = 1u << 3;
 inline constexpr uint32_t kOpenPBRFlagAlphaCutout = 1u << 4;
 // Note: bit 5 (1u << 5) is reserved for kGiMatFlagUseVertexColor in gi_types.hpp / gi_common.glsl
 inline constexpr uint32_t kOpenPBRFlagBacklitTranslucent = 1u << 6;
+// Clean flag headroom reserved for emerging OpenPBR v1.2 extensions (retro-reflectivity / specular haze)
+inline constexpr uint32_t kOpenPBRFlagV12RetroReflective = 1u << 22;
+inline constexpr uint32_t kOpenPBRFlagV12SpecularHaze = 1u << 23;
 
 inline constexpr int32_t kUnboundTextureSlot = -1;
 
@@ -76,6 +79,7 @@ struct OpenPBRParams {
     glm::vec3 coatColor = glm::vec3(1.0f, 1.0f, 1.0f);
     float coatRoughness = 0.0f;
     float coatAnisotropy = 0.0f;
+    float coatRotation = 0.0f; // [0, 1] turns (0..2*pi radians)
     float coatIOR = 1.6f;
     float coatDarkening = 1.0f;
 
@@ -203,6 +207,7 @@ struct OpenPBRParams {
         mixVec3(coatColor);
         mixFloat(coatRoughness);
         mixFloat(coatAnisotropy);
+        mixFloat(coatRotation);
         mixFloat(coatIOR);
         mixFloat(coatDarkening);
 
@@ -251,7 +256,7 @@ struct OpenPBRParams {
 };
 
 // ============================================================================
-// GPU OpenPBR Material POD (Exact std430 / std140 Layout = 240 Bytes)
+// GPU OpenPBR Material POD (Exact std430 / std140 Layout = 304 Bytes)
 // ============================================================================
 
 /**
@@ -268,6 +273,9 @@ struct OpenPBRTextureSlots {
     int32_t coatRoughnessTex = kUnboundTextureSlot;
     int32_t transmissionTex = kUnboundTextureSlot;
     int32_t opacityTex = kUnboundTextureSlot;
+    int32_t transmissionColorTex = kUnboundTextureSlot;
+    int32_t specularColorTex = kUnboundTextureSlot;
+    int32_t iorTex = kUnboundTextureSlot;
 };
 
 /**
@@ -299,7 +307,7 @@ struct alignas(16) GpuOpenPBRMaterial {
     glm::vec4 emissionColorLuminance{1.0f, 1.0f, 1.0f, 0.0f};
     // offset 160: x = normal_scale, y = subsurface_weight, z = subsurface_radius, w = subsurface_scatter_anisotropy
     glm::vec4 geometryParams{1.0f, 0.0f, 1.0f, 0.0f};
-    // offset 176: rgb = subsurface_color, a = reserved
+    // offset 176: rgb = subsurface_color, a = opacity_threshold (untangled from OpaqueFabric roughness floor)
     glm::vec4 subsurfaceColorPad{0.8f, 0.8f, 0.8f, 0.0f};
     // offset 192: x = baseColor, y = metallic, z = roughness, w = normal (-1 = unbound)
     glm::ivec4 texIndices0{kUnboundTextureSlot, kUnboundTextureSlot, kUnboundTextureSlot, kUnboundTextureSlot};
@@ -307,13 +315,21 @@ struct alignas(16) GpuOpenPBRMaterial {
     glm::ivec4 texIndices1{kUnboundTextureSlot, kUnboundTextureSlot, kUnboundTextureSlot, kUnboundTextureSlot};
     // offset 224: x = bitFlags, y = sourceKind, z = shaderPipelineId, w = materialId
     glm::uvec4 flags{0u, 0u, 0u, 0u};
+    // offset 240: rgb = transmission_scatter, a = transmission_scatter_anisotropy
+    glm::vec4 transmissionScatterAniso{0.0f, 0.0f, 0.0f, 0.0f};
+    // offset 256: rgb = subsurface_radius_scale, a = transmission_dispersion_scale
+    glm::vec4 subsurfaceRadiusDispersion{1.0f, 0.5f, 0.25f, 0.0f};
+    // offset 272: x = transmission_dispersion_abbe, y = coat_rotation, z = opaque_fabric_roughness_floor, w = v12_reserved
+    glm::vec4 dispersionCoatRotFabric{20.0f, 0.0f, 0.0f, 0.0f};
+    // offset 288: x = transmissionColorTex, y = specularColorTex, z = iorTex, w = v12_reserved (-1 = unbound)
+    glm::ivec4 texIndices2{kUnboundTextureSlot, kUnboundTextureSlot, kUnboundTextureSlot, kUnboundTextureSlot};
 };
 
 static_assert(std::is_trivially_copyable_v<GpuOpenPBRMaterial>,
               "GpuOpenPBRMaterial must be trivially copyable for GPU SSBO/BDA upload");
 static_assert(std::is_standard_layout_v<GpuOpenPBRMaterial>, "GpuOpenPBRMaterial must have standard layout");
-static_assert(sizeof(GpuOpenPBRMaterial) == 240,
-              "GpuOpenPBRMaterial must be exactly 240 bytes matching openpbr_bsdf.glsl");
+static_assert(sizeof(GpuOpenPBRMaterial) == 304,
+              "GpuOpenPBRMaterial must be exactly 304 bytes matching openpbr_bsdf.glsl");
 static_assert(sizeof(GpuOpenPBRMaterial) % 16 == 0, "GpuOpenPBRMaterial size must be a multiple of 16 bytes");
 static_assert(offsetof(GpuOpenPBRMaterial, baseColorWeight) == 0);
 static_assert(offsetof(GpuOpenPBRMaterial, baseRoughMetalSpecWeightIor) == 16);
@@ -330,6 +346,10 @@ static_assert(offsetof(GpuOpenPBRMaterial, subsurfaceColorPad) == 176);
 static_assert(offsetof(GpuOpenPBRMaterial, texIndices0) == 192);
 static_assert(offsetof(GpuOpenPBRMaterial, texIndices1) == 208);
 static_assert(offsetof(GpuOpenPBRMaterial, flags) == 224);
+static_assert(offsetof(GpuOpenPBRMaterial, transmissionScatterAniso) == 240);
+static_assert(offsetof(GpuOpenPBRMaterial, subsurfaceRadiusDispersion) == 256);
+static_assert(offsetof(GpuOpenPBRMaterial, dispersionCoatRotFabric) == 272);
+static_assert(offsetof(GpuOpenPBRMaterial, texIndices2) == 288);
 
 /**
  * @brief Pack CPU `OpenPBRParams` + bindless texture slot indices into `GpuOpenPBRMaterial`.
@@ -381,6 +401,13 @@ inline GpuOpenPBRMaterial packGpuOpenPBRMaterial(const OpenPBRParams& p, const O
     gpu.texIndices0 = glm::ivec4(slots.baseColorTex, slots.metallicTex, slots.roughnessTex, slots.normalTex);
 
     gpu.texIndices1 = glm::ivec4(slots.emissionTex, slots.coatRoughnessTex, slots.transmissionTex, slots.opacityTex);
+
+    gpu.transmissionScatterAniso = glm::vec4(glm::clamp(p.transmissionScatter, glm::vec3(0.0f), glm::vec3(1.0f)),
+                                             std::clamp(p.transmissionScatterAnisotropy, -1.0f, 1.0f));
+    gpu.subsurfaceRadiusDispersion = glm::vec4(glm::max(p.subsurfaceRadiusScale, glm::vec3(0.0f)),
+                                               std::clamp(p.transmissionDispersionScale, 0.0f, 1.0f));
+    gpu.dispersionCoatRotFabric = glm::vec4(std::max(p.transmissionDispersionAbbe, 1.0f), p.coatRotation, 0.0f, 0.0f);
+    gpu.texIndices2 = glm::ivec4(slots.transmissionColorTex, slots.specularColorTex, slots.iorTex, kUnboundTextureSlot);
 
     uint32_t bitFlags = 0u;
     if (p.thinWalled || p.isBacklitTranslucent) {

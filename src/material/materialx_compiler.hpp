@@ -215,6 +215,20 @@ public:
                                                    const CompileOptions& opts = {}) const;
 
     /**
+     * @brief Compile a `.mtlx` procedural nodegraph into a standalone fullscreen UV-bake 4-MRT
+     *        Vulkan 1.3 / GLSL 460 shader pair reusing `UsdVkGBufferShaderGenerator`.
+     *
+     * MRT outputs (`R16G16B16A16_SFLOAT`):
+     *  - location 0: `(baseColor * baseWeight, metalness)`
+     *  - location 1: `(tangentSpaceNormal * 0.5 + 0.5, specularRoughness)`
+     *  - location 2: `(emissiveRadiance, opacity)`
+     *  - location 3: `(transmissionWeight, coatRoughness, fuzzWeight, coatWeight)`
+     */
+    MaterialCompiledArtifact compileUvBakeShader(const std::filesystem::path& mtlxFilePath,
+                                                 const std::string& materialName = {},
+                                                 const CompileOptions& opts = {}) const;
+
+    /**
      * @brief Evaluate procedural MaterialX nodegraphs on CPU into texture maps (albedo, metalness,
      *        roughness, tangent-space normal, average fuzz weight) for surface-cache / RT fallback.
      *

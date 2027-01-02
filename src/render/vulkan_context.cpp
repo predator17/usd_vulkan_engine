@@ -194,7 +194,25 @@ VulkanContext::VulkanContext(VulkanContext&& other) noexcept
       m_initialized(std::exchange(other.m_initialized, false)),
       m_validationEnabled(std::exchange(other.m_validationEnabled, false)),
       m_hasDedicatedComputeQueue(std::exchange(other.m_hasDedicatedComputeQueue, false)),
+      m_supportsVulkan14(std::exchange(other.m_supportsVulkan14, false)),
       m_supportsRayTracing(std::exchange(other.m_supportsRayTracing, false)),
+      m_supportsRayTracingPipeline(std::exchange(other.m_supportsRayTracingPipeline, false)),
+      m_supportsRayTracingMaintenance1(std::exchange(other.m_supportsRayTracingMaintenance1, false)),
+      m_supportsRayTracingPositionFetch(std::exchange(other.m_supportsRayTracingPositionFetch, false)),
+      m_hasHardwareSER(std::exchange(other.m_hasHardwareSER, false)),
+      m_supportsInvocationReorderExt(std::exchange(other.m_supportsInvocationReorderExt, false)),
+      m_supportsShaderFloat16(std::exchange(other.m_supportsShaderFloat16, false)),
+      m_supportsStorageBuffer16BitAccess(std::exchange(other.m_supportsStorageBuffer16BitAccess, false)),
+      m_supportsVulkanMemoryModel(std::exchange(other.m_supportsVulkanMemoryModel, false)),
+      m_supportsOpacityMicromapKHR(std::exchange(other.m_supportsOpacityMicromapKHR, false)),
+      m_supportsOpacityMicromapEXT(std::exchange(other.m_supportsOpacityMicromapEXT, false)),
+      m_supportsCooperativeVectorEXT(std::exchange(other.m_supportsCooperativeVectorEXT, false)),
+      m_supportsCooperativeVectorNV(std::exchange(other.m_supportsCooperativeVectorNV, false)),
+      m_supportsCooperativeMatrix(std::exchange(other.m_supportsCooperativeMatrix, false)),
+      m_supportsDescriptorHeap(std::exchange(other.m_supportsDescriptorHeap, false)),
+      m_shaderGroupHandleSize(std::exchange(other.m_shaderGroupHandleSize, 0u)),
+      m_shaderGroupHandleAlignment(std::exchange(other.m_shaderGroupHandleAlignment, 0u)),
+      m_shaderGroupBaseAlignment(std::exchange(other.m_shaderGroupBaseAlignment, 0u)),
       m_supportsDynamicRendering(std::exchange(other.m_supportsDynamicRendering, false)),
       m_supportsBufferDeviceAddress(std::exchange(other.m_supportsBufferDeviceAddress, false)),
       m_supportsFillModeNonSolid(std::exchange(other.m_supportsFillModeNonSolid, false)),
@@ -242,7 +260,25 @@ VulkanContext& VulkanContext::operator=(VulkanContext&& other) noexcept {
         m_initialized = std::exchange(other.m_initialized, false);
         m_validationEnabled = std::exchange(other.m_validationEnabled, false);
         m_hasDedicatedComputeQueue = std::exchange(other.m_hasDedicatedComputeQueue, false);
+        m_supportsVulkan14 = std::exchange(other.m_supportsVulkan14, false);
         m_supportsRayTracing = std::exchange(other.m_supportsRayTracing, false);
+        m_supportsRayTracingPipeline = std::exchange(other.m_supportsRayTracingPipeline, false);
+        m_supportsRayTracingMaintenance1 = std::exchange(other.m_supportsRayTracingMaintenance1, false);
+        m_supportsRayTracingPositionFetch = std::exchange(other.m_supportsRayTracingPositionFetch, false);
+        m_hasHardwareSER = std::exchange(other.m_hasHardwareSER, false);
+        m_supportsInvocationReorderExt = std::exchange(other.m_supportsInvocationReorderExt, false);
+        m_supportsShaderFloat16 = std::exchange(other.m_supportsShaderFloat16, false);
+        m_supportsStorageBuffer16BitAccess = std::exchange(other.m_supportsStorageBuffer16BitAccess, false);
+        m_supportsVulkanMemoryModel = std::exchange(other.m_supportsVulkanMemoryModel, false);
+        m_supportsOpacityMicromapKHR = std::exchange(other.m_supportsOpacityMicromapKHR, false);
+        m_supportsOpacityMicromapEXT = std::exchange(other.m_supportsOpacityMicromapEXT, false);
+        m_supportsCooperativeVectorEXT = std::exchange(other.m_supportsCooperativeVectorEXT, false);
+        m_supportsCooperativeVectorNV = std::exchange(other.m_supportsCooperativeVectorNV, false);
+        m_supportsCooperativeMatrix = std::exchange(other.m_supportsCooperativeMatrix, false);
+        m_supportsDescriptorHeap = std::exchange(other.m_supportsDescriptorHeap, false);
+        m_shaderGroupHandleSize = std::exchange(other.m_shaderGroupHandleSize, 0u);
+        m_shaderGroupHandleAlignment = std::exchange(other.m_shaderGroupHandleAlignment, 0u);
+        m_shaderGroupBaseAlignment = std::exchange(other.m_shaderGroupBaseAlignment, 0u);
         m_supportsDynamicRendering = std::exchange(other.m_supportsDynamicRendering, false);
         m_supportsBufferDeviceAddress = std::exchange(other.m_supportsBufferDeviceAddress, false);
         m_supportsFillModeNonSolid = std::exchange(other.m_supportsFillModeNonSolid, false);
@@ -617,7 +653,25 @@ void VulkanContext::shutdown() noexcept {
     m_computeTimestampValidBits = 0u;
     m_validationEnabled = false;
     m_hasDedicatedComputeQueue = false;
+    m_supportsVulkan14 = false;
     m_supportsRayTracing = false;
+    m_supportsRayTracingPipeline = false;
+    m_supportsRayTracingMaintenance1 = false;
+    m_supportsRayTracingPositionFetch = false;
+    m_hasHardwareSER = false;
+    m_supportsInvocationReorderExt = false;
+    m_supportsShaderFloat16 = false;
+    m_supportsStorageBuffer16BitAccess = false;
+    m_supportsVulkanMemoryModel = false;
+    m_supportsOpacityMicromapKHR = false;
+    m_supportsOpacityMicromapEXT = false;
+    m_supportsCooperativeVectorEXT = false;
+    m_supportsCooperativeVectorNV = false;
+    m_supportsCooperativeMatrix = false;
+    m_supportsDescriptorHeap = false;
+    m_shaderGroupHandleSize = 0u;
+    m_shaderGroupHandleAlignment = 0u;
+    m_shaderGroupBaseAlignment = 0u;
     m_supportsDynamicRendering = false;
     m_supportsBufferDeviceAddress = false;
     m_supportsFillModeNonSolid = false;
@@ -1073,32 +1127,253 @@ bool VulkanContext::createLogicalDevice() {
     const bool hasAS = availExts.count(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) > 0;
     const bool hasDHO = availExts.count(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) > 0;
     const bool hasRQ = availExts.count(VK_KHR_RAY_QUERY_EXTENSION_NAME) > 0;
+#ifdef VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME
+    const bool hasRTPipelineExt = availExts.count(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) > 0;
+#else
+    const bool hasRTPipelineExt = false;
+#endif
+#ifdef VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME
+    const bool hasRTMaint1Ext = availExts.count(VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME) > 0;
+#else
+    const bool hasRTMaint1Ext = false;
+#endif
+#ifdef VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME
+    const bool hasRTPosFetchExt = availExts.count(VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME) > 0;
+#else
+    const bool hasRTPosFetchExt = false;
+#endif
+#ifdef VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME
+    const bool hasSERExt = availExts.count(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME) > 0;
+#else
+    const bool hasSERExt = false;
+#endif
+#ifdef VK_KHR_OPACITY_MICROMAP_EXTENSION_NAME
+    const bool hasOmmKhrExt = availExts.count(VK_KHR_OPACITY_MICROMAP_EXTENSION_NAME) > 0;
+#else
+    const bool hasOmmKhrExt = false;
+#endif
+#ifdef VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME
+    const bool hasOmmExtExt = availExts.count(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME) > 0;
+#else
+    const bool hasOmmExtExt = false;
+#endif
+#ifdef VK_EXT_COOPERATIVE_VECTOR_EXTENSION_NAME
+    const bool hasCoopVecExtExt = availExts.count(VK_EXT_COOPERATIVE_VECTOR_EXTENSION_NAME) > 0;
+#else
+    const bool hasCoopVecExtExt = false;
+#endif
+#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+    const bool hasCoopVecNvExt = availExts.count(VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME) > 0;
+#else
+    const bool hasCoopVecNvExt = false;
+#endif
+#ifdef VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME
+    const bool hasCoopMatExt = availExts.count(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) > 0;
+#else
+    const bool hasCoopMatExt = false;
+#endif
+#ifdef VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME
+    const bool hasDescHeapExt = availExts.count(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME) > 0;
+#else
+    const bool hasDescHeapExt = false;
+#endif
 
     vk::PhysicalDeviceFeatures2 supportedFeatures2{};
+    vk::PhysicalDeviceVulkan11Features supportedVk11{};
     vk::PhysicalDeviceVulkan12Features supportedVk12{};
     vk::PhysicalDeviceVulkan13Features supportedVk13{};
+#ifdef VK_API_VERSION_1_4
+    const bool deviceApi14 = (m_apiVersion >= VK_API_VERSION_1_4);
+    VkPhysicalDeviceVulkan14Features supportedVk14{};
+    supportedVk14.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
+#else
+    const bool deviceApi14 = false;
+#endif
     vk::PhysicalDeviceAccelerationStructureFeaturesKHR supportedAS{};
     vk::PhysicalDeviceRayQueryFeaturesKHR supportedRQ{};
+#ifdef VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR supportedRTPipeline{};
+    supportedRTPipeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+#endif
+#ifdef VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME
+    VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR supportedRTMaint1{};
+    supportedRTMaint1.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_MAINTENANCE_1_FEATURES_KHR;
+#endif
+#ifdef VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME
+    VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR supportedRTPosFetch{};
+    supportedRTPosFetch.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR;
+#endif
+#ifdef VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME
+    VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT supportedSER{};
+    supportedSER.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_EXT;
+#endif
+#ifdef VK_KHR_OPACITY_MICROMAP_EXTENSION_NAME
+    VkPhysicalDeviceOpacityMicromapFeaturesKHR supportedOmmKhr{};
+    supportedOmmKhr.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_KHR;
+#endif
+#ifdef VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME
+    VkPhysicalDeviceOpacityMicromapFeaturesEXT supportedOmmExt{};
+    supportedOmmExt.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT;
+#endif
+#ifdef VK_EXT_COOPERATIVE_VECTOR_EXTENSION_NAME
+    VkPhysicalDeviceCooperativeVectorFeaturesEXT supportedCoopVecExt{};
+    supportedCoopVecExt.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_EXT;
+#endif
+#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+    VkPhysicalDeviceCooperativeVectorFeaturesNV supportedCoopVecNv{};
+    supportedCoopVecNv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV;
+#endif
+#ifdef VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR supportedCoopMat{};
+    supportedCoopMat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+#endif
+#ifdef VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME
+    VkPhysicalDeviceDescriptorHeapFeaturesEXT supportedDescHeap{};
+    supportedDescHeap.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT;
+#endif
 
-    supportedFeatures2.pNext = &supportedVk12;
+    supportedFeatures2.pNext = &supportedVk11;
+    supportedVk11.pNext = &supportedVk12;
     supportedVk12.pNext = &supportedVk13;
     void** queryTail = &supportedVk13.pNext;
+    auto chainQuery = [&](void* node, void** nextField) {
+        *queryTail = node;
+        queryTail = nextField;
+    };
+#ifdef VK_API_VERSION_1_4
+    if (deviceApi14) {
+        chainQuery(&supportedVk14, &supportedVk14.pNext);
+    }
+#endif
     if (hasAS) {
-        *queryTail = &supportedAS;
-        queryTail = &supportedAS.pNext;
+        chainQuery(&supportedAS, &supportedAS.pNext);
     }
     if (hasRQ) {
-        *queryTail = &supportedRQ;
+        chainQuery(&supportedRQ, &supportedRQ.pNext);
     }
+#ifdef VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME
+    if (hasRTPipelineExt) {
+        chainQuery(&supportedRTPipeline, &supportedRTPipeline.pNext);
+    }
+#endif
+#ifdef VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME
+    if (hasRTMaint1Ext) {
+        chainQuery(&supportedRTMaint1, &supportedRTMaint1.pNext);
+    }
+#endif
+#ifdef VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME
+    if (hasRTPosFetchExt) {
+        chainQuery(&supportedRTPosFetch, &supportedRTPosFetch.pNext);
+    }
+#endif
+#ifdef VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME
+    if (hasSERExt) {
+        chainQuery(&supportedSER, &supportedSER.pNext);
+    }
+#endif
+#ifdef VK_KHR_OPACITY_MICROMAP_EXTENSION_NAME
+    if (hasOmmKhrExt) {
+        chainQuery(&supportedOmmKhr, &supportedOmmKhr.pNext);
+    }
+#endif
+#ifdef VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME
+    if (hasOmmExtExt && !hasOmmKhrExt) {
+        chainQuery(&supportedOmmExt, &supportedOmmExt.pNext);
+    }
+#endif
+#ifdef VK_EXT_COOPERATIVE_VECTOR_EXTENSION_NAME
+    if (hasCoopVecExtExt) {
+        chainQuery(&supportedCoopVecExt, &supportedCoopVecExt.pNext);
+    }
+#endif
+#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+    if (hasCoopVecNvExt && !hasCoopVecExtExt) {
+        chainQuery(&supportedCoopVecNv, &supportedCoopVecNv.pNext);
+    }
+#endif
+#ifdef VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME
+    if (hasCoopMatExt) {
+        chainQuery(&supportedCoopMat, &supportedCoopMat.pNext);
+    }
+#endif
+#ifdef VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME
+    if (hasDescHeapExt) {
+        chainQuery(&supportedDescHeap, &supportedDescHeap.pNext);
+    }
+#endif
 
     m_physicalDevice.getFeatures2(&supportedFeatures2);
 
+    // Probe RT Pipeline & HW SER properties before logical device creation so Ampere GPUs
+    // reporting VK_RAY_TRACING_INVOCATION_REORDER_MODE_NONE_EXT are never misrouted as HW SER.
+    bool hwSerReorderModeSupported = false;
+    uint32_t rtShaderGroupHandleSize = 0u;
+    uint32_t rtShaderGroupHandleAlignment = 0u;
+    uint32_t rtShaderGroupBaseAlignment = 0u;
+    {
+        vk::PhysicalDeviceProperties2 probeProps2{};
+        void** pTail = &probeProps2.pNext;
+#ifdef VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME
+        VkPhysicalDeviceRayTracingPipelinePropertiesKHR rtPipeProps{};
+        rtPipeProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR;
+        if (hasRTPipelineExt) {
+            *pTail = &rtPipeProps;
+            pTail = &rtPipeProps.pNext;
+        }
+#endif
+#ifdef VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME
+        VkPhysicalDeviceRayTracingInvocationReorderPropertiesEXT serProps{};
+        serProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_PROPERTIES_EXT;
+        if (hasSERExt) {
+            *pTail = &serProps;
+            pTail = &serProps.pNext;
+        }
+#endif
+        (void)pTail;
+        m_physicalDevice.getProperties2(&probeProps2);
+#ifdef VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME
+        if (hasRTPipelineExt) {
+            rtShaderGroupHandleSize = rtPipeProps.shaderGroupHandleSize;
+            rtShaderGroupHandleAlignment = rtPipeProps.shaderGroupHandleAlignment;
+            rtShaderGroupBaseAlignment = rtPipeProps.shaderGroupBaseAlignment;
+        }
+#endif
+#ifdef VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME
+        if (hasSERExt) {
+            hwSerReorderModeSupported = (serProps.rayTracingInvocationReorderReorderingHint ==
+                                         VK_RAY_TRACING_INVOCATION_REORDER_MODE_REORDER_EXT) &&
+                                        (supportedSER.rayTracingInvocationReorder == VK_TRUE);
+        }
+#endif
+    }
+
     // Build enabled features chain
     vk::PhysicalDeviceFeatures2 enabledFeatures2{};
+    vk::PhysicalDeviceVulkan11Features enabledVk11{};
     vk::PhysicalDeviceVulkan12Features enabledVk12{};
     vk::PhysicalDeviceVulkan13Features enabledVk13{};
+#ifdef VK_API_VERSION_1_4
+    VkPhysicalDeviceVulkan14Features enabledVk14{};
+    enabledVk14.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
+#endif
     vk::PhysicalDeviceAccelerationStructureFeaturesKHR enabledAS{};
     vk::PhysicalDeviceRayQueryFeaturesKHR enabledRQ{};
+#ifdef VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR enabledRTPipeline{};
+    enabledRTPipeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
+#endif
+#ifdef VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME
+    VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR enabledRTMaint1{};
+    enabledRTMaint1.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_MAINTENANCE_1_FEATURES_KHR;
+#endif
+#ifdef VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME
+    VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR enabledRTPosFetch{};
+    enabledRTPosFetch.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR;
+#endif
+#ifdef VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME
+    VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT enabledSER{};
+    enabledSER.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_EXT;
+#endif
 
     // Vulkan 1.0 core features
     enabledFeatures2.features.fillModeNonSolid = supportedFeatures2.features.fillModeNonSolid;
@@ -1111,7 +1386,12 @@ bool VulkanContext::createLogicalDevice() {
     m_supportsMultiDrawIndirect = (enabledFeatures2.features.multiDrawIndirect == VK_TRUE);
     m_supportsDrawIndirectFirstInstance = (enabledFeatures2.features.drawIndirectFirstInstance == VK_TRUE);
 
-    // Vulkan 1.2 core features (bindless descriptors, BDA, scalar block layout, timeline semaphores, drawIndirectCount)
+    // Vulkan 1.1 core features (16-bit storage buffer access for compact FP16 GPU payloads)
+    enabledVk11.storageBuffer16BitAccess = supportedVk11.storageBuffer16BitAccess;
+    m_supportsStorageBuffer16BitAccess = (enabledVk11.storageBuffer16BitAccess == VK_TRUE);
+
+    // Vulkan 1.2 core features (bindless descriptors, BDA, scalar block layout, timeline semaphores,
+    // drawIndirectCount, shaderFloat16, Vulkan memory model)
     enabledVk12.bufferDeviceAddress = supportedVk12.bufferDeviceAddress;
     enabledVk12.descriptorIndexing = supportedVk12.descriptorIndexing;
     enabledVk12.shaderSampledImageArrayNonUniformIndexing = supportedVk12.shaderSampledImageArrayNonUniformIndexing;
@@ -1129,6 +1409,10 @@ bool VulkanContext::createLogicalDevice() {
     enabledVk12.scalarBlockLayout = supportedVk12.scalarBlockLayout;
     enabledVk12.timelineSemaphore = supportedVk12.timelineSemaphore;
     enabledVk12.drawIndirectCount = supportedVk12.drawIndirectCount;
+    enabledVk12.shaderFloat16 = supportedVk12.shaderFloat16;
+    enabledVk12.vulkanMemoryModel = supportedVk12.vulkanMemoryModel;
+    enabledVk12.vulkanMemoryModelDeviceScope =
+        (supportedVk12.vulkanMemoryModel == VK_TRUE) ? supportedVk12.vulkanMemoryModelDeviceScope : VK_FALSE;
     m_supportsBufferDeviceAddress = (enabledVk12.bufferDeviceAddress == VK_TRUE);
     m_supportsDrawIndirectCount = (enabledVk12.drawIndirectCount == VK_TRUE);
     m_supportsTimelineSemaphore = (enabledVk12.timelineSemaphore == VK_TRUE);
@@ -1138,6 +1422,9 @@ bool VulkanContext::createLogicalDevice() {
     m_supportsDescriptorBindingSampledImageUpdateAfterBind =
         (enabledVk12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE);
     m_supportsRuntimeDescriptorArray = (enabledVk12.runtimeDescriptorArray == VK_TRUE);
+    m_supportsShaderFloat16 = (enabledVk12.shaderFloat16 == VK_TRUE);
+    m_supportsVulkanMemoryModel =
+        (enabledVk12.vulkanMemoryModel == VK_TRUE) && (enabledVk12.vulkanMemoryModelDeviceScope == VK_TRUE);
 
     // Vulkan 1.3 core features (dynamic rendering, synchronization2, maintenance4, demote to helper)
     enabledVk13.dynamicRendering = supportedVk13.dynamicRendering;
@@ -1146,8 +1433,25 @@ bool VulkanContext::createLogicalDevice() {
     enabledVk13.shaderDemoteToHelperInvocation = supportedVk13.shaderDemoteToHelperInvocation;
     m_supportsDynamicRendering = (enabledVk13.dynamicRendering == VK_TRUE);
 
-    enabledFeatures2.pNext = &enabledVk12;
+    enabledFeatures2.pNext = &enabledVk11;
+    enabledVk11.pNext = &enabledVk12;
     enabledVk12.pNext = &enabledVk13;
+    void** enableTail = &enabledVk13.pNext;
+    auto chainEnable = [&](void* node, void** nextField) {
+        *enableTail = node;
+        enableTail = nextField;
+    };
+
+    m_supportsVulkan14 = false;
+#ifdef VK_API_VERSION_1_4
+    if (deviceApi14) {
+        enabledVk14.maintenance5 = supportedVk14.maintenance5;
+        enabledVk14.maintenance6 = supportedVk14.maintenance6;
+        enabledVk14.pushDescriptor = supportedVk14.pushDescriptor;
+        chainEnable(&enabledVk14, &enabledVk14.pNext);
+        m_supportsVulkan14 = true;
+    }
+#endif
 
     // Device extensions
     std::vector<const char*> enabledExtensions(s_requiredDeviceExtensions.begin(), s_requiredDeviceExtensions.end());
@@ -1178,6 +1482,43 @@ bool VulkanContext::createLogicalDevice() {
     const bool canEnableRT = deviceSupportsRT && (!isCpuDevice || allowCpuRT);
 
     m_supportsRayTracing = false;
+    m_supportsRayTracingPipeline = false;
+    m_supportsRayTracingMaintenance1 = false;
+    m_supportsRayTracingPositionFetch = false;
+    m_hasHardwareSER = false;
+    m_supportsInvocationReorderExt = false;
+    m_supportsOpacityMicromapKHR = false;
+    m_supportsOpacityMicromapEXT = false;
+    m_supportsCooperativeVectorEXT = false;
+    m_supportsCooperativeVectorNV = false;
+    m_supportsCooperativeMatrix = false;
+    m_supportsDescriptorHeap = false;
+    m_shaderGroupHandleSize = 0u;
+    m_shaderGroupHandleAlignment = 0u;
+    m_shaderGroupBaseAlignment = 0u;
+
+    // Probed-only 2027-2028 capability flags (zero runtime use in #36)
+#ifdef VK_KHR_OPACITY_MICROMAP_EXTENSION_NAME
+    m_supportsOpacityMicromapKHR = hasOmmKhrExt && (supportedOmmKhr.micromap == VK_TRUE);
+#endif
+#ifdef VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME
+    m_supportsOpacityMicromapEXT =
+        !m_supportsOpacityMicromapKHR && hasOmmExtExt && (supportedOmmExt.micromap == VK_TRUE);
+#endif
+#ifdef VK_EXT_COOPERATIVE_VECTOR_EXTENSION_NAME
+    m_supportsCooperativeVectorEXT = hasCoopVecExtExt && (supportedCoopVecExt.cooperativeVector == VK_TRUE);
+#endif
+#ifdef VK_NV_COOPERATIVE_VECTOR_EXTENSION_NAME
+    m_supportsCooperativeVectorNV =
+        !m_supportsCooperativeVectorEXT && hasCoopVecNvExt && (supportedCoopVecNv.cooperativeVector == VK_TRUE);
+#endif
+#ifdef VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME
+    m_supportsCooperativeMatrix = hasCoopMatExt && (supportedCoopMat.cooperativeMatrix == VK_TRUE);
+#endif
+#ifdef VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME
+    m_supportsDescriptorHeap = hasDescHeapExt && (supportedDescHeap.descriptorHeap == VK_TRUE);
+#endif
+
     if (canEnableRT) {
         enabledExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
         enabledExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
@@ -1188,9 +1529,47 @@ bool VulkanContext::createLogicalDevice() {
             supportedAS.descriptorBindingAccelerationStructureUpdateAfterBind;
         enabledRQ.rayQuery = VK_TRUE;
 
-        enabledVk13.pNext = &enabledAS;
-        enabledAS.pNext = &enabledRQ;
+        chainEnable(&enabledAS, &enabledAS.pNext);
+        chainEnable(&enabledRQ, &enabledRQ.pNext);
         m_supportsRayTracing = true;
+
+#ifdef VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME
+        if (hasRTMaint1Ext && supportedRTMaint1.rayTracingMaintenance1 == VK_TRUE) {
+            enabledExtensions.push_back(VK_KHR_RAY_TRACING_MAINTENANCE_1_EXTENSION_NAME);
+            enabledRTMaint1.rayTracingMaintenance1 = VK_TRUE;
+            chainEnable(&enabledRTMaint1, &enabledRTMaint1.pNext);
+            m_supportsRayTracingMaintenance1 = true;
+        }
+#endif
+#ifdef VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME
+        if (hasRTPosFetchExt && supportedRTPosFetch.rayTracingPositionFetch == VK_TRUE) {
+            enabledExtensions.push_back(VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME);
+            enabledRTPosFetch.rayTracingPositionFetch = VK_TRUE;
+            chainEnable(&enabledRTPosFetch, &enabledRTPosFetch.pNext);
+            m_supportsRayTracingPositionFetch = true;
+        }
+#endif
+#ifdef VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME
+        if (hasRTPipelineExt && supportedRTPipeline.rayTracingPipeline == VK_TRUE) {
+            enabledExtensions.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+            enabledRTPipeline.rayTracingPipeline = VK_TRUE;
+            chainEnable(&enabledRTPipeline, &enabledRTPipeline.pNext);
+            m_supportsRayTracingPipeline = true;
+            m_shaderGroupHandleSize = rtShaderGroupHandleSize;
+            m_shaderGroupHandleAlignment = rtShaderGroupHandleAlignment;
+            m_shaderGroupBaseAlignment = rtShaderGroupBaseAlignment;
+        }
+#endif
+#ifdef VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME
+        if (m_supportsRayTracingPipeline && hasSERExt && supportedSER.rayTracingInvocationReorder == VK_TRUE) {
+            enabledExtensions.push_back(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME);
+            enabledSER.rayTracingInvocationReorder = VK_TRUE;
+            chainEnable(&enabledSER, &enabledSER.pNext);
+            m_supportsInvocationReorderExt = true;
+            // Strictly gate production HW SER auto-activation on REORDER_EXT (never NONE_EXT Ampere!)
+            m_hasHardwareSER = hwSerReorderModeSupported;
+        }
+#endif
     }
 
     vk::DeviceCreateInfo createInfo{};
@@ -1272,12 +1651,20 @@ bool VulkanContext::createLogicalDevice() {
         m_computeTimestampValidBits = qfProps[m_queueFamilyIndices.computeFamily.value()].timestampValidBits;
     }
 
-    SPDLOG_INFO("VulkanContext: Logical device ready (RT={}, DynamicRendering={}, BDA={}, Wireframe={}, GeomShader={}, "
-                "MaxColorAtts={}, "
+    SPDLOG_INFO("VulkanContext: Logical device ready (Vk14={}, RT={}, RTPipe={}, HwSER={}, RTMaint1={}, PosFetch={}, "
+                "FP16={}, Sto16={}, MemModel={}, OMM={}/{}, CoopVec={}/{}, CoopMat={}, DescHeap={}, "
+                "DynamicRendering={}, BDA={}, Wireframe={}, GeomShader={}, MaxColorAtts={}, "
                 "AsyncCompute={} [family {}], MultiDrawIndirect={}, DrawIndirectCount={}, "
                 "BindlessMax={}, PartiallyBound={}, UpdateAfterBind={}, RuntimeArray={}, VRAM={:.2f} GiB, "
                 "TimestampPeriod={}ns)",
-                m_supportsRayTracing ? "ON" : "OFF", m_supportsDynamicRendering ? "ON" : "OFF",
+                m_supportsVulkan14 ? "ON" : "OFF", m_supportsRayTracing ? "ON" : "OFF",
+                m_supportsRayTracingPipeline ? "ON" : "OFF", m_hasHardwareSER ? "ON" : "OFF",
+                m_supportsRayTracingMaintenance1 ? "ON" : "OFF", m_supportsRayTracingPositionFetch ? "ON" : "OFF",
+                m_supportsShaderFloat16 ? "ON" : "OFF", m_supportsStorageBuffer16BitAccess ? "ON" : "OFF",
+                m_supportsVulkanMemoryModel ? "ON" : "OFF", m_supportsOpacityMicromapKHR ? "KHR" : "-",
+                m_supportsOpacityMicromapEXT ? "EXT" : "-", m_supportsCooperativeVectorEXT ? "EXT" : "-",
+                m_supportsCooperativeVectorNV ? "NV" : "-", m_supportsCooperativeMatrix ? "ON" : "OFF",
+                m_supportsDescriptorHeap ? "ON" : "OFF", m_supportsDynamicRendering ? "ON" : "OFF",
                 m_supportsBufferDeviceAddress ? "ON" : "OFF", m_supportsFillModeNonSolid ? "ON" : "OFF",
                 (enabledFeatures2.features.geometryShader == VK_TRUE) ? "ON" : "OFF",
                 deviceProps.limits.maxColorAttachments, m_hasDedicatedComputeQueue ? "DEDICATED" : "SHARED",

@@ -583,6 +583,24 @@ void populateCameraOptics(const pxr::UsdGeomCamera& usdCam, pxr::UsdTimeCode tc,
         cam.orthoWidth = 0.0f;
         cam.orthoHeight = 0.0f;
     }
+
+    // 2028 optics socket: focusDistance, fStop, shutter:open/close (backward-compatible 0 defaults)
+    const float rawFocus = gfCam.GetFocusDistance();
+    cam.focusDistance = (std::isfinite(rawFocus) && rawFocus > 0.0f) ? (rawFocus * clipScale) : 0.0f;
+    const float rawFStop = gfCam.GetFStop();
+    cam.fStop = (std::isfinite(rawFStop) && rawFStop > 0.0f) ? rawFStop : 0.0f;
+    double rawShutterOpen = 0.0;
+    double rawShutterClose = 0.0;
+    if (usdCam.GetShutterOpenAttr().Get(&rawShutterOpen, tc) && std::isfinite(rawShutterOpen)) {
+        cam.shutterOpen = rawShutterOpen;
+    } else {
+        cam.shutterOpen = 0.0;
+    }
+    if (usdCam.GetShutterCloseAttr().Get(&rawShutterClose, tc) && std::isfinite(rawShutterClose)) {
+        cam.shutterClose = rawShutterClose;
+    } else {
+        cam.shutterClose = 0.0;
+    }
 }
 
 bool isUsdLuxLightPrim(const pxr::UsdPrim& prim) {

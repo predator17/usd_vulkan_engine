@@ -1,18 +1,16 @@
 #pragma once
 
-#include "render/gi/command_pool_ring.hpp"
 #include "render/gi/gi_types.hpp"
-#include "render/gi/gpu_culling.hpp"
-#include "render/gi/gpu_profiler.hpp"
-#include "render/gi/scene_gpu_bridge.hpp"
-#include "render/gi/temporal_upscaler.hpp"
-#include "render/vulkan_buffer.hpp"
+#include "render/gi/lumen_gi_integrator.hpp"
+#include "render/gi/path_denoiser.hpp"
+#include "render/gi/path_tracer_integrator.hpp"
+#include "render/gi/radiance_cache.hpp"
+#include "render/gi/ray_tracer_integrator.hpp"
+#include "render/gi/render_backbone.hpp"
 
 #include <glm/glm.hpp>
-#include <vk_mem_alloc.h>
 #include <vulkan/vulkan.hpp>
 
-#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -22,37 +20,20 @@ namespace usd_vk {
 
 class VulkanContext;
 
-struct GpuImage {
-    vk::Image image;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    vk::ImageView view;
-    vk::Format format = vk::Format::eUndefined;
-    uint32_t width = 0;
-    uint32_t height = 0;
-    uint32_t mipLevels = 1;
-
-    bool valid() const { return static_cast<bool>(image) && allocation != VK_NULL_HANDLE && static_cast<bool>(view); }
-};
-
 /**
- * @brief Hybrid Hardware-RT Lumen-Style Global Illumination Pipeline with Wave 2 GPU scalability:
+ * @brief Modular 3-Gear Physical Rendering Orchestrator (`LumenGI` / `RayTracer` / `PathTracer`).
  *
- * Passes:
- *  0a. GPU Compute Skinning + In-Place BLAS Refit (`GpuSkinner` + `refitPrototypeBLAS`)
- *  0b. GPU Frustum Culling + Atomic Indirect Compaction (`GpuFrustumCuller`, graphics or async compute)
- *  1.  Deferred G-Buffer + Motion Vectors (`gbuffer.vert`/`gbuffer.frag`, `vkCmdDrawIndexedIndirectCount`,
- *      optional live MaterialX procedural G-Buffer pipelines, optional multi-threaded secondary cmd recording)
- *  2.  Hi-Z Min/Max Depth Pyramid (`gi/hiz_build.comp`)
- *  3.  World-Space Persistent Surface / Radiance Cache (`gi/surface_cache_update.comp`, RT)
- *  4.  Hybrid Direct OpenPBR + SSGI/SSR + Hardware RT Gather (`gi/lumen_gather.comp` / `_fallback.comp`)
- *  5.  Spatiotemporal Edge-Stopping Denoiser + Linear HDR Compose (`gi/lumen_denoise.comp`, `gi/lumen_atrous.comp`)
- *  5c. Depth-Aware Volumetric 3D Raymarching (`VolumetricPass`)
- *  5d. Temporal Super-Resolution Upscaling + RCAS (`TemporalUpscaler`)
- *  6.  ACES / AgX / None Tonemapping to SRGB Swapchain (`tonemap.vert`, `tonemap.frag`)
+ * Composes the shared `RenderBackbone` (6-MRT storage G-Buffer, `m_gClipDepth` + `activeDepthView`,
+ * Set 0 `0..12`, `TemporalUpscaler`, Picking, Tonemap, Selection Outline) with mode-scoped
+ * `IRenderIntegrator` instances (`LumenGIIntegrator`, `RayTracerIntegrator`, `PathTracerIntegrator`),
+ * 100% MIT `SvgfPathDenoiser` (`IPathDenoiser`), and the 2028 `IRadianceCache` socket.
+ *
+ * Releases mode-exclusive VRAM pools (e.g., Lumen Surface Cache + Hi-Z pyramid) immediately upon
+ * switching to `RayTracer` or `PathTracer` so 10 GB / 16 GB GPUs never hold competing pools resident.
  */
 class LumenGIPipeline {
 public:
-    static constexpr uint32_t kMaxFramesInFlight = 2u;
+    static constexpr uint32_t kMaxFramesInFlight = RenderBackbone::kMaxFramesInFlight;
 
     LumenGIPipeline() = default;
     ~LumenGIPipeline();
@@ -61,405 +42,217 @@ public:
     LumenGIPipeline& operator=(const LumenGIPipeline&) = delete;
 
     [[nodiscard]] bool initialize(VulkanContext& context, vk::RenderPass swapchainRenderPass, vk::Extent2D extent);
-
     void cleanup(VulkanContext& context);
 
     bool resize(VulkanContext& context, vk::RenderPass swapchainRenderPass, vk::Extent2D extent);
-
     bool resize(VulkanContext& context, vk::RenderPass swapchainRenderPass, uint32_t newWidth, uint32_t newHeight);
-
     bool resize(VulkanContext& context, uint32_t newWidth, uint32_t newHeight);
 
     bool isInitialized() const { return m_initialized; }
 
     void resetTemporalHistory();
+    void resetPathTracerAccumulation();
     void notifySceneDynamic(bool lightsChanged);
-    void requestClearSurfaceCache() { m_pendingClearSurfaceCache = true; }
+    void requestClearSurfaceCache();
+    void setAnimationPlaying(bool playing) noexcept { m_animationPlaying = playing; }
+    void setPtMisTestMode(uint32_t misMode) noexcept { m_pathTracerIntegrator.setMisTestMode(misMode); }
 
     // ========================================================================
     // Wave 2 GPU Feature Controls & Telemetry
     // ========================================================================
 
     void setGpuCullingEnabled(bool enabled);
-    bool isGpuCullingEnabled() const { return m_gpuCullingEnabled; }
-    GpuCullStats getGpuCullStats() const { return m_lastCullStats; }
+    bool isGpuCullingEnabled() const { return m_backbone.isGpuCullingEnabled(); }
+    GpuCullStats getGpuCullStats() const { return m_backbone.getGpuCullStats(); }
 
-    void setVolumetricsEnabled(bool enabled) { m_volumetricsEnabled = enabled; }
-    bool isVolumetricsEnabled() const { return m_volumetricsEnabled; }
+    void setVolumetricsEnabled(bool enabled) { m_backbone.setVolumetricsEnabled(enabled); }
+    bool isVolumetricsEnabled() const { return m_backbone.isVolumetricsEnabled(); }
 
-    void setMultithreadedRecording(bool enabled) { m_multithreadedRecording = enabled; }
-    bool isMultithreadedRecording() const { return m_multithreadedRecording; }
-    uint32_t getRecorderWorkerCount() const { return m_threadedRecorder.getWorkerCount(); }
+    void setMultithreadedRecording(bool enabled) { m_backbone.setMultithreadedRecording(enabled); }
+    bool isMultithreadedRecording() const { return m_backbone.isMultithreadedRecording(); }
+    uint32_t getRecorderWorkerCount() const { return m_backbone.getRecorderWorkerCount(); }
 
     bool setUpscalerConfig(VulkanContext& context, const UpscalerConfig& config);
-    const UpscalerConfig& getUpscalerConfig() const { return m_upscalerConfig; }
-    bool isUpscalerActive() const {
-        return m_upscalerConfig.backend != UpscalerBackend::None && m_temporalUpscaler.isInitialized();
+    const UpscalerConfig& getUpscalerConfig() const { return m_backbone.getUpscalerConfig(); }
+    bool isUpscalerActive() const { return m_backbone.isUpscalerActive(); }
+    UpscalerBackend getActiveUpscalerBackend() const { return m_backbone.getActiveUpscalerBackend(); }
+
+    void stageCullInstances(VulkanContext& context, const SceneGpuBridge& bridge) {
+        m_backbone.stageCullInstances(context, bridge);
     }
-    UpscalerBackend getActiveUpscalerBackend() const {
-        return isUpscalerActive() ? m_temporalUpscaler.getActiveBackend() : UpscalerBackend::None;
+    void updateCullInstances(VulkanContext& context, const SceneGpuBridge& bridge) {
+        m_backbone.stageCullInstances(context, bridge);
     }
-
-    /**
-     * @brief Stage GPU frustum cull candidate instances for lazy per-slot copy inside `recordCull()`
-     *        (0 waitIdle / 0 single-time submits on steady-state animated frames).
-     */
-    void stageCullInstances(VulkanContext& context, const SceneGpuBridge& bridge);
-
-    /**
-     * @brief Compatibility wrapper forwarding to `stageCullInstances()`.
-     */
-    void updateCullInstances(VulkanContext& context, const SceneGpuBridge& bridge);
-
-    /**
-     * @brief Read back completed GPU frustum cull count for `frameSlot` after its fence completed (zero stall).
-     */
-    void collectCompletedCullStats(VulkanContext& context, uint32_t frameSlot);
-
-    /**
-     * @brief Query whether frustum culling can be dispatched on the async compute queue this frame.
-     */
-    bool canDispatchAsyncComputeCull(const VulkanContext& context, const SceneGpuBridge& bridge) const;
-
-    /**
-     * @brief Record GPU frustum culling on an async compute command buffer.
-     */
+    void collectCompletedCullStats(VulkanContext& context, uint32_t frameSlot) {
+        m_backbone.collectCompletedCullStats(context, frameSlot);
+    }
+    bool canDispatchAsyncComputeCull(const VulkanContext& context, const SceneGpuBridge& bridge) const {
+        return m_backbone.canDispatchAsyncComputeCull(context, bridge);
+    }
     void recordAsyncComputeCull(vk::CommandBuffer computeCmd, const VulkanContext& context,
-                                const glm::mat4& unjitteredViewProj, uint32_t frameSlot = 0u);
+                                const glm::mat4& unjitteredViewProj, uint32_t frameSlot = 0u) {
+        m_backbone.recordAsyncComputeCull(computeCmd, context, unjitteredViewProj, frameSlot);
+    }
+    void invalidateCullSlot(uint32_t frameSlot) { m_backbone.invalidateCullSlot(frameSlot); }
 
-    /**
-     * @brief Mark `frameSlot`'s cull instance upload as unsubmitted when a recorded frame fails submission.
-     */
-    void invalidateCullSlot(uint32_t frameSlot);
-
-    /**
-     * @brief Update descriptor sets when scene buffers, textures, or TLAS changed.
-     */
     void updateSceneDescriptors(VulkanContext& context, const SceneGpuBridge& bridge, bool forceUpdateBindless = true);
 
-    /**
-     * @brief Recompile all GI & tonemap shaders from GLSL source in `shaderDir` and rebuild
-     *        pipelines atomically with error recovery (preserves working pipelines if any GLSL fails).
-     */
     bool reloadShadersFromSource(VulkanContext& context, const std::filesystem::path& shaderDir, std::string& outError);
 
-    /**
-     * @brief Record offscreen GI passes before swapchain pass.
-     */
     void recordPreSwapchainPasses(vk::CommandBuffer cmd, VulkanContext& context, uint32_t frameSlot,
                                   SceneGpuBridge& bridge, const GpuFrameUniforms& frameUniforms,
                                   const glm::mat4& unjitteredViewProj, const LumenGISettings& settings,
                                   GpuProfiler* profiler = nullptr, bool asyncCullExecuted = false);
 
-    /**
-     * @brief Record Pass 6 (Tonemap fullscreen draw) inside the active swapchain render pass.
-     */
     void recordTonemapPass(vk::CommandBuffer cmd, vk::Extent2D swapchainExtent, const LumenGISettings& settings,
-                           GpuProfiler* profiler = nullptr, uint32_t frameSlot = 0u);
+                           GpuProfiler* profiler = nullptr, uint32_t frameSlot = 0u) {
+        m_backbone.recordTonemapPass(cmd, swapchainExtent, settings, profiler, frameSlot);
+    }
 
-    /**
-     * @brief Update the 2-bit-per-instance selection state bitmask (`0=none, 1=secondary, 2=primary`).
-     *        Safe to call before command recording; grows device buffers only if capacity increases.
-     */
     void updateSelectionMask(VulkanContext& context, const std::vector<uint32_t>& words, uint32_t instanceCount,
-                             bool hasAnySelected);
-
-    void setSelectionOutlineEnabled(bool enabled) { m_selectionOutlineEnabled = enabled; }
-    bool isSelectionOutlineEnabled() const { return m_selectionOutlineEnabled; }
-
-    /**
-     * @brief Record Pass 6b (Post-Tonemap Jitter-Compensated Selection Outline & Fill Overlay)
-     *        inside the active swapchain render pass immediately after `recordTonemapPass()`.
-     *        Zero GPU cost (skipped completely) when selection is empty or disabled.
-     */
+                             bool hasAnySelected) {
+        m_backbone.updateSelectionMask(context, words, instanceCount, hasAnySelected);
+    }
+    void setSelectionOutlineEnabled(bool enabled) { m_backbone.setSelectionOutlineEnabled(enabled); }
+    bool isSelectionOutlineEnabled() const { return m_backbone.isSelectionOutlineEnabled(); }
     void recordSelectionHighlightPass(vk::CommandBuffer cmd, VulkanContext& context, vk::Extent2D swapchainExtent,
-                                      uint32_t frameSlot, bool enabled, GpuProfiler* profiler = nullptr);
+                                      uint32_t frameSlot, bool enabled, GpuProfiler* profiler = nullptr) {
+        m_backbone.recordSelectionHighlightPass(cmd, context, swapchainExtent, frameSlot, enabled, profiler);
+    }
 
     // ========================================================================
-    // GPU Picking (1x1 ObjectID Copy, Bitset Marquee, Hardware-RT Ray Pick)
+    // GPU Picking
     // ========================================================================
 
-    bool ensureMarqueeCapacity(VulkanContext& context, uint32_t instanceCount);
-
+    bool ensureMarqueeCapacity(VulkanContext& context, uint32_t instanceCount) {
+        return m_backbone.ensureMarqueeCapacity(context, instanceCount);
+    }
     bool recordPointPickCopy(vk::CommandBuffer cmd, uint32_t frameSlot, float normU, float normV,
-                             GpuProfiler* profiler = nullptr);
-
+                             GpuProfiler* profiler = nullptr) {
+        return m_backbone.recordPointPickCopy(cmd, frameSlot, normU, normV, profiler);
+    }
     bool collectPointPickResult(VulkanContext& context, uint32_t frameSlot, uint32_t& outGpuInstIdPlusOne,
-                                uint32_t& outTriangleIndex) const;
-
+                                uint32_t& outTriangleIndex) const {
+        return m_backbone.collectPointPickResult(context, frameSlot, outGpuInstIdPlusOne, outTriangleIndex);
+    }
     bool readPointPickSync(VulkanContext& context, float normU, float normV, uint32_t& outGpuInstIdPlusOne,
-                           uint32_t& outTriangleIndex);
-
+                           uint32_t& outTriangleIndex) {
+        return m_backbone.readPointPickSync(context, normU, normV, outGpuInstIdPlusOne, outTriangleIndex);
+    }
     bool recordMarqueePick(vk::CommandBuffer cmd, uint32_t frameSlot, float normU0, float normV0, float normU1,
                            float normV1, uint32_t instanceCount, uint32_t& outWordCount,
-                           GpuProfiler* profiler = nullptr);
-
+                           GpuProfiler* profiler = nullptr) {
+        return m_backbone.recordMarqueePick(cmd, frameSlot, normU0, normV0, normU1, normV1, instanceCount, outWordCount,
+                                            profiler);
+    }
     void collectMarqueePickResult(VulkanContext& context, uint32_t frameSlot, uint32_t instanceCount,
-                                  uint32_t wordCount, std::vector<uint32_t>& outGpuInstIds) const;
-
+                                  uint32_t wordCount, std::vector<uint32_t>& outGpuInstIds) const {
+        m_backbone.collectMarqueePickResult(context, frameSlot, instanceCount, wordCount, outGpuInstIds);
+    }
     bool executeMarqueePickSync(VulkanContext& context, float normU0, float normV0, float normU1, float normV1,
-                                uint32_t instanceCount, std::vector<uint32_t>& outGpuInstIds);
-
-    bool canDispatchRayPick(const SceneGpuBridge& bridge, bool forceDisableRT) const;
-
+                                uint32_t instanceCount, std::vector<uint32_t>& outGpuInstIds) {
+        return m_backbone.executeMarqueePickSync(context, normU0, normV0, normU1, normV1, instanceCount, outGpuInstIds);
+    }
+    bool canDispatchRayPick(const SceneGpuBridge& bridge, bool forceDisableRT) const {
+        return m_backbone.canDispatchRayPick(bridge, forceDisableRT);
+    }
     bool recordRayPick(vk::CommandBuffer cmd, uint32_t frameSlot, const glm::vec3& rayOrigin, const glm::vec3& rayDir,
                        float tMin, float tMax, bool skipTransparentGlass,
                        const std::vector<uint32_t>& excludeGpuInstIds, uint32_t instanceCount, uint32_t materialCount,
-                       GpuProfiler* profiler = nullptr);
-
+                       GpuProfiler* profiler = nullptr) {
+        return m_backbone.recordRayPick(cmd, frameSlot, rayOrigin, rayDir, tMin, tMax, skipTransparentGlass,
+                                        excludeGpuInstIds, instanceCount, materialCount, profiler);
+    }
     bool collectRayPickResult(VulkanContext& context, uint32_t frameSlot, uint32_t& outGpuInstIdPlusOne,
-                              uint32_t& outTriangleIndex, float& outHitT) const;
-
+                              uint32_t& outTriangleIndex, float& outHitT) const {
+        return m_backbone.collectRayPickResult(context, frameSlot, outGpuInstIdPlusOne, outTriangleIndex, outHitT);
+    }
     bool executeRayPickSync(VulkanContext& context, const glm::vec3& rayOrigin, const glm::vec3& rayDir, float tMin,
                             float tMax, bool skipTransparentGlass, const std::vector<uint32_t>& excludeGpuInstIds,
                             uint32_t instanceCount, uint32_t materialCount, uint32_t& outGpuInstIdPlusOne,
-                            uint32_t& outTriangleIndex, float& outHitT);
+                            uint32_t& outTriangleIndex, float& outHitT) {
+        return m_backbone.executeRayPickSync(context, rayOrigin, rayDir, tMin, tMax, skipTransparentGlass,
+                                             excludeGpuInstIds, instanceCount, materialCount, outGpuInstIdPlusOne,
+                                             outTriangleIndex, outHitT);
+    }
 
-    bool hasValidCaptureFrame() const { return m_hasValidCaptureFrame; }
-    glm::vec2 getLastJitterUV() const { return m_lastJitterUV; }
-    uint32_t getLastInstanceCount() const { return m_lastInstanceCount; }
+    // ========================================================================
+    // Capture & RT/PT Telemetry Accessors
+    // ========================================================================
 
-    /**
-     * @brief Read back the latest linear HDR display image (RGBA32F, pre-tonemap, zero ImGui overlay).
-     */
+    bool hasValidCaptureFrame() const { return m_backbone.hasValidCaptureFrame(); }
+    glm::vec2 getLastJitterUV() const { return m_backbone.getLastJitterUV(); }
+    uint32_t getLastInstanceCount() const { return m_backbone.getLastInstanceCount(); }
+
     bool captureLinearHDR(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
-                          std::vector<float>& outRgbaFloat) const;
-
-    /**
-     * @brief Read back the latest display image tonemapped + IEC sRGB OETF encoded as RGBA8.
-     */
+                          std::vector<float>& outRgbaFloat) const {
+        return m_backbone.captureLinearHDR(context, outWidth, outHeight, outRgbaFloat);
+    }
+    bool capturePathTracerTierAFp32(VulkanContext& context, uint32_t& outWidth, uint32_t& outHeight,
+                                    std::vector<float>& outDirect, std::vector<float>& outIndirectDiff,
+                                    std::vector<float>& outIndirectSpec) const {
+        return m_backbone.capturePathTracerTierAFp32(context, outWidth, outHeight, outDirect, outIndirectDiff,
+                                                     outIndirectSpec);
+    }
     bool captureTonemappedRGBA8(VulkanContext& context, const LumenGISettings& settings, uint32_t& outWidth,
-                                uint32_t& outHeight, std::vector<uint8_t>& outRgba8) const;
-
+                                uint32_t& outHeight, std::vector<uint8_t>& outRgba8) const {
+        return m_backbone.captureTonemappedRGBA8(context, settings, outWidth, outHeight, outRgba8);
+    }
     bool saveScreenshotPNG(VulkanContext& context, const LumenGISettings& settings,
-                           const std::filesystem::path& outputPath) const;
+                           const std::filesystem::path& outputPath) const {
+        return m_backbone.saveScreenshotPNG(context, settings, outputPath);
+    }
+    bool saveScreenshotEXR(VulkanContext& context, const std::filesystem::path& outputPath) const {
+        return m_backbone.saveScreenshotEXR(context, outputPath);
+    }
 
-    bool saveScreenshotEXR(VulkanContext& context, const std::filesystem::path& outputPath) const;
+    uint32_t getAccumulatedFrameIndex() const { return m_backbone.getFrameCounter(); }
+    vk::Extent2D getExtent() const { return m_backbone.getDisplayExtent(); }
+    vk::Extent2D getRenderExtent() const { return m_backbone.getRenderExtent(); }
+    vk::RenderPass getGBufferRenderPass() const { return m_backbone.getGBufferRenderPass(); }
+    vk::PipelineLayout getGBufferPipelineLayout() const { return m_backbone.getGBufferPipelineLayout(); }
+    vk::ImageView getActiveDepthView() const { return m_backbone.getLastActiveDepthView(); }
 
-    uint32_t getAccumulatedFrameIndex() const { return m_frameCounter; }
-    vk::Extent2D getExtent() const { return m_displayExtent; }
-    vk::Extent2D getRenderExtent() const { return m_renderExtent; }
-    vk::RenderPass getGBufferRenderPass() const { return m_gbufferRenderPass; }
-    vk::PipelineLayout getGBufferPipelineLayout() const { return m_gbufferPipelineLayout; }
+    uint32_t getPtAccumulatedSamples() const noexcept { return m_pathTracerIntegrator.getAccumulatedSamples(); }
+    uint64_t getPtDispatchCount() const noexcept { return m_pathTracerIntegrator.getTotalDispatchCount(); }
+    bool isPtConvergedIdle() const noexcept { return m_pathTracerIntegrator.isConvergedIdle(); }
+    bool isHardwareSERActive() const noexcept { return m_pathTracerIntegrator.wasHardwareSERUsedLastFrame(); }
+    bool isHardwareSERReady() const noexcept { return m_pathTracerIntegrator.isHardwareSERReady(); }
+    bool enableSerPipelineForTest(VulkanContext& context) {
+        return m_pathTracerIntegrator.enableSerPipelineForTest(context, m_backbone);
+    }
+    uint64_t getModeExclusiveVramBytes() const noexcept;
+    bool isLumenModeResourcesResident() const noexcept { return m_lumenIntegrator.isModeResourcesResident(); }
+
+    RenderBackbone& getBackbone() noexcept { return m_backbone; }
+    const RenderBackbone& getBackbone() const noexcept { return m_backbone; }
+    SvgfPathDenoiser& getPathDenoiser() noexcept { return m_svgfDenoiser; }
+    const SvgfPathDenoiser& getPathDenoiser() const noexcept { return m_svgfDenoiser; }
+    IRadianceCache& getRadianceCache() noexcept { return m_radianceCache; }
 
 private:
-    vk::Extent2D computeEffectiveRenderExtent(vk::Extent2D displayExt) const;
+    IRenderIntegrator* resolveIntegratorForMode(RenderMode requestedMode, bool canUseHardwareRT);
 
-    bool createSamplers(VulkanContext& context);
-    bool createSurfaceCacheBuffers(VulkanContext& context);
-    bool createFrameUniformBuffers(VulkanContext& context);
-    bool createCullReadbackBuffers(VulkanContext& context);
-    bool createSelectionAndPickBuffers(VulkanContext& context);
-    bool createDescriptorLayoutsAndPool(VulkanContext& context);
-    bool createScreenSizedResources(VulkanContext& context, vk::Extent2D extent);
-    void destroyScreenSizedResources(vk::Device device, VmaAllocator allocator, bool destroyRenderPass = false);
-    bool createGBufferRenderPassAndFramebuffer(VulkanContext& context);
-    bool createPipelines(VulkanContext& context, vk::RenderPass swapchainRenderPass);
-    bool createTonemapPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass);
-    bool createSelectionHighlightPipeline(VulkanContext& context, vk::RenderPass swapchainRenderPass);
-    void destroyPipelines(vk::Device device);
-    void destroyOwnedResources(vk::Device dev, VmaAllocator alloc) noexcept;
-    void updateScreenDescriptorSets(vk::Device device);
-    void updateSelectionMaskDescriptors(vk::Device device);
-    void updateMarqueeDescriptors(vk::Device device);
-    void updateRayPickResultDescriptors(vk::Device device);
-    void syncSelectionMaskForSlot(VulkanContext& context, uint32_t slot);
-    bool computeGbufferPixelCoord(float normU, float normV, uint32_t& outPx, uint32_t& outPy) const;
-    bool computeGbufferRectCoords(float normU0, float normV0, float normU1, float normV1, uint32_t& outX0,
-                                  uint32_t& outY0, uint32_t& outX1, uint32_t& outY1) const;
+    RenderBackbone m_backbone;
+    LumenGIIntegrator m_lumenIntegrator;
+    RayTracerIntegrator m_rayTracerIntegrator;
+    PathTracerIntegrator m_pathTracerIntegrator;
+    SvgfPathDenoiser m_svgfDenoiser;
+    NullRadianceCache m_radianceCache;
 
-    bool createImage2D(VulkanContext& context, uint32_t width, uint32_t height, uint32_t mipLevels, vk::Format format,
-                       vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect, GpuImage& outImage);
-    void destroyImage(vk::Device device, VmaAllocator allocator, GpuImage& img);
-
-    vk::ShaderModule createShaderModuleFromSpirv(vk::Device device, const std::vector<uint32_t>& spirv) const;
-    vk::ShaderModule loadComputeOrGraphicsShader(VulkanContext& context, const std::string& relGlslPath,
-                                                 const std::string& relSpvPath, bool isCompute, bool isVertex);
-
-    vk::Device m_device;
-    VmaAllocator m_allocator = VK_NULL_HANDLE;
-    vk::RenderPass m_swapchainRenderPass;
-    vk::Extent2D m_displayExtent{0, 0};
-    vk::Extent2D m_renderExtent{0, 0};
-
-    // Samplers
-    vk::Sampler m_nearestSampler;
-    vk::Sampler m_linearSampler;
-
-    // G-Buffer (6 color incl. R32G32_UINT Object/Prim ID + 1 depth) at m_renderExtent
-    GpuImage m_gWorldPosDepth;
-    GpuImage m_gNormalRough;
-    GpuImage m_gAlbedoMetal;
-    GpuImage m_gEmissiveMatId;
-    GpuImage m_gMotionGeoNorm;
-    GpuImage m_gObjectId;
-    GpuImage m_gDepth;
-    vk::RenderPass m_gbufferRenderPass;
-    vk::Framebuffer m_gbufferFramebuffer;
-
-    // Hi-Z Depth Pyramid at m_renderExtent
-    GpuImage m_hizPyramid;
-    std::vector<vk::ImageView> m_hizMipViews;
-    uint32_t m_hizMipLevels = 1u;
-
-    // Lighting, Temporal History, À-Trous & Linear HDR Render Images at m_renderExtent
-    GpuImage m_directEmissive;
-    GpuImage m_rawIndirectDiff;
-    GpuImage m_rawIndirectSpec;
-    std::array<GpuImage, 2> m_accumDirect;
-    std::array<GpuImage, 2> m_accumDiff;
-    std::array<GpuImage, 2> m_accumSpec;
-    std::array<GpuImage, 2> m_historyGeo;
-    std::array<GpuImage, 2> m_atrousDirect;
-    std::array<GpuImage, 2> m_atrousDiff;
-    std::array<GpuImage, 2> m_atrousSpec;
-    std::array<GpuImage, 2> m_hdrDisplay;
-    std::array<GpuImage, 2> m_selectionMaskResolved; // Display-res rg8 temporal selection coverage (Issue #35)
-
-    // Persistent World-Space Surface / Radiance Cache SSBOs
-    VulkanBuffer m_cacheCells;
-    std::array<VulkanBuffer, 2> m_cacheTotal;
-    std::array<VulkanBuffer, 2> m_cacheIndirect;
-
-    // Per-frame-in-flight Uniform Buffers & Zero-Stall Cull Stats Readback
-    std::array<UniformBuffer, kMaxFramesInFlight> m_frameUBOs;
-    std::array<VulkanBuffer, kMaxFramesInFlight> m_cullCountReadback;
-    std::array<void*, kMaxFramesInFlight> m_cullCountMapped{};
-    std::array<uint32_t, kMaxFramesInFlight> m_cullSlotTotal{};
-    std::array<uint32_t, kMaxFramesInFlight> m_cullSlotExtraVisible{};
-    std::array<bool, kMaxFramesInFlight> m_cullSlotRecorded{};
-
-    // Selection Mask & Async/Sync Picking Buffers (ring-buffered per frame-in-flight)
-    std::array<VulkanBuffer, kMaxFramesInFlight> m_selectionMaskBuffers;
-    std::array<void*, kMaxFramesInFlight> m_selectionMaskMapped{};
-    std::array<uint64_t, kMaxFramesInFlight> m_selectionMaskSlotRev{};
-    std::vector<uint32_t> m_selectionMaskCpuWords;
-    uint64_t m_selectionMaskCpuRev = 0u;
-    uint64_t m_selectionMaskLastResolvedRev = 0u;
-    uint32_t m_selectionMaskWordCapacity = 0u;
-    uint32_t m_selectionMaskInstanceCount = 0u;
-    uint32_t m_selectionMaskParity = 0u;
-    bool m_selectionHasAny = false;
-    bool m_selectionOutlineEnabled = true;
-    bool m_selectionMaskHistoryValid = false;
-    bool m_lastFrameUsedSelectionMaskTaau = false;
-
-    std::array<VulkanBuffer, kMaxFramesInFlight> m_pointPickReadback;
-    std::array<void*, kMaxFramesInFlight> m_pointPickMapped{};
-    VulkanBuffer m_pointPickSyncReadback;
-    void* m_pointPickSyncMapped = nullptr;
-
-    std::array<VulkanBuffer, kMaxFramesInFlight> m_marqueeGpuBitset;
-    std::array<VulkanBuffer, kMaxFramesInFlight> m_marqueeReadback;
-    std::array<void*, kMaxFramesInFlight> m_marqueeReadbackMapped{};
-    uint32_t m_marqueeWordCapacity = 0u;
-
-    std::array<VulkanBuffer, kMaxFramesInFlight> m_rayPickGpuResult;
-    std::array<VulkanBuffer, kMaxFramesInFlight> m_rayPickReadback;
-    std::array<void*, kMaxFramesInFlight> m_rayPickReadbackMapped{};
-
-    // Wave 2 GPU Subsystems
-    GpuFrustumCuller m_frustumCuller;
-    TemporalUpscaler m_temporalUpscaler;
-    ThreadedCommandRecorder m_threadedRecorder;
-
-    UpscalerConfig m_upscalerConfig{UpscalerBackend::None, 1.0f, 0.25f, true};
-    GpuCullStats m_lastCullStats{};
-
-    // Descriptor Pool & Layouts
-    vk::DescriptorPool m_descriptorPool;
-    vk::DescriptorSetLayout m_sceneSetLayout;
-    vk::DescriptorSetLayout m_hizSetLayout;
-    vk::DescriptorSetLayout m_cacheSetLayout;
-    vk::DescriptorSetLayout m_gatherRtSetLayout;
-    vk::DescriptorSetLayout m_gatherFallbackSetLayout;
-    vk::DescriptorSetLayout m_denoiseSetLayout;
-    vk::DescriptorSetLayout m_atrousSetLayout;
-    vk::DescriptorSetLayout m_tonemapSetLayout;
-    vk::DescriptorSetLayout m_selectionHighlightSetLayout;
-    vk::DescriptorSetLayout m_selectionMaskTaauSetLayout;
-    vk::DescriptorSetLayout m_marqueeSetLayout;
-    vk::DescriptorSetLayout m_rayPickSetLayout;
-
-    // Descriptor Sets
-    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_sceneSets;
-    std::vector<vk::DescriptorSet> m_hizSets;
-    std::array<vk::DescriptorSet, 2> m_cacheSets;
-    std::array<vk::DescriptorSet, 2> m_gatherRtSets;
-    std::array<vk::DescriptorSet, 2> m_gatherFallbackSets;
-    std::array<vk::DescriptorSet, 2> m_denoiseSets;
-    std::array<std::array<vk::DescriptorSet, 4>, 2> m_atrousSets;
-    std::array<vk::DescriptorSet, 2> m_tonemapSets;
-    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_tonemapUpscaledSets;
-    std::array<std::array<vk::DescriptorSet, 2>, kMaxFramesInFlight> m_selectionHighlightSets;
-    std::array<std::array<vk::DescriptorSet, 2>, kMaxFramesInFlight> m_selectionMaskTaauSets;
-    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_marqueeSets;
-    std::array<vk::DescriptorSet, kMaxFramesInFlight> m_rayPickSets;
-
-    // Pipeline Layouts & Pipelines
-    vk::PipelineLayout m_gbufferPipelineLayout;
-    vk::Pipeline m_gbufferPipeline;
-
-    vk::PipelineLayout m_hizPipelineLayout;
-    vk::Pipeline m_hizPipeline;
-
-    vk::PipelineLayout m_cachePipelineLayout;
-    vk::Pipeline m_cachePipeline;
-
-    vk::PipelineLayout m_gatherRtPipelineLayout;
-    vk::Pipeline m_gatherRtPipeline;
-
-    vk::PipelineLayout m_gatherFallbackPipelineLayout;
-    vk::Pipeline m_gatherFallbackPipeline;
-
-    vk::PipelineLayout m_denoisePipelineLayout;
-    vk::Pipeline m_denoisePipeline;
-
-    vk::PipelineLayout m_atrousPipelineLayout;
-    vk::Pipeline m_atrousPipeline;
-
-    vk::PipelineLayout m_tonemapPipelineLayout;
-    vk::Pipeline m_tonemapPipeline;
-
-    vk::PipelineLayout m_selectionHighlightPipelineLayout;
-    vk::Pipeline m_selectionHighlightPipeline;
-
-    vk::PipelineLayout m_selectionMaskTaauPipelineLayout;
-    vk::Pipeline m_selectionMaskTaauPipeline;
-
-    vk::PipelineLayout m_marqueePipelineLayout;
-    vk::Pipeline m_marqueePipeline;
-
-    vk::PipelineLayout m_rayPickPipelineLayout;
-    vk::Pipeline m_rayPickPipeline;
-
-    // State
-    glm::vec2 m_lastJitterUV{0.0f, 0.0f};
-    glm::mat4 m_lastUnjitteredViewProj{0.0f};
+    IRenderIntegrator* m_activeIntegrator = nullptr;
+    bool m_gpuCullingUserOverridden = false;
+    bool m_resetHistoryRequested = true;
+    bool m_lightsChangedThisFrame = false;
+    bool m_animationPlaying = false;
+    bool m_warnedRtFallback = false;
+    uint32_t m_sceneDynamicCooldown = 0u;
+    glm::mat4 m_lastUnjitteredViewProj{1.0f};
     bool m_hasLastUnjitteredViewProj = false;
     glm::vec4 m_lastGiParams0{0.0f};
     float m_lastBounceGain = 0.0f;
     uint32_t m_lastGiFlagsMask = 0u;
-    uint32_t m_sceneDynamicCooldown = 0u;
-    uint32_t m_surfaceCacheAge = 0u;
-    bool m_lightsChangedThisFrame = false;
-    uint32_t m_lastInstanceCount = 0u;
-    uint32_t m_maxBindlessTextures = kMaxBindlessTextures;
-    uint32_t m_lastWrittenBindlessCount = 0u;
-    uint32_t m_frameCounter = 0u;
-    uint32_t m_lastWrittenParity = 0u;
-    uint32_t m_lastTonemapSlot = 0u;
-    DebugView m_lastDebugView = DebugView::Final;
-    bool m_lastFrameUsedUpscaler = false;
-    bool m_gpuCullingEnabled = true;
-    bool m_gpuCullingUserOverridden = false;
-    bool m_volumetricsEnabled = true;
-    bool m_multithreadedRecording = false;
-    bool m_cullDataUploaded = false;
-    bool m_rtPipelinesCreated = false;
-    bool m_pendingClearSurfaceCache = true;
-    bool m_resetHistoryRequested = true;
-    bool m_hasValidCaptureFrame = false;
+    VulkanContext* m_context = nullptr;
     bool m_initialized = false;
 };
 

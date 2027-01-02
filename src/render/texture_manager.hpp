@@ -281,6 +281,13 @@ public:
     uint64_t getMutationRevision() const { return m_mutationRevision; }
 
     /**
+     * @brief Read back an uncompressed resident texture (selecting a mip <= maxWidth x maxHeight)
+     *        into linear RGBA32F pixels for CPU-side importance-sampling CDF construction.
+     */
+    bool readbackTextureRgbaFloat(VulkanContext& context, uint32_t slot, uint32_t maxWidth, uint32_t maxHeight,
+                                  uint32_t& outWidth, uint32_t& outHeight, std::vector<float>& outRgbaFloat) const;
+
+    /**
      * @brief Export `vk::DescriptorImageInfo` array for Phase 3C bindless descriptor set updates.
      *
      * All entries use `vk::ImageLayout::eShaderReadOnlyOptimal`. If `padToSlotCount > m_textures.size()`,

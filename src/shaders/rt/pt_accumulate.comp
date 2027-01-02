@@ -1,0 +1,200 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#include "gi/gi_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform FrameUBO { GpuFrameUniforms ubo; };
+layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer { GpuOpenPBRMaterial materials[]; };
+
+// Set 1: Unbiased FP32 1/N Progressive Accumulator (0 extra VRAM — reuses RenderBackbone m_accum*[2]!)
+//   bindings 0..2: previous-frame converged FP32 accumulators (readonly)
+//   bindings 3..5: current-frame FP32 batch from path_tracer -> updated IN-PLACE with exact 1/N FP32 running mean
+//   bindings 6..9: G-Buffer AOVs for DebugView composition & live-motion SVGF demodulation
+//   binding  10:   outHdrDisplay (rgba16f final HDR output when progressive / denoiser off)
+//   bindings 11..13: outRawDirect / outRawDiff / outRawSpec (rgba16f demodulated Tier-A inputs for live SVGF denoiser)
+layout(set = 1, binding = 0,  rgba32f) readonly  uniform image2D prevAccumDirect;
+layout(set = 1, binding = 1,  rgba32f) readonly  uniform image2D prevAccumDiff;
+layout(set = 1, binding = 2,  rgba32f) readonly  uniform image2D prevAccumSpec;
+layout(set = 1, binding = 3,  rgba32f)           uniform image2D ioAccumDirect;
+layout(set = 1, binding = 4,  rgba32f)           uniform image2D ioAccumDiff;
+layout(set = 1, binding = 5,  rgba32f)           uniform image2D ioAccumSpec;
+layout(set = 1, binding = 6)           uniform sampler2D gWorldPosDepth;
+layout(set = 1, binding = 7)           uniform sampler2D gNormalRough;
+layout(set = 1, binding = 8)           uniform sampler2D gAlbedoMetal;
+layout(set = 1, binding = 9)           uniform sampler2D gEmissiveMatId;
+layout(set = 1, binding = 10)          uniform sampler2D gMotionGeoNorm;
+layout(set = 1, binding = 11, rgba16f) writeonly uniform image2D outHdrDisplay;
+layout(set = 1, binding = 12, rgba16f) writeonly uniform image2D outRawDirect;
+layout(set = 1, binding = 13, rgba16f) writeonly uniform image2D outRawDiff;
+layout(set = 1, binding = 14, rgba16f) writeonly uniform image2D outRawSpec;
+
+layout(push_constant) uniform PtAccumPush {
+    uint width;
+    uint height;
+    uint prevSamples;  // 0 on reset / first sample
+    uint batchSamples; // sppPerFrame traced this dispatch
+    uint flags;        // bit 0: writeSvgfRawBridge (live-motion SVGF preview), bit 1: writeHdrDisplay
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} push;
+
+const uint PT_ACCUM_FLAG_WRITE_SVGF_RAW = 1u << 0;
+const uint PT_ACCUM_FLAG_WRITE_HDR_DISP = 1u << 1;
+
+void main() {
+    ivec2 px  = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 res = ivec2(push.width, push.height);
+    if (px.x >= res.x || px.y >= res.y) {
+        return;
+    }
+
+    uint prevN  = push.prevSamples;
+    uint batchN = push.batchSamples;
+    uint totalN = prevN + batchN;
+
+    vec3 batchDir  = vec3(0.0);
+    vec3 batchDiff = vec3(0.0);
+    vec3 batchSpec = vec3(0.0);
+    vec3 meanDir   = vec3(0.0);
+    vec3 meanDiff  = vec3(0.0);
+    vec3 meanSpec  = vec3(0.0);
+
+    if (batchN == 0u) {
+        // Converged idle display-only re-compose (e.g., DebugView switch): zero new rays traced!
+        meanDir  = sanitizeColor(imageLoad(prevAccumDirect, px).rgb);
+        meanDiff = sanitizeColor(imageLoad(prevAccumDiff,   px).rgb);
+        meanSpec = sanitizeColor(imageLoad(prevAccumSpec,   px).rgb);
+        batchDir  = meanDir;
+        batchDiff = meanDiff;
+        batchSpec = meanSpec;
+    } else {
+        batchDir  = sanitizeColor(imageLoad(ioAccumDirect, px).rgb);
+        batchDiff = sanitizeColor(imageLoad(ioAccumDiff,   px).rgb);
+        batchSpec = sanitizeColor(imageLoad(ioAccumSpec,   px).rgb);
+        meanDir  = batchDir;
+        meanDiff = batchDiff;
+        meanSpec = batchSpec;
+
+        if (prevN > 0u) {
+            vec3 pDir  = sanitizeColor(imageLoad(prevAccumDirect, px).rgb);
+            vec3 pDiff = sanitizeColor(imageLoad(prevAccumDiff,   px).rgb);
+            vec3 pSpec = sanitizeColor(imageLoad(prevAccumSpec,   px).rgb);
+            // Exact unbiased FP32 running mean: mean_new = (prevN * mean_old + batchN * batchMean) / (prevN + batchN)
+            float alpha = float(batchN) / float(totalN);
+            meanDir  = mix(pDir,  batchDir,  alpha);
+            meanDiff = mix(pDiff, batchDiff, alpha);
+            meanSpec = mix(pSpec, batchSpec, alpha);
+        }
+    }
+
+    // Store exact FP32 linear Tier-A means back into m_accum*[curr]
+    // (Read directly by saveScreenshotEXR() for unclipped FP32 HDR export!)
+    imageStore(ioAccumDirect, px, vec4(meanDir,  float(totalN)));
+    imageStore(ioAccumDiff,   px, vec4(meanDiff, float(totalN)));
+    imageStore(ioAccumSpec,   px, vec4(meanSpec, float(totalN)));
+
+    vec4 wpDepth = texelFetch(gWorldPosDepth, px, 0);
+    vec4 nRough  = texelFetch(gNormalRough,   px, 0);
+    vec4 albMet  = texelFetch(gAlbedoMetal,   px, 0);
+    vec4 emMat   = texelFetch(gEmissiveMatId, px, 0);
+    vec4 motGeo  = texelFetch(gMotionGeoNorm, px, 0);
+
+    // Optional live-motion SVGF bridge: demodulate into exact Tier-A inputs expected by lumen_denoise + lumen_atrous
+    if ((push.flags & PT_ACCUM_FLAG_WRITE_SVGF_RAW) != 0u) {
+        if (wpDepth.w <= 0.0) {
+            imageStore(outRawDirect, px, vec4(batchDir, 1.0));
+            imageStore(outRawDiff,   px, vec4(0.0, 0.0, 0.0, 1.0));
+            imageStore(outRawSpec,   px, vec4(0.0, 0.0, 0.0, 1.0));
+        } else {
+            uint matIdRaw = unpackMatIdRaw(emMat.a);
+            bool isCurve  = unpackIsCurvePixel(emMat.a);
+            uint matCount = max(ubo.counts.y, 1u);
+            uint matIdx   = (matIdRaw > 0u) ? min(matIdRaw - 1u, matCount - 1u) : 0u;
+            GpuOpenPBRMaterial mat = materials[matIdx];
+
+            float baseWeight  = clamp(mat.baseColorWeight.a, 0.0, 1.0);
+            float metalness   = clamp(albMet.a, 0.0, 1.0);
+            bool  isBacklit   = (mat.flags.x & GI_MAT_FLAG_BACKLIT_TRANSLUCENT) != 0u;
+            float transWeight = isBacklit
+                                    ? 0.0
+                                    : ((albMet.a < 0.0)
+                                           ? clamp(-albMet.a, 0.0, 1.0)
+                                           : ((metalness < 0.1) ? clamp(mat.specularAnisoTransWeightDepth.z, 0.0, 1.0) : 0.0));
+
+            vec3 directDemod = computeDirectDemodFactor(albMet.rgb, nRough.w, metalness, transWeight, isCurve);
+            vec3 directNoEm  = max(batchDir - sanitizeColor(emMat.rgb), vec3(0.0));
+            vec3 rawDirDemod = sanitizeColor(directNoEm / max(directDemod, vec3(1e-3)));
+
+            // Match lumen_atrous.comp diffuse re-modulation factor cleanly so denoised indirect diffuse is exact!
+            float coatWeight  = clamp(mat.coatColorWeight.a, 0.0, 1.0);
+            float coatIor     = max(mat.coatRoughIorDarkAniso.y, 1.0);
+            float coatDark    = clamp(mat.coatRoughIorDarkAniso.z, 0.0, 1.0);
+            float fuzzWeight  = clamp(mat.fuzzColorWeight.a, 0.0, 1.0);
+            if ((mat.flags.x & GI_MAT_FLAG_FUZZ_TINT_ALBEDO) != 0u) {
+                fuzzWeight = evalAutoFuzzWeight(fuzzWeight, nRough.w);
+            }
+            float fuzzRough = clamp(mat.fuzzRoughThinFilm.x, 0.01, 1.0);
+            vec3 N = safeNormalize(nRough.xyz, octDecodeNormal(motGeo.zw));
+            vec3 V = safeNormalize(ubo.cameraPosTime.xyz - wpDepth.xyz, vec3(0.0, 0.0, 1.0));
+            float NdotV = max(dot(N, V), 1e-4);
+
+            float coatF0    = openpbrIorToF0(coatIor);
+            float kCoat     = 1.0 - (1.0 - coatF0) / max(coatIor * coatIor, 1.0);
+            vec3  baseDark  = (1.0 - kCoat) / max(vec3(1.0) - albMet.rgb * kCoat, vec3(1e-4));
+            vec3  belowCoat = mix(vec3(1.0), baseDark * mat.coatColorWeight.rgb, coatWeight * coatDark);
+            float belowFuzz = max(1.0 - fuzzWeight * ((fuzzWeight > 0.0) ? openpbrZeltnerSheenDirAlbedo(NdotV, fuzzRough) : 0.0), 0.0);
+            vec3 diffWeight = belowFuzz * belowCoat * (1.0 - metalness) * (1.0 - transWeight) * baseWeight * albMet.rgb * OPENPBR_INV_PI;
+
+            float giIntensity = max(ubo.giParams0.x, 1e-3);
+            vec3 safeDiffW = diffWeight * giIntensity;
+            vec3 rawDiffOut = vec3(0.0);
+            vec3 rawSpecOut = batchSpec;
+            if (max(safeDiffW.r, max(safeDiffW.g, safeDiffW.b)) > 2e-3) {
+                rawDiffOut = sanitizeColor(batchDiff / max(safeDiffW, vec3(2e-3)));
+            } else {
+                // Pure metals / dark velvet / curves where diffWeight ~ 0: route indirect safely through rawSpec
+                rawSpecOut = sanitizeColor(batchSpec + batchDiff);
+            }
+
+            imageStore(outRawDirect, px, vec4(rawDirDemod, 1.0));
+            imageStore(outRawDiff,   px, vec4(rawDiffOut,  1.0));
+            imageStore(outRawSpec,   px, vec4(rawSpecOut,  1.0));
+        }
+    }
+
+    // Progressive / Denoiser-Off final HDR display output honoring all DebugView AOVs
+    if ((push.flags & PT_ACCUM_FLAG_WRITE_HDR_DISP) != 0u) {
+        uint debugView = ubo.flags.y;
+        vec3 finalOut = vec3(0.0);
+
+        if (wpDepth.w <= 0.0) {
+            finalOut = (debugView == DEBUG_VIEW_FINAL || debugView == DEBUG_VIEW_DIRECT) ? meanDir : vec3(0.0);
+        } else if (debugView == DEBUG_VIEW_FINAL) {
+            finalOut = meanDir + meanDiff + meanSpec;
+        } else if (debugView == DEBUG_VIEW_ALBEDO) {
+            finalOut = albMet.rgb;
+        } else if (debugView == DEBUG_VIEW_NORMALS) {
+            vec3 N = safeNormalize(nRough.xyz, octDecodeNormal(motGeo.zw));
+            finalOut = N * 0.5 + 0.5;
+        } else if (debugView == DEBUG_VIEW_ROUGHNESS_METALLIC) {
+            finalOut = vec3(nRough.w, clamp(albMet.a, 0.0, 1.0), 0.0);
+        } else if (debugView == DEBUG_VIEW_DIRECT) {
+            finalOut = meanDir;
+        } else if (debugView == DEBUG_VIEW_INDIRECT_GI) {
+            finalOut = meanDiff + meanSpec;
+        } else if (debugView == DEBUG_VIEW_REFLECTIONS) {
+            finalOut = meanSpec;
+        } else if (debugView == DEBUG_VIEW_MOTION_VECTORS) {
+            finalOut = vec3(abs(motGeo.xy) * 20.0, 0.0);
+        } else {
+            // Surface cache debug view isn't active in PathTracer -> show indirect GI cleanly
+            finalOut = meanDiff + meanSpec;
+        }
+
+        imageStore(outHdrDisplay, px, vec4(sanitizeColor(finalOut), 1.0));
+    }
+}

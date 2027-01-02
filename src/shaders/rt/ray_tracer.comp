@@ -1,0 +1,383 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : enable
+
+#define GI_HAS_BINDLESS_TEXTURES 1
+#define RT_WRITE_GBUFFER 1
+#define RT_ENABLE_LIGHT_SHADOWS 1
+#include "gi/gi_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Set 0: Global Scene Resources (0..6 shared across engine; 7..12 CDF & Emissive Alias Table)
+layout(set = 0, binding = 0) uniform FrameUBO { GpuFrameUniforms ubo; };
+layout(std430, set = 0, binding = 1) readonly buffer MaterialBuffer      { GpuOpenPBRMaterial materials[]; };
+layout(std430, set = 0, binding = 2) readonly buffer LightBuffer         { GpuLight lights[]; };
+layout(std430, set = 0, binding = 3) readonly buffer InstanceBuffer      { GpuInstanceData instances[]; };
+layout(std430, set = 0, binding = 4) readonly buffer SubMeshRefBuffer    { GpuSubMeshRef subMeshRefs[]; };
+// binding 5 (bindlessTextures[]) and binding 6 (udimSets[]) are declared by gi_common.glsl
+layout(std430, set = 0, binding = 7)  readonly buffer EnvCdfHeaderBuffer  { GpuEnvCdfHeader envCdfHeader; };
+layout(std430, set = 0, binding = 8)  readonly buffer EnvMarginalCdfBuffer{ float envMarginalCdf[]; };
+layout(std430, set = 0, binding = 9)  readonly buffer EnvCondCdfBuffer    { float envCondCdf[]; };
+layout(std430, set = 0, binding = 10) readonly buffer EnvPdfTableBuffer   { float envPdfTable[]; };
+layout(std430, set = 0, binding = 11) readonly buffer EmissiveTriBuffer   { GpuEmissiveTri emissiveTris[]; };
+layout(std430, set = 0, binding = 12) readonly buffer EmissiveAliasBuffer { GpuAliasEntry emissiveAlias[]; };
+
+// Set 1: Unified Hardware-RT Pass Outputs (6-MRT G-Buffer + R32F gClipDepth + Tier-A Lighting)
+layout(set = 1, binding = 0) uniform accelerationStructureEXT topLevelAS;
+layout(set = 1, binding = 1,  rgba32f) writeonly uniform image2D  gWorldPosDepth;
+layout(set = 1, binding = 2,  rgba16f) writeonly uniform image2D  gNormalRough;
+layout(set = 1, binding = 3,  rgba16f) writeonly uniform image2D  gAlbedoMetal;
+layout(set = 1, binding = 4,  rgba32f) writeonly uniform image2D  gEmissiveMatId;
+layout(set = 1, binding = 5,  rgba16f) writeonly uniform image2D  gMotionGeoNorm;
+layout(set = 1, binding = 6,  rg32ui)  writeonly uniform uimage2D gObjectId;
+layout(set = 1, binding = 7,  r32f)    writeonly uniform image2D  gClipDepth;
+layout(set = 1, binding = 8,  rgba16f) writeonly uniform image2D  outDirectEmissive;
+layout(set = 1, binding = 9,  rgba16f) writeonly uniform image2D  outIndirectDiffuse;
+layout(set = 1, binding = 10, rgba16f) writeonly uniform image2D  outIndirectSpecular;
+
+layout(push_constant) uniform RayTracerPush {
+    uint  width;
+    uint  height;
+    uint  frameIndex;
+    uint  rtParamsPacked; // bits 0..3: maxBounces-1 (1..16), bits 4..8: aoSamples (0..16), bits 16..31: emissiveTriCount
+    float aoRadius;
+    float emissiveTotalPower;
+    float maxTraceDist;
+    float normalBias;
+} push;
+
+#include "rt/hair_bcsdf.glsl"
+#include "rt/rt_hit_eval.glsl"
+#include "rt/rt_light_sampling.glsl"
+
+// Evaluate direct soft RT lighting at a surface hit (UsdLux area/distant lights + Emissive Alias Table)
+vec3 rtEvalDirectSurfaceLighting(const RtHitSurface hit, vec3 V, float etaI, float etaT, bool entering,
+                                 uint emissiveTriCount, float normalBias, bool allowAllLightsSweep, inout uint rng) {
+    vec3 direct = vec3(0.0);
+    vec3 N = hit.shadingNormal;
+    vec3 T = hit.tangent;
+    vec3 B = hit.bitangent;
+    bool isThinWalledMat = (hit.mat.flags.x & OPENPBR_FLAG_THIN_WALLED) != 0u;
+    bool allowBacksideNee = !hit.isCurve && isThinWalledMat && (hit.transWeight > 1e-4) && (hit.metalness < 0.999);
+
+    // 1. UsdLux non-dome lights (full sweep for <= 8 lights, stochastic stratified subset for massive scenes)
+    uint lightCount = ubo.counts.x;
+    uint nonDomeCount = 0u;
+    for (uint i = 0u; i < lightCount; ++i) {
+        if (uint(lights[i].positionType.w + 0.5) != LIGHT_TYPE_DOME && lights[i].directionIntensity.w > 0.0) {
+            ++nonDomeCount;
+        }
+    }
+
+    if (nonDomeCount > 0u) {
+        bool fullSweep = allowAllLightsSweep && (nonDomeCount <= 8u);
+        uint evalBudget = fullSweep ? nonDomeCount : (allowAllLightsSweep ? 4u : 1u);
+        float weightScale = fullSweep ? 1.0 : (float(nonDomeCount) / float(evalBudget));
+
+        for (uint s = 0u; s < evalBudget; ++s) {
+            uint targetOrd = fullSweep ? s : min(uint(floor(nextFloat(rng) * float(nonDomeCount))), nonDomeCount - 1u);
+            uint chosenIdx = 0u;
+            uint seen = 0u;
+            for (uint i = 0u; i < lightCount; ++i) {
+                if (uint(lights[i].positionType.w + 0.5) != LIGHT_TYPE_DOME && lights[i].directionIntensity.w > 0.0) {
+                    if (seen == targetOrd) {
+                        chosenIdx = i;
+                        break;
+                    }
+                    ++seen;
+                }
+            }
+
+            vec3 L;
+            float dist;
+            vec3 rad;
+            float pdfL;
+            uint exMask;
+            bool isDelta;
+            if (!rtSampleAnalyticUsdLuxLight(chosenIdx, hit.worldPos, nextFloat2(rng),
+                                             L, dist, rad, pdfL, exMask, isDelta)) {
+                continue;
+            }
+
+            float NdotL   = dot(N, L);
+            float geoDotL = dot(hit.geoNormal, L);
+            bool frontNee    = (NdotL > 1e-5) && (geoDotL > 1e-5);
+            bool backsideNee = allowBacksideNee && (NdotL < -1e-5) && (geoDotL < -1e-5);
+            if (!hit.isCurve && !frontNee && !backsideNee) {
+                continue;
+            }
+
+            vec3 shadowOrigin = hit.worldPos + (backsideNee ? -hit.geoNormal : hit.geoNormal) * normalBias;
+            float shadowMax = (dist > 1e5) ? push.maxTraceDist : max(dist - normalBias * 2.0, 1e-4);
+            vec3 vis = traceShadowPhysical(shadowOrigin, L, max(normalBias * 0.5, 1e-4), shadowMax,
+                                           exMask, /*allowGlassPassThrough=*/true);
+            if (max(vis.r, max(vis.g, vis.b)) <= 1e-4) {
+                continue;
+            }
+
+            vec3 contrib = vec3(0.0);
+            if (hit.isCurve) {
+                float hairPdf = 0.0;
+                vec3 hairS = evalHairBCSDF(hit.tangent, V, L, hit.albedo, hit.roughness,
+                                           max(hit.roughness, 0.25), max(hit.mat.baseRoughMetalSpecWeightIor.w, 1.55),
+                                           hit.curveOffsetH, hairPdf);
+                contrib = hairS * rad * vis * (weightScale / max(pdfL, 1e-7));
+            } else {
+                OpenPBREvalResult ev = evalOpenPBREx(hit.mat, N, T, B, V, L, etaI, etaT, entering);
+                contrib = ev.bsdf * abs(NdotL) * rad * vis * (weightScale / max(pdfL, 1e-7));
+            }
+            direct += sanitizeColor(contrib);
+        }
+    }
+
+    // 2. Emissive-Triangle Alias Table NEE (1 sample on primary hit)
+    if (allowAllLightsSweep && emissiveTriCount > 0u) {
+        vec3 L;
+        float dist;
+        vec3 rad;
+        float pdfE;
+        vec3 xi3 = vec3(nextFloat(rng), nextFloat(rng), nextFloat(rng));
+        if (rtSampleEmissiveTri(hit.worldPos, xi3, emissiveTriCount, L, dist, rad, pdfE)) {
+            float NdotL   = dot(N, L);
+            float geoDotL = dot(hit.geoNormal, L);
+            bool frontNee    = (NdotL > 1e-5) && (geoDotL > 1e-5);
+            bool backsideNee = allowBacksideNee && (NdotL < -1e-5) && (geoDotL < -1e-5);
+            if (hit.isCurve || frontNee || backsideNee) {
+                vec3 shadowOrigin = hit.worldPos + (backsideNee ? -hit.geoNormal : hit.geoNormal) * normalBias;
+                float shadowMax = max(dist - normalBias * 2.5, 1e-4);
+                vec3 vis = traceShadowPhysical(shadowOrigin, L, max(normalBias * 0.5, 1e-4), shadowMax,
+                                               0u, /*allowGlassPassThrough=*/true);
+                if (max(vis.r, max(vis.g, vis.b)) > 1e-4) {
+                    if (hit.isCurve) {
+                        float hairPdf = 0.0;
+                        vec3 hairS = evalHairBCSDF(hit.tangent, V, L, hit.albedo, hit.roughness,
+                                                   max(hit.roughness, 0.25), 1.55, hit.curveOffsetH, hairPdf);
+                        direct += sanitizeColor(hairS * rad * vis / max(pdfE, 1e-7));
+                    } else {
+                        OpenPBREvalResult ev = evalOpenPBREx(hit.mat, N, T, B, V, L, etaI, etaT, entering);
+                        direct += sanitizeColor(ev.bsdf * abs(NdotL) * rad * vis / max(pdfE, 1e-7));
+                    }
+                }
+            }
+        }
+    }
+
+    return sanitizeColor(direct);
+}
+
+void main() {
+    ivec2 px  = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 res = ivec2(push.width, push.height);
+    if (px.x >= res.x || px.y >= res.y) {
+        return;
+    }
+
+    uint maxBounces       = clamp((push.rtParamsPacked & 0xFu) + 1u, 1u, 16u);
+    uint aoSamples        = clamp((push.rtParamsPacked >> 4u) & 0x1Fu, 0u, 16u);
+    uint emissiveTriCount = (push.rtParamsPacked >> 16u) & 0xFFFFu;
+    float maxTraceDist    = max(push.maxTraceDist, 1.0);
+    float normalBias      = max(push.normalBias, 1e-4);
+    float aoRadius        = max(push.aoRadius, 0.25);
+
+    uint rng = initRng(uvec2(px), push.frameIndex, 0x3601u);
+
+    // 1. Pure HW-RT Primary Ray (exact TAAU-compatible projection jitter & full 6-MRT G-Buffer + R32F gClipDepth)
+    vec3 rayOrig, rayDir;
+    rtMakePrimaryRay(px, res, vec2(0.5), /*useProjJitter=*/true, rayOrig, rayDir);
+    RayCone primaryCone = rtInitPrimaryRayCone();
+
+    RtHitSurface primaryHit;
+    bool didHit = tracePrimaryRay(rayOrig, rayDir, 1e-4, maxTraceDist * 4.0, primaryCone, primaryHit);
+    writeRtGBuffer(px, didHit, primaryHit);
+
+    if (!didHit) {
+        vec3 skyRad = rtEvalDomeRadiance(rayDir);
+        imageStore(outDirectEmissive,   px, vec4(skyRad, 1.0));
+        imageStore(outIndirectDiffuse,  px, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(outIndirectSpecular, px, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+
+    vec3 V0 = -rayDir;
+    MediumStack primaryMedStack = mediumStackInit();
+    float etaI0, etaT0;
+    bool entering0;
+    rtResolveSurfaceInterface(primaryMedStack, primaryHit, etaI0, etaT0, entering0);
+
+    // 2. Direct OpenPBR Lighting with Soft RT Shadows (demodulated for SvgfPathDenoiser Tier-A contract!)
+    vec3 directRad = rtEvalDirectSurfaceLighting(primaryHit, V0, etaI0, etaT0, entering0,
+                                                 emissiveTriCount, normalBias, /*allowAllLightsSweep=*/true, rng);
+
+    // Add 1 importance-sampled DomeLight direct specular/coat sample for crisp HDRI reflections on rough surfaces
+    if (rtHasActiveEnvCdf() && !primaryHit.isCurve) {
+        vec3 envDir, envRad;
+        float envPdf;
+        uint envExMask;
+        if (rtSampleEnvCdf(nextFloat2(rng), envDir, envRad, envPdf, envExMask)) {
+            float NdotL = dot(primaryHit.shadingNormal, envDir);
+            if (NdotL > 1e-5 && dot(primaryHit.geoNormal, envDir) > 1e-5) {
+                vec3 vis = traceShadowPhysical(primaryHit.worldPos + primaryHit.geoNormal * normalBias,
+                                               envDir, max(normalBias * 0.5, 1e-4), maxTraceDist,
+                                               envExMask, /*allowGlassPassThrough=*/true);
+                if (max(vis.r, max(vis.g, vis.b)) > 1e-4) {
+                    OpenPBREvalResult ev = evalOpenPBREx(primaryHit.mat, primaryHit.shadingNormal,
+                                                         primaryHit.tangent, primaryHit.bitangent,
+                                                         V0, envDir, etaI0, etaT0, entering0);
+                    float wMis = rtMisPowerWeight(envPdf, ev.pdf);
+                    // Exclude diffuse component when RTAO already integrates DomeLight diffuse irradiance
+                    vec3 domeBsdf = (aoSamples > 0u) ? (ev.specular + ev.coat + ev.fuzz) : ev.bsdf;
+                    directRad += sanitizeColor(domeBsdf * NdotL * envRad * vis * (wMis / max(envPdf, 1e-7)));
+                }
+            }
+        }
+    }
+
+    vec3 directDemod = computeDirectDemodFactor(primaryHit.albedo, primaryHit.roughness,
+                                                primaryHit.metalness, primaryHit.transWeight, primaryHit.isCurve);
+    vec3 outDirectDemod = sanitizeColor(directRad / max(directDemod, vec3(1e-3)));
+
+    // 3. RTAO x DomeLight IBL (Demodulated Diffuse Irradiance; ZERO Surface Cache, ZERO Hi-Z SSGI!)
+    vec3 indirectDiffIrrad = vec3(0.0);
+    if (aoSamples > 0u && !primaryHit.isCurve && primaryHit.metalness < 0.99 && primaryHit.transWeight < 0.99) {
+        uint domeExMask = rtGetDomeExcludeMask();
+        vec3 aoOrigin = primaryHit.worldPos + primaryHit.geoNormal * normalBias;
+        vec3 accumIrrad = vec3(0.0);
+        for (uint s = 0u; s < aoSamples; ++s) {
+            vec3 aoDir = sampleCosineHemisphere(nextFloat2(rng), primaryHit.shadingNormal);
+            if (dot(aoDir, primaryHit.geoNormal) <= 1e-4) {
+                continue;
+            }
+            vec3 vis = traceShadowPhysical(aoOrigin, aoDir, max(normalBias * 0.5, 1e-4), aoRadius,
+                                           domeExMask, /*allowGlassPassThrough=*/true);
+            if (max(vis.r, max(vis.g, vis.b)) > 1e-4) {
+                accumIrrad += rtEvalDomeRadiance(aoDir) * vis * OPENPBR_PI;
+            }
+        }
+        indirectDiffIrrad = sanitizeColor(accumIrrad / float(aoSamples));
+    }
+
+    // 4. Authentic Multi-Bounce GGX Specular/Coat Reflections & Snell + MediumStack[4] Beer-Lambert Glass
+    vec3 indirectSpecRad = vec3(0.0);
+    bool wantSpecOrGlass = !primaryHit.isCurve &&
+                           (primaryHit.metalness > 0.02 || primaryHit.transWeight > 0.02 ||
+                            primaryHit.mat.coatColorWeight.a > 0.02 ||
+                            (primaryHit.mat.baseRoughMetalSpecWeightIor.z > 0.02 && primaryHit.roughness < 0.72));
+
+    if (wantSpecOrGlass && maxBounces > 0u) {
+        MediumStack medStack = mediumStackInit();
+        RtHitSurface curHit = primaryHit;
+        vec3 curV = V0;
+        vec3 throughput = vec3(1.0);
+        RayCone cone = rtPropagateRayCone(primaryCone, primaryHit.hitT, primaryHit.roughness * 0.25);
+
+        for (uint bounce = 0u; bounce < maxBounces; ++bounce) {
+            float etaI, etaT;
+            bool entering;
+            rtResolveSurfaceInterface(medStack, curHit, etaI, etaT, entering);
+
+            // Sample OpenPBR specular/coat/transmission lobe (on bounce 0, isolate non-diffuse transport so we
+            // don't double-count RTAO diffuse irradiance!)
+            vec3 xi3 = vec3(nextFloat(rng), nextFloat(rng), nextFloat(rng));
+            OpenPBRSample samp = sampleOpenPBREx(curHit.mat, curHit.shadingNormal, curHit.tangent, curHit.bitangent,
+                                                 curV, xi3, etaI, etaT, entering);
+
+            if (samp.pdf <= 1e-7 || max(samp.weight.r, max(samp.weight.g, samp.weight.b)) <= 1e-6) {
+                break;
+            }
+            vec3 stepWeight = samp.weight;
+            if (bounce == 0u && aoSamples > 0u &&
+                (samp.lobe == OPENPBR_LOBE_DIFFUSE || samp.lobe == OPENPBR_LOBE_FUZZ)) {
+                // RTAO already handles diffuse DomeLight on non-metals; preserve Kulla-Conty metal MS
+                // (which shares the cosine-hemisphere lobe in openpbrComputeLobeProbs) for rough metals!
+                if (primaryHit.metalness <= 0.02) {
+                    break;
+                }
+                if (primaryHit.metalness < 0.99) {
+                    OpenPBREvalResult ev0 = evalOpenPBREx(curHit.mat, curHit.shadingNormal, curHit.tangent,
+                                                          curHit.bitangent, curV, samp.L, etaI, etaT, entering);
+                    float absCos0 = abs(dot(curHit.shadingNormal, samp.L));
+                    stepWeight = ((ev0.bsdf - ev0.diffuse) * absCos0) / max(samp.pdf, 1e-7);
+                }
+            }
+
+            vec3 wi = samp.L;
+            float pdf = samp.pdf;
+            throughput *= sanitizeColor(stepWeight);
+            if (max(throughput.r, max(throughput.g, throughput.b)) <= 1e-4) {
+                break;
+            }
+
+            bool isTransmission = (samp.lobe == OPENPBR_LOBE_TRANSMISSION);
+            if (!curHit.isCurve) {
+                float geoDotWi = dot(wi, curHit.geoNormal);
+                if (isTransmission ? (geoDotWi >= -1e-5) : (geoDotWi <= 1e-5)) {
+                    break;
+                }
+            }
+            bool isThinWalled = (curHit.mat.flags.x & OPENPBR_FLAG_THIN_WALLED) != 0u;
+            if (isTransmission && !isThinWalled) {
+                vec3 matSigmaA = openpbrComputeSigmaA(curHit.mat.transmissionColorOpacity.rgb,
+                                                      curHit.mat.specularAnisoTransWeightDepth.w);
+                mediumStackUpdateOnTransmit(medStack, curHit.frontFace, curHit.materialIndex,
+                                            curHit.mat.baseRoughMetalSpecWeightIor.w, matSigmaA);
+            }
+
+            vec3 offsetN = isTransmission ? -curHit.geoNormal : curHit.geoNormal;
+            vec3 nextOrig = curHit.worldPos + offsetN * normalBias;
+
+            RtHitSurface nextHit;
+            bool hitNext = traceBounceRay(nextOrig, wi, max(normalBias * 0.5, 1e-4), maxTraceDist,
+                                          curHit.instId, curHit.subIdx, curHit.primId,
+                                          curHit.isCurve, curHit.strandRadius,
+                                          0u, cone, nextHit);
+
+            if (!hitNext) {
+                float envPdf = rtEvalEnvCdfPdfOmega(wi);
+                // Primary DomeLight NEE only samples the reflection hemisphere (NdotL > 0);
+                // do not apply MIS attenuation to bounce-0 transmission rays!
+                bool domeMisActive = (bounce == 0u) && !isTransmission && rtHasActiveEnvCdf();
+                float wMis = domeMisActive ? rtMisPowerWeight(pdf, envPdf) : 1.0;
+                indirectSpecRad += sanitizeColor(throughput * rtEvalDomeRadiance(wi) * wMis);
+                break;
+            }
+
+            // Interior Beer-Lambert volumetric absorption along transmitted ray segment (strictly inside medium!)
+            throughput *= mediumStackTransmittance(medStack, nextHit.hitT);
+
+            // Accumulate secondary emissive + direct lighting at reflected/refracted hit
+            indirectSpecRad += sanitizeColor(throughput * nextHit.emissive);
+
+            float nextEtaI, nextEtaT;
+            bool nextEntering;
+            rtResolveSurfaceInterface(medStack, nextHit, nextEtaI, nextEtaT, nextEntering);
+
+            vec3 nextDirect = rtEvalDirectSurfaceLighting(nextHit, -wi, nextEtaI, nextEtaT, nextEntering,
+                                                          emissiveTriCount, normalBias, /*allowAllLightsSweep=*/false, rng);
+            indirectSpecRad += sanitizeColor(throughput * nextDirect);
+
+            // Continue tracing if the secondary surface is glossy, metallic, coated, or transmissive glass
+            bool continueSpec = !nextHit.isCurve &&
+                                (nextHit.metalness > 0.15 || nextHit.transWeight > 0.05 ||
+                                 nextHit.mat.coatColorWeight.a > 0.15 || nextHit.roughness < 0.35);
+            if (!continueSpec) {
+                // Add quick DomeLight diffuse ambient on terminating opaque hit so dark reflected corners stay grounded
+                vec3 domAmb = rtEvalDomeRadiance(nextHit.shadingNormal) * nextHit.albedo * (1.0 - nextHit.metalness) * 0.35;
+                indirectSpecRad += sanitizeColor(throughput * domAmb);
+                break;
+            }
+
+            cone = rtPropagateRayCone(cone, nextHit.hitT, nextHit.roughness * 0.30);
+            curHit = nextHit;
+            curV = -wi;
+        }
+    }
+
+    imageStore(outDirectEmissive,   px, vec4(outDirectDemod, 1.0));
+    imageStore(outIndirectDiffuse,  px, vec4(indirectDiffIrrad, 1.0));
+    imageStore(outIndirectSpecular, px, vec4(sanitizeColor(indirectSpecRad), 1.0));
+}
