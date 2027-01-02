@@ -1663,22 +1663,22 @@ bool SceneGpuBridge::tryGpuUvBakeMaterialX(VulkanContext& context, const std::st
 
     try {
         for (uint32_t i = 0u; i < kMrtCount; ++i) {
-            VkImageCreateInfo imgInfo{};
-            imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-            imgInfo.imageType = VK_IMAGE_TYPE_2D;
-            imgInfo.format = static_cast<VkFormat>(mrtFormat);
-            imgInfo.extent = {kBakeRes, kBakeRes, 1u};
-            imgInfo.mipLevels = 1u;
-            imgInfo.arrayLayers = 1u;
-            imgInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-            imgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-            imgInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-            imgInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            vk::ImageCreateInfo imgInfo{};
+            imgInfo.setImageType(vk::ImageType::e2D)
+                .setFormat(mrtFormat)
+                .setExtent(vk::Extent3D{kBakeRes, kBakeRes, 1u})
+                .setMipLevels(1u)
+                .setArrayLayers(1u)
+                .setSamples(vk::SampleCountFlagBits::e1)
+                .setTiling(vk::ImageTiling::eOptimal)
+                .setUsage(vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc)
+                .setSharingMode(vk::SharingMode::eExclusive)
+                .setInitialLayout(vk::ImageLayout::eUndefined);
+            const VkImageCreateInfo rawImgInfo = static_cast<VkImageCreateInfo>(imgInfo);
 
             VmaAllocationCreateInfo allocInfo{};
             allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-            if (vmaCreateImage(allocator, &imgInfo, &allocInfo, &images[i], &allocs[i], nullptr) != VK_SUCCESS) {
+            if (vmaCreateImage(allocator, &rawImgInfo, &allocInfo, &images[i], &allocs[i], nullptr) != VK_SUCCESS) {
                 cleanupBake();
                 return false;
             }
@@ -1700,18 +1700,16 @@ bool SceneGpuBridge::tryGpuUvBakeMaterialX(VulkanContext& context, const std::st
             return false;
         }
 
-        std::array<vk::AttachmentDescription, kMrtCount> attDescs{};
+        const vk::AttachmentDescription mrtAttachmentDesc{
+            vk::AttachmentDescriptionFlags{},    mrtFormat,
+            vk::SampleCountFlagBits::e1,         vk::AttachmentLoadOp::eClear,
+            vk::AttachmentStoreOp::eStore,       vk::AttachmentLoadOp::eDontCare,
+            vk::AttachmentStoreOp::eDontCare,    vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eTransferSrcOptimal};
+        const std::array<vk::AttachmentDescription, kMrtCount> attDescs = {mrtAttachmentDesc, mrtAttachmentDesc,
+                                                                           mrtAttachmentDesc, mrtAttachmentDesc};
         std::array<vk::AttachmentReference, kMrtCount> attRefs{};
         for (uint32_t i = 0u; i < kMrtCount; ++i) {
-            attDescs[i]
-                .setFormat(mrtFormat)
-                .setSamples(vk::SampleCountFlagBits::e1)
-                .setLoadOp(vk::AttachmentLoadOp::eClear)
-                .setStoreOp(vk::AttachmentStoreOp::eStore)
-                .setStencilLoadOp(vk::AttachmentLoadOp::eDontCare)
-                .setStencilStoreOp(vk::AttachmentStoreOp::eDontCare)
-                .setInitialLayout(vk::ImageLayout::eUndefined)
-                .setFinalLayout(vk::ImageLayout::eTransferSrcOptimal);
             attRefs[i].setAttachment(i).setLayout(vk::ImageLayout::eColorAttachmentOptimal);
         }
 
@@ -1757,9 +1755,10 @@ bool SceneGpuBridge::tryGpuUvBakeMaterialX(VulkanContext& context, const std::st
         fsInfo.setCodeSize(artifact.fragmentSpirv.size() * sizeof(uint32_t)).setPCode(artifact.fragmentSpirv.data());
         fragModule = device.createShaderModule(fsInfo);
 
-        std::array<vk::PipelineShaderStageCreateInfo, 2> stages{};
-        stages[0].setStage(vk::ShaderStageFlagBits::eVertex).setModule(vertModule).setPName("main");
-        stages[1].setStage(vk::ShaderStageFlagBits::eFragment).setModule(fragModule).setPName("main");
+        const std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {
+            vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eVertex, vertModule, "main"},
+            vk::PipelineShaderStageCreateInfo{{}, vk::ShaderStageFlagBits::eFragment, fragModule, "main"},
+        };
 
         vk::PipelineVertexInputStateCreateInfo viInfo{};
         vk::PipelineInputAssemblyStateCreateInfo iaInfo{};

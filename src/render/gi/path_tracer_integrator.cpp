@@ -222,11 +222,8 @@ bool PathTracerIntegrator::createHardwareSerPipelineAndSbt(VulkanContext& contex
         return false;
     }
 
-    VkPipelineShaderStageCreateInfo stageInfo{};
-    stageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stageInfo.stage = VK_SHADER_STAGE_RAYGEN_BIT_KHR;
-    stageInfo.module = static_cast<VkShaderModule>(rgenMod);
-    stageInfo.pName = "main";
+    const vk::PipelineShaderStageCreateInfo stageInfoCpp{{}, vk::ShaderStageFlagBits::eRaygenKHR, rgenMod, "main"};
+    const VkPipelineShaderStageCreateInfo stageInfo = static_cast<VkPipelineShaderStageCreateInfo>(stageInfoCpp);
 
     VkRayTracingShaderGroupCreateInfoKHR groupInfo{};
     groupInfo.sType = VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR;
