@@ -1700,6 +1700,7 @@ bool SceneGpuBridge::tryGpuUvBakeMaterialX(VulkanContext& context, const std::st
             return false;
         }
 
+        static_assert(kMrtCount == 4u, "attDescs initializer expects 4 MRT attachments");
         const vk::AttachmentDescription mrtAttachmentDesc{
             vk::AttachmentDescriptionFlags{},    mrtFormat,
             vk::SampleCountFlagBits::e1,         vk::AttachmentLoadOp::eClear,

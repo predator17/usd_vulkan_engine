@@ -772,7 +772,7 @@ def run_ground_truth(repo_root: pathlib.Path) -> Dict[str, Any]:
         "expected": EXPECTED_TIER1_USDA_COUNT,
     }
 
-    # 10: Exactly 21 GLSL entrypoints matching src/render/CMakeLists.txt
+    # 10: Exactly 25 GLSL entrypoints matching src/render/CMakeLists.txt
     glsl_v = 0
     render_cmake = repo_root / "src/render/CMakeLists.txt"
     exts = parse_glsl_extensions_from_cmake(render_cmake) if render_cmake.is_file() else []
